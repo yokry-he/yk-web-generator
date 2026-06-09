@@ -1,0 +1,44 @@
+<svg width="1200" height="760" viewBox="0 0 1200 760" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc">
+  <title id="title">Yokry Studio product workspace preview</title>
+  <desc id="desc">A preview of a web project generator workspace with template, theme, and quality panels.</desc>
+  <rect width="1200" height="760" rx="36" fill="#F7FAFC"/>
+  <rect x="36" y="34" width="1128" height="692" rx="28" fill="#FFFFFF" stroke="#D8E0EA" stroke-width="2"/>
+  <rect x="36" y="34" width="234" height="692" rx="28" fill="#F1F5F9"/>
+  <rect x="70" y="78" width="56" height="56" rx="14" fill="#2563EB"/>
+  <rect x="144" y="82" width="86" height="12" rx="6" fill="#152238"/>
+  <rect x="144" y="106" width="62" height="10" rx="5" fill="#64748B"/>
+  <rect x="70" y="180" width="160" height="40" rx="12" fill="#E2E8F0"/>
+  <rect x="70" y="240" width="126" height="16" rx="8" fill="#64748B"/>
+  <rect x="70" y="288" width="150" height="16" rx="8" fill="#64748B"/>
+  <rect x="70" y="336" width="112" height="16" rx="8" fill="#64748B"/>
+  <rect x="312" y="80" width="236" height="18" rx="9" fill="#152238"/>
+  <rect x="312" y="118" width="430" height="14" rx="7" fill="#64748B"/>
+  <rect x="858" y="76" width="108" height="42" rx="21" fill="#EFF6FF" stroke="#C7D2FE"/>
+  <rect x="986" y="76" width="112" height="42" rx="21" fill="#2563EB"/>
+  <rect x="342" y="176" width="364" height="228" rx="22" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <rect x="374" y="212" width="142" height="16" rx="8" fill="#2563EB"/>
+  <rect x="374" y="250" width="246" height="18" rx="9" fill="#152238"/>
+  <rect x="374" y="292" width="196" height="12" rx="6" fill="#64748B"/>
+  <rect x="374" y="320" width="248" height="12" rx="6" fill="#64748B"/>
+  <rect x="374" y="354" width="104" height="34" rx="10" fill="#2563EB"/>
+  <rect x="746" y="176" width="316" height="228" rx="22" fill="#FFFFFF" stroke="#D8E0EA"/>
+  <rect x="778" y="212" width="86" height="14" rx="7" fill="#152238"/>
+  <rect x="778" y="252" width="236" height="42" rx="12" fill="#F1F5F9"/>
+  <rect x="778" y="314" width="204" height="42" rx="12" fill="#F1F5F9"/>
+  <rect x="342" y="448" width="212" height="132" rx="18" fill="#FFFFFF" stroke="#D8E0EA"/>
+  <rect x="374" y="482" width="52" height="52" rx="14" fill="#DBEAFE"/>
+  <rect x="446" y="486" width="80" height="14" rx="7" fill="#152238"/>
+  <rect x="446" y="516" width="64" height="10" rx="5" fill="#64748B"/>
+  <rect x="582" y="448" width="212" height="132" rx="18" fill="#FFFFFF" stroke="#D8E0EA"/>
+  <rect x="614" y="482" width="52" height="52" rx="14" fill="#DCFCE7"/>
+  <rect x="686" y="486" width="80" height="14" rx="7" fill="#152238"/>
+  <rect x="686" y="516" width="64" height="10" rx="5" fill="#64748B"/>
+  <rect x="822" y="448" width="240" height="132" rx="18" fill="#FFFFFF" stroke="#D8E0EA"/>
+  <rect x="854" y="482" width="52" height="52" rx="14" fill="#FFE4E6"/>
+  <rect x="926" y="486" width="96" height="14" rx="7" fill="#152238"/>
+  <rect x="926" y="516" width="72" height="10" rx="5" fill="#64748B"/>
+  <rect x="342" y="620" width="720" height="48" rx="16" fill="#F8FAFC" stroke="#D8E0EA"/>
+  <rect x="374" y="638" width="164" height="12" rx="6" fill="#64748B"/>
+  <rect x="848" y="634" width="84" height="20" rx="10" fill="#DCFCE7"/>
+  <rect x="948" y="634" width="82" height="20" rx="10" fill="#DBEAFE"/>
+</svg>

@@ -1,0 +1,38 @@
+{
+  "id": "official-site-vue-go",
+  "type": "official-site",
+  "name": "Official Site Vue + Go",
+  "version": "0.1.0",
+  "frontend": "vue",
+  "backend": "go",
+  "status": "draft",
+  "entryDir": "source",
+  "previewImage": "source/frontend/src/assets/product-preview.svg",
+  "variables": [
+    "brand.name",
+    "brand.headline",
+    "brand.tagline",
+    "brand.primaryCta",
+    "brand.secondaryCta",
+    "brand.contactEmail",
+    "brand.websiteUrl"
+  ],
+  "supportedPresets": [
+    "theme-switch",
+    "i18n",
+    "responsive-nav",
+    "analytics-cards"
+  ],
+  "supportedThemes": [
+    "mist",
+    "sage",
+    "sky",
+    "rose",
+    "sand"
+  ],
+  "quality": {
+    "wcag": "2.1 AA",
+    "responsive": true,
+    "templateSyntax": "$M{namespace.key}"
+  }
+}

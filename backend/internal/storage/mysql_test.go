@@ -1,0 +1,99 @@
+package storage
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+func TestMySQLConfigFromEnvBuildsPrivateDeploymentDSN(t *testing.T) {
+	env := map[string]string{
+		"MYSQL_HOST":     "mysql",
+		"MYSQL_PORT":     "3307",
+		"MYSQL_DATABASE": "yk_private",
+		"MYSQL_USER":     "yk_admin",
+		"MYSQL_PASSWORD": "secret",
+	}
+
+	config := MySQLConfigFromEnv(func(key string) string {
+		return env[key]
+	})
+
+	expected := "yk_admin:secret@tcp(mysql:3307)/yk_private?charset=utf8mb4&multiStatements=true&parseTime=true"
+	if config.DSN() != expected {
+		t.Fatalf("expected DSN %q, got %q", expected, config.DSN())
+	}
+}
+
+func TestMySQLConfigFromEnvUsesPrivateDefaults(t *testing.T) {
+	config := MySQLConfigFromEnv(func(string) string {
+		return ""
+	})
+
+	if config.Host != "127.0.0.1" || config.Port != "3306" || config.Database != "yk_web_generator" {
+		t.Fatalf("unexpected defaults: %+v", config)
+	}
+	if config.User != "yk_admin" {
+		t.Fatalf("expected default user yk_admin, got %q", config.User)
+	}
+}
+
+func TestPrivateAssetMigrationPlanSeedsBuiltInCatalogs(t *testing.T) {
+	plan := PrivateAssetMigrationPlan()
+	if plan.Schema.Engine != "mysql" {
+		t.Fatalf("expected mysql schema, got %q", plan.Schema.Engine)
+	}
+
+	counts := map[string]int{}
+	for _, statement := range plan.SeedStatements {
+		if strings.TrimSpace(statement.SQL) == "" {
+			t.Fatalf("expected seed SQL for %+v", statement)
+		}
+		counts[statement.Table]++
+	}
+
+	if counts["template_families"] != 12 {
+		t.Fatalf("expected 12 template family seeds, got %d", counts["template_families"])
+	}
+	if counts["industry_packs"] != 8 {
+		t.Fatalf("expected 8 industry pack seeds, got %d", counts["industry_packs"])
+	}
+	if counts["templates"] < 20 {
+		t.Fatalf("expected expanded template seeds, got %d", counts["templates"])
+	}
+	if counts["roles"] != 4 {
+		t.Fatalf("expected 4 platform role seeds, got %d", counts["roles"])
+	}
+	if counts["permissions"] < 10 {
+		t.Fatalf("expected platform permission seeds, got %d", counts["permissions"])
+	}
+}
+
+func TestRunPrivateAssetMigrationExecutesSchemaBeforeSeeds(t *testing.T) {
+	exec := &recordingExecutor{}
+	plan := PrivateAssetMigrationPlan()
+
+	if err := RunPrivateAssetMigration(context.Background(), exec, plan); err != nil {
+		t.Fatalf("RunPrivateAssetMigration returned error: %v", err)
+	}
+	if len(exec.queries) < 2 {
+		t.Fatalf("expected schema and seed queries, got %d", len(exec.queries))
+	}
+	if !strings.Contains(exec.queries[0], "CREATE TABLE IF NOT EXISTS users") {
+		t.Fatalf("expected schema SQL first, got %q", exec.queries[0])
+	}
+	if !strings.Contains(exec.queries[1], "INSERT INTO permissions") {
+		t.Fatalf("expected permission seed SQL after schema, got %q", exec.queries[1])
+	}
+}
+
+type recordingExecutor struct {
+	queries []string
+	args    [][]any
+}
+
+func (exec *recordingExecutor) ExecContext(_ context.Context, query string, args ...any) (Result, error) {
+	exec.queries = append(exec.queries, query)
+	exec.args = append(exec.args, args)
+	return nil, nil
+}

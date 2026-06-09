@@ -1,0 +1,45 @@
+{
+  "id": "personal-homepage-vue",
+  "type": "personal-homepage",
+  "name": "Personal Homepage Vue",
+  "version": "0.1.0",
+  "frontend": "vue",
+  "backend": "none",
+  "status": "draft",
+  "entryDir": "source",
+  "previewImage": "",
+  "variables": [
+    "person.name",
+    "person.role",
+    "person.location",
+    "person.headline",
+    "person.intro",
+    "person.email",
+    "person.availability",
+    "socials",
+    "projects",
+    "writing",
+    "timeline",
+    "experiences",
+    "education",
+    "gallery",
+    "theme.accent"
+  ],
+  "supportedPresets": [
+    "theme-switch",
+    "multi-page",
+    "resume-page",
+    "project-case-studies",
+    "gallery-wall"
+  ],
+  "supportedThemes": [
+    "fresh-blue",
+    "mint-cute",
+    "soft-dark"
+  ],
+  "quality": {
+    "wcag": "2.1 AA",
+    "responsive": true,
+    "templateSyntax": "$M{namespace.key}"
+  }
+}
