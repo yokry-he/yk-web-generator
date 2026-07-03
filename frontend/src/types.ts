@@ -56,6 +56,14 @@ export interface TemplateOption {
   presets: string[]
   requiredPresets: string[]
   themes: string[]
+  defaultComponentLibrary?: string
+  defaultComponentLibraries?: string[]
+  supportedComponentLibraries?: string[]
+  example?: {
+    path: string
+    previewUrl: string
+    openLabel: string
+  }
   files: TemplateFile[]
   quality: Array<{
     id: string
@@ -109,8 +117,27 @@ export interface ThemeOption {
   description: string
   mode: string
   type: string
+  seedColor?: string
+  frontendStack?: string
+  componentLibrary?: string
+  componentLibraries?: string[]
+  componentTheme?: ComponentThemeOutput
+  componentThemes?: ComponentThemeOutput[]
   tokens: Record<string, string>
   tags: string[]
+}
+
+export interface ComponentThemeOutput {
+  libraryId: string
+  libraryLabel: string
+  stack: string
+  files: ComponentThemeFile[]
+}
+
+export interface ComponentThemeFile {
+  path: string
+  purpose: string
+  content?: string
 }
 
 export interface TemplateVariable {

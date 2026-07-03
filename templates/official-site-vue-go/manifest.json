@@ -30,6 +30,16 @@
     "rose",
     "sand"
   ],
+  "defaultComponentLibraries": [
+    "element-plus"
+  ],
+  "supportedComponentLibraries": [
+    "element-plus",
+    "naive-ui",
+    "arco-vue",
+    "tdesign-vue",
+    "ant-design-vue"
+  ],
   "quality": {
     "wcag": "2.1 AA",
     "responsive": true,

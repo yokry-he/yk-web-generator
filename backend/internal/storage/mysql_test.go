@@ -52,20 +52,20 @@ func TestPrivateAssetMigrationPlanSeedsBuiltInCatalogs(t *testing.T) {
 		counts[statement.Table]++
 	}
 
-	if counts["template_families"] != 12 {
-		t.Fatalf("expected 12 template family seeds, got %d", counts["template_families"])
+	if counts["yk_template_families"] != 12 {
+		t.Fatalf("expected 12 template family seeds, got %d", counts["yk_template_families"])
 	}
-	if counts["industry_packs"] != 8 {
-		t.Fatalf("expected 8 industry pack seeds, got %d", counts["industry_packs"])
+	if counts["yk_industry_packs"] != 8 {
+		t.Fatalf("expected 8 industry pack seeds, got %d", counts["yk_industry_packs"])
 	}
-	if counts["templates"] < 20 {
-		t.Fatalf("expected expanded template seeds, got %d", counts["templates"])
+	if counts["yk_templates"] < 20 {
+		t.Fatalf("expected expanded template seeds, got %d", counts["yk_templates"])
 	}
-	if counts["roles"] != 4 {
-		t.Fatalf("expected 4 platform role seeds, got %d", counts["roles"])
+	if counts["yk_roles"] != 4 {
+		t.Fatalf("expected 4 platform role seeds, got %d", counts["yk_roles"])
 	}
-	if counts["permissions"] < 10 {
-		t.Fatalf("expected platform permission seeds, got %d", counts["permissions"])
+	if counts["yk_permissions"] < 10 {
+		t.Fatalf("expected platform permission seeds, got %d", counts["yk_permissions"])
 	}
 }
 
@@ -79,10 +79,10 @@ func TestRunPrivateAssetMigrationExecutesSchemaBeforeSeeds(t *testing.T) {
 	if len(exec.queries) < 2 {
 		t.Fatalf("expected schema and seed queries, got %d", len(exec.queries))
 	}
-	if !strings.Contains(exec.queries[0], "CREATE TABLE IF NOT EXISTS users") {
+	if !strings.Contains(exec.queries[0], "CREATE TABLE IF NOT EXISTS yk_users") {
 		t.Fatalf("expected schema SQL first, got %q", exec.queries[0])
 	}
-	if !strings.Contains(exec.queries[1], "INSERT INTO permissions") {
+	if !strings.Contains(exec.queries[1], "INSERT INTO yk_permissions") {
 		t.Fatalf("expected permission seed SQL after schema, got %q", exec.queries[1])
 	}
 }

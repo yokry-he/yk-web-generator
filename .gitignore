@@ -10,4 +10,12 @@ coverage/
 .cache/
 generated/
 tmp/
+.run/
 bin/
+.codex-screenshots/
+.superpowers/
+docs/superpowers/
+previews/
+template-examples/
+deployments/private.env
+div

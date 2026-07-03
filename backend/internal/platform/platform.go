@@ -1,3 +1,7 @@
+// Package platform 封装私有化部署平台的账号、角色、权限、会话和审计领域逻辑。
+//
+// 当前实现仍是内存版服务，用于本地开发和控制台雏形验证；它刻意保留了清晰的领域边界，
+// 后续切换到 MySQL 持久化时，HTTP 层只需要替换服务内部的存储实现，而不需要重写路由契约。
 package platform
 
 import (
@@ -25,11 +29,19 @@ type Config struct {
 	SessionTTL    time.Duration
 }
 
+// LoginRequest 是登录接口的请求体。
+//
+// Email 会统一做 trim 和小写归一化，避免同一账号因为大小写产生多份身份。
+// Password 仅在登录校验过程中使用，不应写入日志、审计详情或 API 响应。
 type LoginRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
 }
 
+// Permission 表示一个稳定的后端授权点。
+//
+// Code 是系统真正依赖的权限编码，例如 templates.read 或 deployments.run。
+// Label 和 Description 面向管理界面展示，Scope 用于把权限按业务域分组。
 type Permission struct {
 	ID          string `json:"id"`
 	Code        string `json:"code"`
@@ -38,6 +50,10 @@ type Permission struct {
 	Scope       string `json:"scope"`
 }
 
+// Role 是一组权限编码的集合。
+//
+// 角色负责把“人”和“权限点”解耦：用户只绑定一个角色，接口授权只检查权限码。
+// 这样后续增加自定义角色时，不需要改变业务路由里的权限声明。
 type Role struct {
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
@@ -46,6 +62,10 @@ type Role struct {
 	PermissionCodes []string `json:"permissionCodes"`
 }
 
+// User 是平台控制台账号，不代表生成出来的客户项目账号。
+//
+// 平台账号只用于访问 YK Web Generator 的私有化管理界面；生成项目如果启用登录/RBAC，
+// 应拥有独立的用户表和会话体系，避免客户应用身份与平台操作员身份混用。
 type User struct {
 	ID          string     `json:"id"`
 	Email       string     `json:"email"`
@@ -56,6 +76,10 @@ type User struct {
 	CreatedAt   time.Time  `json:"createdAt"`
 }
 
+// Session 是一次平台登录后的服务端会话快照。
+//
+// 当前内存实现会把 Token 返回给前端；正式方案中应改为服务端保存 token hash，
+// 浏览器只持有 HttpOnly Cookie，避免把会话 secret 暴露给 localStorage 或业务脚本。
 type Session struct {
 	Token       string       `json:"token"`
 	User        User         `json:"user"`
@@ -64,6 +88,10 @@ type Session struct {
 	ExpiresAt   time.Time    `json:"expiresAt"`
 }
 
+// AuditEvent 记录安全和治理相关操作。
+//
+// 审计事件使用 action/resource/outcome 三段式表达，便于后续按用户、资源类型、
+// 操作结果或时间范围检索，也便于私有化部署客户做合规留痕。
 type AuditEvent struct {
 	ID           string            `json:"id"`
 	ActorID      string            `json:"actorId"`
@@ -76,6 +104,11 @@ type AuditEvent struct {
 	CreatedAt    time.Time         `json:"createdAt"`
 }
 
+// Service 聚合平台身份域的状态和操作。
+//
+// 所有 map 都由同一把互斥锁保护，保证本地开发时并发请求不会读写冲突。
+// 这个类型同时承担“领域服务”和“内存仓储”的角色；生产化时建议拆出 UserRepository、
+// RoleRepository、SessionRepository 和 AuditRepository。
 type Service struct {
 	mu             sync.Mutex
 	config         Config
@@ -89,6 +122,9 @@ type Service struct {
 	auditSequence  int
 }
 
+// ConfigFromEnv 从环境变量创建平台配置。
+//
+// 这里不直接读取 os.Getenv，而是接收函数参数，方便测试注入固定值。
 func ConfigFromEnv(getenv func(string) string) Config {
 	return normalizeConfig(Config{
 		AdminEmail:    getenv("PLATFORM_ADMIN_EMAIL"),
@@ -97,6 +133,10 @@ func ConfigFromEnv(getenv func(string) string) Config {
 	})
 }
 
+// NewService 创建平台服务，并写入一个 bootstrap 管理员。
+//
+// bootstrap 管理员来自环境变量，主要用于首次进入私有化部署控制台。默认密码只适合本地开发，
+// 私有化演示或生产部署必须设置 PLATFORM_ADMIN_PASSWORD。
 func NewService(config Config) *Service {
 	config = normalizeConfig(config)
 	now := time.Now().UTC()
@@ -130,6 +170,10 @@ func NewService(config Config) *Service {
 	}
 }
 
+// DefaultPermissions 返回内置权限点目录。
+//
+// 权限码是后端授权契约的一部分，新增或改名都应谨慎；前端只使用它们做可见性优化，
+// 不能把前端隐藏当成真正的安全边界。
 func DefaultPermissions() []Permission {
 	return []Permission{
 		{ID: "perm-templates-read", Code: "templates.read", Label: "Read templates", Description: "View template families, templates, versions, and quality checks.", Scope: "templates"},
@@ -149,6 +193,10 @@ func DefaultPermissions() []Permission {
 	}
 }
 
+// DefaultRoles 返回内置角色。
+//
+// platform-admin 拥有全部权限；其他角色按常见工作分工收敛权限，减少私有化客户
+// 初次启用权限管理时的配置成本。
 func DefaultRoles() []Role {
 	permissions := DefaultPermissions()
 	allCodes := make([]string, 0, len(permissions))
@@ -188,6 +236,10 @@ func DefaultRoles() []Role {
 	}
 }
 
+// Login 校验账号密码并创建会话。
+//
+// 失败时写入 auth.login 审计事件，但返回统一的 ErrInvalidCredentials，
+// 避免通过错误信息泄露邮箱是否存在或账号是否被禁用。
 func (service *Service) Login(req LoginRequest) (Session, error) {
 	service.mu.Lock()
 	defer service.mu.Unlock()
@@ -223,6 +275,9 @@ func (service *Service) Login(req LoginRequest) (Session, error) {
 	return session, nil
 }
 
+// Authenticate 根据会话令牌恢复当前登录态。
+//
+// 过期会话会被立即删除，调用方只关心“是否有效”，不需要知道失败细节。
 func (service *Service) Authenticate(token string) (Session, bool) {
 	service.mu.Lock()
 	defer service.mu.Unlock()
@@ -242,6 +297,9 @@ func (service *Service) Authenticate(token string) (Session, bool) {
 	return session, true
 }
 
+// Logout 注销会话并写入审计。
+//
+// 即使令牌不存在也不会返回错误给 HTTP 层，登出接口保持幂等更利于前端清理本地状态。
 func (service *Service) Logout(token string) bool {
 	service.mu.Lock()
 	defer service.mu.Unlock()
@@ -257,6 +315,9 @@ func (service *Service) Logout(token string) bool {
 	return true
 }
 
+// RecordAudit 由 HTTP handler 在业务动作完成后调用。
+//
+// actor 来自已认证会话，detail 只放非敏感上下文，例如模板 ID、部署目标、错误摘要。
 func (service *Service) RecordAudit(actor User, action string, resourceType string, resourceID string, outcome string, detail map[string]string) AuditEvent {
 	service.mu.Lock()
 	defer service.mu.Unlock()
@@ -314,6 +375,10 @@ func (service *Service) AuditEvents() []AuditEvent {
 	return events
 }
 
+// HasPermission 在会话快照内检查权限码。
+//
+// 这里做线性扫描足够支撑当前内置权限数量；如果未来权限点明显增多，可以在 Session 中
+// 增加 map 索引，但对外契约仍然保持权限码检查。
 func (session Session) HasPermission(code string) bool {
 	for _, permission := range session.Permissions {
 		if permission.Code == code {
@@ -323,6 +388,9 @@ func (session Session) HasPermission(code string) bool {
 	return false
 }
 
+// permissionsForRoleLocked 根据角色 ID 解析完整权限对象。
+//
+// 调用方必须已经持有 service.mu；函数名中的 Locked 用来提醒维护者不要在这里再次加锁。
 func (service *Service) permissionsForRoleLocked(roleID string) []Permission {
 	role, ok := service.roles[roleID]
 	if !ok {
@@ -337,6 +405,10 @@ func (service *Service) permissionsForRoleLocked(roleID string) []Permission {
 	return permissions
 }
 
+// recordAuditLocked 写入一条审计事件，并把最近事件放在切片头部。
+//
+// 内存版只保留最近 200 条，避免本地开发长时间运行时无限增长；持久化版本应写入 MySQL，
+// 并通过 API 分页查询。
 func (service *Service) recordAuditLocked(actorID string, actorEmail string, action string, resourceType string, resourceID string, outcome string, detail map[string]string) AuditEvent {
 	service.auditSequence++
 	event := AuditEvent{
@@ -357,6 +429,9 @@ func (service *Service) recordAuditLocked(actorID string, actorEmail string, act
 	return event
 }
 
+// normalizeConfig 统一配置默认值。
+//
+// 默认管理员账号让本地开发可以开箱即用；正式私有化部署必须通过环境变量覆盖密码。
 func normalizeConfig(config Config) Config {
 	config.AdminEmail = normalizeEmail(orDefault(config.AdminEmail, "admin@example.local"))
 	config.AdminName = strings.TrimSpace(orDefault(config.AdminName, "Platform Admin"))
@@ -369,14 +444,19 @@ func normalizeConfig(config Config) Config {
 	return config
 }
 
+// normalizeEmail 把邮箱归一化为小写且去掉首尾空白。
 func normalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
 
+// sameSecret 使用常量时间比较，避免简单的早停比较暴露密码前缀匹配信息。
+//
+// 当前版本仍是明文配置密码对比；正式版本应先读取 password_hash，再用 Argon2id 或 bcrypt 校验。
 func sameSecret(input string, expected string) bool {
 	return subtle.ConstantTimeCompare([]byte(input), []byte(expected)) == 1
 }
 
+// randomToken 生成 32 字节随机会话令牌并编码成十六进制字符串。
 func randomToken() (string, error) {
 	bytes := make([]byte, 32)
 	if _, err := rand.Read(bytes); err != nil {
@@ -385,6 +465,7 @@ func randomToken() (string, error) {
 	return hex.EncodeToString(bytes), nil
 }
 
+// orDefault 返回去空白后的值；值为空时使用默认值。
 func orDefault(value string, fallback string) string {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -393,6 +474,7 @@ func orDefault(value string, fallback string) string {
 	return value
 }
 
+// copyStringMap 复制审计详情，防止调用方后续修改 map 影响已记录的审计事件。
 func copyStringMap(value map[string]string) map[string]string {
 	result := map[string]string{}
 	for key, item := range value {

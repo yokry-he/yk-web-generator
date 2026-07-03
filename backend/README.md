@@ -1,0 +1,131 @@
+# YK Web Generator Backend
+
+后端是 YK Web Generator 的私有化部署 API 服务，使用 Go 标准库 HTTP Server 作为入口，负责模板目录查询、项目蓝图生成、项目打包/写入、本地预览、部署运行、平台登录权限和审计记录。
+
+## 核心职责
+
+- 模板生成：读取内置模板、行业包、功能预设和主题 Token，生成可下载或可写入本地目录的项目蓝图。
+- 多组件库主题：同一个自定义主题可以声明多个组件库，生成器会为当前前端技术栈匹配的每个组件库输出独立主题 adapter，并保留 `componentLibrary` / `componentTheme` 旧字段作为主组件库兼容层。
+- 平台治理：维护私有化部署中的平台用户、角色、权限、会话和审计事件。
+- 资产迁移：向 MySQL 初始化模板、预设、主题、项目、预览、部署和审计相关表结构。
+- 本地预览：为已生成项目创建临时预览工作区，并记录进程、端口、日志和过期时间。
+- 部署运行：管理本地静态部署、后续 Docker/SSH 部署目标和部署运行日志。
+
+## 目录结构
+
+```text
+backend/
+  cmd/server/              HTTP API 入口，负责路由注册、请求响应、CORS、审计和 worker 编排
+  internal/generator/      模板目录、宏扫描、蓝图生成、资产 schema 和 SQL 生成
+  internal/platform/       平台账号、角色、权限、会话和审计领域逻辑
+  internal/storage/        MySQL 连接配置、迁移计划和种子数据写入
+  internal/worker/         本地预览和部署运行 worker
+```
+
+## 运行方式
+
+```bash
+cd backend
+go run ./cmd/server
+```
+
+服务默认监听 `:8090`，可以通过环境变量 `PORT` 覆盖。
+
+## 本地开发数据库启动脚本
+
+后端开发时可以让脚本先启动 MySQL，再启动本机 Go API。
+
+```bash
+# 推荐入口：按参数选择数据库启动模式
+./scripts/start-api.sh --mysql=local
+./scripts/start-api.sh --mysql=docker
+
+# 等价的专用脚本
+# 版本一：启动本机已安装的 MySQL，然后启动后端
+./scripts/dev-backend-local-mysql.sh
+
+# 版本二：启动 Docker Compose 中的 MySQL 容器，然后启动本机后端
+./scripts/dev-backend-docker-mysql.sh
+```
+
+两种方式都会在 MySQL 就绪后执行：
+
+```bash
+go run ./backend/cmd/server
+```
+
+本机 MySQL 版本会按顺序尝试：
+
+- 如果 `MYSQL_USER` 已可连接，则直接启动后端。
+- 如果 MySQL 未运行，则尝试通过 Homebrew 服务或 `mysql.server` 启动。
+- 如果默认开发账号不可连接，则尝试使用 `MYSQL_ROOT_USER` / `MYSQL_ROOT_PASSWORD` 创建 `MYSQL_DATABASE` 和 `MYSQL_USER`。
+
+Docker MySQL 版本会复用 `deployments/docker-compose.private.yml` 的 `mysql` 服务；如果 `deployments/private.env` 不存在，会从 `deployments/private.env.example` 创建。脚本会先尝试连接已有 MySQL 容器，已运行且健康时不会重复执行启动命令；容器未运行时才执行 `docker compose up -d mysql`。脚本只启动 MySQL 容器，后端仍在本机运行，便于调试 Go 代码。
+
+常用覆盖变量：
+
+```bash
+MYSQL_MODE=docker ./scripts/start-api.sh
+MYSQL_PORT=3307 MYSQL_PASSWORD=local-pass ./scripts/dev-backend-docker-mysql.sh
+MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
+```
+
+## 私有化部署相关环境变量
+
+- `PLATFORM_ADMIN_EMAIL`：平台初始管理员邮箱。
+- `PLATFORM_ADMIN_NAME`：平台初始管理员显示名称。
+- `PLATFORM_ADMIN_PASSWORD`：平台初始管理员密码。生产或演示环境必须显式设置。
+- `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`：MySQL 连接配置。
+- `ALLOW_PRIVATE_DB_MIGRATION`：只有设置为 `true` 时，`POST /api/private-deployment/migrate` 才会执行数据库迁移。
+- `PREVIEW_WORKSPACE_DIR`、`PREVIEW_BASE_URL`、`PREVIEW_TTL_MINUTES`、`PREVIEW_BIND_HOST`、`PREVIEW_PYTHON_PATH`：预览 worker 配置。
+- `DEPLOYMENT_WORKSPACE_DIR`、`DEPLOYMENT_BIND_HOST`、`DEPLOYMENT_PYTHON_PATH`：部署 worker 配置。
+
+## 关键 API 分组
+
+- 健康检查：`GET /api/health`
+- 平台登录：`POST /api/auth/login`、`GET /api/auth/me`、`POST /api/auth/logout`
+- 平台治理：`GET /api/users`、`GET /api/roles`、`GET /api/audit-events`
+- 模板目录：`GET /api/template-families`、`GET /api/templates`、`GET /api/templates/{id}/versions`
+- 私有化资产：`GET /api/private-deployment/schema`、`POST /api/private-deployment/migrate`
+- 项目生成：`POST /api/projects/generate`、`POST /api/projects/package`、`POST /api/projects/write`
+- 项目管理：`GET /api/projects`、`GET /api/projects/{id}/blueprint`、`GET /api/projects/{id}/artifacts`
+- 预览和部署：`POST /api/projects/{id}/preview`、`POST /api/projects/{id}/deployments`、`GET /api/jobs/{id}/logs`
+
+## 数据库迁移说明
+
+MySQL 建表脚本位于：
+
+```text
+deployments/mysql/001_private_asset_model.sql
+```
+
+后端接口返回和执行的 schema 由 `internal/generator/asset_schema.go` 动态生成。维护表结构时需要同时保持迁移文件和 schema 生成器一致，避免文档脚本与实际迁移接口产生差异。
+
+所有私有化部署物理表统一使用 `yk_` 前缀，例如 `yk_users`、`yk_roles`、`yk_projects`、`yk_deployment_runs`。API 路由和权限编码不使用数据库前缀，仍保持 `/api/users`、`projects.generate` 这类业务语义命名。
+
+首次初始化数据库表结构前需要显式开启开关。使用上面的开发脚本时，可以这样启动：
+
+```bash
+ALLOW_PRIVATE_DB_MIGRATION=true ./scripts/dev-backend-docker-mysql.sh
+curl -X POST http://localhost:8090/api/private-deployment/migrate
+```
+
+迁移完成后应关闭 `ALLOW_PRIVATE_DB_MIGRATION`。
+
+## 权限和审计原则
+
+平台权限采用角色包含权限码的 RBAC 模型。当前内存版平台服务已经提供默认用户、角色、权限和会话能力；正式生产版本应继续向 MySQL 持久化、HttpOnly Cookie 会话和统一权限中间件演进。
+
+审计事件用于记录登录、生成、预览、部署、迁移等关键动作。新增敏感接口时，应在成功和失败分支都写入审计，便于私有化客户排查和合规留痕。
+
+## 主题生成契约
+
+模板目录可以通过 `defaultComponentLibraries` 和 `supportedComponentLibraries` 声明默认与可用组件库。自定义主题可以同时携带 `componentLibrary`、`componentLibraries`、`componentTheme` 和 `componentThemes`：旧字段表示主组件库，新字段表示完整覆盖集合。生成器会按 `FrontendStack` 或组件库本身归属过滤 adapter，避免 Vue 项目生成 React 组件库文件，或 React 项目生成 Vue 组件库文件。
+
+生成项目固定输出 `frontend/src/theme/tokens.css` 和 `frontend/src/theme/themes.ts`。Vue/React 应用入口会导入 `generatedThemes`，渲染主题选择器，切换根节点 `theme-*` class，并把选择保存到 `localStorage`。
+
+## 验证命令
+
+```bash
+go test ./backend/...
+```

@@ -35,7 +35,9 @@ It contains a draft `manifest.json`, a standalone Vue official-site frontend, a 
 - Template governance: templates expose version, owner, source, license, risk level, compatible stacks, required variables, optional variables, file manifests, and governance checks.
 - Template variable governance: templates declare required variables, and `/api/templates/scan` can auto-detect `$M{...}` macros from template snippets.
 - Preset library: reusable feature presets such as theme switching, i18n, responsive navigation, auth shell, data tables, and analytics cards.
-- Theme library: built-in light monochrome themes plus custom theme creation in the UI. Generated projects receive selected theme token files.
+- Theme library: built-in light monochrome themes plus custom theme creation in the UI. Custom themes can be generated from one or more seed colors and can target multiple component libraries in the same frontend stack.
+- Component theme adapters: templates can declare `defaultComponentLibraries` and `supportedComponentLibraries`. Generated projects receive universal CSS tokens plus component-library adapter files for every selected library that matches the generated frontend stack.
+- Runtime theme switcher: generated Vue and React apps import `generatedThemes`, render a theme selector, update the root `theme-*` class, and persist the selected theme in `localStorage`.
 - Generation quality checks: macro rendering, variable coverage, selected theme count, and generated file count are returned with every blueprint.
 - Delivery modes: download a generated zip or write the project into a workspace-relative local directory.
 - Platform access: private deployments include a bootstrap platform administrator, in-memory sessions, role/permission catalogs, and audit events.
@@ -75,6 +77,25 @@ npm run dev
 ```
 
 The frontend dev server proxies `/api` to `http://localhost:8090`.
+
+### Backend + MySQL for Local Development
+
+如果只想启动后端，并在启动前自动拉起数据库，可以使用下面两个脚本：
+
+```bash
+# 推荐：通过统一 API 启动入口选择数据库模式
+./scripts/start-api.sh --mysql=local
+./scripts/start-api.sh --mysql=docker
+
+# 也可以直接使用专用脚本
+# 使用本机已安装的 MySQL，再启动本机 Go 后端
+./scripts/dev-backend-local-mysql.sh
+
+# 使用 Docker Compose 中的 MySQL，再启动本机 Go 后端
+./scripts/dev-backend-docker-mysql.sh
+```
+
+两个脚本都会默认使用 `MYSQL_HOST=127.0.0.1`、`MYSQL_PORT=3306`、`MYSQL_DATABASE=yk_web_generator`、`MYSQL_USER=yk_admin`、`MYSQL_PASSWORD=change-me`。脚本会先检测 MySQL 是否已经运行；已运行且可连接时不会重复启动 MySQL，只会继续启动 `go run ./backend/cmd/server`。首次使用本机 MySQL 时，如默认账号无法连接，脚本会尝试用 `MYSQL_ROOT_USER` / `MYSQL_ROOT_PASSWORD` 创建开发库和账号。
 
 ## API
 
@@ -123,7 +144,28 @@ Example generation request:
   "industryPack": "manufacturing",
   "presets": ["theme-switch", "i18n", "data-table"],
   "themeIds": ["sky", "sage"],
-  "customThemes": [],
+  "customThemes": [
+    {
+      "id": "custom-brand",
+      "label": "Custom Brand",
+      "mode": "light",
+      "type": "custom",
+      "seedColor": "#2563eb",
+      "frontendStack": "vue",
+      "componentLibrary": "naive-ui",
+      "componentLibraries": ["naive-ui", "element-plus"],
+      "tokens": {
+        "bg": "#f8fbff",
+        "surface": "#ffffff",
+        "ink": "#111827",
+        "muted": "#64748b",
+        "line": "#dbe3ef",
+        "accent": "#2563eb",
+        "accent2": "#1d4ed8"
+      },
+      "tags": ["custom", "generated", "soft", "vue", "naive-ui", "element-plus"]
+    }
+  ],
   "variables": {
     "brand.name": "Acme Admin",
     "brand.headline": "Operate with clarity",
@@ -142,7 +184,7 @@ The first MySQL 8.x migration for private deployments is available at:
 deployments/mysql/001_private_asset_model.sql
 ```
 
-It defines the platform tables for users, roles, permissions, template families, templates, template versions, industry packs, presets, themes, projects, generation runs, preview sessions, deployment targets, deployment runs, and audit events.
+It defines the prefixed platform tables for users, roles, permissions, template families, templates, template versions, industry packs, presets, themes, projects, generation runs, preview sessions, deployment targets, deployment runs, and audit events. All physical table names use the `yk_` prefix, for example `yk_users`, `yk_templates`, `yk_projects`, and `yk_audit_events`.
 
 Private deployment examples are available under:
 

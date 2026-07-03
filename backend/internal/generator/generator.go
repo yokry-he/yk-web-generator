@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"regexp"
@@ -70,29 +71,39 @@ type FilePlan struct {
 }
 
 type TemplateOption struct {
-	ID                   string         `json:"id"`
-	FamilyID             string         `json:"familyId"`
-	Prototype            string         `json:"prototype"`
-	Label                string         `json:"label"`
-	Description          string         `json:"description"`
-	Category             string         `json:"category"`
-	Tags                 []string       `json:"tags"`
-	Status               string         `json:"status"`
-	Version              string         `json:"version"`
-	Owner                string         `json:"owner"`
-	Source               string         `json:"source"`
-	License              string         `json:"license"`
-	RiskLevel            string         `json:"riskLevel"`
-	UpdatedAt            string         `json:"updatedAt"`
-	Compatibility        []string       `json:"compatibility"`
-	CompatibleIndustries []string       `json:"compatibleIndustries"`
-	Variables            []string       `json:"variables"`
-	OptionalVars         []string       `json:"optionalVariables"`
-	Presets              []string       `json:"presets"`
-	RequiredPresets      []string       `json:"requiredPresets"`
-	Themes               []string       `json:"themes"`
-	Files                []TemplateFile `json:"files"`
-	Quality              []QualityCheck `json:"quality"`
+	ID                          string           `json:"id"`
+	FamilyID                    string           `json:"familyId"`
+	Prototype                   string           `json:"prototype"`
+	Label                       string           `json:"label"`
+	Description                 string           `json:"description"`
+	Category                    string           `json:"category"`
+	Tags                        []string         `json:"tags"`
+	Status                      string           `json:"status"`
+	Version                     string           `json:"version"`
+	Owner                       string           `json:"owner"`
+	Source                      string           `json:"source"`
+	License                     string           `json:"license"`
+	RiskLevel                   string           `json:"riskLevel"`
+	UpdatedAt                   string           `json:"updatedAt"`
+	Compatibility               []string         `json:"compatibility"`
+	CompatibleIndustries        []string         `json:"compatibleIndustries"`
+	Variables                   []string         `json:"variables"`
+	OptionalVars                []string         `json:"optionalVariables"`
+	Presets                     []string         `json:"presets"`
+	RequiredPresets             []string         `json:"requiredPresets"`
+	Themes                      []string         `json:"themes"`
+	DefaultComponentLibrary     string           `json:"defaultComponentLibrary,omitempty"`
+	DefaultComponentLibraries   []string         `json:"defaultComponentLibraries,omitempty"`
+	SupportedComponentLibraries []string         `json:"supportedComponentLibraries,omitempty"`
+	Example                     *TemplateExample `json:"example,omitempty"`
+	Files                       []TemplateFile   `json:"files"`
+	Quality                     []QualityCheck   `json:"quality"`
+}
+
+type TemplateExample struct {
+	Path       string `json:"path"`
+	PreviewURL string `json:"previewUrl"`
+	OpenLabel  string `json:"openLabel"`
 }
 
 type TemplateFamily struct {
@@ -135,13 +146,32 @@ type PresetOption struct {
 }
 
 type ThemeOption struct {
-	ID          string            `json:"id"`
-	Label       string            `json:"label"`
-	Description string            `json:"description"`
-	Mode        string            `json:"mode"`
-	Type        string            `json:"type"`
-	Tokens      map[string]string `json:"tokens"`
-	Tags        []string          `json:"tags"`
+	ID                 string                 `json:"id"`
+	Label              string                 `json:"label"`
+	Description        string                 `json:"description"`
+	Mode               string                 `json:"mode"`
+	Type               string                 `json:"type"`
+	SeedColor          string                 `json:"seedColor,omitempty"`
+	FrontendStack      string                 `json:"frontendStack,omitempty"`
+	ComponentLibrary   string                 `json:"componentLibrary,omitempty"`
+	ComponentLibraries []string               `json:"componentLibraries,omitempty"`
+	ComponentTheme     *ComponentThemeOutput  `json:"componentTheme,omitempty"`
+	ComponentThemes    []ComponentThemeOutput `json:"componentThemes,omitempty"`
+	Tokens             map[string]string      `json:"tokens"`
+	Tags               []string               `json:"tags"`
+}
+
+type ComponentThemeOutput struct {
+	LibraryID    string               `json:"libraryId"`
+	LibraryLabel string               `json:"libraryLabel"`
+	Stack        string               `json:"stack"`
+	Files        []ComponentThemeFile `json:"files"`
+}
+
+type ComponentThemeFile struct {
+	Path    string `json:"path"`
+	Purpose string `json:"purpose"`
+	Content string `json:"content,omitempty"`
 }
 
 type Variable struct {
@@ -488,6 +518,7 @@ func filesFor(projectID, template, frontend, backend string, features []string, 
 		{Path: "frontend/src/theme/themes.ts", Purpose: "Selected theme metadata.", Content: themeTSContent(themes)},
 		{Path: "frontend/src/presets.ts", Purpose: "Enabled feature preset metadata.", Content: presetContent(presets)},
 	}
+	files = append(files, componentThemeFiles(frontend, themes)...)
 	if contains(features, "api-client") {
 		files = append(files, FilePlan{Path: "frontend/src/composables/useApi.ts", Purpose: "Typed API request helper.", Content: apiClientContent()})
 	}
@@ -570,6 +601,13 @@ func templateCatalog() []TemplateOption {
 		commercialTemplate("lottery-campaign", "playful-interactive", "interactive-page", "Lottery Campaign", "Campaign microsite with draw, share, prize, and result states.", "趣味互动", []string{"campaign", "interactive"}, "draft", "0.9.0", "Creative Lab", "medium", []string{"vue", "react"}, defaultVariables, []string{"campaign.prizeName", "share.description"}, []string{"theme-switch", "responsive-nav", "analytics-cards"}, []string{}, defaultThemes, allIndustries),
 	}
 	for index := range templates {
+		if templates[index].ID == "admin-system" {
+			templates[index].Example = &TemplateExample{
+				Path:       "template-examples/admin-system",
+				PreviewURL: "/template-examples/admin-system/preview/",
+				OpenLabel:  "Admin Bloom",
+			}
+		}
 		templates[index].Files = templateFilesFor(templates[index].ID, templates[index].FamilyID)
 		templates[index].Files = normalizeTemplateFiles(templates[index].Files)
 		templates[index].Quality = templateGovernanceChecks(templates[index])
@@ -578,29 +616,70 @@ func templateCatalog() []TemplateOption {
 }
 
 func commercialTemplate(id, familyID, prototype, label, description, category string, tags []string, status, version, owner, riskLevel string, compatibility, variables, optionalVars, presets, requiredPresets, themes, compatibleIndustries []string) TemplateOption {
+	defaultComponentLibraries := defaultComponentLibrariesFor(compatibility, prototype)
 	return TemplateOption{
-		ID:                   id,
-		FamilyID:             familyID,
-		Prototype:            prototype,
-		Label:                label,
-		Description:          description,
-		Category:             category,
-		Tags:                 tags,
-		Status:               status,
-		Version:              version,
-		Owner:                owner,
-		Source:               "built-in",
-		License:              "Commercial internal",
-		RiskLevel:            riskLevel,
-		UpdatedAt:            "2026-06-09",
-		Compatibility:        compatibility,
-		CompatibleIndustries: compatibleIndustries,
-		Variables:            variables,
-		OptionalVars:         optionalVars,
-		Presets:              presets,
-		RequiredPresets:      requiredPresets,
-		Themes:               themes,
+		ID:                          id,
+		FamilyID:                    familyID,
+		Prototype:                   prototype,
+		Label:                       label,
+		Description:                 description,
+		Category:                    category,
+		Tags:                        tags,
+		Status:                      status,
+		Version:                     version,
+		Owner:                       owner,
+		Source:                      "built-in",
+		License:                     "Commercial internal",
+		RiskLevel:                   riskLevel,
+		UpdatedAt:                   "2026-06-09",
+		Compatibility:               compatibility,
+		CompatibleIndustries:        compatibleIndustries,
+		Variables:                   variables,
+		OptionalVars:                optionalVars,
+		Presets:                     presets,
+		RequiredPresets:             requiredPresets,
+		Themes:                      themes,
+		DefaultComponentLibrary:     firstString(defaultComponentLibraries),
+		DefaultComponentLibraries:   defaultComponentLibraries,
+		SupportedComponentLibraries: supportedComponentLibrariesFor(compatibility),
 	}
+}
+
+func defaultComponentLibrariesFor(compatibility []string, prototype string) []string {
+	stacks := setFromStrings(compatibility)
+	switch {
+	case strings.Contains(prototype, "admin") || strings.Contains(prototype, "dashboard") || strings.Contains(prototype, "portal"):
+		if stacks["vue"] {
+			return []string{"naive-ui"}
+		}
+		if stacks["react"] {
+			return []string{"ant-design"}
+		}
+	case stacks["vue"]:
+		return []string{"element-plus"}
+	case stacks["react"]:
+		return []string{"mui"}
+	}
+	return []string{}
+}
+
+func supportedComponentLibrariesFor(compatibility []string) []string {
+	stacks := setFromStrings(compatibility)
+	libraries := []string{}
+	if stacks["vue"] {
+		libraries = append(libraries, "element-plus", "naive-ui", "arco-vue", "tdesign-vue", "ant-design-vue")
+	}
+	if stacks["react"] {
+		libraries = append(libraries, "ant-design", "mui", "chakra-ui", "mantine", "arco-react")
+	}
+	return libraries
+}
+
+func firstString(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
 }
 
 func templateFilesFor(_ string, familyID string) []TemplateFile {
@@ -855,14 +934,29 @@ func selectPresets(ids []string) []PresetOption {
 
 func selectThemes(ids []string, customThemes []ThemeOption) []ThemeOption {
 	catalog := append([]ThemeOption{}, themeCatalog()...)
+	generatedThemeIDs := []string{}
 	for _, theme := range customThemes {
 		theme.ID = normalizeName(theme.ID)
-		if theme.ID == "" || len(theme.Tokens) == 0 {
+		if len(theme.Tokens) == 0 {
 			continue
 		}
+		if theme.ID == "" {
+			theme.ID = newThemeUUID()
+			generatedThemeIDs = append(generatedThemeIDs, theme.ID)
+		}
 		theme.Type = "custom"
+		theme.FrontendStack = normalizeChoice(theme.FrontendStack, "", []string{"vue", "react", ""})
+		theme.ComponentLibraries = componentLibraryIDs(theme)
+		theme.ComponentLibrary = firstString(theme.ComponentLibraries)
+		theme.ComponentThemes = componentThemeMetadata(theme)
+		if len(theme.ComponentThemes) > 0 {
+			theme.ComponentTheme = &theme.ComponentThemes[0]
+		} else {
+			theme.ComponentTheme = nil
+		}
 		catalog = append(catalog, theme)
 	}
+	ids = mergeIDs(ids, generatedThemeIDs)
 
 	seen := map[string]bool{}
 	var selected []ThemeOption
@@ -883,6 +977,198 @@ func selectThemes(ids []string, customThemes []ThemeOption) []ThemeOption {
 		return []ThemeOption{themeCatalog()[2]}
 	}
 	return selected
+}
+
+func newThemeUUID() string {
+	var bytes [16]byte
+	if _, err := rand.Read(bytes[:]); err != nil {
+		bytes = [16]byte{}
+	}
+	bytes[6] = (bytes[6] & 0x0f) | 0x40
+	bytes[8] = (bytes[8] & 0x3f) | 0x80
+	return fmt.Sprintf("theme-%x-%x-%x-%x-%x", bytes[0:4], bytes[4:6], bytes[6:8], bytes[8:10], bytes[10:16])
+}
+
+func normalizeComponentLibrary(id string) string {
+	id = strings.ToLower(strings.TrimSpace(id))
+	id = strings.ReplaceAll(id, "_", "-")
+	return slugPattern.ReplaceAllString(id, "-")
+}
+
+func componentLibraryIDs(theme ThemeOption) []string {
+	seen := map[string]bool{}
+	libraries := []string{}
+	values := append([]string{theme.ComponentLibrary}, theme.ComponentLibraries...)
+	if theme.ComponentTheme != nil {
+		values = append(values, theme.ComponentTheme.LibraryID)
+	}
+	for _, componentTheme := range theme.ComponentThemes {
+		values = append(values, componentTheme.LibraryID)
+	}
+	for _, value := range values {
+		libraryID := normalizeComponentLibrary(value)
+		if libraryID == "" || seen[libraryID] {
+			continue
+		}
+		if theme.FrontendStack != "" {
+			stack := stackForComponentLibrary(libraryID)
+			if stack != "" && stack != theme.FrontendStack {
+				continue
+			}
+		}
+		libraries = append(libraries, libraryID)
+		seen[libraryID] = true
+	}
+	return libraries
+}
+
+func componentThemeMetadata(theme ThemeOption) []ComponentThemeOutput {
+	contents := componentThemeContentByLibrary(theme)
+	outputs := []ComponentThemeOutput{}
+	for _, libraryID := range componentLibraryIDs(theme) {
+		stack := theme.FrontendStack
+		if stack == "" {
+			stack = stackForComponentLibrary(libraryID)
+		}
+		if stack == "" {
+			continue
+		}
+		outputs = append(outputs, ComponentThemeOutput{
+			LibraryID:    libraryID,
+			LibraryLabel: componentLibraryLabel(libraryID),
+			Stack:        stack,
+			Files: []ComponentThemeFile{{
+				Path:    componentThemePath(theme.ID, libraryID),
+				Purpose: componentLibraryLabel(libraryID) + " component theme generated from selected color tokens.",
+				Content: contents[libraryID],
+			}},
+		})
+	}
+	return outputs
+}
+
+func componentThemeContentByLibrary(theme ThemeOption) map[string]string {
+	contents := map[string]string{}
+	if theme.ComponentTheme != nil {
+		for _, file := range theme.ComponentTheme.Files {
+			if strings.TrimSpace(file.Content) == "" {
+				continue
+			}
+			libraryID := normalizeComponentLibrary(theme.ComponentTheme.LibraryID)
+			if libraryID == "" {
+				libraryID = normalizeComponentLibrary(theme.ComponentLibrary)
+			}
+			if libraryID != "" {
+				contents[libraryID] = file.Content
+			}
+			break
+		}
+	}
+	for _, output := range theme.ComponentThemes {
+		libraryID := normalizeComponentLibrary(output.LibraryID)
+		if libraryID == "" {
+			continue
+		}
+		for _, file := range output.Files {
+			if strings.TrimSpace(file.Content) != "" {
+				contents[libraryID] = file.Content
+				break
+			}
+		}
+	}
+	return contents
+}
+
+func componentThemeFiles(frontend string, themes []ThemeOption) []FilePlan {
+	seen := map[string]bool{}
+	var files []FilePlan
+	for _, theme := range themes {
+		contents := componentThemeContentByLibrary(theme)
+		for _, libraryID := range componentLibraryIDs(theme) {
+			stack := theme.FrontendStack
+			if stack == "" {
+				stack = stackForComponentLibrary(libraryID)
+			}
+			if stack != "" && stack != frontend {
+				continue
+			}
+			path := componentThemePath(theme.ID, libraryID)
+			if seen[path] {
+				continue
+			}
+			content := contents[libraryID]
+			if strings.TrimSpace(content) == "" {
+				content = componentThemeContent(theme, libraryID)
+			}
+			if strings.TrimSpace(content) == "" {
+				continue
+			}
+			files = append(files, FilePlan{
+				Path:    path,
+				Purpose: componentLibraryLabel(libraryID) + " component theme generated from selected color tokens.",
+				Content: content,
+			})
+			seen[path] = true
+		}
+	}
+	return files
+}
+
+func stackForComponentLibrary(libraryID string) string {
+	switch libraryID {
+	case "element-plus", "naive-ui", "vuetify", "arco-vue", "tdesign-vue", "ant-design-vue", "vant":
+		return "vue"
+	case "ant-design", "mui", "chakra-ui", "mantine", "arco-react", "tdesign-react", "heroui":
+		return "react"
+	default:
+		return ""
+	}
+}
+
+func componentLibraryLabel(libraryID string) string {
+	labels := map[string]string{
+		"element-plus":   "Element Plus",
+		"naive-ui":       "Naive UI",
+		"vuetify":        "Vuetify",
+		"arco-vue":       "Arco Design Vue",
+		"tdesign-vue":    "TDesign Vue Next",
+		"ant-design-vue": "Ant Design Vue",
+		"vant":           "Vant",
+		"ant-design":     "Ant Design",
+		"mui":            "MUI",
+		"chakra-ui":      "Chakra UI",
+		"mantine":        "Mantine",
+		"arco-react":     "Arco Design React",
+		"tdesign-react":  "TDesign React",
+		"heroui":         "HeroUI",
+	}
+	if label, ok := labels[libraryID]; ok {
+		return label
+	}
+	return libraryID
+}
+
+func componentThemePath(themeID, libraryID string) string {
+	switch libraryID {
+	case "element-plus":
+		return fmt.Sprintf("frontend/src/theme/%s.element-plus.css", themeID)
+	case "naive-ui":
+		return fmt.Sprintf("frontend/src/theme/%s.naive-theme.ts", themeID)
+	case "vuetify":
+		return fmt.Sprintf("frontend/src/theme/%s.vuetify-theme.ts", themeID)
+	case "ant-design-vue":
+		return fmt.Sprintf("frontend/src/theme/%s.ant-design-vue-theme.ts", themeID)
+	case "ant-design":
+		return fmt.Sprintf("frontend/src/theme/%s.antd-theme.ts", themeID)
+	case "mui":
+		return fmt.Sprintf("frontend/src/theme/%s.mui-theme.ts", themeID)
+	case "chakra-ui":
+		return fmt.Sprintf("frontend/src/theme/%s.chakra-theme.ts", themeID)
+	case "mantine":
+		return fmt.Sprintf("frontend/src/theme/%s.mantine-theme.ts", themeID)
+	default:
+		return fmt.Sprintf("frontend/src/theme/%s.%s.css", themeID, libraryID)
+	}
 }
 
 func routesByTemplate(template string) []Route {
@@ -1101,28 +1387,110 @@ createApp(App).mount('#app')
 
 func appContent(frontend, template string, presets []PresetOption) string {
 	if frontend == "react" {
-		return fmt.Sprintf(`export default function App() {
+		return fmt.Sprintf(`import { useEffect, useMemo, useState } from 'react'
+import { generatedThemes } from './theme/themes'
+
+const themeStorageKey = 'generated-project-theme'
+
+export default function App() {
+  const defaultTheme = generatedThemes[0]?.id ?? 'sky'
+  const [activeTheme, setActiveTheme] = useState(defaultTheme)
+  const activeThemeLabel = useMemo(
+    () => generatedThemes.find((theme) => theme.id === activeTheme)?.label ?? activeTheme,
+    [activeTheme],
+  )
+
+  useEffect(() => {
+    const savedTheme = window.localStorage.getItem(themeStorageKey)
+    if (savedTheme && generatedThemes.some((theme) => theme.id === savedTheme)) {
+      setActiveTheme(savedTheme)
+    }
+  }, [])
+
+  useEffect(() => {
+    const root = document.documentElement
+    for (const theme of generatedThemes) {
+      root.classList.remove('theme-' + theme.id)
+    }
+    if (activeTheme !== defaultTheme) {
+      root.classList.add('theme-' + activeTheme)
+    }
+    window.localStorage.setItem(themeStorageKey, activeTheme)
+  }, [activeTheme, defaultTheme])
+
   return (
     <main className="app %s">
+      <label className="theme-switcher">
+        <span>Theme</span>
+        <select value={activeTheme} onChange={(event) => setActiveTheme(event.target.value)}>
+          {generatedThemes.map((theme) => (
+            <option key={theme.id} value={theme.id}>{theme.label}</option>
+          ))}
+        </select>
+      </label>
       <p className="eyebrow">$M{brand.name}</p>
       <h1>$M{brand.headline}</h1>
       <p>$M{brand.tagline}</p>
       <button>$M{brand.primaryCta}</button>
+      <small>Active theme: {activeThemeLabel}</small>
     </main>
   )
 }
 `, template)
 	}
 	return fmt.Sprintf(`<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { generatedThemes } from './theme/themes'
+
 const presets = %q
+const themeStorageKey = 'generated-project-theme'
+const defaultTheme = generatedThemes[0]?.id ?? 'sky'
+const activeTheme = ref(defaultTheme)
+const activeThemeLabel = computed(
+  () => generatedThemes.find((theme) => theme.id === activeTheme.value)?.label ?? activeTheme.value,
+)
+
+function applyTheme(themeId: string) {
+  const root = document.documentElement
+  for (const theme of generatedThemes) {
+    root.classList.remove('theme-' + theme.id)
+  }
+  if (themeId !== defaultTheme) {
+    root.classList.add('theme-' + themeId)
+  }
+  window.localStorage.setItem(themeStorageKey, themeId)
+}
+
+onMounted(() => {
+  const savedTheme = window.localStorage.getItem(themeStorageKey)
+  if (savedTheme && generatedThemes.some((theme) => theme.id === savedTheme)) {
+    activeTheme.value = savedTheme
+  }
+  applyTheme(activeTheme.value)
+})
+
+watch(activeTheme, applyTheme)
 </script>
 
 <template>
   <main class="app %s">
+    <label class="theme-switcher">
+      <span>Theme</span>
+      <select v-model="activeTheme">
+        <option
+          v-for="theme in generatedThemes"
+          :key="theme.id"
+          :value="theme.id"
+        >
+          {{ theme.label }}
+        </option>
+      </select>
+    </label>
     <p class="eyebrow">$M{brand.name}</p>
     <h1>$M{brand.headline}</h1>
     <p>$M{brand.tagline}</p>
     <button>$M{brand.primaryCta}</button>
+    <small>Active theme: {{ activeThemeLabel }}</small>
   </main>
 </template>
 `, strings.Join(presetIDs(presets), ","), template)
@@ -1148,6 +1516,24 @@ body {
   place-content: center;
   gap: 16px;
   padding: 32px;
+}
+
+.theme-switcher {
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.theme-switcher select {
+  min-width: 148px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 8px 10px;
 }
 
 .eyebrow {
@@ -1209,9 +1595,334 @@ func themeCSSContent(themes []ThemeOption) string {
 func themeTSContent(themes []ThemeOption) string {
 	var lines []string
 	for _, theme := range themes {
-		lines = append(lines, fmt.Sprintf("  { id: %q, label: %q, mode: %q, type: %q },", theme.ID, theme.Label, theme.Mode, theme.Type))
+		lines = append(lines, fmt.Sprintf("  { id: %q, label: %q, mode: %q, type: %q, seedColor: %q, frontendStack: %q, componentLibrary: %q, componentLibraries: [%s] },", theme.ID, theme.Label, theme.Mode, theme.Type, theme.SeedColor, theme.FrontendStack, theme.ComponentLibrary, quotedStringArray(theme.ComponentLibraries)))
 	}
 	return "export const generatedThemes = [\n" + strings.Join(lines, "\n") + "\n]\n"
+}
+
+func quotedStringArray(values []string) string {
+	quoted := make([]string, 0, len(values))
+	for _, value := range values {
+		quoted = append(quoted, fmt.Sprintf("%q", value))
+	}
+	return strings.Join(quoted, ", ")
+}
+
+func componentThemeContent(theme ThemeOption, libraryID string) string {
+	accent := themeToken(theme, "accent")
+	accent2 := themeToken(theme, "accent2")
+	bg := themeToken(theme, "bg")
+	surface := themeToken(theme, "surface")
+	ink := themeToken(theme, "ink")
+	muted := themeToken(theme, "muted")
+	line := themeToken(theme, "line")
+	success := themeTokenOr(theme, "success", "#16a34a")
+	warning := themeTokenOr(theme, "warning", "#d97706")
+	danger := themeToken(theme, "danger")
+	info := themeTokenOr(theme, "info", "#0284c7")
+	onPrimary := themeTokenOr(theme, "onPrimary", "#ffffff")
+	primary50 := themeTokenOr(theme, "primary50", accent)
+	primary100 := themeTokenOr(theme, "primary100", accent)
+	primary200 := themeTokenOr(theme, "primary200", accent)
+	primary300 := themeTokenOr(theme, "primary300", accent)
+	primary400 := themeTokenOr(theme, "primary400", accent)
+	primary500 := themeTokenOr(theme, "primary500", accent)
+	neutral50 := themeTokenOr(theme, "neutral50", surface)
+	neutral100 := themeTokenOr(theme, "neutral100", surface)
+	neutral200 := themeTokenOr(theme, "neutral200", line)
+	neutral300 := themeTokenOr(theme, "neutral300", line)
+	neutral400 := themeTokenOr(theme, "neutral400", muted)
+	neutral500 := themeTokenOr(theme, "neutral500", muted)
+	neutral600 := themeTokenOr(theme, "neutral600", muted)
+	focus := themeTokenOr(theme, "focus", accent)
+	link := themeTokenOr(theme, "link", accent)
+	surfaceElevated := themeTokenOr(theme, "surfaceElevated", surface)
+
+	switch libraryID {
+	case "element-plus":
+		return fmt.Sprintf(`:root {
+  --el-color-primary: %s;
+  --el-color-primary-light-3: %s;
+  --el-color-primary-light-5: %s;
+  --el-color-primary-light-7: %s;
+  --el-color-primary-light-8: %s;
+  --el-color-primary-light-9: %s;
+  --el-color-primary-dark-2: %s;
+  --el-color-success: %s;
+  --el-color-success-light-9: %s;
+  --el-color-success-dark-2: %s;
+  --el-color-warning: %s;
+  --el-color-warning-light-9: %s;
+  --el-color-warning-dark-2: %s;
+  --el-color-danger: %s;
+  --el-color-danger-light-9: %s;
+  --el-color-danger-dark-2: %s;
+  --el-color-error: %s;
+  --el-color-info: %s;
+  --el-color-info-light-9: %s;
+  --el-color-info-dark-2: %s;
+  --el-bg-color: %s;
+  --el-bg-color-page: %s;
+  --el-bg-color-overlay: %s;
+  --el-text-color-primary: %s;
+  --el-text-color-regular: %s;
+  --el-text-color-secondary: %s;
+  --el-text-color-placeholder: %s;
+  --el-text-color-disabled: %s;
+  --el-border-color: %s;
+  --el-border-color-light: %s;
+  --el-border-color-lighter: %s;
+  --el-border-color-extra-light: %s;
+  --el-border-color-dark: %s;
+  --el-fill-color: %s;
+  --el-fill-color-light: %s;
+  --el-fill-color-lighter: %s;
+  --el-fill-color-extra-light: %s;
+  --el-fill-color-dark: %s;
+  --el-fill-color-blank: %s;
+  --el-disabled-bg-color: %s;
+  --el-disabled-text-color: %s;
+  --el-disabled-border-color: %s;
+  --el-table-header-bg-color: %s;
+  --el-table-header-text-color: %s;
+  --el-table-tr-bg-color: %s;
+  --el-table-row-hover-bg-color: %s;
+}
+`, accent, primary300, primary200, primary100, primary100, primary50, accent2, success, neutral50, success, warning, neutral50, warning, danger, neutral50, danger, danger, info, neutral50, info, surface, bg, surfaceElevated, ink, muted, neutral600, neutral500, neutral400, line, neutral200, neutral100, neutral50, neutral300, neutral100, neutral50, neutral50, neutral50, neutral200, surface, neutral100, neutral400, neutral200, primary50, ink, surface, neutral50)
+	case "naive-ui":
+		return fmt.Sprintf(`export const naiveThemeOverrides = {
+  common: {
+    primaryColor: %q,
+    primaryColorHover: %q,
+    primaryColorPressed: %q,
+    primaryColorSuppl: %q,
+    infoColor: %q,
+    infoColorHover: %q,
+    infoColorPressed: %q,
+    successColor: %q,
+    successColorHover: %q,
+    successColorPressed: %q,
+    warningColor: %q,
+    warningColorHover: %q,
+    warningColorPressed: %q,
+    errorColor: %q,
+    errorColorHover: %q,
+    errorColorPressed: %q,
+    bodyColor: %q,
+    cardColor: %q,
+    modalColor: %q,
+    popoverColor: %q,
+    tableColor: %q,
+    hoverColor: %q,
+    inputColor: %q,
+    textColorBase: %q,
+    textColor1: %q,
+    textColor2: %q,
+    textColor3: %q,
+    placeholderColor: %q,
+    borderColor: %q,
+    dividerColor: %q,
+    railColor: %q,
+  },
+}
+`, accent, primary500, accent2, primary400, info, info, info, success, success, success, warning, warning, warning, danger, danger, danger, bg, surface, surfaceElevated, surfaceElevated, surface, neutral50, surface, ink, ink, muted, neutral500, neutral500, line, neutral200, neutral200)
+	case "vuetify":
+		return fmt.Sprintf(`export const vuetifyTheme = {
+  defaultTheme: %q,
+  themes: {
+    %q: {
+      dark: %t,
+      colors: {
+        primary: %q,
+        secondary: %q,
+        background: %q,
+        surface: %q,
+        error: %q,
+        info: %q,
+        success: %q,
+        warning: %q,
+        onPrimary: %q,
+      },
+    },
+  },
+}
+`, theme.ID, theme.ID, theme.Mode == "dark", accent, themeTokenOr(theme, "accent500", accent2), bg, surface, danger, info, success, warning, onPrimary)
+	case "ant-design-vue":
+		algorithm := "theme.defaultAlgorithm"
+		if theme.Mode == "dark" {
+			algorithm = "theme.darkAlgorithm"
+		}
+		return fmt.Sprintf(`import { theme } from 'ant-design-vue'
+
+export const antDesignVueTheme = {
+  algorithm: %s,
+  token: {
+    colorPrimary: %q,
+    colorPrimaryHover: %q,
+    colorPrimaryActive: %q,
+    colorPrimaryBg: %q,
+    colorPrimaryBgHover: %q,
+    colorInfo: %q,
+    colorSuccess: %q,
+    colorWarning: %q,
+    colorError: %q,
+    colorBgLayout: %q,
+    colorBgContainer: %q,
+    colorBgElevated: %q,
+    colorBgContainerDisabled: %q,
+    colorText: %q,
+    colorTextSecondary: %q,
+    colorTextTertiary: %q,
+    colorTextDisabled: %q,
+    colorBorder: %q,
+    colorBorderSecondary: %q,
+    colorFillSecondary: %q,
+    colorFillTertiary: %q,
+    colorLink: %q,
+    colorLinkHover: %q,
+    colorLinkActive: %q,
+    colorSplit: %q,
+    controlItemBgHover: %q,
+    controlOutline: %q,
+  },
+}
+`, algorithm, accent, primary500, accent2, primary50, primary100, info, success, warning, danger, bg, surface, surfaceElevated, neutral100, ink, muted, neutral500, neutral400, line, neutral200, neutral100, neutral50, link, primary500, accent2, neutral200, neutral50, focus)
+	case "ant-design":
+		algorithm := "theme.defaultAlgorithm"
+		if theme.Mode == "dark" {
+			algorithm = "theme.darkAlgorithm"
+		}
+		return fmt.Sprintf(`import { theme } from 'antd'
+
+export const antdTheme = {
+  algorithm: %s,
+  token: {
+    colorPrimary: %q,
+    colorPrimaryHover: %q,
+    colorPrimaryActive: %q,
+    colorPrimaryBg: %q,
+    colorPrimaryBgHover: %q,
+    colorInfo: %q,
+    colorSuccess: %q,
+    colorWarning: %q,
+    colorError: %q,
+    colorBgLayout: %q,
+    colorBgContainer: %q,
+    colorBgElevated: %q,
+    colorBgContainerDisabled: %q,
+    colorText: %q,
+    colorTextSecondary: %q,
+    colorTextTertiary: %q,
+    colorTextDisabled: %q,
+    colorBorder: %q,
+    colorBorderSecondary: %q,
+    colorFillSecondary: %q,
+    colorFillTertiary: %q,
+    colorLink: %q,
+    colorLinkHover: %q,
+    colorLinkActive: %q,
+    colorSplit: %q,
+    controlItemBgHover: %q,
+    controlOutline: %q,
+  },
+}
+`, algorithm, accent, primary500, accent2, primary50, primary100, info, success, warning, danger, bg, surface, surfaceElevated, neutral100, ink, muted, neutral500, neutral400, line, neutral200, neutral100, neutral50, link, primary500, accent2, neutral200, neutral50, focus)
+	case "mui":
+		return fmt.Sprintf(`import { createTheme } from '@mui/material/styles'
+
+export const muiTheme = createTheme({
+  cssVariables: true,
+  palette: {
+    mode: %q,
+    primary: { main: %q, light: %q, dark: %q, contrastText: %q },
+    secondary: { main: %q, light: %q, dark: %q },
+    background: { default: %q, paper: %q },
+    text: { primary: %q, secondary: %q },
+    divider: %q,
+    action: {
+      hover: %q,
+      selected: %q,
+      disabled: %q,
+      disabledBackground: %q,
+    },
+    error: { main: %q },
+    info: { main: %q },
+    success: { main: %q },
+    warning: { main: %q },
+  },
+})
+`, theme.Mode, accent, primary300, accent2, onPrimary, themeTokenOr(theme, "accent500", accent2), themeTokenOr(theme, "accent300", accent2), themeTokenOr(theme, "accent700", accent2), bg, surface, ink, muted, line, neutral50, neutral100, neutral400, neutral100, danger, info, success, warning)
+	case "chakra-ui":
+		return fmt.Sprintf(`import { createSystem, defaultConfig, defineConfig } from '@chakra-ui/react'
+
+const config = defineConfig({
+  theme: {
+    tokens: {
+      colors: {
+        brand: {
+%s
+        },
+      },
+    },
+    semanticTokens: {
+      colors: {
+        bg: { value: %q },
+        fg: { value: %q },
+        muted: { value: %q },
+        border: { value: %q },
+        primary: { value: %q },
+      },
+    },
+  },
+})
+
+export const chakraSystem = createSystem(defaultConfig, config)
+`, chakraScale(theme), bg, ink, muted, line, accent)
+	case "mantine":
+		return fmt.Sprintf(`import { createTheme } from '@mantine/core'
+
+export const mantineTheme = createTheme({
+  colors: {
+    brand: [%s],
+  },
+  primaryColor: 'brand',
+  primaryShade: { light: 6, dark: 7 },
+  autoContrast: true,
+})
+`, colorArray(theme, "primary", []string{"50", "100", "200", "300", "400", "500", "600", "700", "800", "900"}))
+	default:
+		return fmt.Sprintf(`:root {
+  --color-primary: %s;
+  --color-primary-hover: %s;
+  --color-primary-text: %s;
+  --color-bg: %s;
+  --color-surface: %s;
+  --color-text: %s;
+  --color-text-muted: %s;
+  --color-border: %s;
+  --color-success: %s;
+  --color-warning: %s;
+  --color-danger: %s;
+  --color-info: %s;
+}
+`, accent, accent2, onPrimary, bg, surface, ink, muted, line, success, warning, danger, info)
+	}
+}
+
+func chakraScale(theme ThemeOption) string {
+	var lines []string
+	for _, step := range []string{"50", "100", "200", "300", "400", "500", "600", "700", "800", "900", "950"} {
+		lines = append(lines, fmt.Sprintf("          %q: { value: %q },", step, themeTokenOr(theme, "primary"+step, themeToken(theme, "accent"))))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func colorArray(theme ThemeOption, prefix string, steps []string) string {
+	var values []string
+	for _, step := range steps {
+		values = append(values, fmt.Sprintf("%q", themeTokenOr(theme, prefix+step, themeToken(theme, "accent"))))
+	}
+	return strings.Join(values, ", ")
 }
 
 func themeToken(theme ThemeOption, key string) string {
@@ -1219,6 +1930,13 @@ func themeToken(theme ThemeOption, key string) string {
 		return value
 	}
 	return themeTokens("#f4f8fc", "#ffffff", "#172233", "#637184", "#d5dfec", "#2563eb", "#1d4ed8")[key]
+}
+
+func themeTokenOr(theme ThemeOption, key, fallback string) string {
+	if value := strings.TrimSpace(theme.Tokens[key]); value != "" {
+		return value
+	}
+	return fallback
 }
 
 func qualityChecks(files []FilePlan, variables []Variable, themes []ThemeOption) []QualityCheck {

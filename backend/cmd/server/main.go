@@ -1,3 +1,7 @@
+// yk-web-generator 后端 HTTP 服务入口。
+//
+// 这个进程把模板生成、项目归档、本地预览、部署运行、平台登录权限和私有化数据库迁移
+// 聚合在一个 API 服务中。当前版本尽量使用 Go 标准库，降低私有化部署时的运行时依赖。
 package main
 
 import (
@@ -86,23 +90,33 @@ type deploymentRunRequest struct {
 }
 
 var (
+	// generationRecords 和 projectRecords 是当前本地开发版的内存运行记录。
+	// 私有化生产版本会逐步迁移到 MySQL 表 yk_generation_runs 和 yk_projects。
 	recordsMu         sync.Mutex
 	generationRecords []generationRecord
 	projectsMu        sync.Mutex
 	projectRecords    []projectRecord
 	projectBlueprints map[string]generator.Blueprint
-	platformMu        sync.Mutex
-	platformService   *platform.Service
-	previewMu         sync.Mutex
-	previewWorker     *worker.PreviewWorker
-	deploymentMu      sync.Mutex
-	deploymentWorker  *worker.DeploymentWorker
+
+	// platformService 管理平台账号、角色、权限、会话和审计。
+	// 这里延迟初始化，方便测试替换服务实例，也避免 main 启动时读取环境变量过早。
+	platformMu      sync.Mutex
+	platformService *platform.Service
+
+	// previewWorker 和 deploymentWorker 负责启动本地子进程。
+	// 它们都需要互斥保护，避免并发请求重复初始化 worker 或覆盖运行状态。
+	previewMu        sync.Mutex
+	previewWorker    *worker.PreviewWorker
+	deploymentMu     sync.Mutex
+	deploymentWorker *worker.DeploymentWorker
 )
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	mux := http.NewServeMux()
 
+	// 平台身份接口：当前使用 Bearer token 内存会话，目标方案会演进为 HttpOnly Cookie
+	// 和 MySQL 持久化 session，但路由语义保持不变。
 	mux.HandleFunc("GET /api/health", handleHealth)
 	mux.HandleFunc("POST /api/auth/login", handleAuthLogin)
 	mux.HandleFunc("GET /api/auth/me", handleAuthMe)
@@ -110,11 +124,15 @@ func main() {
 	mux.HandleFunc("GET /api/users", handleUsers)
 	mux.HandleFunc("GET /api/roles", handleRoles)
 	mux.HandleFunc("GET /api/audit-events", handleAuditEvents)
+
+	// 生成器目录接口：向前端暴露技术栈、模板、行业包、主题和预设等只读目录。
 	mux.HandleFunc("GET /api/stacks", handleStacks)
 	mux.HandleFunc("GET /api/generations", handleGenerationRecords)
 	mux.HandleFunc("GET /api/projects", handleProjects)
 	mux.HandleFunc("GET /api/projects/{id}/blueprint", handleProjectBlueprint)
 	mux.HandleFunc("GET /api/projects/{id}/artifacts", handleProjectArtifacts)
+
+	// 预览和部署接口：围绕已保存的 blueprint 启动本地预览或部署任务。
 	mux.HandleFunc("POST /api/projects/{id}/preview", handleProjectPreview)
 	mux.HandleFunc("POST /api/projects/{id}/deployments", handleProjectDeployment)
 	mux.HandleFunc("GET /api/preview-sessions/{id}/preview", handlePreviewSessionHTML)
@@ -123,6 +141,8 @@ func main() {
 	mux.HandleFunc("GET /api/deployment-runs", handleDeploymentRuns)
 	mux.HandleFunc("POST /api/deployment-runs/{id}/stop", handleStopDeploymentRun)
 	mux.HandleFunc("GET /api/jobs/{id}/logs", handleJobLogs)
+
+	// 私有化资产治理接口：模板、行业包、数据库 schema 和宏扫描都服务于商业化模板目录。
 	mux.HandleFunc("GET /api/template-families", handleTemplateFamilies)
 	mux.HandleFunc("GET /api/templates", handleTemplates)
 	mux.HandleFunc("GET /api/templates/{id}/versions", handleTemplateVersions)
@@ -130,6 +150,9 @@ func main() {
 	mux.HandleFunc("GET /api/private-deployment/schema", handlePrivateDeploymentSchema)
 	mux.HandleFunc("POST /api/private-deployment/migrate", handlePrivateDeploymentMigration)
 	mux.HandleFunc("POST /api/templates/scan", handleScanTemplate)
+	mux.Handle("GET /template-examples/", http.StripPrefix("/template-examples/", http.FileServer(http.Dir("template-examples"))))
+
+	// 项目生成接口：同一个 ProjectRequest 可以生成 JSON blueprint、zip 包或写入本地目录。
 	mux.HandleFunc("POST /api/projects/generate", handleGenerate)
 	mux.HandleFunc("POST /api/projects/package", handlePackage)
 	mux.HandleFunc("POST /api/projects/write", handleWriteProject)
@@ -188,6 +211,8 @@ func handlePrivateDeploymentSchema(w http.ResponseWriter, _ *http.Request) {
 }
 
 func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
+	// 数据库迁移是高风险操作，必须显式打开环境变量开关。
+	// 这样可以避免私有化部署运行中的普通管理员误触发 schema 初始化。
 	if strings.ToLower(strings.TrimSpace(os.Getenv("ALLOW_PRIVATE_DB_MIGRATION"))) != "true" {
 		writeError(w, http.StatusForbidden, "migration_disabled", "Set ALLOW_PRIVATE_DB_MIGRATION=true before running private deployment migrations.")
 		return
@@ -201,6 +226,8 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 	}
 	defer db.Close()
 
+	// 迁移计划由代码中的资产目录动态生成，保证 MySQL 初始化后的内置模板、
+	// 行业包、预设、主题与当前二进制版本一致。
 	plan := storage.PrivateAssetMigrationPlan()
 	if err := storage.RunPrivateAssetMigration(r.Context(), db, plan); err != nil {
 		recordRequestAudit(r, "private_deployment.migrate", "migration", plan.Schema.Version, "failure", map[string]string{
@@ -230,6 +257,8 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Generate 只负责构建 blueprint，不直接写磁盘。
+	// 保存内存记录是为了让前端 Projects、Preview、Deployment 页面能继续引用这次生成结果。
 	blueprint, err := generator.Generate(req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -249,7 +278,7 @@ func handleGenerationRecords(w http.ResponseWriter, _ *http.Request) {
 	recordsMu.Lock()
 	defer recordsMu.Unlock()
 
-	records := append([]generationRecord(nil), generationRecords...)
+	records := append([]generationRecord{}, generationRecords...)
 	writeJSON(w, http.StatusOK, records)
 }
 
@@ -257,7 +286,7 @@ func handleProjects(w http.ResponseWriter, _ *http.Request) {
 	projectsMu.Lock()
 	defer projectsMu.Unlock()
 
-	records := append([]projectRecord(nil), projectRecords...)
+	records := append([]projectRecord{}, projectRecords...)
 	writeJSON(w, http.StatusOK, records)
 }
 
@@ -761,6 +790,8 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 登录失败统一返回 invalid_credentials，避免泄露邮箱是否存在、账号是否禁用。
+	// 具体失败原因只进入平台审计，不暴露给调用方。
 	session, err := currentPlatformService().Login(req)
 	if errors.Is(err, platform.ErrInvalidCredentials) {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Email or password is incorrect.")
@@ -774,6 +805,8 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAuthMe(w http.ResponseWriter, r *http.Request) {
+	// /api/auth/me 是前端恢复登录态的入口。
+	// 当前实现读取 Bearer token；目标生产方案会改为读取 HttpOnly Cookie。
 	session, ok := requirePlatformSession(w, r)
 	if !ok {
 		return
@@ -782,6 +815,8 @@ func handleAuthMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	// 登出接口要求调用方带上当前会话令牌。服务端会删除会话，
+	// 前端无论服务端令牌是否已经失效，都应清理本地登录状态。
 	token := bearerToken(r)
 	if token == "" {
 		writeError(w, http.StatusUnauthorized, "missing_token", "Bearer token is required.")
@@ -792,6 +827,7 @@ func handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleUsers(w http.ResponseWriter, r *http.Request) {
+	// 用户列表包含账号状态和角色归属，只允许具备 users.manage 的平台管理员查看。
 	if _, ok := requirePlatformSession(w, r, "users.manage"); !ok {
 		return
 	}
@@ -799,6 +835,7 @@ func handleUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleRoles(w http.ResponseWriter, r *http.Request) {
+	// 角色列表会暴露权限码集合，因此同样通过后端权限校验保护。
 	if _, ok := requirePlatformSession(w, r, "roles.manage"); !ok {
 		return
 	}
@@ -806,6 +843,7 @@ func handleRoles(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAuditEvents(w http.ResponseWriter, r *http.Request) {
+	// 审计记录是安全敏感数据，只开放给具备 audit.read 的会话。
 	if _, ok := requirePlatformSession(w, r, "audit.read"); !ok {
 		return
 	}
@@ -816,6 +854,8 @@ func currentPlatformService() *platform.Service {
 	platformMu.Lock()
 	defer platformMu.Unlock()
 
+	// 延迟创建服务可以让测试通过 setPlatformServiceForTest 注入固定时钟、
+	// 固定 token 生成器或预置用户状态。
 	if platformService == nil {
 		platformService = platform.NewService(platform.ConfigFromEnv(os.Getenv))
 	}
@@ -841,6 +881,7 @@ func requirePlatformSession(w http.ResponseWriter, r *http.Request, permissionCo
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Valid Bearer token is required.")
 		return platform.Session{}, false
 	}
+	// 权限检查全部放在后端执行。前端的导航隐藏只能改善体验，不能替代这里的强制授权。
 	for _, code := range permissionCodes {
 		if !session.HasPermission(code) {
 			writeError(w, http.StatusForbidden, "permission_denied", "Required permission: "+code)
@@ -855,6 +896,8 @@ func optionalPlatformSession(r *http.Request) (platform.Session, bool) {
 }
 
 func recordRequestAudit(r *http.Request, action string, resourceType string, resourceID string, outcome string, detail map[string]string) {
+	// 业务操作可以在未登录的本地开发模式下运行；没有会话时不写审计。
+	// 当后续把生成、部署等接口全部收口到登录态后，这里会成为统一审计入口。
 	session, ok := optionalPlatformSession(r)
 	if !ok {
 		return
@@ -863,6 +906,7 @@ func recordRequestAudit(r *http.Request, action string, resourceType string, res
 }
 
 func bearerToken(r *http.Request) string {
+	// 仅接受标准 Authorization: Bearer <token> 格式，其他格式直接视为未登录。
 	header := strings.TrimSpace(r.Header.Get("Authorization"))
 	if header == "" {
 		return ""

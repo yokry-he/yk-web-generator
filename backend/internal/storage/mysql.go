@@ -1,3 +1,7 @@
+// Package storage 放置私有化部署需要的持久化基础设施。
+//
+// 当前文件只负责 MySQL 连接、建表迁移和内置资产种子数据写入。平台账号和资产仓储
+// 后续也应放在这个包中，但要通过接口暴露给业务层，避免 HTTP handler 直接依赖 SQL 细节。
 package storage
 
 import (
@@ -17,10 +21,16 @@ import (
 
 type Result = sql.Result
 
+// SQLExecutor 抽象 sql.DB 和测试替身都具备的 ExecContext 能力。
+//
+// 迁移函数只需要执行 SQL，不需要知道底层是 MySQL 连接、事务，还是测试里的记录器。
 type SQLExecutor interface {
 	ExecContext(ctx context.Context, query string, args ...any) (Result, error)
 }
 
+// MySQLConfig 是私有化部署数据库连接配置。
+//
+// Params 会被排序后写入 DSN，保证测试和日志中的 DSN 生成顺序稳定。
 type MySQLConfig struct {
 	Host     string
 	Port     string
@@ -30,17 +40,27 @@ type MySQLConfig struct {
 	Params   map[string]string
 }
 
+// MigrationPlan 描述一次私有化资产迁移。
+//
+// Schema 是建表 SQL 和表元数据，SeedStatements 是基于内置模板目录生成的种子数据。
 type MigrationPlan struct {
 	Schema         generator.AssetSchemaResponse
 	SeedStatements []SeedStatement
 }
 
+// SeedStatement 是一条幂等种子写入语句。
+//
+// Table 用于测试和排查时定位语句来源，SQL 使用 ON DUPLICATE KEY UPDATE，
+// 让重复执行迁移时可以刷新内置目录而不产生重复记录。
 type SeedStatement struct {
 	Table string
 	SQL   string
 	Args  []any
 }
 
+// MySQLConfigFromEnv 从环境变量读取 MySQL 配置。
+//
+// 默认值面向本地私有化开发环境；生产部署通常通过 deployments/private.env 覆盖。
 func MySQLConfigFromEnv(getenv func(string) string) MySQLConfig {
 	config := MySQLConfig{
 		Host:     envOr(getenv, "MYSQL_HOST", "127.0.0.1"),
@@ -57,6 +77,10 @@ func MySQLConfigFromEnv(getenv func(string) string) MySQLConfig {
 	return config
 }
 
+// DSN 生成 go-sql-driver/mysql 使用的数据源字符串。
+//
+// parseTime=true 让 DATETIME 字段可以正确扫描为 time.Time，multiStatements=true
+// 允许一次执行包含多张表的 baseline schema。
 func (config MySQLConfig) DSN() string {
 	params := url.Values{}
 	keys := make([]string, 0, len(config.Params))
@@ -71,6 +95,9 @@ func (config MySQLConfig) DSN() string {
 	return fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?%s", config.User, config.Password, config.Host, config.Port, config.Database, params.Encode())
 }
 
+// OpenMySQL 打开并验证 MySQL 连接。
+//
+// PingContext 提前发现地址、账号、密码或数据库名错误，避免迁移执行到一半才失败。
 func OpenMySQL(ctx context.Context, config MySQLConfig) (*sql.DB, error) {
 	db, err := sql.Open("mysql", config.DSN())
 	if err != nil {
@@ -83,56 +110,60 @@ func OpenMySQL(ctx context.Context, config MySQLConfig) (*sql.DB, error) {
 	return db, nil
 }
 
+// PrivateAssetMigrationPlan 生成私有化部署的 baseline 迁移计划。
+//
+// 建表 SQL 来自 generator.AssetSchema，种子数据来自当前内置权限、角色、模板家族、
+// 行业包、模板、预设和主题目录。这样数据库初始化后的目录与代码中的内置目录保持一致。
 func PrivateAssetMigrationPlan() MigrationPlan {
 	catalog := generator.StackCatalog()
 	statements := []SeedStatement{}
 
 	for _, permission := range platform.DefaultPermissions() {
 		statements = append(statements, SeedStatement{
-			Table: "permissions",
-			SQL:   "INSERT INTO permissions (id, code, label, scope, description) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE code = VALUES(code), label = VALUES(label), scope = VALUES(scope), description = VALUES(description)",
+			Table: "yk_permissions",
+			SQL:   "INSERT INTO yk_permissions (id, code, label, scope, description) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE code = VALUES(code), label = VALUES(label), scope = VALUES(scope), description = VALUES(description)",
 			Args:  []any{permission.ID, permission.Code, permission.Label, permission.Scope, permission.Description},
 		})
 	}
 	for _, role := range platform.DefaultRoles() {
 		statements = append(statements, SeedStatement{
-			Table: "roles",
-			SQL:   "INSERT INTO roles (id, name, label, description, permission_codes_json) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name), label = VALUES(label), description = VALUES(description), permission_codes_json = VALUES(permission_codes_json)",
+			Table: "yk_roles",
+			SQL:   "INSERT INTO yk_roles (id, name, label, description, permission_codes_json) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name), label = VALUES(label), description = VALUES(description), permission_codes_json = VALUES(permission_codes_json)",
 			Args:  []any{role.ID, role.Name, role.Label, role.Description, jsonString(role.PermissionCodes)},
 		})
 	}
 	for _, family := range catalog.TemplateFamilies {
 		statements = append(statements, SeedStatement{
-			Table: "template_families",
-			SQL:   "INSERT INTO template_families (id, label, category, description, examples_json, use_cases_json, tags_json) VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE label = VALUES(label), category = VALUES(category), description = VALUES(description), examples_json = VALUES(examples_json), use_cases_json = VALUES(use_cases_json), tags_json = VALUES(tags_json)",
+			Table: "yk_template_families",
+			SQL:   "INSERT INTO yk_template_families (id, label, category, description, examples_json, use_cases_json, tags_json) VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE label = VALUES(label), category = VALUES(category), description = VALUES(description), examples_json = VALUES(examples_json), use_cases_json = VALUES(use_cases_json), tags_json = VALUES(tags_json)",
 			Args:  []any{family.ID, family.Label, family.Category, family.Description, jsonString(family.Examples), jsonString(family.UseCases), jsonString(family.Tags)},
 		})
 	}
 	for _, pack := range catalog.IndustryPacks {
 		statements = append(statements, SeedStatement{
-			Table: "industry_packs",
-			SQL:   "INSERT INTO industry_packs (id, label, description, sectors_json, recommended_families_json, default_variables_json, sections_json, presets_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE label = VALUES(label), description = VALUES(description), sectors_json = VALUES(sectors_json), recommended_families_json = VALUES(recommended_families_json), default_variables_json = VALUES(default_variables_json), sections_json = VALUES(sections_json), presets_json = VALUES(presets_json)",
+			Table: "yk_industry_packs",
+			SQL:   "INSERT INTO yk_industry_packs (id, label, description, sectors_json, recommended_families_json, default_variables_json, sections_json, presets_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE label = VALUES(label), description = VALUES(description), sectors_json = VALUES(sectors_json), recommended_families_json = VALUES(recommended_families_json), default_variables_json = VALUES(default_variables_json), sections_json = VALUES(sections_json), presets_json = VALUES(presets_json)",
 			Args:  []any{pack.ID, pack.Label, pack.Description, jsonString(pack.Sectors), jsonString(pack.RecommendedFamilies), jsonString(pack.DefaultVariables), jsonString(pack.Sections), jsonString(pack.Presets)},
 		})
 	}
 	for _, template := range catalog.Templates {
 		statements = append(statements, SeedStatement{
-			Table: "templates",
-			SQL:   "INSERT INTO templates (id, family_id, prototype, label, description, category, status, version, owner, risk_level, asset_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE family_id = VALUES(family_id), prototype = VALUES(prototype), label = VALUES(label), description = VALUES(description), category = VALUES(category), status = VALUES(status), version = VALUES(version), owner = VALUES(owner), risk_level = VALUES(risk_level), asset_json = VALUES(asset_json)",
+			Table: "yk_templates",
+			SQL:   "INSERT INTO yk_templates (id, family_id, prototype, label, description, category, status, version, owner, risk_level, asset_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE family_id = VALUES(family_id), prototype = VALUES(prototype), label = VALUES(label), description = VALUES(description), category = VALUES(category), status = VALUES(status), version = VALUES(version), owner = VALUES(owner), risk_level = VALUES(risk_level), asset_json = VALUES(asset_json)",
 			Args:  []any{template.ID, template.FamilyID, template.Prototype, template.Label, template.Description, template.Category, template.Status, template.Version, template.Owner, template.RiskLevel, jsonString(template)},
 		})
 	}
 	for _, preset := range catalog.Presets {
 		statements = append(statements, SeedStatement{
-			Table: "presets",
-			SQL:   "INSERT INTO presets (id, label, description, status, tags_json, asset_json) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE label = VALUES(label), description = VALUES(description), status = VALUES(status), tags_json = VALUES(tags_json), asset_json = VALUES(asset_json)",
+			Table: "yk_presets",
+			SQL:   "INSERT INTO yk_presets (id, label, description, status, tags_json, asset_json) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE label = VALUES(label), description = VALUES(description), status = VALUES(status), tags_json = VALUES(tags_json), asset_json = VALUES(asset_json)",
 			Args:  []any{preset.ID, preset.Label, preset.Description, preset.Status, jsonString(preset.Tags), jsonString(preset)},
 		})
 	}
 	for _, theme := range catalog.Themes {
 		statements = append(statements, SeedStatement{
-			Table: "themes",
-			SQL:   "INSERT INTO themes (id, label, mode, type, tokens_json, tags_json) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE label = VALUES(label), mode = VALUES(mode), type = VALUES(type), tokens_json = VALUES(tokens_json), tags_json = VALUES(tags_json)",
+			Table: "yk_themes",
+			SQL:   "INSERT INTO yk_themes (id, label, mode, type, tokens_json, tags_json) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE label = VALUES(label), mode = VALUES(mode), type = VALUES(type), tokens_json = VALUES(tokens_json), tags_json = VALUES(tags_json)",
 			Args:  []any{theme.ID, theme.Label, theme.Mode, theme.Type, jsonString(theme.Tokens), jsonString(theme.Tags)},
 		})
 	}
@@ -143,6 +174,10 @@ func PrivateAssetMigrationPlan() MigrationPlan {
 	}
 }
 
+// RunPrivateAssetMigration 先执行 schema，再按顺序写入种子数据。
+//
+// schema 为空通常代表生成器配置错误，应立即失败；种子写入保持顺序执行，方便定位
+// 哪一类内置资产在初始化时出错。
 func RunPrivateAssetMigration(ctx context.Context, exec SQLExecutor, plan MigrationPlan) error {
 	if strings.TrimSpace(plan.Schema.SQL) == "" {
 		return fmt.Errorf("migration schema SQL is empty")
@@ -158,6 +193,7 @@ func RunPrivateAssetMigration(ctx context.Context, exec SQLExecutor, plan Migrat
 	return nil
 }
 
+// envOr 读取环境变量；空值时使用默认值。
 func envOr(getenv func(string) string, key string, fallback string) string {
 	if value := strings.TrimSpace(getenv(key)); value != "" {
 		return value
@@ -165,6 +201,10 @@ func envOr(getenv func(string) string, key string, fallback string) string {
 	return fallback
 }
 
+// jsonString 把内置目录结构序列化为 JSON 字符串。
+//
+// 内置结构理论上都应可序列化；如果出现异常，返回空对象以避免迁移 SQL 拼接崩溃，
+// 同时让测试覆盖具体目录结构的合法性。
 func jsonString(value any) string {
 	payload, err := json.Marshal(value)
 	if err != nil {
