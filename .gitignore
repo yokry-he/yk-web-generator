@@ -14,6 +14,7 @@ tmp/
 bin/
 .codex-screenshots/
 .superpowers/
+.worktrees/
 docs/superpowers/
 previews/
 template-examples/
