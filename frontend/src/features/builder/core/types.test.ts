@@ -49,6 +49,7 @@ describe('builder document v1 contract', () => {
       },
     })
 
+    expect(document.pages).toHaveLength(1)
     const page = document.pages[0]!
     expect(page).toMatchObject({
       id: 'home-page',
