@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -104,7 +105,7 @@ func TestPrivateDeploymentMigrationMapsStableRunnerErrors(t *testing.T) {
 		{"checksum", storage.ErrMigrationChecksumMismatch, http.StatusConflict, "migration_checksum_mismatch"},
 		{"lock", storage.ErrMigrationLockUnavailable, http.StatusLocked, "migration_lock_unavailable"},
 		{"connect", storage.ErrMySQLConnect, http.StatusBadGateway, "mysql_connect_failed"},
-		{"seed", storage.ErrPrivateAssetSeed, http.StatusInternalServerError, "private_asset_seed_failed"},
+		{"seed", fmt.Errorf("commit private asset seed transaction: %w", storage.ErrPrivateAssetSeed), http.StatusInternalServerError, "private_asset_seed_failed"},
 		{"runner", errors.New("ddl failed"), http.StatusInternalServerError, "migration_failed"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

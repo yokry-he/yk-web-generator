@@ -14,7 +14,8 @@ var ErrMigrationSchemaMismatch = errors.New("migration_schema_mismatch")
 
 type inspectedColumn struct {
 	sqlType, nullable, defaultSQL, extra, generatedSQL string
-	defaultValid                                       bool
+	characterSet, collation                            string
+	defaultValid, characterSetValid, collationValid    bool
 }
 type inspectedIndexPart struct {
 	columnName      string
@@ -65,8 +66,9 @@ func compareMigrationSchema(version string, required []generator.SchemaTable, ac
 		if !strings.EqualFold(got.engine, "InnoDB") {
 			return schemaMismatch(version, table.Name, "engine", "got "+got.engine+", want InnoDB")
 		}
-		if !strings.EqualFold(got.collation, "utf8mb4_0900_ai_ci") {
-			return schemaMismatch(version, table.Name, "collation", "got "+got.collation+", want utf8mb4_0900_ai_ci")
+		characterSet, collation := requiredTableTextDefaults(table)
+		if !strings.EqualFold(got.collation, collation) {
+			return schemaMismatch(version, table.Name, "collation", "got "+got.collation+", want "+collation)
 		}
 		for _, column := range table.Columns {
 			actualColumn, exists := got.columns[column.Name]
@@ -83,7 +85,14 @@ func compareMigrationSchema(version string, required []generator.SchemaTable, ac
 			if normalizeDefault(actualColumn.defaultSQL, actualColumn.defaultValid) != normalizeDefault(column.DefaultSQL, column.DefaultSQL != "") {
 				return schemaMismatch(version, table.Name, "column "+column.Name+" default", "default expression differs")
 			}
-			if normalizeGeneratedExpression(actualColumn.generatedSQL) != normalizeGeneratedExpression(column.GeneratedSQL) {
+			if err := compareColumnTextMetadata(version, table.Name, column, actualColumn, characterSet, collation); err != nil {
+				return err
+			}
+			generatedEqual, generatedErr := generatedExpressionsEqual(column.GeneratedSQL, actualColumn.generatedSQL)
+			if generatedErr != nil {
+				return schemaMismatch(version, table.Name, "column "+column.Name+" generated expression", generatedErr.Error())
+			}
+			if !generatedEqual {
 				return schemaMismatch(version, table.Name, "column "+column.Name+" generated expression", "expression differs")
 			}
 			if column.GeneratedSQL == "" {
@@ -123,6 +132,7 @@ func assetSchemaTables() []generator.SchemaTable {
 	for i, table := range schema.Tables {
 		tables[i] = generator.SchemaTable{
 			Name: table.Name, Purpose: table.Purpose, TableComment: table.TableComment,
+			CharacterSet: table.CharacterSet, Collation: table.Collation,
 			Columns:     append([]generator.SchemaColumn(nil), table.ColumnDefinitions...),
 			Indexes:     append([]generator.SchemaIndex(nil), table.IndexDefinitions...),
 			ForeignKeys: append([]generator.SchemaForeignKey(nil), table.ForeignKeys...), Checks: append([]generator.SchemaCheck(nil), table.Checks...),
@@ -157,19 +167,23 @@ func inspectMigrationSchema(ctx context.Context, conn migrationConnection, requi
 		return nil, err
 	}
 
-	rows, err = conn.QueryContext(ctx, "SELECT table_name, column_name, column_type, is_nullable, column_default, extra, generation_expression FROM information_schema.columns WHERE table_schema = ? AND table_name IN ("+placeholders+") ORDER BY table_name, ordinal_position", args...)
+	rows, err = conn.QueryContext(ctx, "SELECT table_name, column_name, column_type, is_nullable, column_default, extra, generation_expression, character_set_name, collation_name FROM information_schema.columns WHERE table_schema = ? AND table_name IN ("+placeholders+") ORDER BY table_name, ordinal_position", args...)
 	if err != nil {
 		return nil, fmt.Errorf("inspect migration columns: %w", err)
 	}
 	for rows.Next() {
 		var table, name, typ, nullable, extra, generated string
-		var def sql.NullString
-		if err := rows.Scan(&table, &name, &typ, &nullable, &def, &extra, &generated); err != nil {
+		var def, characterSet, collation sql.NullString
+		if err := rows.Scan(&table, &name, &typ, &nullable, &def, &extra, &generated, &characterSet, &collation); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if target := actual[table]; target != nil {
-			target.columns[name] = inspectedColumn{typ, nullable, def.String, extra, generated, def.Valid}
+			target.columns[name] = inspectedColumn{
+				sqlType: typ, nullable: nullable, defaultSQL: def.String, extra: extra, generatedSQL: generated,
+				characterSet: characterSet.String, collation: collation.String,
+				defaultValid: def.Valid, characterSetValid: characterSet.Valid, collationValid: collation.Valid,
+			}
 		}
 	}
 	if err := closeRows(rows); err != nil {
@@ -282,17 +296,39 @@ func normalizeDefault(value string, valid bool) string {
 	return strings.ToLower(value)
 }
 
-// normalizeGeneratedExpression 只处理 information_schema 对 generated column
-// 表达式的展示差异。CHECK 约束必须经过独立的语法解析与 AST 比较。
-func normalizeGeneratedExpression(value string) string {
-	value = strings.ToLower(value)
-	// MySQL information_schema 会给字符串字面量补字符集 introducer；它不改变当前
-	// utf8mb4 schema 下的表达式语义，因此比较前去除该展示差异。
-	value = strings.ReplaceAll(value, "_utf8mb4", "")
-	value = stripRedundantOuterParentheses(value)
-	value = strings.ReplaceAll(value, "`", "")
-	return removeSQLWhitespaceOutsideQuotes(value)
+func requiredTableTextDefaults(table generator.SchemaTable) (string, string) {
+	return generator.EffectiveSchemaTableTextDefaults(table)
 }
+
+// compareColumnTextMetadata 把字符列的编码规则绑定到 SchemaTable contract。MySQL 对
+// JSON、数字、时间等非字符列返回 NULL；required 非字符列出现 charset/collation 同样
+// 视为结构漂移。额外客户列不进入本函数，因此仍允许使用自己的编码策略。
+func compareColumnTextMetadata(version, table string, required generator.SchemaColumn, actual inspectedColumn, characterSet, collation string) error {
+	if isCharacterColumnSQLType(required.SQLType) {
+		if !actual.characterSetValid || !actual.collationValid || !strings.EqualFold(actual.characterSet, characterSet) || !strings.EqualFold(actual.collation, collation) {
+			return schemaMismatch(version, table, "column "+required.Name+" charset/collation", fmt.Sprintf("got charset=%q collation=%q, want charset=%q collation=%q", actual.characterSet, actual.collation, characterSet, collation))
+		}
+		return nil
+	}
+	if actual.characterSetValid || actual.collationValid {
+		return schemaMismatch(version, table, "column "+required.Name+" charset/collation", "non-character required column must expose NULL character metadata")
+	}
+	return nil
+}
+
+func isCharacterColumnSQLType(sqlType string) bool {
+	canonical := normalizeType(sqlType)
+	if boundary := strings.IndexAny(canonical, "( "); boundary >= 0 {
+		canonical = canonical[:boundary]
+	}
+	switch canonical {
+	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext":
+		return true
+	default:
+		return false
+	}
+}
+
 func compareIndexes(version string, table generator.SchemaTable, actual map[string]inspectedIndex) error {
 	required := append([]generator.SchemaIndex{{Name: "PRIMARY", Columns: []string{"id"}, Unique: true}}, table.Indexes...)
 	for _, index := range required {
@@ -312,102 +348,19 @@ func compareIndexes(version string, table generator.SchemaTable, actual map[stri
 func compareForeignKeys(version string, table generator.SchemaTable, database string, actual map[string]inspectedForeignKey) error {
 	for _, fk := range table.ForeignKeys {
 		got, ok := actual[fk.Name]
-		if !ok || got.referenceSchema != database || got.referenceTable != fk.ReferenceTable || !equalStrings(got.columns, fk.Columns) || !equalStrings(got.referenceColumns, fk.ReferenceColumns) || !strings.EqualFold(got.onDelete, referentialDefault(fk.OnDelete)) || !strings.EqualFold(got.onUpdate, referentialDefault(fk.OnUpdate)) {
+		if !ok || got.referenceSchema != database || got.referenceTable != fk.ReferenceTable || !equalStrings(got.columns, fk.Columns) || !equalStrings(got.referenceColumns, fk.ReferenceColumns) || normalizeReferentialAction(got.onDelete) != normalizeReferentialAction(fk.OnDelete) || normalizeReferentialAction(got.onUpdate) != normalizeReferentialAction(fk.OnUpdate) {
 			return schemaMismatch(version, table.Name, "foreign key "+fk.Name, "required columns/reference/actions differ")
 		}
 	}
 	return nil
 }
 
-// stripRedundantOuterParentheses 仅剥离确实包住整个表达式的最外层括号。
-// 扫描器跟踪 SQL 单/双引号、反引号、反斜杠转义和 SQL doubled quote，避免把
-// 字符串或标识符中的括号计入深度；`(a)+(b)` 会因深度提前归零而保持不变。
-func stripRedundantOuterParentheses(value string) string {
-	value = strings.TrimSpace(value)
-	for len(value) >= 2 && value[0] == '(' && value[len(value)-1] == ')' && outerParenthesesWrapWholeExpression(value) {
-		value = strings.TrimSpace(value[1 : len(value)-1])
+func normalizeReferentialAction(value string) string {
+	action := strings.ToUpper(strings.TrimSpace(value))
+	if action == "" || action == "RESTRICT" {
+		return "NO ACTION"
 	}
-	return value
-}
-
-func outerParenthesesWrapWholeExpression(value string) bool {
-	depth := 0
-	var quote byte
-	for i := 0; i < len(value); i++ {
-		ch := value[i]
-		if quote != 0 {
-			if ch == '\\' {
-				i++
-				continue
-			}
-			if ch == quote {
-				if i+1 < len(value) && value[i+1] == quote {
-					i++
-					continue
-				}
-				quote = 0
-			}
-			continue
-		}
-		if ch == '\'' || ch == '"' || ch == '`' {
-			quote = ch
-			continue
-		}
-		switch ch {
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth < 0 {
-				return false
-			}
-			if depth == 0 && i != len(value)-1 {
-				return false
-			}
-		}
-	}
-	return depth == 0 && quote == 0
-}
-
-func removeSQLWhitespaceOutsideQuotes(value string) string {
-	var builder strings.Builder
-	var quote byte
-	for i := 0; i < len(value); i++ {
-		ch := value[i]
-		if quote != 0 {
-			builder.WriteByte(ch)
-			if ch == '\\' && i+1 < len(value) {
-				i++
-				builder.WriteByte(value[i])
-				continue
-			}
-			if ch == quote {
-				if i+1 < len(value) && value[i+1] == quote {
-					i++
-					builder.WriteByte(value[i])
-					continue
-				}
-				quote = 0
-			}
-			continue
-		}
-		if ch == '\'' || ch == '"' {
-			quote = ch
-			builder.WriteByte(ch)
-			continue
-		}
-		if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
-			continue
-		}
-		builder.WriteByte(ch)
-	}
-	return builder.String()
-}
-func referentialDefault(value string) string {
-	if value == "" {
-		return "RESTRICT"
-	}
-	return strings.ToUpper(value)
+	return action
 }
 func equalStrings(left, right []string) bool {
 	if len(left) != len(right) {

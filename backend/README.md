@@ -113,9 +113,10 @@ curl -X POST http://localhost:8090/api/private-deployment/migrate \
 
 调用会话必须具备 `settings.manage`。每个版本的 DDL 完成后，runner 会按生成器中的受版本控制
 metadata 验收当前 schema，只有 required 表、列、主键/索引、外键、生成列、默认值和检查约束
-完全匹配才写 ledger；额外客户对象允许保留。DDL 已通过但 seed 失败时，ledger 已提交，幂等
-seed 可通过再次调用安全重试。schema 验收失败时由于 MySQL DDL 隐式提交，需要人工修复或受控
-Down 后重试。迁移完成后应关闭 `ALLOW_PRIVATE_DB_MIGRATION`。
+完全匹配才写 ledger；额外客户对象允许保留。DDL 已通过但 seed 失败时，ledger 已提交，seed
+事务会回滚本次全部目录写入，可通过再次调用安全重试。schema 验收失败时由于 MySQL DDL 隐式提交，
+该版本尚未记账，`Down` 不会清理残留对象；必须人工修复或删除错误所指向的未记账对象，再重新执行
+`up`。迁移完成后应关闭 `ALLOW_PRIVATE_DB_MIGRATION`。
 
 ## 权限和审计原则
 

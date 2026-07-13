@@ -389,7 +389,7 @@ func executeUp(ctx context.Context, conn migrationConnection, now func() time.Ti
 	}
 	if len(migration.schemaTables) > 0 {
 		if err := verifyMigrationSchema(ctx, conn, migration.Version, migration.schemaTables); err != nil {
-			return fmt.Errorf("verify migration %s after DDL; MySQL DDL may already be committed and requires repair or Down before retry: %w", migration.Version, err)
+			return fmt.Errorf("verify migration %s after DDL; MySQL DDL may already be committed: manually repair or remove unrecorded residual objects before retry: %w", migration.Version, err)
 		}
 	}
 	finished := now()

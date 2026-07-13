@@ -194,13 +194,30 @@ func PrivateAssetSeedPlan() AssetSeedPlan {
 	return AssetSeedPlan{Statements: statements}
 }
 
-// RunPrivateAssetSeeds 按稳定顺序执行全部幂等 DML。当前 SQLExecutor 兼容旧部署入口，
-// 因此不强制事务；任一失败立即停止并返回稳定错误，调用方可安全重跑整个计划。
-func RunPrivateAssetSeeds(ctx context.Context, exec SQLExecutor, plan AssetSeedPlan) error {
+// RunPrivateAssetSeeds 在一个数据库事务中按稳定顺序执行全部幂等 DML。任一语句失败
+// 都停止后续写入并回滚，避免权限、角色和模板目录只更新一部分；ON DUPLICATE KEY UPDATE
+// 仍保留，使 begin/commit 等瞬时故障后可以安全重跑整个计划。
+func RunPrivateAssetSeeds(ctx context.Context, db *sql.DB, plan AssetSeedPlan) error {
+	if db == nil {
+		return fmt.Errorf("begin private asset seed transaction: %w", errors.Join(ErrPrivateAssetSeed, errors.New("database is required")))
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin private asset seed transaction: %w", errors.Join(ErrPrivateAssetSeed, err))
+	}
 	for _, statement := range plan.Statements {
-		if _, err := exec.ExecContext(ctx, statement.SQL, statement.Args...); err != nil {
-			return fmt.Errorf("seed table %s: %w", statement.Table, errors.Join(ErrPrivateAssetSeed, err))
+		if _, err := tx.ExecContext(ctx, statement.SQL, statement.Args...); err != nil {
+			seedErr := fmt.Errorf("seed table %s: %w", statement.Table, errors.Join(ErrPrivateAssetSeed, err))
+			if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+				return errors.Join(seedErr, fmt.Errorf("rollback private asset seed transaction: %w", rollbackErr))
+			}
+			return seedErr
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		// database/sql 在 Commit 返回后把事务标记为 done；不能再假定 Rollback 可执行。
+		// 幂等 seed 允许操作者在确认数据库连接恢复后安全重试并收敛到完整目录。
+		return fmt.Errorf("commit private asset seed transaction: %w", errors.Join(ErrPrivateAssetSeed, err))
 	}
 	return nil
 }

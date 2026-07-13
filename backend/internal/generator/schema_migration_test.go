@@ -17,6 +17,11 @@ func TestBuilderMigrationDefinesEveryGovernedTable(t *testing.T) {
 	if len(migration.Tables) != 8 {
 		t.Fatalf("expected migration metadata for 8 tables, got %d", len(migration.Tables))
 	}
+	for _, table := range migration.Tables {
+		if table.CharacterSet != DefaultSchemaCharacterSet || table.Collation != DefaultSchemaCollation {
+			t.Fatalf("table %s lacks explicit text defaults: charset=%q collation=%q", table.Name, table.CharacterSet, table.Collation)
+		}
+	}
 	wantTables := []string{
 		"yk_builder_documents",
 		"yk_builder_pages",
@@ -37,8 +42,9 @@ func TestBuilderMigrationReturnsIndependentSchemaMetadata(t *testing.T) {
 	first := BuilderPersistenceMigration()
 	first.Tables[0].Columns[0].Name = "mutated"
 	first.Tables[0].Indexes[0].Columns[0] = "mutated"
+	first.Tables[0].CharacterSet = "latin1"
 	second := BuilderPersistenceMigration()
-	if second.Tables[0].Columns[0].Name == "mutated" || second.Tables[0].Indexes[0].Columns[0] == "mutated" {
+	if second.Tables[0].Columns[0].Name == "mutated" || second.Tables[0].Indexes[0].Columns[0] == "mutated" || second.Tables[0].CharacterSet != DefaultSchemaCharacterSet {
 		t.Fatal("migration schema metadata aliases a previous caller")
 	}
 }
@@ -920,6 +926,9 @@ func TestAssetTablePreservesLegacyFieldsAndExplicitDefinitions(t *testing.T) {
 	}
 	if table.ColumnDefinitions[0].Name != "id" {
 		t.Fatalf("expected the first explicit column to be id, got %q", table.ColumnDefinitions[0].Name)
+	}
+	if table.CharacterSet != DefaultSchemaCharacterSet || table.Collation != DefaultSchemaCollation {
+		t.Fatalf("asset table lacks explicit text defaults: charset=%q collation=%q", table.CharacterSet, table.Collation)
 	}
 }
 

@@ -278,16 +278,24 @@ func TestMigrationRunnerBaselineAdoptionBoundaries(t *testing.T) {
 
 func TestMigrationRunnerRejects001ConstraintMismatchBeforeAdoption(t *testing.T) {
 	for _, test := range []struct {
-		name string
-		edit func(*dbStep)
+		name      string
+		stepIndex int
+		edit      func(*dbStep)
 	}{
-		{"missing_primary", func(step *dbStep) {
+		{"wrong_column_collation", 5, func(step *dbStep) {
+			for _, row := range step.rows {
+				if row[0] == "yk_users" && row[1] == "email" {
+					row[8] = "utf8mb4_bin"
+				}
+			}
+		}},
+		{"missing_primary", 6, func(step *dbStep) {
 			step.rows = removeRows(step.rows, func(row []driver.Value) bool { return row[1] == "PRIMARY" })
 		}},
-		{"missing_required_index", func(step *dbStep) {
+		{"missing_required_index", 6, func(step *dbStep) {
 			step.rows = removeRows(step.rows, func(row []driver.Value) bool { return row[1] == "idx_yk_users_email" })
 		}},
-		{"wrong_index_order_unique", func(step *dbStep) {
+		{"wrong_index_order_unique", 6, func(step *dbStep) {
 			for _, row := range step.rows {
 				if row[1] == "idx_yk_users_email" {
 					row[2], row[3] = int64(0), int64(2)
@@ -297,7 +305,7 @@ func TestMigrationRunnerRejects001ConstraintMismatchBeforeAdoption(t *testing.T)
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			steps := commonUpSteps(nil, baselineColumnRows())
-			test.edit(&steps[6])
+			test.edit(&steps[test.stepIndex])
 			steps = append(steps, releaseStep())
 			runner, fake := newScriptedMigrationRunner(t, steps)
 			if err := runner.Up(context.Background(), "001"); !errors.Is(err, ErrBaselineSchemaIncomplete) {
@@ -313,14 +321,18 @@ func TestMigrationRunnerVerifies002AfterDDLBeforeLedger(t *testing.T) {
 	steps = append(steps, insertStep("001"), execStep(DefaultMigrations()[1].UpSQL))
 	verify := schemaVerificationSteps(DefaultMigrations()[1].schemaTables)
 	verify[1].rows = [][]driver.Value{{"yk_media_assets", "InnoDB", "utf8mb4_0900_ai_ci"}}
-	verify[2].rows = [][]driver.Value{{"yk_media_assets", "id", "varchar(64)", "NO", nil, "", ""}}
+	verify[2].rows = [][]driver.Value{{"yk_media_assets", "id", "varchar(64)", "NO", nil, "", "", "utf8mb4", "utf8mb4_0900_ai_ci"}}
 	verify[3].rows = [][]driver.Value{{"yk_media_assets", "PRIMARY", int64(0), int64(1), "id", nil, nil, "A", "BTREE", "YES"}}
 	verify[4].rows, verify[5].rows = nil, nil
 	steps = append(steps, verify...)
 	steps = append(steps, releaseStep())
 	runner, fake := newScriptedMigrationRunner(t, steps)
-	if err := runner.Up(context.Background(), "002"); !errors.Is(err, ErrMigrationSchemaMismatch) {
+	err := runner.Up(context.Background(), "002")
+	if !errors.Is(err, ErrMigrationSchemaMismatch) {
 		t.Fatalf("expected schema mismatch, got %v", err)
+	}
+	if strings.Contains(err.Error(), "Down") || !strings.Contains(err.Error(), "remove unrecorded residual objects") {
+		t.Fatalf("post-DDL verification guidance must describe manual repair without Down: %v", err)
 	}
 	fake.assertDone(t)
 }
@@ -461,7 +473,11 @@ func commonUpSteps(ledgerRows, columns [][]driver.Value) []dbStep {
 	converted := make([][]driver.Value, 0, len(columns))
 	for _, row := range columns {
 		present[row[0].(string)] = true
-		converted = append(converted, []driver.Value{row[0], row[1], row[2], row[3], nil, "", ""})
+		var characterSet, collation driver.Value
+		if isCharacterColumnSQLType(row[2].(string)) {
+			characterSet, collation = generator.DefaultSchemaCharacterSet, generator.DefaultSchemaCollation
+		}
+		converted = append(converted, []driver.Value{row[0], row[1], row[2], row[3], nil, "", "", characterSet, collation})
 	}
 	verification[1].rows = removeRows(verification[1].rows, func(row []driver.Value) bool { return !present[row[0].(string)] })
 	verification[2].rows = converted

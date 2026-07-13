@@ -25,6 +25,8 @@ type AssetTable struct {
 	Name              string             `json:"name"`
 	Purpose           string             `json:"purpose"`
 	TableComment      string             `json:"tableComment"`
+	CharacterSet      string             `json:"characterSet"`
+	Collation         string             `json:"collation"`
 	Columns           []string           `json:"columns"`
 	ColumnComments    map[string]string  `json:"columnComments"`
 	Indexes           []string           `json:"indexes"`
@@ -100,6 +102,8 @@ func assetTable(name string, purpose string, tableComment string, columns []stri
 		Name:              name,
 		Purpose:           purpose,
 		TableComment:      tableComment,
+		CharacterSet:      DefaultSchemaCharacterSet,
+		Collation:         DefaultSchemaCollation,
 		Columns:           columns,
 		ColumnComments:    comments,
 		Indexes:           indexes,
@@ -141,6 +145,8 @@ func createTableSQL(table AssetTable) string {
 		Name:         table.Name,
 		Purpose:      table.Purpose,
 		TableComment: table.TableComment,
+		CharacterSet: table.CharacterSet,
+		Collation:    table.Collation,
 		Columns:      table.ColumnDefinitions,
 		Indexes:      table.IndexDefinitions,
 		ForeignKeys:  table.ForeignKeys,

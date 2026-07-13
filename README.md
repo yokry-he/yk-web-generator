@@ -285,8 +285,10 @@ curl -X POST http://localhost:8090/api/private-deployment/migrate \
 
 该接口还要求登录会话具备 `settings.manage` 权限。runner 会在每段 DDL 后使用当前数据库的
 `information_schema` 验收表、列、索引、外键、生成列和检查约束，验收通过后才写迁移台账；
-额外的客户表、列和索引会保留。随后独立执行可重试的幂等内置目录 seed。MySQL DDL 会隐式
-提交，因此 schema 验收失败时应先人工修复或执行受控 Down 后重试；seed 失败可直接重试接口。
+额外的客户表、列和索引会保留。随后在单个事务内执行可重试的幂等内置目录 seed。MySQL DDL 会隐式
+提交；若 DDL 后验收失败，由于该版本尚未写入 ledger，`Down` 不会处理这些对象。应先按错误中的
+table/object 定位差异，人工修复或删除该次执行产生的未记账残留对象，确认后再重试。seed 事务失败会
+回滚全部目录写入，连接恢复后可直接重试接口。
 Set `ALLOW_PRIVATE_DB_MIGRATION=false` again after migration.
 
 The local bootstrap platform account defaults to `admin@example.local` / `admin123` if the platform admin environment variables are not set. Change these values before using a private deployment beyond local development.

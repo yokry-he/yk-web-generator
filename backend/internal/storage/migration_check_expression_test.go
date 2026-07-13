@@ -20,6 +20,7 @@ func TestVerifyMigrationSchemaAcceptsSemanticallyEquivalentCheckExpressions(t *t
 			actual:   "(((`kind` = _utf8mb4'official') and (`owner_id` is null)) or ((`kind` = _utf8mb4'personal') and (`owner_id` is not null)))",
 		},
 		{name: "in", expected: "status IN ('draft', 'archived')", actual: "((`status` in (_utf8mb4'draft',_utf8mb4'archived')))"},
+		{name: "mysql_84_information_schema_escaped_literals", expected: "status IN ('draft', 'archived')", actual: "((`status` in (_latin1\\'draft\\',_latin1\\'archived\\')))"},
 		{name: "greater_than", expected: "schema_version > 0", actual: "((`schema_version` > 0))"},
 		{name: "greater_than_or_equal", expected: "byte_size >= 0", actual: "(`byte_size` >= 0)"},
 		{name: "less_than", expected: "retry_count < 3", actual: "(`retry_count` < 03.0)"},
@@ -47,6 +48,30 @@ func TestVerifyMigrationSchemaAcceptsSemanticallyEquivalentCheckExpressions(t *t
 				t.Fatalf("equivalent CHECK rejected: %v", err)
 			}
 		})
+	}
+}
+
+func TestCheckExpressionLimitsFailClosed(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		expression string
+	}{
+		{name: "bytes", expression: "label = '" + strings.Repeat("x", 16*1024) + "'"},
+		{name: "tokens", expression: strings.Repeat("a OR ", 1025) + "a"},
+		{name: "nesting", expression: strings.Repeat("(", 65) + "a" + strings.Repeat(")", 65)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := canonicalCheckExpression(test.expression); err == nil {
+				t.Fatal("expected stable CHECK complexity error")
+			}
+		})
+	}
+}
+
+func TestCheckExpressionLongLegalBooleanChain(t *testing.T) {
+	expression := strings.Repeat("a OR ", 300) + "a"
+	if _, err := canonicalCheckExpression(expression); err != nil {
+		t.Fatalf("bounded legal boolean chain rejected: %v", err)
 	}
 }
 

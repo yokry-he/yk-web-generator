@@ -258,7 +258,8 @@ git commit -m "feat: define builder persistence migration"
 连接失败稳定映射为 502。001 adoption 与每个新版本 DDL 都使用 generator schema metadata
 驱动的 `information_schema` 验收，required 对象精确匹配后才写 ledger，同时允许额外客户表、
 列和索引。内置目录 seed 与 DDL 分离，在 runner 成功后执行幂等 DML；seed 失败可安全重试。
-MySQL DDL 非文件级原子，DDL 后验收失败需要人工修复或受控 Down 后再次执行。
+MySQL DDL 非文件级原子。DDL 后验收失败时当前版本尚未写入 ledger，因此 runner 的 Down
+不会处理本次未记账对象；必须按验收错误人工修复，或删除本次创建的残留对象后再次执行 up。
 
 **Files:**
 
@@ -884,6 +885,16 @@ Use `docker compose ... exec -T mysql` with values from `deployments/private.env
 - [ ] **Step 4: Write the runbook**
 
 Document architecture, tables, business constraints, environment variables, status/up/down commands, backups, partial-DDL recovery, checksum drift, rollback warning, idempotency lease operations, conflict troubleshooting, and exact validation queries. Synchronize the root/backend READMEs with API routes and Phase 2 boundaries.
+
+The partial-DDL repair section must provide this explicit, non-automated procedure:
+
+1. Run `go run ./backend/cmd/migrate status` and confirm the failed version is absent from `yk_schema_migrations`.
+2. Preserve the complete verifier error, including table, object, and mismatch detail; take a database backup before changing objects.
+3. Compare the named object with `information_schema` and the version-controlled migration SQL. Do not invoke `Down` for an unrecorded version because the runner will skip it.
+4. Either repair the object to the exact contract or manually drop only the unrecorded residual tables created by that failed attempt, in reverse foreign-key order. Never delete 001 tables or `yk_schema_migrations`.
+5. Re-run `up`, then `status`; require matching ledger checksums and both versions applied. Record the repair commands and validation result in the operations log.
+
+This runbook must not add automatic cleanup: object ownership and pre-existing customer data require operator review.
 
 - [ ] **Step 5: Verify docs/script and commit**
 

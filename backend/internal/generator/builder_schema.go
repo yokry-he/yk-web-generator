@@ -96,7 +96,7 @@ func MigrationInfrastructureSQL() string {
 
 // builderPersistenceTables 按满足外键依赖的创建顺序定义 002 的八张业务表。
 func builderPersistenceTables() []SchemaTable {
-	return []SchemaTable{
+	tables := []SchemaTable{
 		builderDocumentsTable(),
 		builderPagesTable(),
 		builderCommandReceiptsTable(),
@@ -106,6 +106,11 @@ func builderPersistenceTables() []SchemaTable {
 		mediaAssetsTable(),
 		builderAssetReferencesTable(),
 	}
+	for index := range tables {
+		tables[index].CharacterSet = DefaultSchemaCharacterSet
+		tables[index].Collation = DefaultSchemaCollation
+	}
+	return tables
 }
 
 func builderDocumentsTable() SchemaTable {

@@ -8,6 +8,13 @@ import (
 
 var schemaIdentifierPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
+const (
+	// DefaultSchemaCharacterSet 与 DefaultSchemaCollation 是受版本控制表 contract 的
+	// MySQL 8 默认文本编码。字段级验收从 SchemaTable 读取它们，避免 storage 维护第三份规则。
+	DefaultSchemaCharacterSet = "utf8mb4"
+	DefaultSchemaCollation    = "utf8mb4_0900_ai_ci"
+)
+
 // SchemaColumn 是迁移生成器使用的显式列定义。
 //
 // SQLType 只描述数据库类型本身（例如 VARCHAR(64) 或 JSON）；可空性、默认值、
@@ -57,10 +64,25 @@ type SchemaTable struct {
 	Name         string             `json:"name"`
 	Purpose      string             `json:"purpose"`
 	TableComment string             `json:"tableComment"`
+	CharacterSet string             `json:"characterSet"`
+	Collation    string             `json:"collation"`
 	Columns      []SchemaColumn     `json:"columns"`
 	Indexes      []SchemaIndex      `json:"indexes"`
 	ForeignKeys  []SchemaForeignKey `json:"foreignKeys"`
 	Checks       []SchemaCheck      `json:"checks"`
+}
+
+// EffectiveSchemaTableTextDefaults 返回渲染与 information_schema 验收共同使用的表级
+// charset/collation。空字段仅为旧测试或调用方保留兼容默认；正式迁移 metadata 会显式填充。
+func EffectiveSchemaTableTextDefaults(table SchemaTable) (string, string) {
+	characterSet, collation := table.CharacterSet, table.Collation
+	if characterSet == "" {
+		characterSet = DefaultSchemaCharacterSet
+	}
+	if collation == "" {
+		collation = DefaultSchemaCollation
+	}
+	return characterSet, collation
 }
 
 // RenderCreateTable 校验显式表定义并按列、主键、索引、外键、检查约束的固定顺序
@@ -118,7 +140,8 @@ func RenderCreateTable(table SchemaTable) (string, error) {
 		definitions = append(definitions, "  CONSTRAINT "+check.Name+" CHECK ("+check.Expression+")")
 	}
 
-	return "CREATE TABLE IF NOT EXISTS " + table.Name + " (\n" + strings.Join(definitions, ",\n") + "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='" + escapeSQLComment(table.TableComment) + "';", nil
+	characterSet, collation := EffectiveSchemaTableTextDefaults(table)
+	return "CREATE TABLE IF NOT EXISTS " + table.Name + " (\n" + strings.Join(definitions, ",\n") + "\n) ENGINE=InnoDB DEFAULT CHARSET=" + characterSet + " COLLATE=" + collation + " COMMENT='" + escapeSQLComment(table.TableComment) + "';", nil
 }
 
 // validateSchemaTable 在 SQL 拼接前验证所有可作为标识符或引用关系的数据。
@@ -126,6 +149,10 @@ func RenderCreateTable(table SchemaTable) (string, error) {
 func validateSchemaTable(table SchemaTable) error {
 	if err := validateSchemaIdentifier("table", table.Name); err != nil {
 		return err
+	}
+	characterSet, collation := EffectiveSchemaTableTextDefaults(table)
+	if !schemaIdentifierPattern.MatchString(characterSet) || !schemaIdentifierPattern.MatchString(collation) {
+		return fmt.Errorf("schema table %q has invalid characterSet %q or collation %q", table.Name, characterSet, collation)
 	}
 	if len(table.Columns) == 0 {
 		return fmt.Errorf("schema table %q must define at least one column", table.Name)

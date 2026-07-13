@@ -513,6 +513,9 @@ func TestAssetSchemaDefinesPrivateDeploymentTables(t *testing.T) {
 		if len(table.Columns) == 0 {
 			t.Fatalf("expected columns for table %+v", table)
 		}
+		if table.CharacterSet != DefaultSchemaCharacterSet || table.Collation != DefaultSchemaCollation {
+			t.Fatalf("table %s lacks explicit charset/collation metadata", table.Name)
+		}
 		tables[table.Name] = table
 	}
 	for _, name := range []string{

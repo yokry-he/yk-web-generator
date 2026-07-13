@@ -2,8 +2,13 @@ package storage
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -93,21 +98,51 @@ func TestPrivateAssetSeedPlanContainsOnlyIdempotentDML(t *testing.T) {
 	}
 }
 
-func TestRunPrivateAssetSeedsStopsOnFailureAndCanRetry(t *testing.T) {
-	plan := PrivateAssetSeedPlan()
+func TestRunPrivateAssetSeedsUsesSingleTransaction(t *testing.T) {
+	plan := AssetSeedPlan{Statements: PrivateAssetSeedPlan().Statements[:3]}
+	db, state := newSeedTestDatabase(t, seedDriverConfig{})
+	if err := RunPrivateAssetSeeds(t.Context(), db, plan); err != nil {
+		t.Fatalf("seed transaction failed: %v", err)
+	}
+	if got := strings.Join(state.snapshotEvents(), ","); got != "begin,tx-exec,tx-exec,tx-exec,commit" {
+		t.Fatalf("unexpected transaction events: %s", got)
+	}
+}
+
+func TestRunPrivateAssetSeedsRollsBackAndStopsAfterMidPlanFailure(t *testing.T) {
 	failure := errors.New("seed unavailable")
-	exec := &recordingExecutor{failAt: 2, err: failure}
-	err := RunPrivateAssetSeeds(context.Background(), exec, plan)
+	plan := AssetSeedPlan{Statements: PrivateAssetSeedPlan().Statements[:3]}
+	db, state := newSeedTestDatabase(t, seedDriverConfig{failExecAt: 2, execErr: failure})
+	err := RunPrivateAssetSeeds(t.Context(), db, plan)
 	if !errors.Is(err, ErrPrivateAssetSeed) || !errors.Is(err, failure) {
 		t.Fatalf("expected stable seed error, got %v", err)
 	}
-	retry := &recordingExecutor{}
-	if err := RunPrivateAssetSeeds(context.Background(), retry, plan); err != nil {
-		t.Fatalf("idempotent retry failed: %v", err)
+	if got := strings.Join(state.snapshotEvents(), ","); got != "begin,tx-exec,tx-exec,rollback" {
+		t.Fatalf("expected rollback without later statements, got %s", got)
 	}
-	if len(retry.queries) != len(plan.Statements) {
-		t.Fatalf("retry executed %d statements, want %d", len(retry.queries), len(plan.Statements))
-	}
+}
+
+func TestRunPrivateAssetSeedsReportsCommitAndRollbackFailures(t *testing.T) {
+	t.Run("commit", func(t *testing.T) {
+		failure := errors.New("commit unavailable")
+		db, state := newSeedTestDatabase(t, seedDriverConfig{commitErr: failure})
+		err := RunPrivateAssetSeeds(t.Context(), db, AssetSeedPlan{Statements: PrivateAssetSeedPlan().Statements[:1]})
+		if !errors.Is(err, ErrPrivateAssetSeed) || !errors.Is(err, failure) {
+			t.Fatalf("expected stable commit error, got %v", err)
+		}
+		if got := strings.Join(state.snapshotEvents(), ","); got != "begin,tx-exec,commit" {
+			t.Fatalf("unexpected commit failure events: %s", got)
+		}
+	})
+	t.Run("rollback", func(t *testing.T) {
+		execFailure := errors.New("exec unavailable")
+		rollbackFailure := errors.New("rollback unavailable")
+		db, _ := newSeedTestDatabase(t, seedDriverConfig{failExecAt: 1, execErr: execFailure, rollbackErr: rollbackFailure})
+		err := RunPrivateAssetSeeds(t.Context(), db, AssetSeedPlan{Statements: PrivateAssetSeedPlan().Statements[:1]})
+		if !errors.Is(err, ErrPrivateAssetSeed) || !errors.Is(err, execFailure) || !errors.Is(err, rollbackFailure) {
+			t.Fatalf("expected joined exec/rollback error, got %v", err)
+		}
+	})
 }
 
 func TestRunPrivateAssetMigrationExecutesSchemaBeforeSeeds(t *testing.T) {
@@ -133,6 +168,101 @@ type recordingExecutor struct {
 	args    [][]any
 	failAt  int
 	err     error
+}
+
+var seedDriverSequence atomic.Uint64
+
+type seedDriverState struct {
+	mu        sync.Mutex
+	events    []string
+	execCount int
+	seedDriverConfig
+}
+
+type seedDriverConfig struct {
+	failExecAt  int
+	execErr     error
+	commitErr   error
+	rollbackErr error
+}
+
+func (state *seedDriverState) record(event string) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	state.events = append(state.events, event)
+}
+
+func (state *seedDriverState) snapshotEvents() []string {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return append([]string(nil), state.events...)
+}
+
+func newSeedTestDatabase(t *testing.T, config seedDriverConfig) (*sql.DB, *seedDriverState) {
+	t.Helper()
+	state := &seedDriverState{seedDriverConfig: config}
+	name := fmt.Sprintf("seed-transaction-%d", seedDriverSequence.Add(1))
+	sql.Register(name, seedTestDriver{state: state})
+	db, err := sql.Open(name, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+	return db, state
+}
+
+type seedTestDriver struct{ state *seedDriverState }
+
+func (testDriver seedTestDriver) Open(string) (driver.Conn, error) {
+	return &seedTestConnection{state: testDriver.state}, nil
+}
+
+type seedTestConnection struct {
+	state *seedDriverState
+	inTx  bool
+}
+
+func (connection *seedTestConnection) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("prepare is not supported")
+}
+func (connection *seedTestConnection) Close() error { return nil }
+func (connection *seedTestConnection) Begin() (driver.Tx, error) {
+	return connection.BeginTx(context.Background(), driver.TxOptions{})
+}
+func (connection *seedTestConnection) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	connection.inTx = true
+	connection.state.record("begin")
+	return &seedTestTransaction{connection: connection}, nil
+}
+func (connection *seedTestConnection) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
+	connection.state.mu.Lock()
+	connection.state.execCount++
+	count := connection.state.execCount
+	failAt, failure := connection.state.failExecAt, connection.state.execErr
+	event := "direct-exec"
+	if connection.inTx {
+		event = "tx-exec"
+	}
+	connection.state.events = append(connection.state.events, event)
+	connection.state.mu.Unlock()
+	if failAt > 0 && count == failAt {
+		return nil, failure
+	}
+	return driver.RowsAffected(1), nil
+}
+
+type seedTestTransaction struct{ connection *seedTestConnection }
+
+func (transaction *seedTestTransaction) Commit() error {
+	transaction.connection.state.record("commit")
+	transaction.connection.inTx = false
+	return transaction.connection.state.commitErr
+}
+func (transaction *seedTestTransaction) Rollback() error {
+	transaction.connection.state.record("rollback")
+	transaction.connection.inTx = false
+	return transaction.connection.state.rollbackErr
 }
 
 func (exec *recordingExecutor) ExecContext(_ context.Context, query string, args ...any) (Result, error) {

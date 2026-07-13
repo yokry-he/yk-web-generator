@@ -73,7 +73,7 @@ func TestVerifyMigrationSchemaAllowsCustomerExtensionsAndScopesQueries(t *testin
 	tables := assetSchemaTables()
 	steps := schemaVerificationSteps(tables)
 	steps[1].rows = append(steps[1].rows, []driver.Value{"customer_table", "InnoDB", "utf8mb4_0900_ai_ci"})
-	steps[2].rows = append(steps[2].rows, []driver.Value{tables[0].Name, "customer_column", "varchar(32)", "YES", nil, "", ""})
+	steps[2].rows = append(steps[2].rows, []driver.Value{tables[0].Name, "customer_column", "varchar(32)", "YES", nil, "", "", "latin1", "latin1_swedish_ci"})
 	steps[3].rows = append(steps[3].rows, []driver.Value{tables[0].Name, "customer_index", int64(1), int64(1), "customer_column", nil, nil, "A", "BTREE", "YES"})
 	fake := &scriptedDB{steps: steps}
 	if err := verifyMigrationSchema(context.Background(), fake, "001", tables); err != nil {
@@ -120,7 +120,7 @@ func TestVerifyMigrationSchemaNormalizesMySQLGeneratedExpressionRendering(t *tes
 	fake.assertDone(t)
 }
 
-func TestNormalizeGeneratedExpressionSafelyStripsOnlyRedundantOuterParentheses(t *testing.T) {
+func TestGeneratedExpressionTokenComparisonSafelyStripsOnlyRedundantOuterParentheses(t *testing.T) {
 	for _, test := range []struct {
 		metadata, mysql string
 		equal           bool
@@ -131,7 +131,10 @@ func TestNormalizeGeneratedExpressionSafelyStripsOnlyRedundantOuterParentheses(t
 		{"(a)+(b)", "a+(b)", false},
 		{"coalesce(a, '(x)')", "coalesce(a, 'x')", false},
 	} {
-		got := normalizeGeneratedExpression(test.metadata) == normalizeGeneratedExpression(test.mysql)
+		got, err := generatedExpressionsEqual(test.metadata, test.mysql)
+		if err != nil {
+			t.Fatalf("compare generated expressions: %v", err)
+		}
 		if got != test.equal {
 			t.Fatalf("metadata=%q mysql=%q equal=%v want=%v", test.metadata, test.mysql, got, test.equal)
 		}
@@ -206,6 +209,151 @@ func TestVerifyMigrationSchemaRejectsCrossSchemaForeignKeyAndNotEnforcedCheck(t 
 	})
 }
 
+func TestVerifyMigrationSchemaNormalizesInnoDBReferentialActions(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		wantErr    bool
+		rewriteFK  func(*generator.SchemaForeignKey)
+		actualRule string
+	}{
+		{name: "omitted_matches_no_action", actualRule: "NO ACTION"},
+		{name: "omitted_matches_restrict", actualRule: "RESTRICT"},
+		{name: "omitted_rejects_cascade", actualRule: "CASCADE", wantErr: true},
+		{name: "explicit_cascade_exact", actualRule: "CASCADE", rewriteFK: func(fk *generator.SchemaForeignKey) { fk.OnUpdate = "CASCADE" }},
+		{name: "explicit_cascade_rejects_default", actualRule: "NO ACTION", rewriteFK: func(fk *generator.SchemaForeignKey) { fk.OnUpdate = "CASCADE" }, wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tables := generator.BuilderPersistenceMigration().Tables
+			var targetTable *generator.SchemaTable
+			for index := range tables {
+				if len(tables[index].ForeignKeys) > 0 {
+					targetTable = &tables[index]
+					break
+				}
+			}
+			if targetTable == nil {
+				t.Fatal("foreign-key fixture missing")
+			}
+			if test.rewriteFK != nil {
+				test.rewriteFK(&targetTable.ForeignKeys[0])
+			}
+			steps := schemaVerificationSteps(tables)
+			constraint := targetTable.ForeignKeys[0].Name
+			for _, row := range steps[4].rows {
+				if row[0] == constraint {
+					row[8] = test.actualRule
+				}
+			}
+			fake := &scriptedDB{steps: steps}
+			err := verifyMigrationSchema(t.Context(), fake, "002", tables)
+			if test.wantErr {
+				if !errors.Is(err, ErrMigrationSchemaMismatch) {
+					t.Fatalf("expected migration schema mismatch, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("equivalent referential action rejected: %v", err)
+			}
+			fake.assertDone(t)
+		})
+	}
+}
+
+func TestVerifyMigrationSchemaValidatesRequiredColumnCharsetAndCollation(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		mutate  func(*[][]driver.Value, string)
+		wantErr bool
+	}{
+		{name: "canonical"},
+		{name: "wrong_character_collation", wantErr: true, mutate: func(rows *[][]driver.Value, table string) {
+			setColumnMetadata(*rows, table, "email", "utf8mb4", "utf8mb4_bin")
+		}},
+		{name: "wrong_character_set", wantErr: true, mutate: func(rows *[][]driver.Value, table string) {
+			setColumnMetadata(*rows, table, "email", "latin1", "latin1_swedish_ci")
+		}},
+		{name: "non_character_has_collation", wantErr: true, mutate: func(rows *[][]driver.Value, table string) {
+			setColumnMetadata(*rows, table, "created_at", "utf8mb4", "utf8mb4_0900_ai_ci")
+		}},
+		{name: "extra_column_is_ignored", mutate: func(rows *[][]driver.Value, table string) {
+			*rows = append(*rows, []driver.Value{table, "customer_text", "varchar(20)", "YES", nil, "", "", "latin1", "latin1_swedish_ci"})
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tables := assetSchemaTables()
+			steps := schemaVerificationSteps(tables)
+			if test.mutate != nil {
+				test.mutate(&steps[2].rows, tables[0].Name)
+			}
+			fake := &scriptedDB{steps: steps}
+			err := verifyMigrationSchema(t.Context(), fake, "001", tables)
+			if test.wantErr {
+				if !errors.Is(err, ErrMigrationSchemaMismatch) {
+					t.Fatalf("expected migration schema mismatch, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("canonical column metadata rejected: %v", err)
+			}
+		})
+	}
+}
+
+func setColumnMetadata(rows [][]driver.Value, table, column string, charset, collation driver.Value) {
+	for _, row := range rows {
+		if row[0] == table && row[1] == column {
+			row[7], row[8] = charset, collation
+			return
+		}
+	}
+}
+
+func TestVerifyMigrationSchemaGeneratedExpressionComparisonIsQuoteAwareAndFailClosed(t *testing.T) {
+	for _, test := range []struct {
+		name, expected, actual string
+		wantErr                bool
+	}{
+		{name: "mysql_rendering", expected: "COALESCE(owner_id, 'official')", actual: "coalesce(`owner_id`,_utf8mb4'official')"},
+		{name: "literal_case_differs", expected: "COALESCE(owner_id, 'official')", actual: "coalesce(`owner_id`,_utf8mb4'OFFICIAL')", wantErr: true},
+		{name: "literal_special_text", expected: "COALESCE(owner_id, '`_utf8mb4')", actual: "coalesce(`owner_id`,_utf8mb4'`_utf8mb4')"},
+		{name: "escaped_quote", expected: "COALESCE(owner_id, 'owner''s')", actual: "coalesce(`owner_id`,_utf8mb4'owner\\'s')"},
+		{name: "unsupported_token", expected: "COALESCE(owner_id, 'official') @", actual: "COALESCE(owner_id, 'official') @", wantErr: true},
+		{name: "unterminated_string", expected: "COALESCE(owner_id, 'official)", actual: "COALESCE(owner_id, 'official)", wantErr: true},
+		{name: "trailing_tokens", expected: "COALESCE(owner_id, 'official')", actual: "COALESCE(owner_id, 'official') garbage", wantErr: true},
+		{name: "trailing_invalid", expected: "COALESCE(owner_id, 'official');", actual: "COALESCE(owner_id, 'official');", wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tables := generator.BuilderPersistenceMigration().Tables
+			var table *generator.SchemaTable
+			for index := range tables {
+				for columnIndex := range tables[index].Columns {
+					if tables[index].Columns[columnIndex].GeneratedSQL != "" {
+						table = &tables[index]
+						tables[index].Columns[columnIndex].GeneratedSQL = test.expected
+						break
+					}
+				}
+				if table != nil {
+					break
+				}
+			}
+			steps := schemaVerificationSteps(tables)
+			for _, row := range steps[2].rows {
+				if row[0] == table.Name && row[6] == test.expected {
+					row[6] = test.actual
+				}
+			}
+			fake := &scriptedDB{steps: steps}
+			err := verifyMigrationSchema(t.Context(), fake, "002", tables)
+			if test.wantErr {
+				if !errors.Is(err, ErrMigrationSchemaMismatch) {
+					t.Fatalf("expected migration schema mismatch, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("equivalent generated expression rejected: %v", err)
+			}
+		})
+	}
+}
+
 func schemaVerificationSteps(tables []generator.SchemaTable) []dbStep {
 	names := make([]driver.Value, 0, len(tables)+1)
 	names = append(names, "yk_test")
@@ -226,7 +374,17 @@ func schemaVerificationSteps(tables []generator.SchemaTable) []dbStep {
 			if column.GeneratedSQL != "" {
 				extra = column.GeneratedStorage + " GENERATED"
 			}
-			columnRows = append(columnRows, []driver.Value{table.Name, column.Name, strings.ToLower(column.SQLType), yesNo(column.Nullable), defaultValue, extra, column.GeneratedSQL})
+			var characterSet, collation driver.Value
+			if isCharacterColumnSQLType(column.SQLType) {
+				characterSet, collation = table.CharacterSet, table.Collation
+				if characterSet == "" {
+					characterSet = generator.DefaultSchemaCharacterSet
+				}
+				if collation == "" {
+					collation = generator.DefaultSchemaCollation
+				}
+			}
+			columnRows = append(columnRows, []driver.Value{table.Name, column.Name, strings.ToLower(column.SQLType), yesNo(column.Nullable), defaultValue, extra, column.GeneratedSQL, characterSet, collation})
 		}
 		indexRows = append(indexRows, []driver.Value{table.Name, "PRIMARY", int64(0), int64(1), "id", nil, nil, "A", "BTREE", "YES"})
 		for _, index := range table.Indexes {
@@ -241,10 +399,10 @@ func schemaVerificationSteps(tables []generator.SchemaTable) []dbStep {
 		for _, fk := range table.ForeignKeys {
 			deleteRule, updateRule := fk.OnDelete, fk.OnUpdate
 			if deleteRule == "" {
-				deleteRule = "RESTRICT"
+				deleteRule = "NO ACTION"
 			}
 			if updateRule == "" {
-				updateRule = "RESTRICT"
+				updateRule = "NO ACTION"
 			}
 			for i, column := range fk.Columns {
 				fkRows = append(fkRows, []driver.Value{fk.Name, table.Name, column, int64(i + 1), "yk_test", fk.ReferenceTable, fk.ReferenceColumns[i], strings.ToUpper(deleteRule), strings.ToUpper(updateRule)})
