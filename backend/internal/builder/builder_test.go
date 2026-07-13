@@ -2,10 +2,25 @@ package builder
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+type interfaceWithMethod interface{ marker() string }
+type namedString string
+
+func (v namedString) marker() string { return string(v) }
+
+type namedBool bool
+
+func (v namedBool) marker() string {
+	if v {
+		return "true"
+	}
+	return "false"
+}
 
 func TestFixtureValidates(t *testing.T) {
 	document := FixtureDocument()
@@ -533,5 +548,128 @@ func TestUpdatePropsRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(restored, before) {
 		t.Fatal("inverse did not restore document")
+	}
+}
+
+func TestCommandsHandleNilNodeMapsWithoutPanicking(t *testing.T) {
+	commands := []Command{{Type: CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"x": 1}}, {Type: CommandUpdateResponsiveValue, NodeID: "hero-main", Property: "width", Breakpoint: BreakpointMobile, Value: "100%"}, {Type: CommandBindDataSource, NodeID: "hero-main", Property: "heading", Binding: &DataBinding{SourceID: "profile", Path: "name"}}}
+	for _, command := range commands {
+		t.Run(string(command.Type), func(t *testing.T) {
+			before := FixtureDocument()
+			hero, _ := locate(&before, "hero-main")
+			hero.node.Props = nil
+			hero.node.Responsive = nil
+			hero.node.Bindings = nil
+			snapshot, err := cloneDocument(before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, inverse, err := ApplyCommand(before, FixtureRegistry(), command)
+			if err != nil {
+				t.Fatalf("command returned error: %v", err)
+			}
+			restored, _, err := ApplyCommand(after, FixtureRegistry(), inverse)
+			if err != nil {
+				t.Fatalf("inverse returned error: %v", err)
+			}
+			if !reflect.DeepEqual(restored, snapshot) {
+				t.Fatalf("nil-map inverse did not restore document")
+			}
+			if !reflect.DeepEqual(before, snapshot) {
+				t.Fatalf("command mutated input")
+			}
+		})
+	}
+}
+
+func TestCloneJSONValuePreservesDynamicTypesAndReturnsErrors(t *testing.T) {
+	input := map[string]any{"number": json.Number("42"), "named": namedString("hello"), "bool": namedBool(true), "map": map[string]interfaceWithMethod{"value": namedString("mapped")}, "slice": []interfaceWithMethod{namedBool(false)}, "array": [1]interfaceWithMethod{namedString("array")}}
+	cloned, err := cloneJSONValue(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cloned.(map[string]any)
+	if _, ok := got["number"].(json.Number); !ok {
+		t.Fatalf("json.Number became %T", got["number"])
+	}
+	raw, err := json.Marshal(got["number"])
+	if err != nil || string(raw) != "42" {
+		t.Fatalf("json.Number JSON semantics lost: %s %v", raw, err)
+	}
+	if _, ok := got["named"].(namedString); !ok {
+		t.Fatalf("named string became %T", got["named"])
+	}
+	if _, ok := got["bool"].(namedBool); !ok {
+		t.Fatalf("named bool became %T", got["bool"])
+	}
+	if got["map"].(map[string]interfaceWithMethod)["value"].marker() != "mapped" || got["slice"].([]interfaceWithMethod)[0].marker() != "false" {
+		t.Fatal("typed interface container lost dynamic value")
+	}
+	for _, unsupported := range []any{make(chan int), func() {}, struct{ X int }{1}, new(string)} {
+		if _, err = cloneJSONValue(unsupported); err == nil {
+			t.Fatalf("unsupported %T was accepted", unsupported)
+		}
+	}
+}
+
+func TestRegistriesAreZeroValueSafeAndNilReceiverSafe(t *testing.T) {
+	d := ComponentDescriptor{Type: "x", Version: 1, NodeKind: NodeComponent, AllowedParents: []string{}, Slots: map[string]SlotDescriptor{}, DefaultProps: map[string]any{}}
+	var zero Registry
+	if err := zero.Register(d); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := zero.Get("x", 1); !ok {
+		t.Fatal("zero Registry did not store descriptor")
+	}
+	var nilRegistry *Registry
+	if err := nilRegistry.Register(d); err == nil {
+		t.Fatal("nil Register must return error")
+	}
+	if _, ok := nilRegistry.Get("x", 1); ok {
+		t.Fatal("nil Get returned descriptor")
+	}
+	if nilRegistry.CanPlace("x", "p", "s") {
+		t.Fatal("nil CanPlace must be false")
+	}
+	if err := nilRegistry.ValidateConfiguration(); err == nil {
+		t.Fatal("nil ValidateConfiguration must return error")
+	}
+	if got := nilRegistry.List(); got != nil {
+		t.Fatalf("nil List=%v", got)
+	}
+	var migrations MigrationRegistry
+	if err := migrations.Register(1, 2, func(v map[string]any) (map[string]any, error) { v["schemaVersion"] = 2; return v, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunMigrations(map[string]any{"schemaVersion": 1}, 2, &migrations); err != nil {
+		t.Fatal(err)
+	}
+	var nilMigrations *MigrationRegistry
+	if err := nilMigrations.Register(1, 2, func(v map[string]any) (map[string]any, error) { return v, nil }); err == nil {
+		t.Fatal("nil migration Register must return error")
+	}
+}
+
+func TestRegistryConfigurationErrorOrderIsStable(t *testing.T) {
+	for run := 0; run < 20; run++ {
+		r := NewRegistry()
+		_ = r.Register(ComponentDescriptor{Type: "x", Version: 1, NodeKind: NodeComponent, AllowedParents: []string{}, Slots: map[string]SlotDescriptor{"zeta": {Accepts: []string{"missing-z"}}, "alpha": {Accepts: []string{"missing-a"}}}, DefaultProps: map[string]any{}})
+		err := r.ValidateConfiguration()
+		if err == nil || !strings.Contains(err.Error(), "slot alpha accepts unknown type missing-a") {
+			t.Fatalf("unstable first error on run %d: %v", run, err)
+		}
+	}
+}
+
+func TestMigrationWrapsStepError(t *testing.T) {
+	sentinel := errors.New("sentinel migration failure")
+	r := NewMigrationRegistry()
+	_ = r.Register(1, 2, func(map[string]any) (map[string]any, error) { return nil, sentinel })
+	_, err := RunMigrations(map[string]any{"schemaVersion": 1}, 2, r)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("errors.Is failed: %v", err)
+	}
+	if !strings.Contains(err.Error(), "migrate schema 1 to 2") {
+		t.Fatalf("missing migration context: %v", err)
 	}
 }

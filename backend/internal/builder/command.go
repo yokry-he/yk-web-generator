@@ -298,6 +298,9 @@ func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, er
 		if c.Type == CommandRestoreProps {
 			l.node.Props, err = cloneAnyMap(c.Props)
 		} else {
+			if l.node.Props == nil {
+				l.node.Props = map[string]any{}
+			}
 			for k, v := range c.Patch {
 				cv, e := cloneJSONValue(v)
 				if e != nil {
@@ -319,7 +322,7 @@ func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, er
 		if e != nil {
 			return Document{}, Command{}, e
 		}
-		inv = Command{Type: CommandRestoreResponsiveProperty, NodeID: c.NodeID, Property: c.Property, Existed: exists, Value: oldOwned}
+		inv = Command{Type: CommandRestoreResponsiveProperty, NodeID: c.NodeID, Property: c.Property, Existed: exists, Value: oldOwned, containerWasNil: l.node.Responsive == nil}
 		v := old
 		cv, e := cloneJSONValue(c.Value)
 		if e != nil {
@@ -327,6 +330,9 @@ func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, er
 		}
 		if e = v.Set(c.Breakpoint, cv); e != nil {
 			return Document{}, Command{}, e
+		}
+		if l.node.Responsive == nil {
+			l.node.Responsive = map[string]ResponsiveValue{}
 		}
 		l.node.Responsive[c.Property] = v
 	case CommandRestoreResponsiveProperty:
@@ -339,9 +345,12 @@ func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, er
 		if e != nil {
 			return Document{}, Command{}, e
 		}
-		inv = Command{Type: CommandRestoreResponsiveProperty, NodeID: c.NodeID, Property: c.Property, Existed: exists, Value: oldOwned}
+		inv = Command{Type: CommandRestoreResponsiveProperty, NodeID: c.NodeID, Property: c.Property, Existed: exists, Value: oldOwned, containerWasNil: l.node.Responsive == nil}
 		if !c.Existed {
 			delete(l.node.Responsive, c.Property)
+			if c.containerWasNil {
+				l.node.Responsive = nil
+			}
 		} else {
 			v, e := responsiveValueFromAny(c.Value)
 			if e != nil {
@@ -351,6 +360,9 @@ func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, er
 			if e != nil {
 				return Document{}, Command{}, e
 			}
+			if l.node.Responsive == nil {
+				l.node.Responsive = map[string]ResponsiveValue{}
+			}
 			l.node.Responsive[c.Property] = v
 		}
 	case CommandBindDataSource:
@@ -359,10 +371,13 @@ func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, er
 			return Document{}, Command{}, fmt.Errorf("builder node %s does not exist", c.NodeID)
 		}
 		old, exists := l.node.Bindings[c.Property]
-		inv = Command{Type: CommandRestoreBindingProperty, NodeID: c.NodeID, Property: c.Property, Existed: exists, Value: old}
+		inv = Command{Type: CommandRestoreBindingProperty, NodeID: c.NodeID, Property: c.Property, Existed: exists, Value: old, containerWasNil: l.node.Bindings == nil}
 		if c.Binding == nil {
 			delete(l.node.Bindings, c.Property)
 		} else {
+			if l.node.Bindings == nil {
+				l.node.Bindings = map[string]DataBinding{}
+			}
 			l.node.Bindings[c.Property] = *c.Binding
 		}
 	case CommandRestoreBindingProperty:
@@ -371,13 +386,19 @@ func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, er
 			return Document{}, Command{}, fmt.Errorf("builder node %s does not exist", c.NodeID)
 		}
 		old, exists := l.node.Bindings[c.Property]
-		inv = Command{Type: CommandRestoreBindingProperty, NodeID: c.NodeID, Property: c.Property, Existed: exists, Value: old}
+		inv = Command{Type: CommandRestoreBindingProperty, NodeID: c.NodeID, Property: c.Property, Existed: exists, Value: old, containerWasNil: l.node.Bindings == nil}
 		if !c.Existed {
 			delete(l.node.Bindings, c.Property)
+			if c.containerWasNil {
+				l.node.Bindings = nil
+			}
 		} else {
 			v, e := dataBindingFromAny(c.Value)
 			if e != nil {
 				return Document{}, Command{}, e
+			}
+			if l.node.Bindings == nil {
+				l.node.Bindings = map[string]DataBinding{}
 			}
 			l.node.Bindings[c.Property] = v
 		}
@@ -467,9 +488,13 @@ func cloneNodeTree(root *Node) (*Node, error) {
 				return nil, err
 			}
 		}
-		d.Bindings = map[string]DataBinding{}
-		for k, v := range s.Bindings {
-			d.Bindings[k] = v
+		if s.Bindings == nil {
+			d.Bindings = nil
+		} else {
+			d.Bindings = map[string]DataBinding{}
+			for k, v := range s.Bindings {
+				d.Bindings[k] = v
+			}
 		}
 		d.Children = map[string][]*Node{}
 		for slot, cs := range s.Children {
@@ -494,6 +519,9 @@ func cloneNodeTree(root *Node) (*Node, error) {
 	return copies[root], nil
 }
 func cloneResponsiveMap(in map[string]ResponsiveValue) (map[string]ResponsiveValue, error) {
+	if in == nil {
+		return nil, nil
+	}
 	out := map[string]ResponsiveValue{}
 	for k, v := range in {
 		copy, err := cloneResponsiveValue(v)
@@ -547,11 +575,12 @@ func cloneReflect(v reflect.Value, active map[visit]bool) (any, error) {
 	}
 	switch v.Kind() {
 	case reflect.Interface:
+		if v.IsNil() {
+			return nil, nil
+		}
 		return cloneReflect(v.Elem(), active)
-	case reflect.String:
-		return v.String(), nil
-	case reflect.Bool:
-		return v.Bool(), nil
+	case reflect.String, reflect.Bool:
+		return v.Interface(), nil
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return v.Interface(), nil
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
@@ -559,6 +588,9 @@ func cloneReflect(v reflect.Value, active map[visit]bool) (any, error) {
 	case reflect.Float32, reflect.Float64:
 		return v.Interface(), nil
 	case reflect.Map:
+		if v.IsNil() {
+			return reflect.Zero(v.Type()).Interface(), nil
+		}
 		k := visit{v.Type(), v.Pointer()}
 		if active[k] {
 			return nil, fmt.Errorf("JSON-compatible value contains a reference cycle")
@@ -575,22 +607,17 @@ func cloneReflect(v reflect.Value, active map[visit]bool) (any, error) {
 			if e != nil {
 				return nil, e
 			}
-			cv := reflect.ValueOf(c)
-			if !cv.IsValid() {
-				cv = reflect.Zero(v.Type().Elem())
-			} else if !cv.Type().AssignableTo(v.Type().Elem()) {
-				if v.Type().Elem().Kind() == reflect.Interface {
-					boxed := reflect.New(v.Type().Elem()).Elem()
-					boxed.Set(cv)
-					cv = boxed
-				} else {
-					return nil, fmt.Errorf("cloned value %s is not assignable to %s", cv.Type(), v.Type().Elem())
-				}
+			cv, e := cloneAssignableValue(c, v.Type().Elem())
+			if e != nil {
+				return nil, e
 			}
 			out.SetMapIndex(it.Key(), cv)
 		}
 		return out.Interface(), nil
 	case reflect.Slice:
+		if v.IsNil() {
+			return reflect.Zero(v.Type()).Interface(), nil
+		}
 		k := visit{v.Type(), v.Pointer()}
 		if active[k] {
 			return nil, fmt.Errorf("JSON-compatible value contains a reference cycle")
@@ -603,17 +630,25 @@ func cloneReflect(v reflect.Value, active map[visit]bool) (any, error) {
 			if e != nil {
 				return nil, e
 			}
-			cv := reflect.ValueOf(c)
-			if !cv.IsValid() {
-				cv = reflect.Zero(v.Type().Elem())
+			cv, e := cloneAssignableValue(c, v.Type().Elem())
+			if e != nil {
+				return nil, e
 			}
-			if cv.Type().AssignableTo(v.Type().Elem()) {
-				out.Index(i).Set(cv)
-			} else if v.Type().Elem().Kind() == reflect.Interface {
-				out.Index(i).Set(cv)
-			} else {
-				return nil, fmt.Errorf("cloned value %s is not assignable to %s", cv.Type(), v.Type().Elem())
+			out.Index(i).Set(cv)
+		}
+		return out.Interface(), nil
+	case reflect.Array:
+		out := reflect.New(v.Type()).Elem()
+		for i := 0; i < v.Len(); i++ {
+			c, e := cloneReflect(v.Index(i), active)
+			if e != nil {
+				return nil, e
 			}
+			cv, e := cloneAssignableValue(c, v.Type().Elem())
+			if e != nil {
+				return nil, e
+			}
+			out.Index(i).Set(cv)
 		}
 		return out.Interface(), nil
 	case reflect.Ptr:
@@ -621,6 +656,35 @@ func cloneReflect(v reflect.Value, active map[visit]bool) (any, error) {
 	default:
 		return nil, fmt.Errorf("unsupported JSON-compatible value type %s", v.Type())
 	}
+}
+
+func cloneAssignableValue(value any, target reflect.Type) (reflect.Value, error) {
+	if value == nil {
+		switch target.Kind() {
+		case reflect.Interface, reflect.Map, reflect.Slice, reflect.Ptr, reflect.Func, reflect.Chan:
+			return reflect.Zero(target), nil
+		default:
+			return reflect.Value{}, fmt.Errorf("nil cloned value is not assignable to %s", target)
+		}
+	}
+	source := reflect.ValueOf(value)
+	if source.Type().AssignableTo(target) {
+		if target.Kind() == reflect.Interface && source.Type() != target {
+			boxed := reflect.New(target).Elem()
+			boxed.Set(source)
+			return boxed, nil
+		}
+		return source, nil
+	}
+	if target.Kind() == reflect.Interface && source.Type().Implements(target) {
+		boxed := reflect.New(target).Elem()
+		boxed.Set(source)
+		return boxed, nil
+	}
+	if source.Type().ConvertibleTo(target) {
+		return source.Convert(target), nil
+	}
+	return reflect.Value{}, fmt.Errorf("cloned value %s is not assignable or convertible to %s", source.Type(), target)
 }
 
 func responsiveValueFromAny(raw any) (ResponsiveValue, error) {

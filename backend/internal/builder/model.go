@@ -485,6 +485,7 @@ type Command struct {
 	StartIndex              int               `json:"startIndex,omitempty"`
 	WrapperComponentType    string            `json:"wrapperComponentType,omitempty"`
 	WrapperComponentVersion int               `json:"wrapperComponentVersion,omitempty"`
+	containerWasNil         bool
 }
 
 func (c *Command) UnmarshalJSON(data []byte) error {

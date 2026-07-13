@@ -25,6 +25,9 @@ func (r *MigrationRegistry) Register(from, to int, m Migration) error {
 	if r == nil {
 		return fmt.Errorf("migration registry is nil")
 	}
+	if r.steps == nil {
+		r.steps = map[int]migrationStep{}
+	}
 	if from <= 0 || to <= 0 || from > maxSafeInteger || to > maxSafeInteger {
 		return fmt.Errorf("migration versions must be positive integers")
 	}
@@ -89,7 +92,7 @@ func RunMigrations(input map[string]any, target int, r *MigrationRegistry) (map[
 		}
 		next, err := step.migrate(owned)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("migrate schema %d to %d: %w", current, step.to, err)
 		}
 		version, e := schemaVersion(next)
 		if e != nil || version != step.to {

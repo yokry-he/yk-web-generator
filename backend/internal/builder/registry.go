@@ -89,6 +89,9 @@ func (r *Registry) Register(d ComponentDescriptor) error {
 	if r == nil {
 		return fmt.Errorf("registry is nil")
 	}
+	if r.descriptors == nil {
+		r.descriptors = map[registryKey]ComponentDescriptor{}
+	}
 	if strings.TrimSpace(d.Type) == "" || d.Version <= 0 || d.Version > maxSafeInteger || !validKind(d.NodeKind) {
 		return fmt.Errorf("invalid component descriptor %q@%d", d.Type, d.Version)
 	}
@@ -134,6 +137,9 @@ func (r *Registry) Get(typ string, version int) (ComponentDescriptor, bool) {
 	return c, e == nil
 }
 func (r *Registry) List() []ComponentDescriptor {
+	if r == nil {
+		return nil
+	}
 	out := make([]ComponentDescriptor, 0, len(r.order))
 	for _, k := range r.order {
 		c, e := cloneDescriptor(r.descriptors[k])
@@ -144,6 +150,9 @@ func (r *Registry) List() []ComponentDescriptor {
 	return out
 }
 func (r *Registry) CanPlace(child, parent, slot string) bool {
+	if r == nil {
+		return false
+	}
 	for _, d := range r.descriptors {
 		if d.Type != child || !contains(d.AllowedParents, parent) {
 			continue
@@ -162,17 +171,23 @@ func (r *Registry) CanPlace(child, parent, slot string) bool {
 // batch. Configuration faults are programmer errors returned as Go errors,
 // unlike user-document faults returned by ValidateDocument.
 func (r *Registry) ValidateConfiguration() error {
+	if r == nil {
+		return fmt.Errorf("registry is nil")
+	}
 	types := map[string]bool{}
-	for _, d := range r.descriptors {
+	for _, key := range r.order {
+		d := r.descriptors[key]
 		types[d.Type] = true
 	}
-	for _, d := range r.descriptors {
+	for _, key := range r.order {
+		d := r.descriptors[key]
 		for _, p := range d.AllowedParents {
 			if !types[p] {
 				return fmt.Errorf("component %s@%d references unknown parent type %s", d.Type, d.Version, p)
 			}
 		}
-		for n, s := range d.Slots {
+		for _, n := range sortedSlotNames(d.Slots) {
+			s := d.Slots[n]
 			for _, a := range s.Accepts {
 				if !types[a] {
 					return fmt.Errorf("component %s@%d slot %s accepts unknown type %s", d.Type, d.Version, n, a)
