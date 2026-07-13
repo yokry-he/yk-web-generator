@@ -314,7 +314,7 @@ func TestMigrationRunnerVerifies002AfterDDLBeforeLedger(t *testing.T) {
 	verify := schemaVerificationSteps(DefaultMigrations()[1].schemaTables)
 	verify[1].rows = [][]driver.Value{{"yk_media_assets", "InnoDB", "utf8mb4_0900_ai_ci"}}
 	verify[2].rows = [][]driver.Value{{"yk_media_assets", "id", "varchar(64)", "NO", nil, "", ""}}
-	verify[3].rows = [][]driver.Value{{"yk_media_assets", "PRIMARY", int64(0), int64(1), "id"}}
+	verify[3].rows = [][]driver.Value{{"yk_media_assets", "PRIMARY", int64(0), int64(1), "id", nil, nil, "A", "BTREE", "YES"}}
 	verify[4].rows, verify[5].rows = nil, nil
 	steps = append(steps, verify...)
 	steps = append(steps, releaseStep())
