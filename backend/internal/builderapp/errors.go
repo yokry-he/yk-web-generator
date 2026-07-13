@@ -1,0 +1,48 @@
+package builderapp
+
+import "errors"
+
+// codedError 是应用层稳定错误的不可变实现。具体类型及字段不导出，调用方只能
+// 比较 sentinel 或读取稳定 code，不能在运行时改写面向用户的消息或协议编码。
+type codedError struct {
+	code    string
+	message string
+}
+
+func (e *codedError) Error() string { return e.message }
+func (e *codedError) Code() string  { return e.code }
+
+// 应用错误只描述业务语义，不包含 SQL、驱动、HTTP 状态或内部对象信息。
+// 传输层负责把稳定 code 映射为具体协议状态。
+var (
+	ErrInvalidArgument            error = &codedError{"invalid_argument", "请求参数无效"}
+	ErrNotFound                   error = &codedError{"not_found", "请求的资源不存在"}
+	ErrUnauthorized               error = &codedError{"unauthorized", "需要有效身份才能执行此操作"}
+	ErrForbidden                  error = &codedError{"forbidden", "当前身份无权执行此操作"}
+	ErrProjectBuilderExists       error = &codedError{"project_builder_exists", "项目已经存在 Builder 文档"}
+	ErrTemplatePackageUnsupported error = &codedError{"template_package_unsupported", "模板包不受支持"}
+	ErrDocumentConflict           error = &codedError{"document_revision_conflict", "文档已被其他操作更新"}
+	ErrPageConflict               error = &codedError{"page_revision_conflict", "页面已被其他操作更新"}
+	ErrCommandScopeInvalid        error = &codedError{"command_scope_invalid", "命令作用域与请求不一致"}
+	ErrIdempotencyReuse           error = &codedError{"idempotency_key_reused", "幂等键已用于不同请求"}
+	ErrRequestInProgress          error = &codedError{"request_in_progress", "相同请求正在处理中"}
+	ErrProcessingTokenLost        error = &codedError{"processing_token_lost", "请求处理租约已失效"}
+	ErrTemplateImmutable          error = &codedError{"template_immutable", "模板版本不可修改"}
+	ErrRevisionOutOfRange         error = &codedError{"revision_out_of_range", "修订号超出安全范围"}
+	ErrLimitExceeded              error = &codedError{"limit_exceeded", "请求超过允许限制"}
+	ErrRepositoryConflict         error = &codedError{"repository_conflict", "数据已被并发修改"}
+)
+
+// Code 提取可跨 API、任务和日志边界持久使用的应用错误编码。它通过 errors.As
+// 穿透 fmt.Errorf 的 %w 包装；nil 返回空字符串，未知错误统一隐藏为 internal_error，
+// 避免把存储或集成实现细节暴露给调用方。
+func Code(err error) string {
+	if err == nil {
+		return ""
+	}
+	var coded interface{ Code() string }
+	if errors.As(err, &coded) && coded.Code() != "" {
+		return coded.Code()
+	}
+	return "internal_error"
+}

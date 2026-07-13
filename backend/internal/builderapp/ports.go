@@ -1,0 +1,92 @@
+package builderapp
+
+import (
+	"context"
+	"time"
+
+	"yk-web-generator/backend/internal/builder"
+)
+
+// LockMode 是仓储读取的严格锁意图。适配器必须拒绝未知值，不能把它直接拼接为 SQL。
+type LockMode uint8
+
+const (
+	LockNone LockMode = iota
+	LockUpdate
+)
+
+func (mode LockMode) Valid() bool { return mode == LockNone || mode == LockUpdate }
+
+// Store 是一个读取视图或单个事务内部的 Builder 仓储。所有返回记录必须由调用方
+// 独立拥有。由 Transactions 回调获得的 Store 仅在回调期间有效，不得保存、异步使用
+// 或从回调中逃逸；LockUpdate 只允许用于事务 Store。
+type Store interface {
+	GetProject(context.Context, string, LockMode) (StoredProject, error)
+	CreateProject(context.Context, StoredProject) error
+	GetDocument(context.Context, string, LockMode) (StoredDocument, error)
+	CreateDocument(context.Context, StoredDocument) error
+	SaveDocument(context.Context, StoredDocument, SaveSet) error
+	ReserveReceipt(context.Context, ReceiptReservation) (ReceiptReservationResult, error)
+	LockReceipt(context.Context, string, string) (CommandReceipt, error)
+	CompleteReceipt(context.Context, CommandReceipt) error
+	CreateVersion(context.Context, StoredVersion) error
+	ListVersions(context.Context, string, PageRequest) ([]VersionSummary, error)
+	GetVersion(context.Context, string, string) (StoredVersion, error)
+	CreateTemplateVersion(context.Context, StoredTemplate, StoredTemplateVersion) error
+	ListTemplates(context.Context, TemplateFilter) ([]TemplateSummary, error)
+	GetTemplateVersion(context.Context, string, *uint64) (StoredTemplateVersion, error)
+	DeleteExpiredReceipts(context.Context, time.Time, int) (int, error)
+}
+
+// Transactions 划定应用用例的原子边界。WithinTransaction 必须只把同一底层事务的
+// Store 交给同步回调：回调返回错误即回滚，成功才提交，Store 不得逃逸。ReadStore
+// 仅用于无需写锁的一致读取，不得接受 LockUpdate。
+type Transactions interface {
+	WithinTransaction(context.Context, func(Store) error) error
+	ReadStore() Store
+}
+
+// Clock 返回 UTC 时间。实现必须在边界规范化为 UTC，避免数据库会话时区参与租约、
+// 保留期和审计排序；测试实现可返回固定时间。
+type Clock interface{ Now() time.Time }
+
+// IDGenerator 为业务用途生成不可预测且全局唯一的 ID。prefix 是受信任的用途前缀
+// （例如 bdoc_、bver_、btpl_、brec_），生成源不可用时返回错误而不是降级为弱随机数。
+type IDGenerator interface {
+	NewID(prefix string) (string, error)
+}
+
+// RegistryProvider 按模板包返回独立拥有的注册表。每次成功调用都必须返回新的
+// *builder.Registry；调用方注册额外描述符不能影响未来调用。未知包返回
+// ErrTemplatePackageUnsupported，具体包装配不属于应用边界。
+type RegistryProvider interface {
+	RegistryFor(templatePackageID string) (*builder.Registry, error)
+}
+
+// AuditEvent 是不含请求、令牌或传输头的应用审计事实。Metadata 仅保存非敏感、
+// 可稳定序列化的诊断标签，并在跨层传递时复制。
+type AuditEvent struct {
+	ActorID    string
+	Action     string
+	TargetID   string
+	OccurredAt time.Time
+	Metadata   map[string]string
+}
+
+func (event AuditEvent) Clone() AuditEvent {
+	if event.Metadata == nil {
+		return event
+	}
+	original := event.Metadata
+	event.Metadata = make(map[string]string, len(original))
+	for key, value := range original {
+		event.Metadata[key] = value
+	}
+	return event
+}
+
+// AuditSink 接收已经完成业务校验的审计事件。实现失败必须显式返回错误，是否令业务
+// 事务失败由具体用例决定，不能在端口实现内静默吞掉。
+type AuditSink interface {
+	Record(context.Context, AuditEvent) error
+}
