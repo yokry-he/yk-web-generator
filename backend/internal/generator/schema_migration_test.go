@@ -34,6 +34,9 @@ func TestBuilderMigrationLocksEveryTableContract(t *testing.T) {
 	if len(expectedBuilderTableDefinitions) != 8 {
 		t.Fatalf("expected exactly eight static table contracts, got %d", len(expectedBuilderTableDefinitions))
 	}
+	if len(expectedBuilderTableSuffixes) != 8 {
+		t.Fatalf("expected exactly eight static table suffix contracts, got %d", len(expectedBuilderTableSuffixes))
+	}
 	for table, contract := range expectedBuilderTableDefinitions {
 		got, err := parseCreateTableDefinitions(migration.UpSQL, table)
 		if err != nil {
@@ -42,6 +45,20 @@ func TestBuilderMigrationLocksEveryTableContract(t *testing.T) {
 		}
 		want := strings.Split(contract, "\n")
 		if err := compareDDLDefinitions(table, want, got); err != nil {
+			t.Error(err)
+		}
+
+		wantSuffix, exists := expectedBuilderTableSuffixes[table]
+		if !exists {
+			t.Errorf("table %s is missing its static suffix contract", table)
+			continue
+		}
+		gotSuffix, err := parseCreateTableSuffix(migration.UpSQL, table)
+		if err != nil {
+			t.Errorf("parse generated table %s suffix: %v", table, err)
+			continue
+		}
+		if err := compareTableSuffix(table, wantSuffix, gotSuffix); err != nil {
 			t.Error(err)
 		}
 	}
@@ -195,6 +212,17 @@ KEY idx_builder_asset_refs_page (page_id)
 CONSTRAINT fk_builder_asset_refs_document FOREIGN KEY (document_id) REFERENCES yk_builder_documents (id) ON DELETE CASCADE
 CONSTRAINT fk_builder_asset_refs_asset FOREIGN KEY (asset_id) REFERENCES yk_media_assets (id) ON DELETE RESTRICT
 CONSTRAINT fk_builder_asset_refs_page FOREIGN KEY (page_id) REFERENCES yk_builder_pages (id) ON DELETE CASCADE`,
+}
+
+var expectedBuilderTableSuffixes = map[string]string{
+	"yk_builder_documents":         "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 当前文档表；每个 yk_projects 项目最多一条记录，作为页面、版本、命令回执和资产引用的聚合根。';",
+	"yk_builder_pages":             "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 页面表；页面键、路由和排序位置均在单个文档内唯一，页面 JSON 由 page_revision 独立保护。';",
+	"yk_builder_command_receipts":  "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 命令回执表；以文档和幂等键去重请求，并记录 processing、completed、failed 全生命周期。';",
+	"yk_builder_versions":          "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 文档版本表；同一文档的版本号和内容摘要分别唯一，快照创建后不得原地修改。';",
+	"yk_builder_templates":         "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 模板主表；owner_scope 把 NULL 官方所有者规范化为 official，确保官方与个人模板 slug 都有可靠唯一作用域。';",
+	"yk_builder_template_versions": "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 模板版本表；版本号和内容摘要在模板内唯一，个人模板与文档来源仅通过业务元数据关联而不建立反向强外键。';",
+	"yk_media_assets":              "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='媒体资产表；对象位置全局唯一，同一所有者下相同内容摘要唯一，实际二进制存放在受管对象存储。';",
+	"yk_builder_asset_references":  "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 资产引用表；NULL 作用域通过持久生成列规范为空字符串，使文档级与未来节点级引用都能可靠去重。';",
 }
 
 func TestBuilderMigrationDownSQLIsExactReverseDependencyOrder(t *testing.T) {
@@ -451,6 +479,44 @@ func TestCompleteDDLComparatorRejectsContractDrift(t *testing.T) {
 	}
 }
 
+func TestTableSuffixComparatorRejectsOptionDrift(t *testing.T) {
+	const fixture = `CREATE TABLE IF NOT EXISTS fixture (
+  id VARCHAR(64) NOT NULL COMMENT '稳定 ID。',
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用于 suffix（含括号）和用户''s 引号测试的中文表注释。';`
+	const want = "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用于 suffix（含括号）和用户''s 引号测试的中文表注释。';"
+	mutations := []struct {
+		name string
+		sql  string
+	}{
+		{name: "wrong engine", sql: strings.Replace(fixture, "ENGINE=InnoDB", "ENGINE=MyISAM", 1)},
+		{name: "wrong charset", sql: strings.Replace(fixture, "CHARSET=utf8mb4", "CHARSET=utf8", 1)},
+		{name: "wrong collation", sql: strings.Replace(fixture, "COLLATE=utf8mb4_0900_ai_ci", "COLLATE=utf8mb4_bin", 1)},
+		{name: "missing comment", sql: strings.Replace(fixture, " COMMENT='用于 suffix（含括号）和用户''s 引号测试的中文表注释。'", "", 1)},
+		{name: "changed comment", sql: strings.Replace(fixture, "中文表注释", "被篡改的表注释", 1)},
+		{name: "content after semicolon", sql: fixture + " ROW_FORMAT=DYNAMIC"},
+	}
+
+	for _, mutation := range mutations {
+		t.Run(mutation.name, func(t *testing.T) {
+			got, err := parseCreateTableSuffix(mutation.sql, "fixture")
+			if err == nil {
+				err = compareTableSuffix("fixture", want, got)
+			} else {
+				err = fmt.Errorf("table %q suffix mismatch: want %q, got parse error: %v", "fixture", want, err)
+			}
+			if err == nil {
+				t.Fatal("expected table suffix comparator to reject option drift")
+			}
+			for _, fragment := range []string{"fixture", "suffix", "want", "got"} {
+				if !strings.Contains(err.Error(), fragment) {
+					t.Fatalf("expected useful suffix diff %q to contain %q", err, fragment)
+				}
+			}
+		})
+	}
+}
+
 func TestCreateTableDefinitionParserRejectsNonCanonicalFormatting(t *testing.T) {
 	const fixture = `CREATE TABLE IF NOT EXISTS fixture (
   id VARCHAR(64) NOT NULL COMMENT '稳定 ID。',
@@ -537,6 +603,61 @@ func parseCreateTableDefinitions(sql string, table string) ([]string, error) {
 	return definitions, nil
 }
 
+func parseCreateTableSuffix(sql string, table string) (string, error) {
+	marker := "CREATE TABLE IF NOT EXISTS " + table + " ("
+	start := strings.Index(sql, marker)
+	if start < 0 {
+		return "", fmt.Errorf("table %q suffix cannot be parsed because its CREATE TABLE marker was not found", table)
+	}
+	openingParenthesis := start + len(marker) - 1
+	closingParenthesis, err := matchingCreateTableParenthesis(sql, openingParenthesis)
+	if err != nil {
+		return "", fmt.Errorf("table %q suffix: %w", table, err)
+	}
+	if !strings.HasPrefix(sql[closingParenthesis:], ") ") {
+		return "", fmt.Errorf("table %q suffix must start on the closing-parenthesis line after exactly one space", table)
+	}
+
+	suffixStart := closingParenthesis + len(") ")
+	semicolon, err := unquotedSemicolon(sql, suffixStart)
+	if err != nil {
+		return "", fmt.Errorf("table %q suffix: %w", table, err)
+	}
+	suffix := sql[suffixStart : semicolon+1]
+	if strings.ContainsRune(suffix, '\n') || strings.ContainsRune(suffix, '\r') {
+		return "", fmt.Errorf("table %q suffix must remain on one canonical line, got %q", table, suffix)
+	}
+
+	tail := sql[semicolon+1:]
+	validTail := tail == "" || tail == "\n" || strings.HasPrefix(tail, "\n\nCREATE TABLE IF NOT EXISTS ")
+	if !validTail {
+		return "", fmt.Errorf("table %q suffix has unexpected content after its unique semicolon: got %q", table, tail)
+	}
+	return suffix, nil
+}
+
+func unquotedSemicolon(sql string, start int) (int, error) {
+	inQuotedString := false
+	for index := start; index < len(sql); index++ {
+		character := sql[index]
+		if character == '\'' {
+			if inQuotedString && index+1 < len(sql) && sql[index+1] == '\'' {
+				index++
+				continue
+			}
+			inQuotedString = !inQuotedString
+			continue
+		}
+		if character == ';' && !inQuotedString {
+			return index, nil
+		}
+	}
+	if inQuotedString {
+		return 0, fmt.Errorf("contains an unterminated quoted string")
+	}
+	return 0, fmt.Errorf("must end with exactly one semicolon")
+}
+
 func matchingCreateTableParenthesis(sql string, openingParenthesis int) (int, error) {
 	depth := 0
 	inQuotedString := false
@@ -580,6 +701,13 @@ func compareDDLDefinitions(table string, want []string, got []string) error {
 		if want[index] != got[index] {
 			return fmt.Errorf("table %q definition %d mismatch: want %q, got %q", table, index, want[index], got[index])
 		}
+	}
+	return nil
+}
+
+func compareTableSuffix(table string, want string, got string) error {
+	if want != got {
+		return fmt.Errorf("table %q suffix mismatch: want %q, got %q", table, want, got)
 	}
 	return nil
 }
