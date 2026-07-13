@@ -33,6 +33,11 @@ function isPositiveSafeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0
 }
 
+/** Canonical UTF-16 lexical order shared with the Go validator. */
+function compareCanonicalSlotName(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
 const BUILDER_NODE_KINDS = new Set<unknown>([
   'page-root',
   'section',
@@ -344,7 +349,10 @@ export function validateBuilderDocument(
       }
 
       if (descriptor !== undefined) {
-        for (const [slotName, slot] of Object.entries(descriptor.slots)) {
+        const descriptorSlots = Object.entries(descriptor.slots).sort(
+          ([left], [right]) => compareCanonicalSlotName(left, right),
+        )
+        for (const [slotName, slot] of descriptorSlots) {
           const slotValue = Object.hasOwn(children, slotName)
             ? children[slotName]
             : undefined
@@ -370,7 +378,9 @@ export function validateBuilderDocument(
       }
 
       frames.push({ kind: 'exit', nodeValue: currentValue })
-      const childSlots = Object.entries(children)
+      const childSlots = Object.entries(children).sort(([left], [right]) =>
+        compareCanonicalSlotName(left, right),
+      )
       for (
         let slotIndex = childSlots.length - 1;
         slotIndex >= 0;

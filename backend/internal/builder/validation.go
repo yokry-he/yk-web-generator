@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf16"
 )
 
 // ValidationError is stable API data. Code is machine-readable; Path uses the
@@ -33,13 +34,23 @@ func addErr(out *[]ValidationError, code, path, msg string) {
 	*out = append(*out, ValidationError{code, path, msg})
 }
 
+type validationFrameKind uint8
+
+const (
+	validationFrameNode validationFrameKind = iota
+	validationFrameExit
+	validationFrameSlot
+)
+
 type validationFrame struct {
-	node     *Node
-	path     *pathRef
-	parent   *ComponentDescriptor
-	slot     *SlotDescriptor
-	slotName string
-	exit     bool
+	kind       validationFrameKind
+	node       *Node
+	path       *pathRef
+	parent     *ComponentDescriptor
+	slot       *SlotDescriptor
+	slotName   string
+	descriptor *ComponentDescriptor
+	children   []*Node
 }
 
 // ValidateDocument performs an iterative, deterministic traversal. Path nodes
@@ -93,8 +104,29 @@ func ValidateDocument(doc Document, registry *Registry) []ValidationError {
 		for len(stack) > 0 {
 			f := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			if f.exit {
+			if f.kind == validationFrameExit {
 				delete(active, f.node)
+				continue
+			}
+			if f.kind == validationFrameSlot {
+				var slotDescriptor *SlotDescriptor
+				if f.descriptor != nil {
+					if slot, ok := f.descriptor.Slots[f.slotName]; ok {
+						copy := slot
+						slotDescriptor = &copy
+					} else {
+						addErr(&errs, "slot_unknown", pathString(f.path, ""), fmt.Sprintf("Slot %s is not declared by %s@%d.", f.slotName, f.descriptor.Type, f.descriptor.Version))
+					}
+				}
+				for ci := len(f.children) - 1; ci >= 0; ci-- {
+					childPath := &pathRef{parent: f.path, segment: fmt.Sprintf("[%d]", ci)}
+					var parent *ComponentDescriptor
+					if f.descriptor != nil && slotDescriptor != nil {
+						copy := *f.descriptor
+						parent = &copy
+					}
+					stack = append(stack, validationFrame{node: f.children[ci], path: childPath, parent: parent, slot: slotDescriptor, slotName: f.slotName})
+				}
 				continue
 			}
 			if f.node == nil {
@@ -117,7 +149,7 @@ func ValidateDocument(doc Document, registry *Registry) []ValidationError {
 				continue
 			}
 			active[n] = true
-			stack = append(stack, validationFrame{node: n, exit: true})
+			stack = append(stack, validationFrame{node: n, kind: validationFrameExit})
 			if strings.TrimSpace(n.ID) == "" {
 				addErr(&errs, "node_id_invalid", pathString(f.path, ".id"), "Node ID must be a non-empty string.")
 			} else if nodeIDs[n.ID] {
@@ -132,7 +164,7 @@ func ValidateDocument(doc Document, registry *Registry) []ValidationError {
 				addErr(&errs, "node_kind_invalid", pathString(f.path, ".kind"), "Node kind must be a supported builder node kind.")
 			}
 			if !componentVersionValid {
-				addErr(&errs, "component_version_invalid", pathString(f.path, ".componentVersion"), "Component version must be a positive integer.")
+				addErr(&errs, "component_version_invalid", pathString(f.path, ".componentVersion"), "Component version must be a positive safe integer.")
 			}
 			if componentTypeValid && !known[n.ComponentType] {
 				addErr(&errs, "component_unknown", pathString(f.path, ".componentType"), fmt.Sprintf("Component type %s is not registered.", n.ComponentType))
@@ -160,33 +192,16 @@ func ValidateDocument(doc Document, registry *Registry) []ValidationError {
 					}
 				}
 			}
-			names := make([]string, 0, len(n.Children))
-			for name := range n.Children {
-				names = append(names, name)
-			}
-			sort.Strings(names)
+			names := sortedNodeSlotNames(n.Children)
 			for si := len(names) - 1; si >= 0; si-- {
 				name := names[si]
-				children := n.Children[name]
-				var sd *SlotDescriptor
+				slotPath := &pathRef{parent: f.path, segment: ".children." + name}
+				var descriptor *ComponentDescriptor
 				if hasDesc {
-					s, ok := desc.Slots[name]
-					if !ok {
-						addErr(&errs, "slot_unknown", pathString(f.path, ".children."+name), fmt.Sprintf("Slot %s is not declared by %s@%d.", name, desc.Type, desc.Version))
-					} else {
-						copy := s
-						sd = &copy
-					}
+					copy := desc
+					descriptor = &copy
 				}
-				for ci := len(children) - 1; ci >= 0; ci-- {
-					cp := &pathRef{parent: f.path, segment: fmt.Sprintf(".children.%s[%d]", name, ci)}
-					var dp *ComponentDescriptor
-					if hasDesc {
-						copy := desc
-						dp = &copy
-					}
-					stack = append(stack, validationFrame{node: children[ci], path: cp, parent: dp, slot: sd, slotName: name})
-				}
+				stack = append(stack, validationFrame{kind: validationFrameSlot, path: slotPath, descriptor: descriptor, slotName: name, children: n.Children[name]})
 			}
 		}
 	}
@@ -200,6 +215,23 @@ func sortedSlotNames(m map[string]SlotDescriptor) []string {
 	for k := range m {
 		a = append(a, k)
 	}
-	sort.Strings(a)
+	sort.Slice(a, func(i, j int) bool { return canonicalSlotLess(a[i], a[j]) })
 	return a
+}
+func sortedNodeSlotNames(m map[string][]*Node) []string {
+	a := make([]string, 0, len(m))
+	for k := range m {
+		a = append(a, k)
+	}
+	sort.Slice(a, func(i, j int) bool { return canonicalSlotLess(a[i], a[j]) })
+	return a
+}
+func canonicalSlotLess(left, right string) bool {
+	l, r := utf16.Encode([]rune(left)), utf16.Encode([]rune(right))
+	for i := 0; i < len(l) && i < len(r); i++ {
+		if l[i] != r[i] {
+			return l[i] < r[i]
+		}
+	}
+	return len(l) < len(r)
 }

@@ -274,6 +274,45 @@ describe('validateBuilderDocument', () => {
     )
   })
 
+  it('uses canonical slot order while keeping each unknown-slot error with its subtree', () => {
+    const document = createBuilderFixture()
+    const { root, hero } = homeNodes(document)
+    const invalidHero = cloneNode(hero, '')
+    root.children = {
+      zeta: [null as unknown as BuilderNode],
+      default: [],
+      alpha: [invalidHero],
+    }
+
+    expect(validate(document)).toEqual([
+      {
+        code: 'slot_min_violation',
+        path: 'pages[0].root.children.default',
+        message: 'Slot default requires at least 1 child nodes; received 0.',
+      },
+      {
+        code: 'slot_unknown',
+        path: 'pages[0].root.children.alpha',
+        message: 'Slot alpha is not declared by layout.page-root@1.',
+      },
+      {
+        code: 'node_id_invalid',
+        path: 'pages[0].root.children.alpha[0].id',
+        message: 'Node ID must be a non-empty string.',
+      },
+      {
+        code: 'slot_unknown',
+        path: 'pages[0].root.children.zeta',
+        message: 'Slot zeta is not declared by layout.page-root@1.',
+      },
+      {
+        code: 'node_invalid',
+        path: 'pages[0].root.children.zeta[0]',
+        message: 'Builder node must be an object.',
+      },
+    ])
+  })
+
   it('enforces minimum and maximum slot sizes', () => {
     const belowMinimum = createBuilderFixture()
     belowMinimum.pages[0]!.root.children.default = []

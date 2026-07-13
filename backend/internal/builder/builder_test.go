@@ -264,6 +264,22 @@ func TestValidationMatchesTypeScriptErrorSetAndPlacementOrder(t *testing.T) {
 	}
 }
 
+func TestValidationCanonicalSlotOrderMatchesTypeScript(t *testing.T) {
+	doc := FixtureDocument()
+	root := doc.Pages[0].Root
+	hero, _ := locate(&doc, "hero-main")
+	bad, err := cloneNodeTree(hero.node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad.ID = ""
+	root.Children = map[string][]*Node{"zeta": {nil}, "default": {}, "alpha": {bad}}
+	want := []ValidationError{{"slot_min_violation", "pages[0].root.children.default", "Slot default requires at least 1 child nodes; received 0."}, {"slot_unknown", "pages[0].root.children.alpha", "Slot alpha is not declared by layout.page-root@1."}, {"node_id_invalid", "pages[0].root.children.alpha[0].id", "Node ID must be a non-empty string."}, {"slot_unknown", "pages[0].root.children.zeta", "Slot zeta is not declared by layout.page-root@1."}, {"node_invalid", "pages[0].root.children.zeta[0]", "Builder node must be an object."}}
+	if got := ValidateDocument(doc, FixtureRegistry()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("canonical slot errors\n got: %+v\nwant: %+v", got, want)
+	}
+}
+
 func TestValidationScalarErrorsShortCircuitRegistryLookup(t *testing.T) {
 	doc := FixtureDocument()
 	hero, _ := locate(&doc, "hero-main")
@@ -280,12 +296,9 @@ func TestValidationScalarErrorsShortCircuitRegistryLookup(t *testing.T) {
 	hero, _ = locate(&doc, "hero-main")
 	hero.node.ComponentVersion = maxSafeInteger + 1
 	errs = ValidateDocument(doc, FixtureRegistry())
-	codes = nil
-	for _, e := range errs {
-		codes = append(codes, e.Code)
-	}
-	if !reflect.DeepEqual(codes, []string{"component_version_invalid"}) {
-		t.Fatalf("unsafe version errors = %v", codes)
+	want := []ValidationError{{Code: "component_version_invalid", Path: "pages[0].root.children.default[0].children.default[0].children.default[0].componentVersion", Message: "Component version must be a positive safe integer."}}
+	if !reflect.DeepEqual(errs, want) {
+		t.Fatalf("unsafe version errors = %+v", errs)
 	}
 }
 
