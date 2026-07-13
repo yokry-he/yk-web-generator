@@ -1,17 +1,44 @@
 package builder
 
+import (
+	"bytes"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+)
+
+// canonicalDocumentV1 is the single cross-language fixture used by both the
+// Go domain and the Vue builder. Embedding makes FixtureDocument usable from
+// any process working directory without introducing a runtime filesystem read.
+//
+//go:embed testdata/document-v1.json
+var canonicalDocumentV1 []byte
+
 func node(id string, kind NodeKind, typ string, props map[string]any, children map[string][]*Node, label string) *Node {
 	return &Node{ID: id, Kind: kind, ComponentType: typ, ComponentVersion: 1, Props: props, Styles: map[string]ResponsiveValue{}, Responsive: map[string]ResponsiveValue{}, Effects: []EffectConfig{}, Bindings: map[string]DataBinding{}, Visibility: ResponsiveValue{Base: true}, Editor: EditorMetadata{Label: label}, Children: children}
 }
 
-// FixtureDocument builds a fresh deterministic v1 document. No returned map,
-// slice, or node pointer is shared with another invocation.
+// FixtureDocument decodes a fresh deterministic v1 document from the canonical
+// shared JSON. Every call owns all maps, slices and node pointers it returns.
+// An invalid embedded fixture is a build-time programming error, so it panics
+// immediately rather than allowing tests or examples to proceed inconsistently.
 func FixtureDocument() Document {
-	hero := node("hero-main", NodeComponent, "content.hero", map[string]any{"eyebrow": "Personal site", "heading": "Build a memorable personal presence"}, map[string][]*Node{"default": {}}, "Main hero")
-	container := node("home-hero-container", NodeContainer, "layout.container", map[string]any{}, map[string][]*Node{"default": {hero}}, "Hero container")
-	section := node("home-hero-section", NodeSection, "layout.section", map[string]any{}, map[string][]*Node{"default": {container}}, "Hero section")
-	root := node("home-page-root", NodePageRoot, "layout.page-root", map[string]any{}, map[string][]*Node{"default": {section}}, "Home page")
-	return Document{ID: "builder-fixture-v1", ProjectID: "fixture-project", TemplatePackageID: "personal-site", SchemaVersion: 1, Revision: 0, GlobalSettings: GlobalSettings{DefaultThemeID: "personal-light", Breakpoints: []BreakpointDefinition{{BreakpointMobile, 0}, {BreakpointTablet, 768}, {BreakpointDesktop, 1200}}, Typography: Typography{"Inter", "Inter", "JetBrains Mono"}, SEODefaults: SEODefaults{" | Personal Site", "A personal site built with the visual builder."}}, DataSources: map[string]any{}, AssetIDs: []string{}, Pages: []Page{{ID: "home-page", Key: "home", Title: "Home", RoutePath: "/", SEO: PageSEO{"Home", "A personal site home page."}, Root: root}}}
+	decoder := json.NewDecoder(bytes.NewReader(canonicalDocumentV1))
+	decoder.DisallowUnknownFields()
+
+	var document Document
+	if err := decoder.Decode(&document); err != nil {
+		panic(fmt.Errorf("decode canonical builder v1 fixture: %w", err))
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if err == nil {
+			panic("canonical builder v1 fixture has a trailing JSON value")
+		}
+		panic(fmt.Errorf("canonical builder v1 fixture has trailing data: %w", err))
+	}
+	return document
 }
 
 // FixtureRegistry returns a fresh registry matching FixtureDocument.

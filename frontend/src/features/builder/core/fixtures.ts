@@ -1,112 +1,85 @@
+import canonicalDocumentJson from '../../../../../backend/internal/builder/testdata/document-v1.json'
+
+import { createFixtureRegistry } from './registry'
 import {
   BUILDER_SCHEMA_VERSION,
   type BuilderDocument,
-  type BuilderNode,
 } from './types'
+import { validateBuilderDocument } from './validation'
 
-/** Creates a complete node with empty optional editor/runtime configuration. */
-function createNode(
-  node: Pick<
-    BuilderNode,
-    'id' | 'kind' | 'componentType' | 'editor' | 'children'
-  > &
-    Partial<Pick<BuilderNode, 'props'>>,
-): BuilderNode {
-  return {
-    id: node.id,
-    kind: node.kind,
-    componentType: node.componentType,
-    componentVersion: 1,
-    props: node.props ?? {},
-    styles: {},
-    responsive: {},
-    effects: [],
-    bindings: {},
-    visibility: { base: true },
-    editor: node.editor,
-    children: node.children,
+/**
+ * Narrows the imported JSON only after checking the runtime domain contract.
+ * This keeps the canonical JSON—not a second TypeScript literal—as the v1
+ * fixture source while still exposing a precise BuilderDocument return type.
+ */
+function assertBuilderDocument(
+  value: unknown,
+): asserts value is BuilderDocument {
+  const candidate = value as BuilderDocument
+  if (candidate.schemaVersion !== BUILDER_SCHEMA_VERSION) {
+    throw new Error(
+      `Canonical builder fixture must use schema version ${BUILDER_SCHEMA_VERSION}.`,
+    )
+  }
+
+  const errors = validateBuilderDocument(candidate, createFixtureRegistry())
+  if (errors.length > 0) {
+    throw new Error(
+      `Canonical builder fixture is invalid: ${errors
+        .map((error) => `${error.path}: ${error.message}`)
+        .join('; ')}`,
+    )
   }
 }
 
 /**
- * Returns a deterministic, fully independent v1 document for tests and examples.
- * The literal is rebuilt on each call so consumers may safely mutate their copy.
+ * Iteratively clones JSON-compatible state so deeply nested builder trees do
+ * not depend on the call stack or structuredClone implementation limits.
  */
-export function createBuilderFixture(): BuilderDocument {
-  const hero = createNode({
-    id: 'hero-main',
-    kind: 'component',
-    componentType: 'content.hero',
-    props: {
-      eyebrow: 'Personal site',
-      heading: 'Build a memorable personal presence',
-    },
-    editor: { locked: false, label: 'Main hero' },
-    children: { default: [] },
-  })
-
-  const container = createNode({
-    id: 'home-hero-container',
-    kind: 'container',
-    componentType: 'layout.container',
-    editor: { locked: false, label: 'Hero container' },
-    children: { default: [hero] },
-  })
-
-  const section = createNode({
-    id: 'home-hero-section',
-    kind: 'section',
-    componentType: 'layout.section',
-    editor: { locked: false, label: 'Hero section' },
-    children: { default: [container] },
-  })
-
-  const root = createNode({
-    id: 'home-page-root',
-    kind: 'page-root',
-    componentType: 'layout.page-root',
-    editor: { locked: false, label: 'Home page' },
-    children: { default: [section] },
-  })
-
-  return {
-    id: 'builder-fixture-v1',
-    projectId: 'fixture-project',
-    templatePackageId: 'personal-site',
-    schemaVersion: BUILDER_SCHEMA_VERSION,
-    revision: 0,
-    globalSettings: {
-      defaultThemeId: 'personal-light',
-      breakpoints: [
-        { id: 'mobile', minWidth: 0 },
-        { id: 'tablet', minWidth: 768 },
-        { id: 'desktop', minWidth: 1200 },
-      ],
-      typography: {
-        display: 'Inter',
-        body: 'Inter',
-        mono: 'JetBrains Mono',
-      },
-      seoDefaults: {
-        titleSuffix: ' | Personal Site',
-        description: 'A personal site built with the visual builder.',
-      },
-    },
-    dataSources: {},
-    assetIds: [],
-    pages: [
-      {
-        id: 'home-page',
-        key: 'home',
-        title: 'Home',
-        routePath: '/',
-        sortOrder: 0,
-        seo: {
-          title: 'Home',
-          description: 'A personal site home page.',
-        },
-        root,
-      },
-    ],
+function cloneJsonTree<T>(source: T): T {
+  if (source === null || typeof source !== 'object') {
+    return source
   }
+
+  const root: unknown = Array.isArray(source) ? [] : {}
+  const pending: Array<{
+    source: Record<string, unknown> | unknown[]
+    target: Record<string, unknown> | unknown[]
+  }> = [
+    {
+      source: source as Record<string, unknown> | unknown[],
+      target: root as Record<string, unknown> | unknown[],
+    },
+  ]
+
+  while (pending.length > 0) {
+    const current = pending.pop()!
+    for (const [key, value] of Object.entries(current.source)) {
+      let cloned: unknown = value
+      if (value !== null && typeof value === 'object') {
+        cloned = Array.isArray(value) ? [] : {}
+        pending.push({
+          source: value as Record<string, unknown> | unknown[],
+          target: cloned as Record<string, unknown> | unknown[],
+        })
+      }
+
+      Object.defineProperty(current.target, key, {
+        value: cloned,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    }
+  }
+
+  return root as T
+}
+
+assertBuilderDocument(canonicalDocumentJson)
+const canonicalDocument: BuilderDocument = canonicalDocumentJson
+
+/** Returns a fresh v1 document cloned from the cross-language fixture. */
+export function createBuilderFixture(): BuilderDocument {
+  return cloneJsonTree(canonicalDocument)
 }

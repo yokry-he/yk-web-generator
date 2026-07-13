@@ -63,6 +63,84 @@ The backend scanner only treats `$M{...}` as generator macros. Vue syntax such a
 
 `POST /api/templates/scan` accepts an optional `templateId` and returns detected variables, required variables, missing variables, extra variables, and a percentage coverage score.
 
+## 个人站点 Builder Phase 1 领域核心
+
+Phase 1 建立的是可视化个人站点 Builder 的可测试领域核心，而不是可操作的编辑器页面。核心契约在 TypeScript 与 Go 两端保持一致，为后续画布、组件面板、属性面板、保存 API 和模板生成提供稳定边界。
+
+### 目录与模块职责
+
+```text
+frontend/src/features/builder/core/
+  types.ts          BuilderDocument、BuilderNode 与共享值对象类型
+  registry.ts       版本化组件描述符、插槽和父子放置规则
+  validation.ts     文档结构、节点唯一性和组件放置校验
+  commands.ts       不可变编辑命令、紧凑逆命令和原子失败边界
+  history.ts        最多 100 步的 undo/redo 历史
+  migrations.ts     连续、显式、不可变的 schema 迁移注册表
+  fixtures.ts       从共享 JSON 加载并迭代深拷贝 v1 fixture
+  contract.test.ts  TypeScript 侧共享契约与所有权测试
+
+backend/internal/builder/
+  model.go          与 TypeScript 对齐的严格 JSON 传输模型
+  registry.go       服务端组件注册与放置规则
+  validation.go     服务端确定性文档校验
+  command.go        与前端命令语义一致的不可变命令执行
+  migration.go      服务端 schema 迁移管线
+  fixture.go        嵌入并严格解码共享 v1 fixture
+  testdata/document-v1.json
+                    TypeScript 与 Go 唯一共享的规范 fixture
+```
+
+### 数据流与不变量
+
+领域数据按以下顺序流动：
+
+```text
+BuilderDocument
+  -> registry + validation（拒绝未知组件、重复 ID 和非法插槽关系）
+  -> command（从旧文档生成新文档 + 紧凑 inverse，不修改输入）
+  -> history（记录 command/inverse，驱动 undo/redo）
+  -> migration（读取旧 schema 时逐版本迁移到当前版本）
+```
+
+- `schemaVersion` 表示持久化 JSON 结构版本；v1 的规范值为 `1`。它只通过显式迁移提升，不等同于文档编辑次数。
+- `revision` 表示同一 schema 下的编辑修订号，后续可用于乐观并发控制。
+- 每个页面必须拥有 `page-root`，节点 ID 在整份文档中唯一；组件的类型和版本必须存在于 registry，父组件与目标 slot 必须同时允许该放置关系。
+- 命令执行具备原子性：校验失败不会修改输入；成功时返回新文档和可执行的 inverse。新命令会清空 redo 栈，历史最多保留 100 步。
+- `backend/internal/builder/testdata/document-v1.json` 是 v1 fixture 的唯一事实源，固定使用两空格缩进并保留文件末尾换行。前端通过静态 JSON import 使用它，Go 通过 `go:embed` 使用同一文件，因此浏览器运行时不依赖文件系统。
+- `createBuilderFixture()` 与 `FixtureDocument()` 每次都返回完全独立的对象；调用方修改嵌套节点、数组或 map 不会污染后续调用。
+
+### 扩展 Builder 核心
+
+新增组件描述符时，在前端 `createFixtureRegistry` 与 Go `FixtureRegistry` 中注册同一个 `type@version`，同时声明节点种类、允许的父组件、命名 slot 的 `accepts/min/max` 以及默认属性。新增或调整后必须补充 registry、placement 和 document validation 测试，避免仅在 UI 层限制非法结构。
+
+新增编辑命令时，应在两端命令联合类型中增加明确的 JSON 字段，保持零值、显式 `null` 和字段存在性语义；实现必须不修改输入，并提供能精确恢复原状态的紧凑 inverse。命令测试至少覆盖成功、inverse 往返、非法 ID/索引/放置关系、调用方传入对象的所有权和失败原子性。
+
+新增 schema 版本时，先定义旧版本到下一连续版本的单步迁移，再分别注册到 TypeScript 与 Go migration registry。迁移必须复制输入、更新 `schemaVersion`、保留未知业务数据，并测试缺失迁移、重复注册、迁移异常和最终文档校验。不要直接让读取代码“兼容所有历史形状”，也不要用 `revision` 代替 schema migration。
+
+### 验证命令
+
+```bash
+# 前端 Builder 单元与契约测试
+npm --prefix frontend test
+
+# 前端类型检查与生产构建
+npm --prefix frontend run build
+
+# Go 全仓测试，以及 Builder 竞态检测
+go test ./...
+go test -race ./backend/internal/builder
+
+# 确认现有个人主页模板仍可独立构建
+npm --prefix templates/personal-homepage-vue/source run build
+```
+
+### Phase 1 范围边界与后续方向
+
+Phase 1 **没有**新增数据库表、数据库迁移、HTTP route、可视化编辑器 UI、拖拽交互、`dnd-kit` 集成、个人主页业务组件，也没有改变生成项目的输出。当前交付只锁定领域模型、校验、命令/逆命令、历史、schema migration 和跨语言 fixture。
+
+Phase 2 将在该核心之上接入编辑器应用层与界面，包括画布/图层树/组件面板/属性面板、断点预览、真实个人主页组件描述符、拖拽适配器、草稿保存 API 与持久化设计；生成器消费 BuilderDocument 的转换流程也会在边界和兼容策略明确后单独实现。
+
 ## Run
 
 ```bash

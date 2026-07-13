@@ -1,8 +1,10 @@
 package builder
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,6 +28,83 @@ func TestFixtureValidates(t *testing.T) {
 	document := FixtureDocument()
 	if problems := ValidateDocument(document, FixtureRegistry()); len(problems) != 0 {
 		t.Fatalf("expected valid fixture, got %+v", problems)
+	}
+}
+
+func TestCanonicalV1FixtureIsStableAndMatchesGoFixture(t *testing.T) {
+	raw, err := os.ReadFile("testdata/document-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasSuffix(raw, []byte("\n")) {
+		t.Fatal("canonical fixture must end with a newline")
+	}
+	var formatted bytes.Buffer
+	if err = json.Indent(&formatted, bytes.TrimSpace(raw), "", "  "); err != nil {
+		t.Fatalf("canonical fixture is invalid JSON: %v", err)
+	}
+	formatted.WriteByte('\n')
+	if !bytes.Equal(raw, formatted.Bytes()) {
+		t.Fatal("canonical fixture must use stable two-space indentation")
+	}
+
+	var canonical Document
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err = decoder.Decode(&canonical); err != nil {
+		t.Fatalf("strictly decode canonical fixture: %v", err)
+	}
+	if decoder.Decode(&struct{}{}) == nil {
+		t.Fatal("canonical fixture contains trailing JSON values")
+	}
+	if problems := ValidateDocument(canonical, FixtureRegistry()); len(problems) != 0 {
+		t.Fatalf("canonical fixture is invalid: %+v", problems)
+	}
+	if !reflect.DeepEqual(canonical, FixtureDocument()) {
+		t.Fatal("FixtureDocument does not match the canonical JSON semantics")
+	}
+}
+
+func TestFixtureDocumentOwnsCanonicalState(t *testing.T) {
+	first := FixtureDocument()
+	first.GlobalSettings.Breakpoints[0].MinWidth = 999
+	first.Pages[0].Root.Children["default"][0].Children["default"] = nil
+	first.Pages[0].Root.Props["injected"] = true
+
+	second := FixtureDocument()
+	if second.GlobalSettings.Breakpoints[0].MinWidth != 0 || len(second.Pages[0].Root.Children["default"][0].Children["default"]) != 1 {
+		t.Fatal("FixtureDocument leaked caller mutations into a later invocation")
+	}
+	if _, exists := second.Pages[0].Root.Props["injected"]; exists {
+		t.Fatal("FixtureDocument shared a nested props map")
+	}
+}
+
+func TestDocumentJSONRoundTripPreservesExplicitNullablePresence(t *testing.T) {
+	document := FixtureDocument()
+	hero, ok := locate(&document, "hero-main")
+	if !ok {
+		t.Fatal("canonical fixture is missing hero-main")
+	}
+	value := ResponsiveValue{Base: "auto"}
+	if err := value.Set(BreakpointTablet, nil); err != nil {
+		t.Fatal(err)
+	}
+	hero.node.Responsive["width"] = value
+
+	raw, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Document
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err = decoder.Decode(&decoded); err != nil {
+		t.Fatalf("strictly decode marshaled document: %v", err)
+	}
+	decodedHero, ok := locate(&decoded, "hero-main")
+	if !ok || !decodedHero.node.Responsive["width"].HasTablet() || decodedHero.node.Responsive["width"].Tablet != nil {
+		t.Fatal("explicit nullable responsive override lost JSON presence")
 	}
 }
 
