@@ -131,6 +131,7 @@ Infrastructure
 - `id VARCHAR(64)`：Builder 文档稳定 ID。
 - `project_id VARCHAR(64)`：关联 `yk_projects.id`，一个项目最多一个当前 Builder 文档。
 - `template_package_id VARCHAR(190)`：创建文档时使用的模板包稳定 ID。
+- `source_template_id VARCHAR(64) NULL`、`source_template_version_number BIGINT UNSIGNED NULL`：记录克隆来源；个人模板不写入旧 `yk_templates` 外键，避免混用两套模板版本模型。
 - `schema_version INT UNSIGNED`：BuilderDocument schema 版本，不等于 revision。
 - `revision BIGINT UNSIGNED`：任意成功写入后递增的全局乐观锁版本。
 - `status VARCHAR(32)`：`draft`、`archived`。
@@ -184,6 +185,7 @@ Infrastructure
 - `base_revision`、`result_revision`。
 - `page_id`、`base_page_revision`、`result_page_revision`。
 - `client_session_id VARCHAR(190)`。
+- `processing_token CHAR(64)`、`processing_expires_at DATETIME(6)`：处理中请求的短租约所有权和过期时间，防止进程崩溃后 key 永久卡死。
 - `request_json JSON`、`response_json JSON`。
 - `expires_at`、`created_at`、`completed_at`。
 
@@ -193,7 +195,7 @@ Infrastructure
 - `CHECK(status IN ('processing','completed','failed'))`。
 - 文档删除时级联删除回执。
 
-同一个 key 搭配不同指纹返回 `422 idempotency_key_reused`；已完成的相同请求返回原响应；仍在处理返回 `409 request_in_progress`。
+同一个 key 搭配不同指纹返回 `422 idempotency_key_reused`；已完成的相同请求返回原响应；仍在有效处理租约内返回 `409 request_in_progress`。租约过期后，相同指纹请求可通过条件更新取得新的 processing token 并继续；旧 worker 在最终事务中 token 不匹配时不得写文档或完成回执。默认处理租约为 2 分钟，完成回执保留 24 小时。
 
 ### 6.4 `yk_builder_versions`
 
@@ -272,15 +274,17 @@ Phase 2 只建立资产元数据，不实现上传。
 
 主要字段：
 
-- `id`、`document_id`、`page_id`、`asset_id`。
-- `node_id VARCHAR(64)`。
-- `property_path VARCHAR(512)`：注册表声明的属性路径，不接受任意 SQL/JSONPath。
+- `id`、`document_id`、`asset_id`。
+- `page_id NULL`、`node_id VARCHAR(64) NULL`。
+- `property_path VARCHAR(512) NULL`：注册表声明的属性路径，不接受任意 SQL/JSONPath。
 - `created_at`。
 
 约束：
 
-- `UNIQUE(document_id, page_id, node_id, property_path, asset_id)`。
+- 使用不可空生成列把 NULL 规范化为空字符串，再建立 `UNIQUE(document_id, page_scope, node_scope, property_scope, asset_id)`，避免 MySQL 复合唯一索引对 NULL 的重复放行。
 - 文档、页面、资产均使用外键；文档/页面删除级联，资产被引用时使用 `RESTRICT`。
+
+Phase 2 尚未交付个人主页组件包及其资产属性 Schema，因此只为 `BuilderDocument.assetIds` 写入文档级引用，`page_id/node_id/property_path` 为空。Phase 4 注册真实组件后，由模板包提供 AssetReferenceResolver，把粗粒度引用替换为节点属性级引用；Phase 2 不扫描任意字符串猜测资产 ID。
 
 ## 7. 文档装配与持久化不变量
 
@@ -325,6 +329,8 @@ Phase 2 只建立资产元数据，不实现上传。
 9. 全局 revision 增加 1；受影响页面 revision 增加 1。
 10. 写入 completed 回执和规范响应。
 11. Commit。
+
+幂等回执预留与文档写入使用两个短事务：第一个事务创建或取得 processing 租约并立即提交；第二个事务锁定回执与文档、验证 processing token，再把文档变更和 completed/failed 规范响应一起提交。这样并发请求能观察 processing 状态，同时文档结果和最终回执保持原子一致。预留事务失败不会修改文档；第二个事务回滚会保留可超时接管的 processing 回执。
 
 事务内只使用 `sql.Tx`，不调用事务外 `sql.DB`。锁定条件必须命中主键或唯一索引，避免无界范围锁。
 
