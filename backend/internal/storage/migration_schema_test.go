@@ -120,7 +120,7 @@ func TestVerifyMigrationSchemaNormalizesMySQLGeneratedExpressionRendering(t *tes
 	fake.assertDone(t)
 }
 
-func TestNormalizeExpressionSafelyStripsOnlyRedundantOuterParentheses(t *testing.T) {
+func TestNormalizeGeneratedExpressionSafelyStripsOnlyRedundantOuterParentheses(t *testing.T) {
 	for _, test := range []struct {
 		metadata, mysql string
 		equal           bool
@@ -131,7 +131,7 @@ func TestNormalizeExpressionSafelyStripsOnlyRedundantOuterParentheses(t *testing
 		{"(a)+(b)", "a+(b)", false},
 		{"coalesce(a, '(x)')", "coalesce(a, 'x')", false},
 	} {
-		got := normalizeExpression(test.metadata) == normalizeExpression(test.mysql)
+		got := normalizeGeneratedExpression(test.metadata) == normalizeGeneratedExpression(test.mysql)
 		if got != test.equal {
 			t.Fatalf("metadata=%q mysql=%q equal=%v want=%v", test.metadata, test.mysql, got, test.equal)
 		}

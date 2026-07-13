@@ -83,7 +83,7 @@ func compareMigrationSchema(version string, required []generator.SchemaTable, ac
 			if normalizeDefault(actualColumn.defaultSQL, actualColumn.defaultValid) != normalizeDefault(column.DefaultSQL, column.DefaultSQL != "") {
 				return schemaMismatch(version, table.Name, "column "+column.Name+" default", "default expression differs")
 			}
-			if normalizeExpression(actualColumn.generatedSQL) != normalizeExpression(column.GeneratedSQL) {
+			if normalizeGeneratedExpression(actualColumn.generatedSQL) != normalizeGeneratedExpression(column.GeneratedSQL) {
 				return schemaMismatch(version, table.Name, "column "+column.Name+" generated expression", "expression differs")
 			}
 			if column.GeneratedSQL == "" {
@@ -102,8 +102,15 @@ func compareMigrationSchema(version string, required []generator.SchemaTable, ac
 		}
 		for _, check := range table.Checks {
 			actualCheck, exists := got.checks[check.Name]
-			if !exists || !strings.EqualFold(actualCheck.enforced, "YES") || normalizeExpression(actualCheck.expression) != normalizeExpression(check.Expression) {
+			if !exists || !strings.EqualFold(actualCheck.enforced, "YES") {
 				return schemaMismatch(version, table.Name, "check "+check.Name, "required check is missing or differs")
+			}
+			equal, err := checkExpressionsEqual(check.Expression, actualCheck.expression)
+			if err != nil {
+				return schemaMismatch(version, table.Name, "check "+check.Name, err.Error())
+			}
+			if !equal {
+				return schemaMismatch(version, table.Name, "check "+check.Name, "required CHECK expression differs")
 			}
 		}
 	}
@@ -274,7 +281,10 @@ func normalizeDefault(value string, valid bool) string {
 	value = strings.Trim(value, "'")
 	return strings.ToLower(value)
 }
-func normalizeExpression(value string) string {
+
+// normalizeGeneratedExpression 只处理 information_schema 对 generated column
+// 表达式的展示差异。CHECK 约束必须经过独立的语法解析与 AST 比较。
+func normalizeGeneratedExpression(value string) string {
 	value = strings.ToLower(value)
 	// MySQL information_schema 会给字符串字面量补字符集 introducer；它不改变当前
 	// utf8mb4 schema 下的表达式语义，因此比较前去除该展示差异。
