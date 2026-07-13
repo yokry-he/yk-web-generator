@@ -49,6 +49,94 @@ describe('ComponentRegistry', () => {
   })
 
   it.each([
+    ['empty type', descriptor('')],
+    ['zero version', descriptor('content.card', { version: 0 })],
+    ['negative version', descriptor('content.card', { version: -1 })],
+    ['fractional version', descriptor('content.card', { version: 1.5 })],
+    ['non-finite version', descriptor('content.card', { version: Infinity })],
+    [
+      'unsafe version',
+      descriptor('content.card', { version: Number.MAX_SAFE_INTEGER + 1 }),
+    ],
+    [
+      'string version',
+      descriptor('content.card', { version: '1' as unknown as number }),
+    ],
+  ])('rejects a descriptor with %s', (_case, invalidDescriptor) => {
+    const registry = new ComponentRegistry()
+
+    expect(() => registry.register(invalidDescriptor)).toThrow(/invalid/i)
+  })
+
+  it('does not coerce a runtime string version during exact lookup', () => {
+    const registry = new ComponentRegistry()
+    registry.register(descriptor('content.card'))
+
+    expect(
+      registry.get('content.card', '1' as unknown as number),
+    ).toBeUndefined()
+  })
+
+  it.each([
+    [
+      'empty slot name',
+      descriptor('content.card', {
+        slots: { '': { accepts: [], min: 0 } },
+      }),
+    ],
+    [
+      'negative slot minimum',
+      descriptor('content.card', {
+        slots: { default: { accepts: [], min: -1 } },
+      }),
+    ],
+    [
+      'unsafe slot minimum',
+      descriptor('content.card', {
+        slots: {
+          default: { accepts: [], min: Number.MAX_SAFE_INTEGER + 1 },
+        },
+      }),
+    ],
+    [
+      'fractional slot maximum',
+      descriptor('content.card', {
+        slots: { default: { accepts: [], min: 0, max: 1.5 } },
+      }),
+    ],
+    [
+      'maximum below minimum',
+      descriptor('content.card', {
+        slots: { default: { accepts: [], min: 2, max: 1 } },
+      }),
+    ],
+    [
+      'non-array parents',
+      descriptor('content.card', {
+        allowedParents: 'layout.root' as unknown as string[],
+      }),
+    ],
+    [
+      'non-array accepted types',
+      descriptor('content.card', {
+        slots: {
+          default: {
+            accepts: 'content.text' as unknown as string[],
+            min: 0,
+          },
+        },
+      }),
+    ],
+  ])('rejects invalid registry configuration: %s', (_case, invalid) => {
+    const registry = new ComponentRegistry()
+
+    expect(() => {
+      registry.register(invalid)
+      registry.validateConfiguration()
+    }).toThrow(/invalid/i)
+  })
+
+  it.each([
     [
       'parent',
       descriptor('content.child', {

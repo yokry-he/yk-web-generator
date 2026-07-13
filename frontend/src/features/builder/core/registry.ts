@@ -21,8 +21,84 @@ export interface ComponentDescriptor {
   defaultProps: Record<string, unknown>
 }
 
-function descriptorKey(type: string, version: number) {
-  return `${type}\u0000${version}`
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0
+}
+
+function assertDescriptorShape(descriptor: ComponentDescriptor): void {
+  if (!isNonEmptyString(descriptor.type)) {
+    throw new Error(
+      'Invalid component descriptor type: expected a non-empty string',
+    )
+  }
+  if (!isPositiveSafeInteger(descriptor.version)) {
+    throw new Error(
+      `Invalid component descriptor version for ${descriptor.type}: expected a positive safe integer`,
+    )
+  }
+  if (!Array.isArray(descriptor.allowedParents)) {
+    throw new Error(
+      `Invalid allowedParents for ${descriptor.type}@${descriptor.version}: expected an array`,
+    )
+  }
+  if (!descriptor.allowedParents.every(isNonEmptyString)) {
+    throw new Error(
+      `Invalid allowedParents for ${descriptor.type}@${descriptor.version}: entries must be non-empty strings`,
+    )
+  }
+  if (!isRecord(descriptor.slots)) {
+    throw new Error(
+      `Invalid slots for ${descriptor.type}@${descriptor.version}: expected an object`,
+    )
+  }
+
+  for (const [slotName, slotValue] of Object.entries(descriptor.slots)) {
+    if (!isNonEmptyString(slotName)) {
+      throw new Error(
+        `Invalid slot name for ${descriptor.type}@${descriptor.version}: expected a non-empty string`,
+      )
+    }
+    if (!isRecord(slotValue)) {
+      throw new Error(
+        `Invalid slot ${slotName} for ${descriptor.type}@${descriptor.version}: expected an object`,
+      )
+    }
+    if (!Array.isArray(slotValue.accepts)) {
+      throw new Error(
+        `Invalid accepted types for ${descriptor.type}@${descriptor.version} slot ${slotName}: expected an array`,
+      )
+    }
+    if (!slotValue.accepts.every(isNonEmptyString)) {
+      throw new Error(
+        `Invalid accepted types for ${descriptor.type}@${descriptor.version} slot ${slotName}: entries must be non-empty strings`,
+      )
+    }
+    if (!isNonNegativeSafeInteger(slotValue.min)) {
+      throw new Error(
+        `Invalid minimum for ${descriptor.type}@${descriptor.version} slot ${slotName}: expected a non-negative safe integer`,
+      )
+    }
+    if (
+      slotValue.max !== undefined &&
+      (!isNonNegativeSafeInteger(slotValue.max) || slotValue.max < slotValue.min)
+    ) {
+      throw new Error(
+        `Invalid maximum for ${descriptor.type}@${descriptor.version} slot ${slotName}: expected a safe integer greater than or equal to min`,
+      )
+    }
+  }
 }
 
 function cloneDescriptor(
@@ -43,28 +119,46 @@ function cloneDescriptor(
 
 /** Registry for exact component contracts and type-level placement checks. */
 export class ComponentRegistry {
-  readonly #descriptors = new Map<string, ComponentDescriptor>()
+  readonly #descriptors = new Map<
+    string,
+    Map<number, ComponentDescriptor>
+  >()
+
+  readonly #registrationOrder: ComponentDescriptor[] = []
 
   register(descriptor: ComponentDescriptor): void {
-    const key = descriptorKey(descriptor.type, descriptor.version)
-    if (this.#descriptors.has(key)) {
+    assertDescriptorShape(descriptor)
+    const versions = this.#descriptors.get(descriptor.type)
+    if (versions?.has(descriptor.version)) {
       throw new Error(
         `Duplicate component descriptor: ${descriptor.type}@${descriptor.version}`,
       )
     }
 
-    this.#descriptors.set(key, cloneDescriptor(descriptor))
+    const stored = cloneDescriptor(descriptor)
+    if (versions === undefined) {
+      this.#descriptors.set(
+        descriptor.type,
+        new Map([[descriptor.version, stored]]),
+      )
+    } else {
+      versions.set(descriptor.version, stored)
+    }
+    this.#registrationOrder.push(stored)
   }
 
   /** Returns only the requested version; incompatible versions never fall back. */
   get(type: string, version: number): ComponentDescriptor | undefined {
-    const descriptor = this.#descriptors.get(descriptorKey(type, version))
+    if (!isNonEmptyString(type) || !isPositiveSafeInteger(version)) {
+      return undefined
+    }
+    const descriptor = this.#descriptors.get(type)?.get(version)
     return descriptor === undefined ? undefined : cloneDescriptor(descriptor)
   }
 
   /** Returns an insertion-ordered copy that cannot mutate registry storage. */
   list(): ComponentDescriptor[] {
-    return [...this.#descriptors.values()].map(cloneDescriptor)
+    return this.#registrationOrder.map(cloneDescriptor)
   }
 
   /**
@@ -74,18 +168,16 @@ export class ComponentRegistry {
    * the editor-facing placement API intentionally accepts component type names.
    */
   canPlace(childType: string, parentType: string, slot: string): boolean {
-    const children = [...this.#descriptors.values()].filter(
-      (descriptor) => descriptor.type === childType,
-    )
-    const parents = [...this.#descriptors.values()].filter(
-      (descriptor) => descriptor.type === parentType,
-    )
+    const children = [...(this.#descriptors.get(childType)?.values() ?? [])]
+    const parents = [...(this.#descriptors.get(parentType)?.values() ?? [])]
 
     return children.some(
       (child) =>
         child.allowedParents.includes(parentType) &&
-        parents.some((parent) =>
-          parent.slots[slot]?.accepts.includes(childType),
+        parents.some(
+          (parent) =>
+            Object.hasOwn(parent.slots, slot) &&
+            parent.slots[slot]!.accepts.includes(childType),
         ),
     )
   }
@@ -96,10 +188,10 @@ export class ComponentRegistry {
    */
   validateConfiguration(): void {
     const knownTypes = new Set(
-      [...this.#descriptors.values()].map((descriptor) => descriptor.type),
+      this.#registrationOrder.map((descriptor) => descriptor.type),
     )
 
-    for (const descriptor of this.#descriptors.values()) {
+    for (const descriptor of this.#registrationOrder) {
       for (const parentType of descriptor.allowedParents) {
         if (!knownTypes.has(parentType)) {
           throw new Error(
@@ -109,14 +201,14 @@ export class ComponentRegistry {
       }
 
       for (const [slotName, slot] of Object.entries(descriptor.slots)) {
-        if (!Number.isInteger(slot.min) || slot.min < 0) {
+        if (!isNonNegativeSafeInteger(slot.min)) {
           throw new Error(
             `Component ${descriptor.type}@${descriptor.version} slot ${slotName} has an invalid minimum`,
           )
         }
         if (
           slot.max !== undefined &&
-          (!Number.isInteger(slot.max) || slot.max < slot.min)
+          (!isNonNegativeSafeInteger(slot.max) || slot.max < slot.min)
         ) {
           throw new Error(
             `Component ${descriptor.type}@${descriptor.version} slot ${slotName} has an invalid maximum`,

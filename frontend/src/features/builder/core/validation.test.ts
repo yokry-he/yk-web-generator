@@ -137,6 +137,124 @@ describe('validateBuilderDocument', () => {
     )
   })
 
+  it.each([
+    ['missing node ID', 'id', undefined, 'node_id_invalid', 'id'],
+    ['empty node ID', 'id', '', 'node_id_invalid', 'id'],
+    [
+      'missing component type',
+      'componentType',
+      undefined,
+      'component_type_invalid',
+      'componentType',
+    ],
+    [
+      'empty component type',
+      'componentType',
+      '',
+      'component_type_invalid',
+      'componentType',
+    ],
+    ['unknown node kind', 'kind', 'widget', 'node_kind_invalid', 'kind'],
+    ['numeric node kind', 'kind', 1, 'node_kind_invalid', 'kind'],
+    [
+      'string component version',
+      'componentVersion',
+      '1',
+      'component_version_invalid',
+      'componentVersion',
+    ],
+    [
+      'zero component version',
+      'componentVersion',
+      0,
+      'component_version_invalid',
+      'componentVersion',
+    ],
+    [
+      'negative component version',
+      'componentVersion',
+      -1,
+      'component_version_invalid',
+      'componentVersion',
+    ],
+    [
+      'fractional component version',
+      'componentVersion',
+      1.5,
+      'component_version_invalid',
+      'componentVersion',
+    ],
+    [
+      'non-finite component version',
+      'componentVersion',
+      Infinity,
+      'component_version_invalid',
+      'componentVersion',
+    ],
+    [
+      'unsafe component version',
+      'componentVersion',
+      Number.MAX_SAFE_INTEGER + 1,
+      'component_version_invalid',
+      'componentVersion',
+    ],
+  ] as const)(
+    'returns structured errors for %s',
+    (_case, property, value, code, pathSuffix) => {
+      const document = createBuilderFixture()
+      const hero = homeNodes(document).hero as unknown as Record<
+        string,
+        unknown
+      >
+      if (value === undefined) delete hero[property]
+      else hero[property] = value
+
+      expectError(
+        document,
+        code,
+        `pages[0].root.children.default[0].children.default[0].children.default[0].${pathSuffix}`,
+      )
+    },
+  )
+
+  it.each(['toString', 'constructor', '__proto__'])(
+    'treats an own prototype-like %s child slot as unknown',
+    (slotName) => {
+      const document = createBuilderFixture()
+      const container = homeNodes(document).container
+      container.children = JSON.parse(
+        `{"default":[],"${slotName}":[]}`,
+      ) as BuilderNode['children']
+
+      expectError(
+        document,
+        'slot_unknown',
+        `pages[0].root.children.default[0].children.default[0].children.${slotName}`,
+      )
+    },
+  )
+
+  it('validates a 6000-node layout tree without overflowing the call stack', () => {
+    const document = createBuilderFixture()
+    const { container, hero } = homeNodes(document)
+    let parent = container
+
+    for (let index = 0; index < 6000; index += 1) {
+      const componentType = index % 2 === 0 ? 'layout.stack' : 'layout.container'
+      const kind = index % 2 === 0 ? 'stack' : 'container'
+      const child = cloneNode(parent, `deep-layout-${index}`)
+      child.componentType = componentType
+      child.kind = kind
+      child.props = {}
+      child.children = { default: [] }
+      parent.children.default = [child]
+      parent = child
+    }
+    parent.children.default = [cloneNode(hero, 'deep-hero')]
+
+    expect(validate(document)).toEqual([])
+  })
+
   it('reports unknown slots and still traverses their children', () => {
     const document = createBuilderFixture()
     const { container, hero } = homeNodes(document)
