@@ -91,6 +91,29 @@ describe('BuilderMigrationRegistry', () => {
     })
   })
 
+  it('does not expose mutable registered-step storage through lookup', () => {
+    const migrations = new BuilderMigrationRegistry()
+    registerBuilderMigration(
+      1,
+      2,
+      (value) => ({ ...(value as object), schemaVersion: 2, marker: 'first' }),
+      migrations,
+    )
+
+    const exposed = migrations.get(1) as unknown as Record<string, unknown>
+    expect(Object.isFrozen(exposed)).toBe(true)
+    expect(() => {
+      exposed.to = 99
+    }).toThrow(TypeError)
+
+    expect(
+      runBuilderMigrations({ schemaVersion: 1 }, 2, migrations),
+    ).toMatchObject({
+      schemaVersion: 2,
+      marker: 'first',
+    })
+  })
+
   it('rejects a missing intermediate step', () => {
     const migrations = new BuilderMigrationRegistry()
     registerBuilderMigration(
@@ -126,6 +149,39 @@ describe('BuilderMigrationRegistry', () => {
     expect(() =>
       runBuilderMigrations({ schemaVersion: 1 }, 2, migrations),
     ).toThrow(/expected schema version 2/i)
+  })
+
+  it('rejects inherited and accessor schema versions returned by migrations without invoking getters', () => {
+    const inherited = new BuilderMigrationRegistry()
+    registerBuilderMigration(
+      1,
+      2,
+      () => Object.create({ schemaVersion: 2 }) as object,
+      inherited,
+    )
+    expect(() =>
+      runBuilderMigrations({ schemaVersion: 1 }, 2, inherited),
+    ).toThrow(/expected schema version 2/i)
+
+    let getterCalls = 0
+    const accessor = new BuilderMigrationRegistry()
+    registerBuilderMigration(
+      1,
+      2,
+      () =>
+        Object.defineProperty({}, 'schemaVersion', {
+          enumerable: true,
+          get() {
+            getterCalls += 1
+            return 2
+          },
+        }),
+      accessor,
+    )
+    expect(() =>
+      runBuilderMigrations({ schemaVersion: 1 }, 2, accessor),
+    ).toThrow(/expected schema version 2/i)
+    expect(getterCalls).toBe(0)
   })
 
   it('executes multiple migrations in order using an isolated registry', () => {
@@ -237,6 +293,26 @@ describe('migrateBuilderDocument', () => {
     expect(() => migrateBuilderDocument(input, components)).toThrow(
       /schemaVersion.*positive safe integer/i,
     )
+  })
+
+  it('rejects inherited and accessor input schema versions without invoking getters', () => {
+    const inherited = Object.create({ schemaVersion: 1 }) as object
+    expect(() => migrateBuilderDocument(inherited, components)).toThrow(
+      /schemaVersion.*own data property/i,
+    )
+
+    let getterCalls = 0
+    const accessor = Object.defineProperty({}, 'schemaVersion', {
+      enumerable: true,
+      get() {
+        getterCalls += 1
+        return 1
+      },
+    })
+    expect(() => migrateBuilderDocument(accessor, components)).toThrow(
+      /schemaVersion.*own data property/i,
+    )
+    expect(getterCalls).toBe(0)
   })
 
   it('rejects an invalid final migration result', () => {

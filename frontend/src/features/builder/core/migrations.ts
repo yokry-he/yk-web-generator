@@ -29,7 +29,13 @@ function readSchemaVersion(input: unknown): number {
       'Invalid builder schemaVersion: expected a positive safe integer on an object.',
     )
   }
-  const schemaVersion = (input as Record<string, unknown>).schemaVersion
+  const descriptor = Object.getOwnPropertyDescriptor(input, 'schemaVersion')
+  if (descriptor === undefined || !Object.hasOwn(descriptor, 'value')) {
+    throw new Error(
+      'Invalid builder schemaVersion: expected an own data property containing a positive safe integer.',
+    )
+  }
+  const schemaVersion = descriptor.value
   if (!isPositiveSafeInteger(schemaVersion)) {
     throw new Error(
       'Invalid builder schemaVersion: expected a positive safe integer.',
@@ -69,7 +75,10 @@ export class BuilderMigrationRegistry {
   }
 
   get(from: number): RegisteredMigration | undefined {
-    return this.#steps.get(from)
+    const step = this.#steps.get(from)
+    // Never expose the Map-owned object: callers may inspect a lookup result,
+    // but cannot mutate the transition used by subsequent migration runs.
+    return step === undefined ? undefined : Object.freeze({ ...step })
   }
 }
 
