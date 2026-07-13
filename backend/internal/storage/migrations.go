@@ -55,7 +55,42 @@ type MigrationRunner struct {
 	DB         *sql.DB
 	Migrations []Migration
 	Now        func() time.Time
+
+	// acquireConnection 仅用于包内测试隔离 database/sql 的三个调用入口；生产始终为 nil，
+	// 并通过 DB.Conn 获取真实专用连接。该 seam 不导出，也不改变 CLI/server 的公开构造方式。
+	acquireConnection func(context.Context) (migrationConnection, error)
 }
+
+type migrationRows interface {
+	Next() bool
+	Scan(...any) error
+	Err() error
+	Close() error
+}
+
+type migrationRow interface{ Scan(...any) error }
+
+type migrationConnection interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryContext(context.Context, string, ...any) (migrationRows, error)
+	QueryRowContext(context.Context, string, ...any) migrationRow
+	Close() error
+}
+
+// sqlMigrationConnection 只做返回类型适配，使生产仍完整委托 *sql.Conn，测试则能分别
+// 记录 ExecContext、QueryContext、QueryRowContext，而不受 database/sql/driver 降级影响。
+type sqlMigrationConnection struct{ conn *sql.Conn }
+
+func (c sqlMigrationConnection) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return c.conn.ExecContext(ctx, query, args...)
+}
+func (c sqlMigrationConnection) QueryContext(ctx context.Context, query string, args ...any) (migrationRows, error) {
+	return c.conn.QueryContext(ctx, query, args...)
+}
+func (c sqlMigrationConnection) QueryRowContext(ctx context.Context, query string, args ...any) migrationRow {
+	return c.conn.QueryRowContext(ctx, query, args...)
+}
+func (c sqlMigrationConnection) Close() error { return c.conn.Close() }
 
 type appliedMigration struct {
 	Version, Name, Checksum, DownChecksum string
@@ -86,7 +121,7 @@ func (r *MigrationRunner) Status(ctx context.Context) (statuses []MigrationStatu
 	if err != nil {
 		return nil, err
 	}
-	err = r.withLock(ctx, func(conn *sql.Conn) error {
+	err = r.withLock(ctx, func(conn migrationConnection) error {
 		applied, loadErr := bootstrapAndLoad(ctx, conn)
 		if loadErr != nil {
 			return loadErr
@@ -115,7 +150,7 @@ func (r *MigrationRunner) Up(ctx context.Context, target string) error {
 	if err != nil {
 		return err
 	}
-	return r.withLock(ctx, func(conn *sql.Conn) error {
+	return r.withLock(ctx, func(conn migrationConnection) error {
 		if !containsVersion(catalog, target) {
 			return fmt.Errorf("%w: %q", ErrUnknownMigrationTarget, target)
 		}
@@ -123,7 +158,7 @@ func (r *MigrationRunner) Up(ctx context.Context, target string) error {
 		if err != nil {
 			return err
 		}
-		if err := validateAppliedChecksums(catalog, applied, false); err != nil {
+		if err := validateAppliedChecksums(catalog, applied, true); err != nil {
 			return err
 		}
 
@@ -165,7 +200,7 @@ func (r *MigrationRunner) Down(ctx context.Context, target string) error {
 	if err != nil {
 		return err
 	}
-	return r.withLock(ctx, func(conn *sql.Conn) error {
+	return r.withLock(ctx, func(conn migrationConnection) error {
 		if !containsVersion(catalog, target) {
 			return fmt.Errorf("%w: %q", ErrUnknownMigrationTarget, target)
 		}
@@ -231,25 +266,26 @@ func (r *MigrationRunner) clock() func() time.Time {
 	return time.Now
 }
 
-func (r *MigrationRunner) withLock(ctx context.Context, operation func(*sql.Conn) error) (err error) {
+func (r *MigrationRunner) withLock(ctx context.Context, operation func(migrationConnection) error) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	conn, err := r.DB.Conn(ctx)
+	conn, err := r.connection(ctx)
 	if err != nil {
 		return fmt.Errorf("reserve migration connection: %w", err)
 	}
 	defer conn.Close()
 	var acquired sql.NullInt64
 	if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, ?)", migrationLockName, 10).Scan(&acquired); err != nil {
-		return fmt.Errorf("%w: acquire advisory lock: %v", ErrMigrationLockUnavailable, err)
+		return fmt.Errorf("%w: acquire advisory lock: %w", ErrMigrationLockUnavailable, err)
 	}
 	if !acquired.Valid || acquired.Int64 != 1 {
 		return fmt.Errorf("%w: GET_LOCK returned %v", ErrMigrationLockUnavailable, acquired)
 	}
 	defer func() {
-		// 请求 context 可能已取消；释放锁必须使用独立短 context 才能保证连接归还前完成。
-		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// 请求 context 可能已取消；WithoutCancel 保留诊断 value、移除取消/旧 deadline，
+		// 再施加独立的 5 秒上限，保证同一连接归还前尝试释放且不会无限挂起。
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		var released sql.NullInt64
 		releaseErr := conn.QueryRowContext(releaseCtx, "SELECT RELEASE_LOCK(?)", migrationLockName).Scan(&released)
@@ -268,7 +304,18 @@ func (r *MigrationRunner) withLock(ctx context.Context, operation func(*sql.Conn
 	return operation(conn)
 }
 
-func bootstrapAndLoad(ctx context.Context, conn *sql.Conn) (map[string]appliedMigration, error) {
+func (r *MigrationRunner) connection(ctx context.Context) (migrationConnection, error) {
+	if r.acquireConnection != nil {
+		return r.acquireConnection(ctx)
+	}
+	conn, err := r.DB.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return sqlMigrationConnection{conn: conn}, nil
+}
+
+func bootstrapAndLoad(ctx context.Context, conn migrationConnection) (map[string]appliedMigration, error) {
 	if _, err := conn.ExecContext(ctx, generator.MigrationInfrastructureSQL()); err != nil {
 		return nil, fmt.Errorf("create migration ledger: %w", err)
 	}
@@ -310,7 +357,8 @@ func validateAppliedChecksums(catalog []Migration, applied map[string]appliedMig
 
 // inspectBaseline 将 information_schema 限定到 SELECT DATABASE() 返回的当前 schema。
 // 只有 0 张已知表可新建、或全部表全部明确列且类型/可空性匹配时可接管；任何部分状态均拒绝自动补列。
-func inspectBaseline(ctx context.Context, conn *sql.Conn) (bool, error) {
+// 用户自建的额外表和额外列不属于 001 required contract，允许保留，避免安全接管破坏客户扩展。
+func inspectBaseline(ctx context.Context, conn migrationConnection) (bool, error) {
 	var database string
 	if err := conn.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database); err != nil {
 		return false, fmt.Errorf("read current database for baseline inspection: %w", err)
@@ -369,7 +417,7 @@ func inspectBaseline(ctx context.Context, conn *sql.Conn) (bool, error) {
 	return true, nil
 }
 
-func executeUp(ctx context.Context, conn *sql.Conn, now func() time.Time, migration Migration) error {
+func executeUp(ctx context.Context, conn migrationConnection, now func() time.Time, migration Migration) error {
 	started := now()
 	if _, err := conn.ExecContext(ctx, migration.UpSQL); err != nil {
 		return fmt.Errorf("up migration %s (%s): %w", migration.Version, migration.Name, err)
@@ -385,7 +433,7 @@ func executeUp(ctx context.Context, conn *sql.Conn, now func() time.Time, migrat
 	return nil
 }
 
-func insertLedger(ctx context.Context, conn *sql.Conn, now func() time.Time, migration Migration, executionMS int64) error {
+func insertLedger(ctx context.Context, conn migrationConnection, now func() time.Time, migration Migration, executionMS int64) error {
 	if executionMS < 0 {
 		executionMS = 0
 	}

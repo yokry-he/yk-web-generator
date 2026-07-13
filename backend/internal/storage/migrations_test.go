@@ -6,11 +6,9 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
-	"io"
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,13 +77,31 @@ func TestMigrationRunnerRejectsAppliedChecksumDrift(t *testing.T) {
 	}
 }
 
+func TestMigrationRunnerUpRejectsApplied002UpOrDownChecksumDrift(t *testing.T) {
+	m1, m2 := DefaultMigrations()[0], DefaultMigrations()[1]
+	for _, test := range []struct{ name, up, down string }{
+		{"up_checksum", strings.Repeat("e", 64), checksum(m2.DownSQL)},
+		{"down_checksum", m2.Checksum, strings.Repeat("d", 64)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rows := [][]driver.Value{{m1.Version, m1.Name, m1.Checksum, checksum(m1.DownSQL), time.Unix(1, 0), int64(1)}, {m2.Version, m2.Name, test.up, test.down, time.Unix(2, 0), int64(2)}}
+			steps := []dbStep{acquireStep(), execStep(generator.MigrationInfrastructureSQL()), ledgerStep(rows), releaseStep()}
+			runner, fake := newScriptedMigrationRunner(t, steps)
+			if err := runner.Up(context.Background(), "002"); !errors.Is(err, ErrMigrationChecksumMismatch) {
+				t.Fatalf("expected checksum mismatch, got %v", err)
+			}
+			fake.assertDone(t)
+		})
+	}
+}
+
 func TestMigrationRunnerDown002DoesNotDrop001OrLedger(t *testing.T) {
 	m1, m2 := DefaultMigrations()[0], DefaultMigrations()[1]
 	rows := [][]driver.Value{
 		{m1.Version, m1.Name, m1.Checksum, checksum(m1.DownSQL), time.Unix(1, 0), int64(1)},
 		{m2.Version, m2.Name, m2.Checksum, checksum(m2.DownSQL), time.Unix(2, 0), int64(2)},
 	}
-	steps := []dbStep{acquireStep(), execStep(generator.MigrationInfrastructureSQL()), ledgerStep(rows), execStep(m2.DownSQL), queryStep("SELECT COUNT(*) FROM yk_schema_migrations WHERE version = ?", []driver.Value{"002"}, []string{"count"}, [][]driver.Value{{int64(0)}}), releaseStep()}
+	steps := []dbStep{acquireStep(), execStep(generator.MigrationInfrastructureSQL()), ledgerStep(rows), execStep(m2.DownSQL), queryRowStep("SELECT COUNT(*) FROM yk_schema_migrations WHERE version = ?", []driver.Value{"002"}, []string{"count"}, [][]driver.Value{{int64(0)}}), releaseStep()}
 	runner, fake := newScriptedMigrationRunner(t, steps)
 	if err := runner.Down(context.Background(), "001"); err != nil {
 		t.Fatalf("Down returned error: %v", err)
@@ -107,7 +123,7 @@ func TestMigrationRunnerLockAndFailurePaths(t *testing.T) {
 		run   func(*MigrationRunner) error
 		is    error
 	}{
-		{"lock_false", []dbStep{queryStep("SELECT GET_LOCK(?, ?)", []driver.Value{migrationLockName, 10}, []string{"locked"}, [][]driver.Value{{int64(0)}})}, func(r *MigrationRunner) error { _, err := r.Status(context.Background()); return err }, ErrMigrationLockUnavailable},
+		{"lock_false", []dbStep{queryRowStep("SELECT GET_LOCK(?, ?)", []driver.Value{migrationLockName, 10}, []string{"locked"}, [][]driver.Value{{int64(0)}})}, func(r *MigrationRunner) error { _, err := r.Status(context.Background()); return err }, ErrMigrationLockUnavailable},
 		{"unknown_target_releases", []dbStep{acquireStep(), releaseStep()}, func(r *MigrationRunner) error { return r.Up(context.Background(), "999") }, ErrUnknownMigrationTarget},
 		{"ddl_failure_releases_without_ledger", append(commonUpSteps(nil, nil), dbStep{kind: "exec", contains: generator.AssetSchema().SQL, err: ddlFailure}, releaseStep()), func(r *MigrationRunner) error { return r.Up(context.Background(), "002") }, ddlFailure},
 		{"ledger_insert_failure_releases", append(commonUpSteps(nil, nil), execStep(generator.AssetSchema().SQL), dbStep{kind: "exec", contains: "INSERT INTO yk_schema_migrations", args: []driver.Value{"001"}, err: insertFailure}, releaseStep()), func(r *MigrationRunner) error { return r.Up(context.Background(), "002") }, insertFailure},
@@ -123,9 +139,150 @@ func TestMigrationRunnerLockAndFailurePaths(t *testing.T) {
 	}
 }
 
+func TestMigrationRunnerAdvisoryLockNullableResults(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		value    driver.Value
+		acquired bool
+	}{
+		{"get_null", nil, false},
+		{"release_zero", int64(0), true},
+		{"release_null", nil, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var steps []dbStep
+			if !test.acquired {
+				steps = []dbStep{queryRowStep("SELECT GET_LOCK(?, ?)", []driver.Value{migrationLockName, 10}, []string{"locked"}, [][]driver.Value{{test.value}})}
+			} else {
+				steps = []dbStep{acquireStep(), execStep(generator.MigrationInfrastructureSQL()), ledgerStep(nil), queryRowStep("SELECT RELEASE_LOCK(?)", []driver.Value{migrationLockName}, []string{"released"}, [][]driver.Value{{test.value}})}
+			}
+			runner, fake := newScriptedMigrationRunner(t, steps)
+			_, err := runner.Status(context.Background())
+			if !test.acquired && !errors.Is(err, ErrMigrationLockUnavailable) {
+				t.Fatalf("expected lock unavailable, got %v", err)
+			}
+			if test.acquired && (err == nil || !strings.Contains(err.Error(), "RELEASE_LOCK")) {
+				t.Fatalf("expected visible release failure, got %v", err)
+			}
+			fake.assertDone(t)
+		})
+	}
+}
+
+func TestMigrationRunnerGetLockQueryErrorIsStableAndDoesNotRelease(t *testing.T) {
+	queryErr := errors.New("lock query failed")
+	steps := []dbStep{{kind: "query_row", contains: "SELECT GET_LOCK(?, ?)", args: []driver.Value{migrationLockName, 10}, err: queryErr}}
+	runner, fake := newScriptedMigrationRunner(t, steps)
+	_, err := runner.Status(context.Background())
+	if !errors.Is(err, ErrMigrationLockUnavailable) || !errors.Is(err, queryErr) || !strings.Contains(err.Error(), queryErr.Error()) {
+		t.Fatalf("expected stable lock error with cause, got %v", err)
+	}
+	fake.assertDone(t)
+}
+
+func TestMigrationRunnerValidates001DownChecksumStrategy(t *testing.T) {
+	m1 := DefaultMigrations()[0]
+	rows := [][]driver.Value{{m1.Version, m1.Name, m1.Checksum, strings.Repeat("b", 64), time.Unix(1, 0), int64(1)}}
+	steps := []dbStep{acquireStep(), execStep(generator.MigrationInfrastructureSQL()), ledgerStep(rows), releaseStep()}
+	runner, fake := newScriptedMigrationRunner(t, steps)
+	if err := runner.Up(context.Background(), "001"); !errors.Is(err, ErrMigrationChecksumMismatch) {
+		t.Fatalf("expected 001 empty-down checksum mismatch, got %v", err)
+	}
+	fake.assertDone(t)
+}
+
+func TestMigrationRunnerReleasesLockAfterContextFailure(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			steps := []dbStep{acquireStep(), dbStep{kind: "exec", contains: generator.MigrationInfrastructureSQL(), err: cause}, releaseStep()}
+			runner, fake := newScriptedMigrationRunner(t, steps)
+			ctx := context.Background()
+			if errors.Is(cause, context.Canceled) {
+				cancelCtx, cancel := context.WithCancel(ctx)
+				ctx = cancelCtx
+				fake.cancelAfterAcquire = cancel
+			}
+			_, err := runner.Status(ctx)
+			if !errors.Is(err, cause) {
+				t.Fatalf("expected context cause retained, got %v", err)
+			}
+			fake.assertDone(t)
+			if !fake.closed {
+				t.Fatal("expected migration connection to close after release")
+			}
+			for _, call := range fake.calls {
+				if strings.Contains(call.query, "RELEASE_LOCK") && call.contextErr != nil {
+					t.Fatalf("release reused canceled context: %v", call.contextErr)
+				}
+			}
+		})
+	}
+}
+
+func TestMigrationRunnerBaselineAdoptionBoundaries(t *testing.T) {
+	complete := baselineColumnRows()
+	clone := func() [][]driver.Value {
+		out := make([][]driver.Value, len(complete))
+		for i := range complete {
+			out[i] = append([]driver.Value(nil), complete[i]...)
+		}
+		return out
+	}
+	for _, test := range []struct {
+		name    string
+		columns [][]driver.Value
+		adopt   bool
+	}{
+		{"missing_required_column", clone()[1:], false},
+		{"wrong_column_type", func() [][]driver.Value { rows := clone(); rows[0][2] = "varchar(63)"; return rows }(), false},
+		{"wrong_unsigned_type", func() [][]driver.Value {
+			rows := clone()
+			for i := range rows {
+				if rows[i][2] == "int" {
+					rows[i][2] = "int unsigned"
+					break
+				}
+			}
+			return rows
+		}(), false},
+		{"wrong_nullable", func() [][]driver.Value {
+			rows := clone()
+			if rows[0][3] == "NO" {
+				rows[0][3] = "YES"
+			} else {
+				rows[0][3] = "NO"
+			}
+			return rows
+		}(), false},
+		{"current_schema_clean_ignores_other_schema", nil, false},
+		{"complete_with_extension_table_and_column", append(clone(), []driver.Value{"yk_users", "extension_column", "varchar(32)", "YES"}, []driver.Value{"customer_extension", "id", "varchar(64)", "NO"}), true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			steps := commonUpSteps(nil, test.columns)
+			if test.adopt {
+				steps = append(steps, insertStep("001"), releaseStep())
+			} else if test.columns == nil {
+				steps = append(steps, execStep(generator.AssetSchema().SQL), insertStep("001"), releaseStep())
+			} else {
+				steps = append(steps, releaseStep())
+			}
+			runner, fake := newScriptedMigrationRunner(t, steps)
+			err := runner.Up(context.Background(), "001")
+			if test.columns != nil && !test.adopt {
+				if !errors.Is(err, ErrBaselineSchemaIncomplete) {
+					t.Fatalf("expected incomplete baseline, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("unexpected up error: %v", err)
+			}
+			fake.assertDone(t)
+		})
+	}
+}
+
 func TestMigrationRunnerPreservesPrimaryErrorWhenReleaseFails(t *testing.T) {
 	primary, release := errors.New("primary DDL failure"), errors.New("release failure")
-	steps := append(commonUpSteps(nil, nil), dbStep{kind: "exec", contains: generator.AssetSchema().SQL, err: primary}, dbStep{kind: "query", contains: "SELECT RELEASE_LOCK(?)", args: []driver.Value{migrationLockName}, err: release})
+	steps := append(commonUpSteps(nil, nil), dbStep{kind: "exec", contains: generator.AssetSchema().SQL, err: primary}, dbStep{kind: "query_row", contains: "SELECT RELEASE_LOCK(?)", args: []driver.Value{migrationLockName}, err: release})
 	runner, fake := newScriptedMigrationRunner(t, steps)
 	err := runner.Up(context.Background(), "002")
 	if !errors.Is(err, primary) || !errors.Is(err, release) {
@@ -136,7 +293,7 @@ func TestMigrationRunnerPreservesPrimaryErrorWhenReleaseFails(t *testing.T) {
 
 func TestMigrationRunnerReportsReleaseFailureAfterSuccessfulOperation(t *testing.T) {
 	release := errors.New("release failure")
-	steps := []dbStep{acquireStep(), execStep(generator.MigrationInfrastructureSQL()), ledgerStep(nil), dbStep{kind: "query", contains: "SELECT RELEASE_LOCK(?)", args: []driver.Value{migrationLockName}, err: release}}
+	steps := []dbStep{acquireStep(), execStep(generator.MigrationInfrastructureSQL()), ledgerStep(nil), dbStep{kind: "query_row", contains: "SELECT RELEASE_LOCK(?)", args: []driver.Value{migrationLockName}, err: release}}
 	runner, fake := newScriptedMigrationRunner(t, steps)
 	_, err := runner.Status(context.Background())
 	if !errors.Is(err, release) {
@@ -251,7 +408,7 @@ func commonUpSteps(ledgerRows, columns [][]driver.Value) []dbStep {
 		acquireStep(),
 		execStep(generator.MigrationInfrastructureSQL()),
 		ledgerStep(ledgerRows),
-		queryStep("SELECT DATABASE()", nil, []string{"database"}, [][]driver.Value{{"yk_test"}}),
+		queryRowStep("SELECT DATABASE()", nil, []string{"database"}, [][]driver.Value{{"yk_test"}}),
 		queryStep("FROM information_schema.columns", []driver.Value{"yk_test"}, []string{"table_name", "column_name", "column_type", "is_nullable"}, columns),
 	}
 }
@@ -283,10 +440,10 @@ type dbStep struct {
 }
 
 func acquireStep() dbStep {
-	return queryStep("SELECT GET_LOCK(?, ?)", []driver.Value{migrationLockName, 10}, []string{"locked"}, [][]driver.Value{{int64(1)}})
+	return queryRowStep("SELECT GET_LOCK(?, ?)", []driver.Value{migrationLockName, 10}, []string{"locked"}, [][]driver.Value{{int64(1)}})
 }
 func releaseStep() dbStep {
-	return queryStep("SELECT RELEASE_LOCK(?)", []driver.Value{migrationLockName}, []string{"released"}, [][]driver.Value{{int64(1)}})
+	return queryRowStep("SELECT RELEASE_LOCK(?)", []driver.Value{migrationLockName}, []string{"released"}, [][]driver.Value{{int64(1)}})
 }
 func execStep(sql string) dbStep { return dbStep{kind: "exec", contains: sql} }
 func insertStep(version string) dbStep {
@@ -298,6 +455,9 @@ func ledgerStep(rows [][]driver.Value) dbStep {
 func queryStep(contains string, args []driver.Value, columns []string, rows [][]driver.Value) dbStep {
 	return dbStep{kind: "query", contains: contains, args: args, columns: columns, rows: rows}
 }
+func queryRowStep(contains string, args []driver.Value, columns []string, rows [][]driver.Value) dbStep {
+	return dbStep{kind: "query_row", contains: contains, args: args, columns: columns, rows: rows}
+}
 
 // withVersion 对 ledger INSERT 的参数做精确语义校验；时间值和 execution_ms 在 driver 层保持可比较。
 func (s dbStep) withVersion(version string) dbStep {
@@ -308,28 +468,26 @@ func (s dbStep) withVersion(version string) dbStep {
 type dbCall struct {
 	kind, query string
 	args        []driver.Value
+	contextErr  error
 }
 type scriptedDB struct {
-	mu      sync.Mutex
-	steps   []dbStep
-	calls   []dbCall
-	failure error
+	mu                 sync.Mutex
+	steps              []dbStep
+	calls              []dbCall
+	failure            error
+	closed             bool
+	cancelAfterAcquire context.CancelFunc
 }
-
-var scriptedDriverSequence atomic.Uint64
 
 func newScriptedMigrationRunner(t *testing.T, steps []dbStep) (*MigrationRunner, *scriptedDB) {
 	t.Helper()
 	fake := &scriptedDB{steps: append([]dbStep(nil), steps...)}
-	name := fmt.Sprintf("migration-script-%d", scriptedDriverSequence.Add(1))
-	sql.Register(name, scriptedDriver{fake})
-	db, err := sql.Open(name, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
 	now := time.Unix(100, 0)
-	runner := &MigrationRunner{DB: db, Migrations: DefaultMigrations(), Now: func() time.Time { now = now.Add(time.Millisecond); return now }}
+	runner := &MigrationRunner{
+		DB: &sql.DB{}, Migrations: DefaultMigrations(),
+		Now:               func() time.Time { now = now.Add(time.Millisecond); return now },
+		acquireConnection: func(context.Context) (migrationConnection, error) { return fake, nil },
+	}
 	return runner, fake
 }
 
@@ -345,22 +503,14 @@ func (f *scriptedDB) assertDone(t *testing.T) {
 	}
 }
 
-type scriptedDriver struct{ db *scriptedDB }
-
-func (d scriptedDriver) Open(string) (driver.Conn, error) { return &scriptedConn{db: d.db}, nil }
-
-type scriptedConn struct{ db *scriptedDB }
-
-func (c *scriptedConn) Prepare(string) (driver.Stmt, error) {
-	return nil, errors.New("prepare not supported")
+func (f *scriptedDB) Close() error {
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
+	return nil
 }
-func (c *scriptedConn) Close() error { return nil }
-func (c *scriptedConn) Begin() (driver.Tx, error) {
-	return nil, errors.New("transactions not supported")
-}
-func (c *scriptedConn) CheckNamedValue(*driver.NamedValue) error { return nil }
-func (c *scriptedConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	step, err := c.db.take("exec", query, namedValues(args))
+func (f *scriptedDB) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	step, err := f.take(ctx, "exec", query, values(args))
 	if err != nil {
 		return nil, err
 	}
@@ -369,27 +519,43 @@ func (c *scriptedConn) ExecContext(_ context.Context, query string, args []drive
 	}
 	return driver.RowsAffected(1), nil
 }
-func (c *scriptedConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	step, err := c.db.take("query", query, namedValues(args))
+func (f *scriptedDB) QueryContext(ctx context.Context, query string, args ...any) (migrationRows, error) {
+	step, err := f.take(ctx, "query", query, values(args))
 	if err != nil {
 		return nil, err
 	}
 	if step.err != nil {
 		return nil, step.err
 	}
-	return &scriptedRows{columns: step.columns, rows: step.rows}, nil
+	return &scriptedRows{rows: step.rows, current: -1}, nil
 }
-func namedValues(values []driver.NamedValue) []driver.Value {
-	out := make([]driver.Value, len(values))
-	for i := range values {
-		out[i] = values[i].Value
+func (f *scriptedDB) QueryRowContext(ctx context.Context, query string, args ...any) migrationRow {
+	step, err := f.take(ctx, "query_row", query, values(args))
+	if strings.Contains(query, "GET_LOCK") && f.cancelAfterAcquire != nil {
+		f.cancelAfterAcquire()
+	}
+	if err != nil {
+		return scriptedRow{err: err}
+	}
+	if step.err != nil {
+		return scriptedRow{err: step.err}
+	}
+	if len(step.rows) == 0 {
+		return scriptedRow{err: sql.ErrNoRows}
+	}
+	return scriptedRow{values: step.rows[0]}
+}
+func values(args []any) []driver.Value {
+	out := make([]driver.Value, len(args))
+	for i := range args {
+		out[i] = args[i]
 	}
 	return out
 }
-func (f *scriptedDB) take(kind, query string, args []driver.Value) (dbStep, error) {
+func (f *scriptedDB) take(ctx context.Context, kind, query string, args []driver.Value) (dbStep, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, dbCall{kind, query, args})
+	f.calls = append(f.calls, dbCall{kind: kind, query: query, args: args, contextErr: ctx.Err()})
 	if f.failure != nil {
 		return dbStep{}, f.failure
 	}
@@ -420,18 +586,76 @@ func (f *scriptedDB) take(kind, query string, args []driver.Value) (dbStep, erro
 }
 
 type scriptedRows struct {
-	columns []string
 	rows    [][]driver.Value
 	index   int
+	current int
+	err     error
 }
 
-func (r *scriptedRows) Columns() []string { return r.columns }
-func (r *scriptedRows) Close() error      { return nil }
-func (r *scriptedRows) Next(dest []driver.Value) error {
+func (r *scriptedRows) Close() error { return nil }
+func (r *scriptedRows) Next() bool {
 	if r.index >= len(r.rows) {
-		return io.EOF
+		return false
 	}
-	copy(dest, r.rows[r.index])
+	r.current = r.index
 	r.index++
+	return true
+}
+func (r *scriptedRows) Scan(dest ...any) error {
+	if r.current < 0 || r.current >= len(r.rows) {
+		return errors.New("Scan called without Next")
+	}
+	return scanValues(dest, r.rows[r.current])
+}
+func (r *scriptedRows) Err() error { return r.err }
+
+type scriptedRow struct {
+	values []driver.Value
+	err    error
+}
+
+func (r scriptedRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	return scanValues(dest, r.values)
+}
+
+func scanValues(dest []any, values []driver.Value) error {
+	if len(dest) != len(values) {
+		return fmt.Errorf("scan destination mismatch: got %d want %d", len(dest), len(values))
+	}
+	for i := range dest {
+		if nullInt, ok := dest[i].(*sql.NullInt64); ok {
+			if values[i] == nil {
+				*nullInt = sql.NullInt64{}
+				continue
+			}
+			value := reflect.ValueOf(values[i])
+			if !value.Type().ConvertibleTo(reflect.TypeOf(int64(0))) {
+				return fmt.Errorf("cannot scan %T into sql.NullInt64", values[i])
+			}
+			*nullInt = sql.NullInt64{Int64: value.Convert(reflect.TypeOf(int64(0))).Int(), Valid: true}
+			continue
+		}
+		pointer := reflect.ValueOf(dest[i])
+		if pointer.Kind() != reflect.Pointer || pointer.IsNil() {
+			return fmt.Errorf("scan destination %d is not a pointer", i)
+		}
+		if values[i] == nil {
+			pointer.Elem().SetZero()
+			continue
+		}
+		value := reflect.ValueOf(values[i])
+		if value.Type().AssignableTo(pointer.Elem().Type()) {
+			pointer.Elem().Set(value)
+			continue
+		}
+		if value.Type().ConvertibleTo(pointer.Elem().Type()) {
+			pointer.Elem().Set(value.Convert(pointer.Elem().Type()))
+			continue
+		}
+		return fmt.Errorf("cannot scan %T into %s", values[i], pointer.Elem().Type())
+	}
 	return nil
 }
