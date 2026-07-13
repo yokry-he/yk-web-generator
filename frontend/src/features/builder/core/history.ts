@@ -1,6 +1,10 @@
 import type { ComponentRegistry } from './registry'
 import type { BuilderDocument } from './types'
-import { executeBuilderCommand, type BuilderCommand } from './commands'
+import {
+  cloneBuilderValue,
+  executeBuilderCommand,
+  type BuilderCommand,
+} from './commands'
 
 interface HistoryEntry {
   undo: BuilderCommand
@@ -19,13 +23,13 @@ export class BuilderHistory {
     if (!Number.isSafeInteger(maximumEntries) || maximumEntries <= 0) {
       throw new Error('History maximum must be a positive safe integer')
     }
-    this.#document = document
+    this.#document = cloneBuilderValue(document)
     this.#registry = registry
     this.#maximumEntries = maximumEntries
   }
 
   get document(): BuilderDocument {
-    return this.#document
+    return cloneBuilderValue(this.#document)
   }
 
   get canUndo(): boolean {
@@ -43,28 +47,30 @@ export class BuilderHistory {
     // local command objects after dispatch without changing a future redo.
     this.#undoEntries.push({
       undo: result.inverse,
-      redo: structuredClone(command),
+      redo: cloneBuilderValue(command),
     })
     if (this.#undoEntries.length > this.#maximumEntries) this.#undoEntries.shift()
     this.#redoEntries.length = 0
-    return this.#document
+    return cloneBuilderValue(this.#document)
   }
 
   undo(): BuilderDocument {
-    const entry = this.#undoEntries.pop()
-    if (entry === undefined) return this.#document
+    const entry = this.#undoEntries.at(-1)
+    if (entry === undefined) return cloneBuilderValue(this.#document)
     const result = executeBuilderCommand(this.#document, this.#registry, entry.undo)
+    this.#undoEntries.pop()
     this.#document = result.document
     this.#redoEntries.push({ undo: result.inverse, redo: entry.redo })
-    return this.#document
+    return cloneBuilderValue(this.#document)
   }
 
   redo(): BuilderDocument {
-    const entry = this.#redoEntries.pop()
-    if (entry === undefined) return this.#document
+    const entry = this.#redoEntries.at(-1)
+    if (entry === undefined) return cloneBuilderValue(this.#document)
     const result = executeBuilderCommand(this.#document, this.#registry, entry.redo)
+    this.#redoEntries.pop()
     this.#document = result.document
     this.#undoEntries.push({ undo: result.inverse, redo: entry.redo })
-    return this.#document
+    return cloneBuilderValue(this.#document)
   }
 }

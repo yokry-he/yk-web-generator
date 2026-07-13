@@ -4,6 +4,7 @@ import { createBuilderFixture } from './fixtures'
 import { createFixtureRegistry } from './registry'
 import type { BuilderDocument, BuilderNode } from './types'
 import { executeBuilderCommand, findBuilderNode } from './commands'
+import { validateBuilderDocument } from './validation'
 
 const registry = createFixtureRegistry()
 
@@ -43,6 +44,33 @@ function executeRoundTrip(
 
 function container(document: BuilderDocument) {
   return findBuilderNode(document, 'home-hero-container')!
+}
+
+function defineOwn(record: Record<string, unknown>, key: string, value: unknown) {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
+function createDeepDocument(depth = 6000) {
+  const document = createBuilderFixture()
+  const hero = findBuilderNode(document, 'hero-main')!
+  let parent = container(document)
+  for (let index = 0; index < depth; index += 1) {
+    const isStack = index % 2 === 0
+    const child = node(
+      `deep-${index}`,
+      isStack ? 'layout.stack' : 'layout.container',
+      isStack ? 'stack' : 'container',
+    )
+    parent.children.default = [child]
+    parent = child
+  }
+  parent.children.default = [hero]
+  return document
 }
 
 describe('executeBuilderCommand', () => {
@@ -86,6 +114,78 @@ describe('executeBuilderCommand', () => {
     responsiveValue.columns = 9
     expect(findBuilderNode(withResponsive, 'hero-main')!.props.appearance).toEqual({ color: 'mint' })
     expect(findBuilderNode(withResponsive, 'hero-main')!.responsive.layout!.desktop).toEqual({ columns: 3 })
+  })
+
+  it('preserves prototype-like business keys as own data properties', () => {
+    const before = createBuilderFixture()
+    const patch: Record<string, unknown> = { constructor: 'ctor', prototype: 'proto' }
+    defineOwn(patch, '__proto__', { safe: true })
+    const propsResult = executeBuilderCommand(before, registry, {
+      type: 'UpdateProps', nodeId: 'hero-main', patch,
+    })
+    const props = findBuilderNode(propsResult.document, 'hero-main')!.props
+    expect(Object.getPrototypeOf(props)).toBe(Object.prototype)
+    expect(Object.hasOwn(props, '__proto__')).toBe(true)
+    expect(props.__proto__).toEqual({ safe: true })
+    expect(props.constructor).toBe('ctor')
+    expect(props.prototype).toBe('proto')
+    const propsRestored = executeBuilderCommand(propsResult.document, registry, propsResult.inverse).document
+    expect(Object.hasOwn(findBuilderNode(propsRestored, 'hero-main')!.props, '__proto__')).toBe(false)
+
+    const bindingResult = executeBuilderCommand(propsResult.document, registry, {
+      type: 'BindDataSource', nodeId: 'hero-main', property: '__proto__',
+      binding: { sourceId: 'profile', path: 'name' },
+    })
+    const responsiveResult = executeBuilderCommand(bindingResult.document, registry, {
+      type: 'UpdateResponsiveValue', nodeId: 'hero-main', property: '__proto__',
+      breakpoint: 'desktop', value: 'safe',
+    })
+    const hero = findBuilderNode(responsiveResult.document, 'hero-main')!
+    expect(Object.getPrototypeOf(hero.bindings)).toBe(Object.prototype)
+    expect(Object.hasOwn(hero.bindings, '__proto__')).toBe(true)
+    expect(hero.bindings.__proto__).toEqual({ sourceId: 'profile', path: 'name' })
+    expect(Object.getPrototypeOf(hero.responsive)).toBe(Object.prototype)
+    expect(Object.hasOwn(hero.responsive, '__proto__')).toBe(true)
+    expect(hero.responsive.__proto__!.desktop).toBe('safe')
+    expect(JSON.parse(JSON.stringify(hero.props)).__proto__).toEqual({ safe: true })
+
+    const responsiveRestored = executeBuilderCommand(
+      responsiveResult.document, registry, responsiveResult.inverse,
+    ).document
+    expect(Object.hasOwn(findBuilderNode(responsiveRestored, 'hero-main')!.responsive, '__proto__')).toBe(false)
+    const bindingRestored = executeBuilderCommand(
+      bindingResult.document, registry, bindingResult.inverse,
+    ).document
+    expect(Object.hasOwn(findBuilderNode(bindingRestored, 'hero-main')!.bindings, '__proto__')).toBe(false)
+  })
+
+  it('updates and inverses a valid 6000-level tree without stack overflow', () => {
+    const before = createDeepDocument()
+    const result = executeBuilderCommand(before, registry, {
+      type: 'UpdateProps', nodeId: 'hero-main', patch: { deep: true },
+    })
+    expect(findBuilderNode(result.document, 'hero-main')!.props.deep).toBe(true)
+    const restored = executeBuilderCommand(result.document, registry, result.inverse).document
+    expect(findBuilderNode(restored, 'hero-main')!.props.deep).toBeUndefined()
+    expect(validateBuilderDocument(restored, registry)).toEqual([])
+    let depth = 0
+    let current = container(restored)
+    while (current.id !== 'hero-main') {
+      current = current.children.default![0]!
+      depth += 1
+    }
+    expect(depth).toBe(6001)
+    expect(result.inverse.type).not.toBe('RestoreSnapshot')
+  })
+
+  it('restores and owns a 6000-level snapshot without stack overflow', () => {
+    const snapshot = createDeepDocument()
+    const result = executeBuilderCommand(createBuilderFixture(), registry, {
+      type: 'RestoreSnapshot', document: snapshot,
+    })
+    findBuilderNode(snapshot, 'hero-main')!.props.external = true
+    expect(findBuilderNode(result.document, 'hero-main')!.props.external).toBeUndefined()
+    expect(findBuilderNode(result.document, 'hero-main')).toBeDefined()
   })
 
   it('inserts a node at an explicit slot index and shares unaffected state', () => {

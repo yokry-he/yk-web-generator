@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { createBuilderFixture } from './fixtures'
 import { createFixtureRegistry } from './registry'
 import { BuilderHistory } from './history'
+import { findBuilderNode } from './commands'
 
 describe('BuilderHistory', () => {
   it('applies, undoes, and redoes stable command results', () => {
@@ -29,7 +30,7 @@ describe('BuilderHistory', () => {
     history.undo()
     history.apply({ type: 'ApplyTheme', themeId: 'rose' })
     expect(history.canRedo).toBe(false)
-    expect(history.redo()).toBe(history.document)
+    expect(history.redo()).toEqual(history.document)
   })
 
   it('does not pollute history when a command fails', () => {
@@ -41,8 +42,78 @@ describe('BuilderHistory', () => {
 
   it('returns the current stable document when undo or redo is unavailable', () => {
     const history = new BuilderHistory(createBuilderFixture(), createFixtureRegistry())
-    expect(history.undo()).toBe(history.document)
-    expect(history.redo()).toBe(history.document)
+    expect(history.undo()).toEqual(history.document)
+    expect(history.redo()).toEqual(history.document)
+  })
+
+  it('owns constructor input, getter values, and operation results', () => {
+    const input = createBuilderFixture()
+    const history = new BuilderHistory(input, createFixtureRegistry())
+    input.globalSettings.defaultThemeId = 'mutated-input'
+    const getter = history.document
+    getter.globalSettings.defaultThemeId = 'mutated-getter'
+    const applied = history.apply({ type: 'ApplyTheme', themeId: 'mint' })
+    applied.globalSettings.defaultThemeId = 'mutated-result'
+    const undone = history.undo()
+    undone.globalSettings.defaultThemeId = 'mutated-undo'
+    const redone = history.redo()
+    redone.globalSettings.defaultThemeId = 'mutated-redo'
+
+    expect(history.document.globalSettings.defaultThemeId).toBe('mint')
+  })
+
+  it('keeps undo and redo entries atomic when execution fails', () => {
+    const registry = createFixtureRegistry()
+    const originalList = registry.list.bind(registry)
+    let fail = false
+    Object.defineProperty(registry, 'list', {
+      value: () => {
+        if (fail) throw new Error('registry unavailable')
+        return originalList()
+      },
+    })
+    const history = new BuilderHistory(createBuilderFixture(), registry)
+    history.apply({ type: 'ApplyTheme', themeId: 'mint' })
+    fail = true
+    expect(() => history.undo()).toThrow('registry unavailable')
+    expect(history.canUndo).toBe(true)
+    expect(history.canRedo).toBe(false)
+    expect(history.document.globalSettings.defaultThemeId).toBe('mint')
+    fail = false
+    history.undo()
+    fail = true
+    expect(() => history.redo()).toThrow('registry unavailable')
+    expect(history.canUndo).toBe(false)
+    expect(history.canRedo).toBe(true)
+    fail = false
+    expect(history.redo().globalSettings.defaultThemeId).toBe('mint')
+  })
+
+  it('applies, undoes, and redoes on a 6000-level tree', () => {
+    const document = createBuilderFixture()
+    const hero = findBuilderNode(document, 'hero-main')!
+    let parent = findBuilderNode(document, 'home-hero-container')!
+    for (let index = 0; index < 6000; index += 1) {
+      const isStack = index % 2 === 0
+      const child = {
+        ...structuredClone(parent),
+        id: `history-deep-${index}`,
+        kind: isStack ? 'stack' as const : 'container' as const,
+        componentType: isStack ? 'layout.stack' : 'layout.container',
+        props: {},
+        children: { default: [] },
+      }
+      parent.children.default = [child]
+      parent = child
+    }
+    parent.children.default = [hero]
+    const history = new BuilderHistory(document, createFixtureRegistry())
+    history.apply({ type: 'UpdateProps', nodeId: 'hero-main', patch: { deep: true } })
+    expect(findBuilderNode(history.document, 'hero-main')!.props.deep).toBe(true)
+    history.undo()
+    expect(findBuilderNode(history.document, 'hero-main')!.props.deep).toBeUndefined()
+    history.redo()
+    expect(findBuilderNode(history.document, 'hero-main')!.props.deep).toBe(true)
   })
 
   it('owns the redo command so caller mutation cannot change replay', () => {

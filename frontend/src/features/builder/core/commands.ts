@@ -4,6 +4,7 @@ import type {
   BuilderDocument,
   BuilderNode,
   DataBinding,
+  ResponsiveValue,
 } from './types'
 import { validateBuilderDocument } from './validation'
 
@@ -18,44 +19,104 @@ export type BuilderCommand =
   | { type: 'BindDataSource'; nodeId: string; property: string; binding: DataBinding | null }
   | { type: 'ApplyTheme'; themeId: string }
   | { type: 'RestoreSnapshot'; document: BuilderDocument }
+  | { type: 'RestoreProps'; nodeId: string; props: Record<string, unknown> }
+  | { type: 'RestoreResponsiveProperty'; nodeId: string; property: string; existed: boolean; value?: ResponsiveValue<unknown> }
+  | { type: 'RestoreBindingProperty'; nodeId: string; property: string; existed: boolean; value?: DataBinding }
 
 export interface BuilderCommandResult {
   document: BuilderDocument
   inverse: BuilderCommand
 }
 
-interface AncestorStep {
-  node: BuilderNode
-  slot: string
-  index: number
-}
-
 interface NodeLocation {
   node: BuilderNode
   pageIndex: number
-  ancestors: AncestorStep[]
+  parent?: NodeLocation
+  slot?: string
+  index?: number
 }
 
 function locateNode(document: BuilderDocument, nodeId: string): NodeLocation | undefined {
   for (let pageIndex = 0; pageIndex < document.pages.length; pageIndex += 1) {
     const root = document.pages[pageIndex]!.root
-    const stack: Array<{ node: BuilderNode; ancestors: AncestorStep[] }> = [
-      { node: root, ancestors: [] },
-    ]
+    const stack: NodeLocation[] = [{ node: root, pageIndex }]
     while (stack.length > 0) {
       const current = stack.pop()!
-      if (current.node.id === nodeId) return { ...current, pageIndex }
+      if (current.node.id === nodeId) return current
       for (const [slot, children] of Object.entries(current.node.children)) {
         for (let index = children.length - 1; index >= 0; index -= 1) {
           stack.push({
             node: children[index]!,
-            ancestors: [...current.ancestors, { node: current.node, slot, index }],
+            pageIndex,
+            parent: current,
+            slot,
+            index,
           })
         }
       }
     }
   }
   return undefined
+}
+
+function defineOwn(target: object, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
+function createCloneContainer(source: object): object {
+  if (Array.isArray(source)) {
+    const target: unknown[] = []
+    // Object.keys omits Array#length; preserving it keeps trailing sparse
+    // entries semantically identical without making the traversal recursive.
+    target.length = source.length
+    return target
+  }
+  return Object.create(Object.getPrototypeOf(source) === null ? null : Object.prototype)
+}
+
+/**
+ * Iteratively clones JSON-compatible builder data without invoking the magic
+ * `__proto__` setter. A visited map also preserves repeated references and
+ * makes the boundary safe if an invalid cyclic payload is inspected later.
+ */
+export function cloneBuilderValue<T>(value: T): T {
+  if (typeof value !== 'object' || value === null) return value
+  const root = createCloneContainer(value)
+  const clones = new Map<object, object>([[value, root]])
+  const pending: Array<{ source: object; target: object }> = [
+    { source: value, target: root },
+  ]
+  while (pending.length > 0) {
+    const { source, target } = pending.pop()!
+    for (const key of Object.keys(source)) {
+      const descriptor = Object.getOwnPropertyDescriptor(source, key)
+      const child = descriptor?.value
+      if (typeof child === 'object' && child !== null) {
+        let childClone = clones.get(child)
+        if (childClone === undefined) {
+          childClone = createCloneContainer(child)
+          clones.set(child, childClone)
+          pending.push({ source: child, target: childClone })
+        }
+        defineOwn(target, key, childClone)
+      } else {
+        defineOwn(target, key, child)
+      }
+    }
+  }
+  return root as T
+}
+
+function copyOwnRecord<T extends object>(source: T): T {
+  const target = Object.create(Object.getPrototypeOf(source) === null ? null : Object.prototype) as T
+  const values = source as Record<string, unknown>
+  for (const key of Object.keys(source)) defineOwn(target, key, values[key])
+  return target
 }
 
 /** Read-only lookup used by command consumers and tests. */
@@ -83,14 +144,20 @@ function replaceAtLocation(
   replacement: BuilderNode,
 ): BuilderDocument {
   let rebuilt = replacement
-  for (let level = location.ancestors.length - 1; level >= 0; level -= 1) {
-    const step = location.ancestors[level]!
-    const children = [...step.node.children[step.slot]!]
-    children[step.index] = rebuilt
+  let cursor = location
+  while (cursor.parent !== undefined) {
+    const parent = cursor.parent
+    const slot = cursor.slot!
+    const index = cursor.index!
+    const children = [...parent.node.children[slot]!]
+    children[index] = rebuilt
+    const childSlots = copyOwnRecord(parent.node.children)
+    defineOwn(childSlots, slot, children)
     rebuilt = {
-      ...step.node,
-      children: { ...step.node.children, [step.slot]: children },
+      ...parent.node,
+      children: childSlots,
     }
+    cursor = parent
   }
   const pages = [...document.pages]
   pages[location.pageIndex] = { ...pages[location.pageIndex]!, root: rebuilt }
@@ -103,24 +170,21 @@ function requireLocation(document: BuilderDocument, nodeId: string): NodeLocatio
   return location
 }
 
-function requireNonRoot(location: NodeLocation, operation: string): AncestorStep {
-  const parent = location.ancestors.at(-1)
-  if (parent === undefined) throw new Error(`Cannot ${operation} a page root node`)
-  return parent
+function requireNonRoot(location: NodeLocation, operation: string): NodeLocation {
+  if (location.parent === undefined) throw new Error(`Cannot ${operation} a page root node`)
+  return location.parent
 }
 
 function removeNode(document: BuilderDocument, location: NodeLocation): BuilderDocument {
-  const edge = requireNonRoot(location, 'remove')
-  const parentLocation: NodeLocation = {
-    node: edge.node,
-    pageIndex: location.pageIndex,
-    ancestors: location.ancestors.slice(0, -1),
-  }
-  const children = [...edge.node.children[edge.slot]!]
-  children.splice(edge.index, 1)
+  const parentLocation = requireNonRoot(location, 'remove')
+  const slot = location.slot!
+  const children = [...parentLocation.node.children[slot]!]
+  children.splice(location.index!, 1)
+  const childSlots = copyOwnRecord(parentLocation.node.children)
+  defineOwn(childSlots, slot, children)
   return replaceAtLocation(document, parentLocation, {
-    ...edge.node,
-    children: { ...edge.node.children, [edge.slot]: children },
+    ...parentLocation.node,
+    children: childSlots,
   })
 }
 
@@ -139,9 +203,11 @@ function insertNode(
   assertIndex(index, children.length)
   const nextChildren = [...children]
   nextChildren.splice(index, 0, child)
+  const childSlots = copyOwnRecord(parent.node.children)
+  defineOwn(childSlots, slot, nextChildren)
   return replaceAtLocation(document, parent, {
     ...parent.node,
-    children: { ...parent.node.children, [slot]: nextChildren },
+    children: childSlots,
   })
 }
 
@@ -171,7 +237,7 @@ function cloneDuplicate(root: BuilderNode, newIds: Record<string, string>, docum
   if (targetIds.some((id) => findBuilderNode(document, id) !== undefined)) {
     throw new Error('DuplicateNode newIds conflict with an existing document node')
   }
-  const duplicate = structuredClone(root)
+  const duplicate = cloneBuilderValue(root)
   const stack = [duplicate]
   while (stack.length > 0) {
     const current = stack.pop()!
@@ -192,10 +258,9 @@ function mapBreakpoint(breakpoint: BreakpointId): 'base' | 'tablet' | 'desktop' 
  * the source node has been removed. This makes same-slot forward and backward
  * moves use the same indexing rule as cross-container moves.
  *
- * Inverses intentionally use an owned snapshot. It is larger than a terse
- * command-specific inverse, but guarantees exact restoration when a command
- * changes multiple ancestry paths. Normal command results still clone only the
- * affected paths and structurally share unrelated document state.
+ * Ordinary operations produce compact command-level inverses. Only wrapping
+ * (which changes several sibling relationships atomically) and explicit
+ * snapshot restoration retain an owned snapshot inverse.
  */
 export function executeBuilderCommand(
   document: BuilderDocument,
@@ -203,31 +268,49 @@ export function executeBuilderCommand(
   command: BuilderCommand,
 ): BuilderCommandResult {
   assertValidDocument(document, registry, 'Input builder document')
-  const inverse: BuilderCommand = { type: 'RestoreSnapshot', document: structuredClone(document) }
+  let inverse: BuilderCommand
   let next: BuilderDocument
 
   switch (command.type) {
     case 'InsertNode': {
-      const child = structuredClone(command.node)
+      const child = cloneBuilderValue(command.node)
       next = insertNode(document, command.parentId, command.slot, command.index, child)
+      inverse = { type: 'RemoveNode', nodeId: child.id }
       break
     }
     case 'MoveNode': {
       const source = requireLocation(document, command.nodeId)
-      requireNonRoot(source, 'move')
+      const originalParent = requireNonRoot(source, 'move')
       const withoutSource = removeNode(document, source)
       next = insertNode(withoutSource, command.parentId, command.slot, command.index, source.node)
+      inverse = {
+        type: 'MoveNode',
+        nodeId: command.nodeId,
+        parentId: originalParent.node.id,
+        slot: source.slot!,
+        index: source.index!,
+      }
       break
     }
     case 'RemoveNode': {
-      next = removeNode(document, requireLocation(document, command.nodeId))
+      const source = requireLocation(document, command.nodeId)
+      const originalParent = requireNonRoot(source, 'remove')
+      next = removeNode(document, source)
+      inverse = {
+        type: 'InsertNode',
+        parentId: originalParent.node.id,
+        slot: source.slot!,
+        index: source.index!,
+        node: cloneBuilderValue(source.node),
+      }
       break
     }
     case 'DuplicateNode': {
       const source = requireLocation(document, command.nodeId)
-      const edge = requireNonRoot(source, 'duplicate')
+      const parent = requireNonRoot(source, 'duplicate')
       const duplicate = cloneDuplicate(source.node, command.newIds, document)
-      next = insertNode(document, edge.node.id, edge.slot, edge.index + 1, duplicate)
+      next = insertNode(document, parent.node.id, source.slot!, source.index! + 1, duplicate)
+      inverse = { type: 'RemoveNode', nodeId: duplicate.id }
       break
     }
     case 'WrapNodes': {
@@ -248,52 +331,129 @@ export function executeBuilderCommand(
       const remaining = [...siblings]
       remaining.splice(start, selected.length)
       assertIndex(command.index, remaining.length)
-      const wrapper = structuredClone(command.wrapper)
+      const wrapper = cloneBuilderValue(command.wrapper)
       if (Object.values(wrapper.children).some((children) => children.length > 0) || !Object.hasOwn(wrapper.children, 'default')) {
         throw new Error('WrapNodes wrapper must provide an empty default slot and no existing children')
       }
-      wrapper.children = { ...wrapper.children, default: selected }
+      const wrapperSlots = copyOwnRecord(wrapper.children)
+      defineOwn(wrapperSlots, 'default', selected)
+      wrapper.children = wrapperSlots
       remaining.splice(command.index, 0, wrapper)
+      const childSlots = copyOwnRecord(parent.node.children)
+      defineOwn(childSlots, command.slot, remaining)
       next = replaceAtLocation(document, parent, {
         ...parent.node,
-        children: { ...parent.node.children, [command.slot]: remaining },
+        children: childSlots,
       })
+      inverse = { type: 'RestoreSnapshot', document: cloneBuilderValue(document) }
       break
     }
     case 'UpdateProps': {
       const location = requireLocation(document, command.nodeId)
-      const props = { ...location.node.props }
+      const props = copyOwnRecord(location.node.props)
+      inverse = {
+        type: 'RestoreProps',
+        nodeId: command.nodeId,
+        props: cloneBuilderValue(location.node.props),
+      }
       for (const [key, value] of Object.entries(command.patch)) {
         if (value === undefined) delete props[key]
-        else props[key] = structuredClone(value)
+        else defineOwn(props, key, cloneBuilderValue(value))
       }
       next = replaceAtLocation(document, location, { ...location.node, props })
+      break
+    }
+    case 'RestoreProps': {
+      const location = requireLocation(document, command.nodeId)
+      inverse = {
+        type: 'RestoreProps',
+        nodeId: command.nodeId,
+        props: cloneBuilderValue(location.node.props),
+      }
+      next = replaceAtLocation(document, location, {
+        ...location.node,
+        props: cloneBuilderValue(command.props),
+      })
       break
     }
     case 'UpdateResponsiveValue': {
       const location = requireLocation(document, command.nodeId)
       const key = mapBreakpoint(command.breakpoint)
-      const previous = location.node.responsive[command.property]
-      const responsiveValue = {
-        ...(previous ?? { base: undefined }),
-        [key]: structuredClone(command.value),
+      const existed = Object.hasOwn(location.node.responsive, command.property)
+      const previous = existed ? location.node.responsive[command.property] : undefined
+      inverse = {
+        type: 'RestoreResponsiveProperty',
+        nodeId: command.nodeId,
+        property: command.property,
+        existed,
+        ...(existed ? { value: cloneBuilderValue(previous!) } : {}),
       }
+      const responsiveValue = previous === undefined
+        ? { base: undefined }
+        : copyOwnRecord(previous)
+      defineOwn(responsiveValue, key, cloneBuilderValue(command.value))
+      const responsive = copyOwnRecord(location.node.responsive)
+      defineOwn(responsive, command.property, responsiveValue)
       next = replaceAtLocation(document, location, {
         ...location.node,
-        responsive: { ...location.node.responsive, [command.property]: responsiveValue },
+        responsive,
       })
+      break
+    }
+    case 'RestoreResponsiveProperty': {
+      const location = requireLocation(document, command.nodeId)
+      const existed = Object.hasOwn(location.node.responsive, command.property)
+      const previous = existed ? location.node.responsive[command.property] : undefined
+      inverse = {
+        type: 'RestoreResponsiveProperty',
+        nodeId: command.nodeId,
+        property: command.property,
+        existed,
+        ...(existed ? { value: cloneBuilderValue(previous!) } : {}),
+      }
+      const responsive = copyOwnRecord(location.node.responsive)
+      if (command.existed) defineOwn(responsive, command.property, cloneBuilderValue(command.value!))
+      else delete responsive[command.property]
+      next = replaceAtLocation(document, location, { ...location.node, responsive })
       break
     }
     case 'BindDataSource': {
       const location = requireLocation(document, command.nodeId)
-      const bindings = { ...location.node.bindings }
+      const existed = Object.hasOwn(location.node.bindings, command.property)
+      const previous = existed ? location.node.bindings[command.property] : undefined
+      inverse = {
+        type: 'RestoreBindingProperty',
+        nodeId: command.nodeId,
+        property: command.property,
+        existed,
+        ...(existed ? { value: cloneBuilderValue(previous!) } : {}),
+      }
+      const bindings = copyOwnRecord(location.node.bindings)
       if (command.binding === null) delete bindings[command.property]
-      else bindings[command.property] = structuredClone(command.binding)
+      else defineOwn(bindings, command.property, cloneBuilderValue(command.binding))
+      next = replaceAtLocation(document, location, { ...location.node, bindings })
+      break
+    }
+    case 'RestoreBindingProperty': {
+      const location = requireLocation(document, command.nodeId)
+      const existed = Object.hasOwn(location.node.bindings, command.property)
+      const previous = existed ? location.node.bindings[command.property] : undefined
+      inverse = {
+        type: 'RestoreBindingProperty',
+        nodeId: command.nodeId,
+        property: command.property,
+        existed,
+        ...(existed ? { value: cloneBuilderValue(previous!) } : {}),
+      }
+      const bindings = copyOwnRecord(location.node.bindings)
+      if (command.existed) defineOwn(bindings, command.property, cloneBuilderValue(command.value!))
+      else delete bindings[command.property]
       next = replaceAtLocation(document, location, { ...location.node, bindings })
       break
     }
     case 'ApplyTheme': {
       if (command.themeId.trim() === '') throw new Error('Theme ID must be a non-empty string')
+      inverse = { type: 'ApplyTheme', themeId: document.globalSettings.defaultThemeId }
       next = {
         ...document,
         globalSettings: { ...document.globalSettings, defaultThemeId: command.themeId },
@@ -301,7 +461,8 @@ export function executeBuilderCommand(
       break
     }
     case 'RestoreSnapshot': {
-      next = structuredClone(command.document)
+      inverse = { type: 'RestoreSnapshot', document: cloneBuilderValue(document) }
+      next = cloneBuilderValue(command.document)
       break
     }
   }
