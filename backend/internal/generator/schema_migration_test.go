@@ -1,9 +1,173 @@
 package generator
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestBuilderMigrationDefinesEveryGovernedTable(t *testing.T) {
+	migration := BuilderPersistenceMigration()
+	governedTables := []string{
+		"yk_builder_documents",
+		"yk_builder_pages",
+		"yk_builder_command_receipts",
+		"yk_builder_versions",
+		"yk_builder_templates",
+		"yk_builder_template_versions",
+		"yk_media_assets",
+		"yk_builder_asset_references",
+	}
+
+	for _, table := range governedTables {
+		if !strings.Contains(migration.UpSQL, "CREATE TABLE IF NOT EXISTS "+table+" (") {
+			t.Errorf("expected builder migration to create %s", table)
+		}
+	}
+}
+
+func TestBuilderMigrationHasCompositeConstraintsAndReverseDropOrder(t *testing.T) {
+	migration := BuilderPersistenceMigration()
+	wantFragments := []string{
+		"UNIQUE KEY uq_builder_pages_document_route (document_id, route_path)",
+		"CONSTRAINT fk_builder_pages_document FOREIGN KEY (document_id)",
+		"UNIQUE KEY uq_builder_receipts_document_key (document_id, idempotency_key)",
+		"processing_token CHAR(64)",
+		"source_template_version_number BIGINT UNSIGNED",
+	}
+	for _, fragment := range wantFragments {
+		if !strings.Contains(migration.UpSQL, fragment) {
+			t.Errorf("expected builder migration SQL to contain %q", fragment)
+		}
+	}
+
+	assetReferencesDrop := strings.Index(migration.DownSQL, "DROP TABLE IF EXISTS yk_builder_asset_references;")
+	documentsDrop := strings.Index(migration.DownSQL, "DROP TABLE IF EXISTS yk_builder_documents;")
+	if assetReferencesDrop < 0 || documentsDrop < 0 || assetReferencesDrop >= documentsDrop {
+		t.Fatalf("expected asset references to be dropped before documents, got:\n%s", migration.DownSQL)
+	}
+}
+
+func TestBuilderMigrationMetadataChecksumsAndDiskFilesAreDeterministic(t *testing.T) {
+	first := BuilderPersistenceMigration()
+	second := BuilderPersistenceMigration()
+	if first != second {
+		t.Fatalf("expected deterministic migration metadata, first=%+v second=%+v", first, second)
+	}
+	if first.Version != "002" || first.Name != "builder_persistence" {
+		t.Fatalf("unexpected migration identity: %+v", first)
+	}
+	if first.UpChecksum == "" || first.DownChecksum == "" {
+		t.Fatal("expected both migration checksums to be non-empty")
+	}
+	assertSHA256Matches(t, first.UpChecksum, first.UpSQL)
+	assertSHA256Matches(t, first.DownChecksum, first.DownSQL)
+
+	assertMigrationFileMatches(t, first.UpPath, first.UpSQL)
+	assertMigrationFileMatches(t, first.DownPath, first.DownSQL)
+}
+
+func TestBuilderMigrationKeepsInfrastructureOutsideVersionedBusinessSQL(t *testing.T) {
+	migration := BuilderPersistenceMigration()
+	for label, sql := range map[string]string{"up": migration.UpSQL, "down": migration.DownSQL} {
+		if strings.Contains(sql, "CREATE TABLE IF NOT EXISTS yk_schema_migrations") {
+			t.Fatalf("expected %s SQL not to create migration infrastructure", label)
+		}
+		if strings.Contains(sql, "DROP TABLE IF EXISTS yk_schema_migrations") {
+			t.Fatalf("expected %s SQL not to drop migration infrastructure", label)
+		}
+	}
+	if !strings.Contains(MigrationInfrastructureSQL(), "CREATE TABLE IF NOT EXISTS yk_schema_migrations") {
+		t.Fatalf("expected infrastructure SQL to define yk_schema_migrations, got:\n%s", MigrationInfrastructureSQL())
+	}
+	if strings.Count(MigrationInfrastructureSQL(), "CREATE TABLE") != 1 {
+		t.Fatalf("expected infrastructure SQL to create exactly one table, got:\n%s", MigrationInfrastructureSQL())
+	}
+	if !strings.HasSuffix(migration.DownSQL, "DELETE FROM yk_schema_migrations WHERE version = '002';\n") {
+		t.Fatalf("expected down SQL to remove only the 002 ledger row last, got:\n%s", migration.DownSQL)
+	}
+}
+
+func TestValidateSchemaCollectionRejectsInvalidCrossTableDefinitions(t *testing.T) {
+	parent := validCollectionTable("parents")
+	child := validCollectionChild()
+
+	tests := []struct {
+		name       string
+		tables     []SchemaTable
+		wantErrors []string
+	}{
+		{name: "duplicate table", tables: []SchemaTable{parent, parent}, wantErrors: []string{`duplicate table "parents"`}},
+		{name: "missing referenced table", tables: []SchemaTable{child}, wantErrors: []string{`table "children"`, `foreign key "fk_children_parent"`, `unknown table "parents"`}},
+		{name: "referenced table declared later", tables: []SchemaTable{child, parent}, wantErrors: []string{`table "children"`, `to be created before`}},
+		{name: "missing referenced column", tables: []SchemaTable{parent, func() SchemaTable {
+			invalid := validCollectionChild()
+			invalid.ForeignKeys[0].ReferenceColumns = []string{"missing"}
+			return invalid
+		}()}, wantErrors: []string{`foreign key "fk_children_parent"`, `unknown column "missing"`}},
+		{name: "duplicate constraint name", tables: []SchemaTable{parent, func() SchemaTable {
+			invalid := validCollectionChild()
+			invalid.Checks = []SchemaCheck{{Name: "fk_children_parent", Expression: "parent_id <> ''"}}
+			return invalid
+		}()}, wantErrors: []string{"check constraint", `"fk_children_parent"`, "already defined"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateSchemaCollection(test.tables)
+			if err == nil {
+				t.Fatal("expected invalid collection to be rejected")
+			}
+			for _, fragment := range test.wantErrors {
+				if !strings.Contains(err.Error(), fragment) {
+					t.Fatalf("expected error %q to contain %q", err, fragment)
+				}
+			}
+		})
+	}
+}
+
+func assertSHA256Matches(t *testing.T, checksum string, sql string) {
+	t.Helper()
+	sum := sha256.Sum256([]byte(sql))
+	want := hex.EncodeToString(sum[:])
+	if checksum != want {
+		t.Fatalf("expected checksum %q, got %q", want, checksum)
+	}
+}
+
+func assertMigrationFileMatches(t *testing.T, relativePath string, want string) {
+	t.Helper()
+	path := filepath.Join("..", "..", "..", filepath.FromSlash(relativePath))
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read migration file %s: %v", path, err)
+	}
+	if string(content) != want {
+		t.Fatalf("migration file %s differs from generated SQL", path)
+	}
+}
+
+func validCollectionTable(name string) SchemaTable {
+	return SchemaTable{
+		Name:         name,
+		Purpose:      "集合校验测试表。",
+		TableComment: "集合校验测试表。",
+		Columns: []SchemaColumn{
+			{Name: "id", SQLType: "VARCHAR(64)", Comment: "稳定主键。"},
+		},
+	}
+}
+
+func validCollectionChild() SchemaTable {
+	child := validCollectionTable("children")
+	child.Columns = append(child.Columns, SchemaColumn{Name: "parent_id", SQLType: "VARCHAR(64)", Comment: "父记录 ID。"})
+	child.ForeignKeys = []SchemaForeignKey{{Name: "fk_children_parent", Columns: []string{"parent_id"}, ReferenceTable: "parents", ReferenceColumns: []string{"id"}}}
+	return child
+}
 
 func TestAssetTablePreservesLegacyFieldsAndExplicitDefinitions(t *testing.T) {
 	tables := AssetSchema().Tables
