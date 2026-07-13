@@ -3,10 +3,18 @@ import { describe, expect, it } from 'vitest'
 import { createBuilderFixture } from './fixtures'
 import { createFixtureRegistry } from './registry'
 import type { BuilderDocument, BuilderNode } from './types'
-import { executeBuilderCommand, findBuilderNode } from './commands'
+import {
+  executeBuilderCommand,
+  findBuilderNode,
+  type BuilderCommand,
+} from './commands'
 import { validateBuilderDocument } from './validation'
 
 const registry = createFixtureRegistry()
+
+function cloneForAssertion<T>(value: T): T {
+  return structuredClone(value)
+}
 
 function node(
   id: string,
@@ -35,6 +43,9 @@ function executeRoundTrip(
 ) {
   const snapshot = structuredClone(before)
   const result = executeBuilderCommand(before, registry, command)
+  if (command.type !== 'RestoreSnapshot') {
+    expect(result.inverse.type).not.toBe('RestoreSnapshot')
+  }
   expect(before).toEqual(snapshot)
   expect(
     executeBuilderCommand(result.document, registry, result.inverse).document,
@@ -240,14 +251,17 @@ describe('executeBuilderCommand', () => {
     const before = createBuilderFixture()
     container(before).children.default!.push(node('hero-secondary'))
     const wrapper = node('hero-stack', 'layout.stack', 'stack')
-    const after = executeRoundTrip(before, {
+    const command = {
       type: 'WrapNodes',
       nodeIds: ['hero-main', 'hero-secondary'],
       parentId: 'home-hero-container',
       slot: 'default',
       index: 0,
       wrapper,
-    })
+    } satisfies BuilderCommand
+    const result = executeBuilderCommand(before, registry, command)
+    expect(result.inverse.type).toBe('UnwrapNodes')
+    const after = result.document
     expect(container(after).children.default!.map(({ id }) => id)).toEqual([
       'hero-stack',
     ])
@@ -255,6 +269,34 @@ describe('executeBuilderCommand', () => {
       'hero-main',
       'hero-secondary',
     ])
+    expect(executeBuilderCommand(after, registry, result.inverse).document).toEqual(before)
+  })
+
+  it('rejects an UnwrapNodes inverse when the wrapper moved and leaves input unchanged', () => {
+    const before = createBuilderFixture()
+    container(before).children.default!.push(node('hero-secondary'))
+    const wrapped = executeBuilderCommand(before, registry, {
+      type: 'WrapNodes',
+      nodeIds: ['hero-main'],
+      parentId: 'home-hero-container',
+      slot: 'default',
+      index: 1,
+      wrapper: node('hero-stack', 'layout.stack', 'stack'),
+    })
+    expect(wrapped.inverse.type).toBe('UnwrapNodes')
+    const moved = executeBuilderCommand(wrapped.document, registry, {
+      type: 'MoveNode',
+      nodeId: 'hero-stack',
+      parentId: 'home-hero-container',
+      slot: 'default',
+      index: 0,
+    }).document
+    const snapshot = cloneForAssertion(moved)
+
+    expect(() => executeBuilderCommand(moved, registry, wrapped.inverse)).toThrow(
+      /expected position/i,
+    )
+    expect(moved).toEqual(snapshot)
   })
 
   it('moves within one slot using the post-removal target index', () => {

@@ -5,6 +5,16 @@ import { createFixtureRegistry } from './registry'
 import { BuilderHistory } from './history'
 import { findBuilderNode } from './commands'
 
+function wrapper(id: string) {
+  const value = structuredClone(findBuilderNode(createBuilderFixture(), 'hero-main')!)
+  value.id = id
+  value.kind = 'stack'
+  value.componentType = 'layout.stack'
+  value.props = {}
+  value.children = { default: [] }
+  return value
+}
+
 describe('BuilderHistory', () => {
   it('applies, undoes, and redoes stable command results', () => {
     const initial = createBuilderFixture()
@@ -22,6 +32,44 @@ describe('BuilderHistory', () => {
     const redone = history.redo()
     expect(redone).toEqual(applied)
     expect(history.canUndo).toBe(true)
+  })
+
+  it('undoes and redoes wrapping through a compact local inverse', () => {
+    const initial = createBuilderFixture()
+    const history = new BuilderHistory(initial, createFixtureRegistry())
+    history.apply({
+      type: 'WrapNodes', nodeIds: ['hero-main'],
+      parentId: 'home-hero-container', slot: 'default', index: 0,
+      wrapper: wrapper('single-wrapper'),
+    })
+    expect(findBuilderNode(history.document, 'single-wrapper')).toBeDefined()
+    expect(history.undo()).toEqual(initial)
+    expect(findBuilderNode(history.redo(), 'single-wrapper')).toBeDefined()
+  })
+
+  it('keeps 100 sequential wrap entries undoable without snapshot inverses', () => {
+    const initial = createBuilderFixture()
+    const source = findBuilderNode(initial, 'hero-main')!
+    const siblings = findBuilderNode(initial, 'home-hero-container')!.children.default!
+    for (let index = 1; index < 100; index += 1) {
+      const copy = structuredClone(source)
+      copy.id = `hero-${index}`
+      siblings.push(copy)
+    }
+    const history = new BuilderHistory(initial, createFixtureRegistry())
+    for (let index = 0; index < 100; index += 1) {
+      history.apply({
+        type: 'WrapNodes',
+        nodeIds: [index === 0 ? 'hero-main' : `hero-${index}`],
+        parentId: 'home-hero-container', slot: 'default', index,
+        wrapper: wrapper(`wrapper-${index}`),
+      })
+    }
+    for (let index = 0; index < 100; index += 1) history.undo()
+    expect(history.canUndo).toBe(false)
+    expect(history.document).toEqual(initial)
+    for (let index = 0; index < 100; index += 1) history.redo()
+    expect(findBuilderNode(history.document, 'wrapper-99')).toBeDefined()
   })
 
   it('clears redo when a new command follows undo', () => {
