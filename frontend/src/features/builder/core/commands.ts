@@ -1,4 +1,4 @@
-import { createFixtureRegistry, type ComponentRegistry } from './registry'
+import type { ComponentRegistry } from './registry'
 import type {
   BreakpointId,
   BuilderDocument,
@@ -199,8 +199,8 @@ function mapBreakpoint(breakpoint: BreakpointId): 'base' | 'tablet' | 'desktop' 
  */
 export function executeBuilderCommand(
   document: BuilderDocument,
+  registry: ComponentRegistry,
   command: BuilderCommand,
-  registry: ComponentRegistry = createFixtureRegistry(),
 ): BuilderCommandResult {
   assertValidDocument(document, registry, 'Input builder document')
   const inverse: BuilderCommand = { type: 'RestoreSnapshot', document: structuredClone(document) }

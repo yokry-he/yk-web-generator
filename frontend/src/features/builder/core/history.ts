@@ -37,7 +37,7 @@ export class BuilderHistory {
   }
 
   apply(command: BuilderCommand): BuilderDocument {
-    const result = executeBuilderCommand(this.#document, command, this.#registry)
+    const result = executeBuilderCommand(this.#document, this.#registry, command)
     this.#document = result.document
     // History owns replay payloads; editor controls may reuse and mutate their
     // local command objects after dispatch without changing a future redo.
@@ -53,7 +53,7 @@ export class BuilderHistory {
   undo(): BuilderDocument {
     const entry = this.#undoEntries.pop()
     if (entry === undefined) return this.#document
-    const result = executeBuilderCommand(this.#document, entry.undo, this.#registry)
+    const result = executeBuilderCommand(this.#document, this.#registry, entry.undo)
     this.#document = result.document
     this.#redoEntries.push({ undo: result.inverse, redo: entry.redo })
     return this.#document
@@ -62,7 +62,7 @@ export class BuilderHistory {
   redo(): BuilderDocument {
     const entry = this.#redoEntries.pop()
     if (entry === undefined) return this.#document
-    const result = executeBuilderCommand(this.#document, entry.redo, this.#registry)
+    const result = executeBuilderCommand(this.#document, this.#registry, entry.redo)
     this.#document = result.document
     this.#undoEntries.push({ undo: result.inverse, redo: entry.redo })
     return this.#document

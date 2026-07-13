@@ -30,13 +30,13 @@ function node(
 
 function executeRoundTrip(
   before: BuilderDocument,
-  command: Parameters<typeof executeBuilderCommand>[1],
+  command: Parameters<typeof executeBuilderCommand>[2],
 ) {
   const snapshot = structuredClone(before)
-  const result = executeBuilderCommand(before, command, registry)
+  const result = executeBuilderCommand(before, registry, command)
   expect(before).toEqual(snapshot)
   expect(
-    executeBuilderCommand(result.document, result.inverse, registry).document,
+    executeBuilderCommand(result.document, registry, result.inverse).document,
   ).toEqual(before)
   return result.document
 }
@@ -69,18 +69,18 @@ describe('executeBuilderCommand', () => {
   it('owns mutable prop and responsive command payloads', () => {
     const propValue = { color: 'mint' }
     const responsiveValue = { columns: 3 }
-    const withProps = executeBuilderCommand(createBuilderFixture(), {
+    const withProps = executeBuilderCommand(createBuilderFixture(), registry, {
       type: 'UpdateProps',
       nodeId: 'hero-main',
       patch: { appearance: propValue },
-    }, registry).document
-    const withResponsive = executeBuilderCommand(withProps, {
+    }).document
+    const withResponsive = executeBuilderCommand(withProps, registry, {
       type: 'UpdateResponsiveValue',
       nodeId: 'hero-main',
       property: 'layout',
       breakpoint: 'desktop',
       value: responsiveValue,
-    }, registry).document
+    }).document
 
     propValue.color = 'externally-mutated'
     responsiveValue.columns = 9
@@ -278,7 +278,7 @@ describe('executeBuilderCommand', () => {
   ] as const)('rejects %s without mutating the document', (_label, command) => {
     const before = createBuilderFixture()
     const snapshot = structuredClone(before)
-    expect(() => executeBuilderCommand(before, command, registry)).toThrow()
+    expect(() => executeBuilderCommand(before, registry, command)).toThrow()
     expect(before).toEqual(snapshot)
   })
 
@@ -289,28 +289,28 @@ describe('executeBuilderCommand', () => {
     ['extra mapping', { 'home-hero-container': 'copy-container', 'hero-main': 'copy-hero', ghost: 'copy-ghost' }],
   ])('rejects duplicate subtree with %s', (_label, newIds) => {
     const before = createBuilderFixture()
-    expect(() => executeBuilderCommand(before, {
+    expect(() => executeBuilderCommand(before, registry, {
       type: 'DuplicateNode',
       nodeId: 'home-hero-container',
       newIds,
-    }, registry)).toThrow()
+    })).toThrow()
   })
 
   it('rejects non-contiguous or mismatched wrapping and a wrapper that cannot accept children', () => {
     const before = createBuilderFixture()
     container(before).children.default!.push(node('hero-2'), node('hero-3'))
 
-    expect(() => executeBuilderCommand(before, {
+    expect(() => executeBuilderCommand(before, registry, {
       type: 'WrapNodes', nodeIds: ['hero-main', 'hero-3'], parentId: 'home-hero-container', slot: 'default', index: 0,
       wrapper: node('stack', 'layout.stack', 'stack'),
-    }, registry)).toThrow()
-    expect(() => executeBuilderCommand(before, {
+    })).toThrow()
+    expect(() => executeBuilderCommand(before, registry, {
       type: 'WrapNodes', nodeIds: ['hero-main'], parentId: 'home-hero-section', slot: 'default', index: 0,
       wrapper: node('stack', 'layout.stack', 'stack'),
-    }, registry)).toThrow()
-    expect(() => executeBuilderCommand(before, {
+    })).toThrow()
+    expect(() => executeBuilderCommand(before, registry, {
       type: 'WrapNodes', nodeIds: ['hero-main'], parentId: 'home-hero-container', slot: 'default', index: 0,
       wrapper: node('hero-wrapper'),
-    }, registry)).toThrow()
+    })).toThrow()
   })
 })
