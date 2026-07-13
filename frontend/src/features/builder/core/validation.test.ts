@@ -36,6 +36,87 @@ function cloneNode(node: BuilderNode, id: string): BuilderNode {
 }
 
 describe('validateBuilderDocument', () => {
+  it.each(['id', 'kind', 'componentType', 'componentVersion'] as const)(
+    'rejects a node %s accessor without invoking its getter',
+    (field) => {
+      const document = createBuilderFixture()
+      const hero = homeNodes(document).hero
+      const original = hero[field]
+      let getterCalls = 0
+      Object.defineProperty(hero, field, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          getterCalls += 1
+          return original
+        },
+      })
+
+      expect(validate(document)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'document_shape_invalid',
+            path: expect.stringMatching(new RegExp(`\\.${field}$`)),
+          }),
+        ]),
+      )
+      expect(getterCalls).toBe(0)
+    },
+  )
+
+  it.each(['id', 'key', 'routePath', 'root'] as const)(
+    'rejects a page %s accessor without invoking its getter',
+    (field) => {
+      const document = createBuilderFixture()
+      const page = document.pages[0]!
+      const original = page[field]
+      let getterCalls = 0
+      Object.defineProperty(page, field, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          getterCalls += 1
+          return original
+        },
+      })
+
+      expect(validate(document)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'document_shape_invalid',
+            path: `pages[0].${field}`,
+          }),
+        ]),
+      )
+      expect(getterCalls).toBe(0)
+    },
+  )
+
+  it.each([
+    ['revision', (document: BuilderDocument) => document, 'revision'],
+    ['page key', (document: BuilderDocument) => document.pages[0]!, 'key'],
+    ['node id', (document: BuilderDocument) => homeNodes(document).hero, 'id'],
+  ] as const)(
+    'rejects a non-enumerable required %s',
+    (_label, select, field) => {
+      const document = createBuilderFixture()
+      const owner = select(document) as unknown as Record<string, unknown>
+      const original = Object.getOwnPropertyDescriptor(owner, field)!.value
+      Object.defineProperty(owner, field, {
+        value: original,
+        enumerable: false,
+        writable: true,
+        configurable: true,
+      })
+
+      expect(validate(document)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'document_shape_invalid' }),
+        ]),
+      )
+    },
+  )
+
   it.each([
     [
       'document revision',
@@ -213,13 +294,13 @@ describe('validateBuilderDocument', () => {
   })
 
   it.each([
-    ['missing node ID', 'id', undefined, 'node_id_invalid', 'id'],
+    ['missing node ID', 'id', undefined, 'document_shape_invalid', 'id'],
     ['empty node ID', 'id', '', 'node_id_invalid', 'id'],
     [
       'missing component type',
       'componentType',
       undefined,
-      'component_type_invalid',
+      'document_shape_invalid',
       'componentType',
     ],
     [

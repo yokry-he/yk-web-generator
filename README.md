@@ -106,7 +106,7 @@ BuilderDocument
 - `schemaVersion` 表示持久化 JSON 结构版本；v1 的规范值为 `1`。它只通过显式迁移提升，不等同于文档编辑次数。
 - `revision` 表示同一 schema 下的编辑修订号，后续可用于乐观并发控制。
 - 每个页面必须拥有 `page-root`，节点 ID 在整份文档中唯一；组件的类型和版本必须存在于 registry，父组件与目标 slot 必须同时允许该放置关系。
-- JSON 持久化边界在 TypeScript 与 Go 两端都执行严格检查。TypeScript 在语义校验前，以迭代方式验证 required own field、结构化对象的精确字段白名单、JSON 值域和引用环；Go 在 `json.Unmarshal` 时按精确大小写拒绝未知或缺失字段。两端对已经成功解码的合法领域模型继续使用 canonical semantic `ValidationError`（组件、版本、ID、slot 与 placement）；JSON shape/解码错误文本不要求跨语言逐字一致。
+- JSON 持久化边界在 TypeScript 与 Go 两端都执行严格检查。TypeScript 在语义校验前，以迭代方式验证 required own enumerable data property、结构化对象的精确字段白名单、JSON 值域和引用环，访问器属性不会被执行；Go 在 `json.Unmarshal` 时按精确大小写拒绝未知或缺失字段。两端对已经成功解码的合法领域模型继续使用 canonical semantic `ValidationError`（组件、版本、ID、slot 与 placement）；JSON shape/解码错误文本不要求跨语言逐字一致。
 - `dataSources`、`props`、样式属性、响应式属性、binding 属性、children slot 和 effect option 等动态 Record 允许业务自定义键，但值必须满足各自的严格结构。JSON 数据不得包含 `undefined`、函数、symbol、bigint、非有限数字或引用环；响应式值始终持有自己的 `base` 字段，首次只写 tablet/desktop 时以 `base: null` 表示尚无移动端覆盖。
 - 命令执行具备原子性：校验失败不会修改输入；成功时返回新文档和可执行的 inverse。新命令会清空 redo 栈，历史最多保留 100 步。
 - `backend/internal/builder/testdata/document-v1.json` 是 v1 fixture 的唯一事实源，固定使用两空格缩进并保留文件末尾换行。前端通过静态 JSON import 使用它，Go 通过 `go:embed` 使用同一文件，因此浏览器运行时不依赖文件系统。

@@ -141,6 +141,41 @@ describe('executeBuilderCommand', () => {
     expect(before).toEqual(snapshot)
   })
 
+  it('rejects sparse, accessor, and non-enumerable removeKeys without invoking getters', () => {
+    const before = createBuilderFixture()
+    const sparse = new Array<string>(1)
+    let getterCalls = 0
+    const accessor: string[] = []
+    Object.defineProperty(accessor, '0', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        getterCalls += 1
+        return 'subtitle'
+      },
+    })
+    accessor.length = 1
+    const nonEnumerable = ['subtitle']
+    Object.defineProperty(nonEnumerable, '0', {
+      value: 'subtitle',
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    })
+
+    for (const removeKeys of [sparse, accessor, nonEnumerable]) {
+      expect(() =>
+        executeBuilderCommand(before, registry, {
+          type: 'UpdateProps',
+          nodeId: 'hero-main',
+          patch: {},
+          removeKeys,
+        }),
+      ).toThrow(/removeKeys/i)
+    }
+    expect(getterCalls).toBe(0)
+  })
+
   it('serializes explicit prop deletion and never loses it like undefined', () => {
     const command = {
       type: 'UpdateProps',

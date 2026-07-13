@@ -380,11 +380,28 @@ function assertUpdatePropsCommand(
     throw new Error('UpdateProps patch must be a plain JSON object')
   }
   const patchKeys = Object.keys(command.patch)
-  const removeKeys = command.removeKeys ?? []
-  if (!Array.isArray(removeKeys))
+  const removeKeysInput = command.removeKeys ?? []
+  if (!Array.isArray(removeKeysInput))
     throw new Error('UpdateProps removeKeys must be a string array')
-  if (removeKeys.some((key) => typeof key !== 'string' || key.length === 0)) {
-    throw new Error('UpdateProps removeKeys must contain non-empty strings')
+  const removeKeys: string[] = []
+  for (let index = 0; index < removeKeysInput.length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(
+      removeKeysInput,
+      String(index),
+    )
+    if (
+      descriptor === undefined ||
+      !Object.hasOwn(descriptor, 'value') ||
+      descriptor.enumerable !== true
+    ) {
+      throw new Error(
+        `UpdateProps removeKeys[${index}] must be an own enumerable data property`,
+      )
+    }
+    if (typeof descriptor.value !== 'string' || descriptor.value.length === 0) {
+      throw new Error('UpdateProps removeKeys must contain non-empty strings')
+    }
+    removeKeys.push(descriptor.value)
   }
   if (new Set(removeKeys).size !== removeKeys.length) {
     throw new Error('UpdateProps removeKeys must be unique')

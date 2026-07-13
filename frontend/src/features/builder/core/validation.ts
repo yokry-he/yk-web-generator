@@ -164,8 +164,11 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
       invalid(path, `Required persisted field ${key} is missing.`)
       return undefined
     }
-    if (!Object.hasOwn(descriptor, 'value')) {
-      invalid(path, `Persisted field ${key} must be a data property.`)
+    if (!Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true) {
+      invalid(
+        path,
+        `Persisted field ${key} must be an enumerable data property.`,
+      )
       return undefined
     }
     return descriptor.value
@@ -233,8 +236,14 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
       const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
       if (descriptor === undefined)
         invalid(entryPath, 'Persisted arrays cannot contain sparse entries.')
-      else if (!Object.hasOwn(descriptor, 'value'))
-        invalid(entryPath, 'Persisted array entries must be data properties.')
+      else if (
+        !Object.hasOwn(descriptor, 'value') ||
+        descriptor.enumerable !== true
+      )
+        invalid(
+          entryPath,
+          'Persisted array entries must be enumerable data properties.',
+        )
       else entries.push({ value: descriptor.value, path: entryPath })
     }
     return entries
@@ -431,13 +440,13 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
         )
         break
       case 'node': {
-        const loose = (key: string) =>
-          Object.getOwnPropertyDescriptor(record, key)?.value
-        // These four fields are checked by the canonical semantic validator.
-        loose('id')
-        loose('kind')
-        loose('componentType')
-        loose('componentVersion')
+        // The semantic validator owns value-domain diagnostics for these four
+        // fields, but the persistence boundary must still prove that reading
+        // them cannot invoke accessors or disappear during JSON serialization.
+        value('id')
+        value('kind')
+        value('componentType')
+        value('componentVersion')
         enqueueRecordValues(value('props'), at('props'), 'json')
         enqueueRecordValues(value('styles'), at('styles'), 'responsiveJson')
         enqueueRecordValues(
