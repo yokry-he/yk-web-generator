@@ -3,6 +3,7 @@
 package builder
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 )
@@ -35,7 +36,7 @@ type BreakpointDefinition struct {
 }
 
 func (b *BreakpointDefinition) UnmarshalJSON(data []byte) error {
-	if err := requireJSONFields(data, "id", "minWidth"); err != nil {
+	if err := requireJSONFields(data, "breakpoint", "id", "minWidth"); err != nil {
 		return err
 	}
 	type alias BreakpointDefinition
@@ -124,6 +125,19 @@ type DataBinding struct {
 	Path     string `json:"path"`
 }
 
+func (b *DataBinding) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFields(data, "data binding", "sourceId", "path"); err != nil {
+		return err
+	}
+	type alias DataBinding
+	var next alias
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	*b = DataBinding(next)
+	return nil
+}
+
 // EffectConfig selects a trusted visual effect. Options are data validated by
 // that effect's schema; arbitrary JavaScript is never persisted in a node.
 type EffectConfig struct {
@@ -134,7 +148,10 @@ type EffectConfig struct {
 }
 
 func (e *EffectConfig) UnmarshalJSON(data []byte) error {
-	if err := requireJSONFields(data, "id", "enabled", "intensity", "options"); err != nil {
+	if err := requireJSONFields(data, "effect", "id", "enabled", "intensity", "options"); err != nil {
+		return err
+	}
+	if err := validateEffectOptions(data); err != nil {
 		return err
 	}
 	type alias EffectConfig
@@ -152,7 +169,10 @@ type EditorMetadata struct {
 }
 
 func (e *EditorMetadata) UnmarshalJSON(data []byte) error {
-	if err := requireJSONFields(data, "locked"); err != nil {
+	if err := requireJSONFields(data, "editor metadata", "locked"); err != nil {
+		return err
+	}
+	if err := rejectJSONNullFields(data, "editor metadata", "label"); err != nil {
 		return err
 	}
 	type alias EditorMetadata
@@ -183,7 +203,10 @@ type Node struct {
 }
 
 func (n *Node) UnmarshalJSON(data []byte) error {
-	if err := requireJSONFields(data, "id", "kind", "componentType", "componentVersion", "props", "styles", "responsive", "effects", "bindings", "visibility", "editor", "children"); err != nil {
+	if err := requireJSONFields(data, "builder node", "id", "kind", "componentType", "componentVersion", "props", "styles", "responsive", "effects", "bindings", "visibility", "editor", "children"); err != nil {
+		return err
+	}
+	if err := rejectNullRecordValues(data, "builder node", "children"); err != nil {
 		return err
 	}
 	type alias Node
@@ -199,6 +222,20 @@ type PageSEO struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 }
+
+func (s *PageSEO) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFields(data, "page SEO", "title", "description"); err != nil {
+		return err
+	}
+	type alias PageSEO
+	var next alias
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	*s = PageSEO(next)
+	return nil
+}
+
 type Page struct {
 	ID        string  `json:"id"`
 	Key       string  `json:"key"`
@@ -210,7 +247,7 @@ type Page struct {
 }
 
 func (p *Page) UnmarshalJSON(data []byte) error {
-	if err := requireJSONFields(data, "id", "key", "title", "routePath", "sortOrder", "seo", "root"); err != nil {
+	if err := requireJSONFields(data, "page", "id", "key", "title", "routePath", "sortOrder", "seo", "root"); err != nil {
 		return err
 	}
 	type alias Page
@@ -227,15 +264,56 @@ type Typography struct {
 	Body    string `json:"body"`
 	Mono    string `json:"mono"`
 }
+
+func (t *Typography) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFields(data, "typography", "display", "body", "mono"); err != nil {
+		return err
+	}
+	type alias Typography
+	var next alias
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	*t = Typography(next)
+	return nil
+}
+
 type SEODefaults struct {
 	TitleSuffix string `json:"titleSuffix"`
 	Description string `json:"description"`
 }
+
+func (s *SEODefaults) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFields(data, "SEO defaults", "titleSuffix", "description"); err != nil {
+		return err
+	}
+	type alias SEODefaults
+	var next alias
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	*s = SEODefaults(next)
+	return nil
+}
+
 type GlobalSettings struct {
 	DefaultThemeID string                 `json:"defaultThemeId"`
 	Breakpoints    []BreakpointDefinition `json:"breakpoints"`
 	Typography     Typography             `json:"typography"`
 	SEODefaults    SEODefaults            `json:"seoDefaults"`
+}
+
+func (g *GlobalSettings) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFields(data, "global settings", "defaultThemeId", "breakpoints", "typography", "seoDefaults"); err != nil {
+		return err
+	}
+	type alias GlobalSettings
+	var next alias
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	*g = GlobalSettings(next)
+	return nil
 }
 
 // Document.SchemaVersion describes persisted JSON shape and advances only by
@@ -257,7 +335,10 @@ type Document struct {
 // hide the difference. Revision zero is valid for a new document, so presence
 // cannot be inferred from its decoded numeric value.
 func (d *Document) UnmarshalJSON(data []byte) error {
-	if err := requireJSONFields(data, "id", "projectId", "templatePackageId", "schemaVersion", "revision", "globalSettings", "dataSources", "assetIds", "pages"); err != nil {
+	if err := requireJSONFields(data, "builder document", "id", "projectId", "templatePackageId", "schemaVersion", "revision", "globalSettings", "dataSources", "assetIds", "pages"); err != nil {
+		return err
+	}
+	if err := rejectNullArrayElements(data, "builder document", "assetIds"); err != nil {
 		return err
 	}
 	type documentAlias Document
@@ -269,17 +350,90 @@ func (d *Document) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func requireJSONFields(data []byte, fields ...string) error {
+func requireJSONFields(data []byte, context string, fields ...string) error {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	if raw == nil {
-		return fmt.Errorf("expected JSON object")
+		return fmt.Errorf("%s must be a JSON object", context)
 	}
 	for _, field := range fields {
-		if _, ok := raw[field]; !ok {
-			return fmt.Errorf("required JSON field %s is missing", field)
+		value, ok := raw[field]
+		if !ok {
+			return fmt.Errorf("%s field %s is required", context, field)
+		}
+		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("%s field %s cannot be null", context, field)
+		}
+	}
+	return nil
+}
+
+func rejectJSONNullFields(data []byte, context string, fields ...string) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	for _, field := range fields {
+		if value, ok := raw[field]; ok && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("%s field %s cannot be null", context, field)
+		}
+	}
+	return nil
+}
+
+func rejectNullArrayElements(data []byte, context, field string) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	var values []json.RawMessage
+	if err := json.Unmarshal(raw[field], &values); err != nil {
+		return fmt.Errorf("%s field %s must be an array: %w", context, field, err)
+	}
+	for i, value := range values {
+		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("%s field %s[%d] cannot be null", context, field, i)
+		}
+	}
+	return nil
+}
+func rejectNullRecordValues(data []byte, context, field string) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(raw[field], &values); err != nil {
+		return fmt.Errorf("%s field %s must be an object: %w", context, field, err)
+	}
+	for key, value := range values {
+		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("%s field %s.%s cannot be null", context, field, key)
+		}
+	}
+	return nil
+}
+
+func validateEffectOptions(data []byte) error {
+	var outer map[string]json.RawMessage
+	if err := json.Unmarshal(data, &outer); err != nil {
+		return err
+	}
+	var options map[string]json.RawMessage
+	if err := json.Unmarshal(outer["options"], &options); err != nil {
+		return fmt.Errorf("effect field options must be an object: %w", err)
+	}
+	for key, value := range options {
+		trimmed := bytes.TrimSpace(value)
+		if len(trimmed) == 0 {
+			return fmt.Errorf("effect field options.%s is invalid", key)
+		}
+		switch trimmed[0] {
+		case '"', 't', 'f', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		default:
+			return fmt.Errorf("effect field options.%s must be a string, number, or boolean", key)
 		}
 	}
 	return nil
@@ -352,8 +506,23 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("unsupported builder command %q", typ)
 	}
 	for _, field := range fields {
-		if _, ok := raw[field]; !ok {
+		value, ok := raw[field]
+		if !ok {
 			return fmt.Errorf("%s command requires JSON field %s", typ, field)
+		}
+		nullable := (typ == CommandUpdateResponsiveValue && field == "value") || (typ == CommandBindDataSource && field == "binding")
+		if !nullable && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("%s command field %s cannot be null", typ, field)
+		}
+	}
+	if typ == CommandDuplicateNode {
+		if err := rejectNullRecordValues(data, "DuplicateNode command", "newIds"); err != nil {
+			return err
+		}
+	}
+	if typ == CommandWrapNodes || typ == CommandUnwrapNodes {
+		if err := rejectNullArrayElements(data, string(typ)+" command", "nodeIds"); err != nil {
+			return err
 		}
 	}
 	if typ == CommandRestoreResponsiveProperty || typ == CommandRestoreBindingProperty {
@@ -362,9 +531,15 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		if existed {
-			if _, ok := raw["value"]; !ok {
+			value, ok := raw["value"]
+			if !ok {
 				return fmt.Errorf("%s command requires JSON field value when existed is true", typ)
 			}
+			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				return fmt.Errorf("%s command field value cannot be null", typ)
+			}
+		} else if value, ok := raw["value"]; ok && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("%s command field value cannot be null", typ)
 		}
 	}
 	type alias Command

@@ -17,7 +17,13 @@ type SlotDescriptor struct {
 }
 
 func (s *SlotDescriptor) UnmarshalJSON(data []byte) error {
-	if err := requireJSONFields(data, "accepts", "min"); err != nil {
+	if err := requireJSONFields(data, "component slot", "accepts", "min"); err != nil {
+		return err
+	}
+	if err := rejectJSONNullFields(data, "component slot", "max"); err != nil {
+		return err
+	}
+	if err := rejectNullArrayElements(data, "component slot", "accepts"); err != nil {
 		return err
 	}
 	type alias SlotDescriptor
@@ -39,6 +45,23 @@ type ComponentDescriptor struct {
 	Slots          map[string]SlotDescriptor `json:"slots"`
 	DefaultProps   map[string]any            `json:"defaultProps"`
 }
+
+func (d *ComponentDescriptor) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFields(data, "component descriptor", "type", "version", "nodeKind", "allowedParents", "slots", "defaultProps"); err != nil {
+		return err
+	}
+	if err := rejectNullArrayElements(data, "component descriptor", "allowedParents"); err != nil {
+		return err
+	}
+	type alias ComponentDescriptor
+	var next alias
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	*d = ComponentDescriptor(next)
+	return nil
+}
+
 type registryKey struct {
 	typ     string
 	version int

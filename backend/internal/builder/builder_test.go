@@ -165,9 +165,7 @@ func TestResponsiveValueRepeatedDecodeClearsPresenceAndValues(t *testing.T) {
 
 func TestCommandJSONRequiresEveryUnionFieldIncludingZeroAndNull(t *testing.T) {
 	valid := []string{
-		`{"type":"InsertNode","parentId":"p","slot":"default","index":0,"node":null}`,
 		`{"type":"MoveNode","nodeId":"n","parentId":"p","slot":"default","index":0}`,
-		`{"type":"WrapNodes","nodeIds":[],"parentId":"p","slot":"default","index":0,"wrapper":null}`,
 		`{"type":"BindDataSource","nodeId":"n","property":"x","binding":null}`,
 		`{"type":"UpdateResponsiveValue","nodeId":"n","property":"x","breakpoint":"mobile","value":null}`,
 		`{"type":"RestoreResponsiveProperty","nodeId":"n","property":"x","existed":false}`,
@@ -212,6 +210,57 @@ func TestJSONModelsRequireZeroAndFalseValuedFields(t *testing.T) {
 				t.Fatalf("missing required zero/false field accepted: %s", tc.raw)
 			}
 		})
+	}
+}
+
+func TestEveryPersistedModelRejectsMissingAndNonNullableNull(t *testing.T) {
+	cases := []struct {
+		label, raw string
+		target     func() any
+	}{
+		{"binding sourceId", `{"path":"name"}`, func() any { return &DataBinding{} }}, {"binding path", `{"sourceId":"profile"}`, func() any { return &DataBinding{} }},
+		{"page seo title", `{"description":"d"}`, func() any { return &PageSEO{} }}, {"typography body", `{"display":"D","mono":"M"}`, func() any { return &Typography{} }}, {"seo defaults suffix", `{"description":"d"}`, func() any { return &SEODefaults{} }},
+		{"global breakpoints", `{"defaultThemeId":"t","typography":{"display":"D","body":"B","mono":"M"},"seoDefaults":{"titleSuffix":"","description":"d"}}`, func() any { return &GlobalSettings{} }},
+		{"descriptor allowedParents", `{"type":"x","version":1,"nodeKind":"component","slots":{},"defaultProps":{}}`, func() any { return &ComponentDescriptor{} }},
+		{"effect options null", `{"id":"e","enabled":false,"intensity":"low","options":null}`, func() any { return &EffectConfig{} }}, {"effect option value", `{"id":"e","enabled":false,"intensity":"low","options":{"delay":null}}`, func() any { return &EffectConfig{} }}, {"breakpoint id null", `{"id":null,"minWidth":0}`, func() any { return &BreakpointDefinition{} }},
+		{"node props null", `{"id":"n","kind":"component","componentType":"content.hero","componentVersion":1,"props":null,"styles":{},"responsive":{},"effects":[],"bindings":{},"visibility":{"base":true},"editor":{"locked":false},"children":{"default":[]}}`, func() any { return &Node{} }},
+		{"document pages null", `{"id":"d","projectId":"p","templatePackageId":"t","schemaVersion":1,"revision":0,"globalSettings":{},"dataSources":{},"assetIds":[],"pages":null}`, func() any { return &Document{} }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			if err := json.Unmarshal([]byte(tc.raw), tc.target()); err == nil {
+				t.Fatalf("invalid persisted shape accepted: %s", tc.raw)
+			} else if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(strings.Fields(tc.label)[0])) && !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(strings.Fields(tc.label)[len(strings.Fields(tc.label))-1])) {
+				t.Fatalf("error lacks field context: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidationMatchesTypeScriptErrorSetAndPlacementOrder(t *testing.T) {
+	doc := FixtureDocument()
+	doc.ID = ""
+	doc.ProjectID = ""
+	doc.TemplatePackageID = ""
+	doc.Revision = -1
+	doc.GlobalSettings.Breakpoints = []BreakpointDefinition{{ID: "bad", MinWidth: -1}}
+	doc.Pages[0].ID = ""
+	doc.Pages[0].Key = ""
+	if errs := ValidateDocument(doc, FixtureRegistry()); len(errs) != 0 {
+		t.Fatalf("Go-only validation errors leaked: %+v", errs)
+	}
+	doc = FixtureDocument()
+	hero, _ := locate(&doc, "hero-main")
+	hero.node.Children["default"] = []*Node{hero.node}
+	errs := ValidateDocument(doc, FixtureRegistry())
+	codes := make([]string, len(errs))
+	paths := make([]string, len(errs))
+	for i, e := range errs {
+		codes[i], paths[i] = e.Code, e.Path
+	}
+	want := []string{"slot_max_violation", "placement_invalid", "node_cycle_detected"}
+	if !reflect.DeepEqual(codes, want) {
+		t.Fatalf("combined error order=%v paths=%v", codes, paths)
 	}
 }
 

@@ -54,31 +54,6 @@ func ValidateDocument(doc Document, registry *Registry) []ValidationError {
 	if doc.SchemaVersion != BuilderSchemaVersion {
 		addErr(&errs, "schema_version_unsupported", "schemaVersion", fmt.Sprintf("Schema version %d is unsupported; expected %d.", doc.SchemaVersion, BuilderSchemaVersion))
 	}
-	if doc.Revision < 0 || doc.Revision > maxSafeInteger {
-		addErr(&errs, "revision_invalid", "revision", "Revision must be a non-negative integer.")
-	}
-	if strings.TrimSpace(doc.ID) == "" {
-		addErr(&errs, "document_id_invalid", "id", "Document ID must be a non-empty string.")
-	}
-	if strings.TrimSpace(doc.ProjectID) == "" {
-		addErr(&errs, "project_id_invalid", "projectId", "Project ID must be a non-empty string.")
-	}
-	if strings.TrimSpace(doc.TemplatePackageID) == "" {
-		addErr(&errs, "template_package_id_invalid", "templatePackageId", "Template package ID must be a non-empty string.")
-	}
-	seenBreakpoints := map[BreakpointID]bool{}
-	for i, b := range doc.GlobalSettings.Breakpoints {
-		path := fmt.Sprintf("globalSettings.breakpoints[%d]", i)
-		if b.ID != BreakpointMobile && b.ID != BreakpointTablet && b.ID != BreakpointDesktop {
-			addErr(&errs, "breakpoint_id_invalid", path+".id", "Breakpoint ID must be mobile, tablet, or desktop.")
-		} else if seenBreakpoints[b.ID] {
-			addErr(&errs, "breakpoint_id_duplicate", path+".id", "Breakpoint IDs must be unique.")
-		}
-		seenBreakpoints[b.ID] = true
-		if b.MinWidth < 0 || b.MinWidth > maxSafeInteger {
-			addErr(&errs, "breakpoint_min_width_invalid", path+".minWidth", "Breakpoint minWidth must be a non-negative safe integer.")
-		}
-	}
 	pageIDs, pageKeys, routes, nodeIDs := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	home := 0
 	active := map[*Node]bool{}
@@ -87,10 +62,6 @@ func ValidateDocument(doc Document, registry *Registry) []ValidationError {
 		known[d.Type] = true
 	}
 	duplicate := func(v string, seen map[string]bool, code, path, label string) {
-		if strings.TrimSpace(v) == "" {
-			addErr(&errs, strings.TrimSuffix(code, "_duplicate")+"_invalid", path, label+" must be a non-empty string.")
-			return
-		}
 		if seen[v] {
 			addErr(&errs, code, path, fmt.Sprintf("%s %s must be unique.", label, v))
 		}
@@ -131,6 +102,16 @@ func ValidateDocument(doc Document, registry *Registry) []ValidationError {
 				continue
 			}
 			n := f.node
+			componentTypeValid := strings.TrimSpace(n.ComponentType) != ""
+			componentVersionValid := n.ComponentVersion > 0 && n.ComponentVersion <= maxSafeInteger
+			var desc ComponentDescriptor
+			hasDesc := false
+			if componentTypeValid && componentVersionValid {
+				desc, hasDesc = registry.Get(n.ComponentType, n.ComponentVersion)
+			}
+			if hasDesc && f.parent != nil && f.slot != nil && (!contains(desc.AllowedParents, f.parent.Type) || !contains(f.slot.Accepts, n.ComponentType) || !registry.CanPlace(n.ComponentType, f.parent.Type, f.slotName)) {
+				addErr(&errs, "placement_invalid", pathString(f.path, ""), fmt.Sprintf("Component %s cannot be placed in %s.%s.", n.ComponentType, f.parent.Type, f.slotName))
+			}
 			if active[n] {
 				addErr(&errs, "node_cycle_detected", pathString(f.path, ""), "Builder nodes cannot contain reference cycles.")
 				continue
@@ -144,8 +125,6 @@ func ValidateDocument(doc Document, registry *Registry) []ValidationError {
 			} else {
 				nodeIDs[n.ID] = true
 			}
-			componentTypeValid := strings.TrimSpace(n.ComponentType) != ""
-			componentVersionValid := n.ComponentVersion > 0 && n.ComponentVersion <= maxSafeInteger
 			if !componentTypeValid {
 				addErr(&errs, "component_type_invalid", pathString(f.path, ".componentType"), "Component type must be a non-empty string.")
 			}
@@ -155,20 +134,14 @@ func ValidateDocument(doc Document, registry *Registry) []ValidationError {
 			if !componentVersionValid {
 				addErr(&errs, "component_version_invalid", pathString(f.path, ".componentVersion"), "Component version must be a positive integer.")
 			}
-			var desc ComponentDescriptor
-			hasDesc := false
 			if componentTypeValid && !known[n.ComponentType] {
 				addErr(&errs, "component_unknown", pathString(f.path, ".componentType"), fmt.Sprintf("Component type %s is not registered.", n.ComponentType))
 			} else if componentTypeValid && componentVersionValid {
-				desc, hasDesc = registry.Get(n.ComponentType, n.ComponentVersion)
 				if !hasDesc {
 					addErr(&errs, "component_version_unsupported", pathString(f.path, ".componentVersion"), fmt.Sprintf("Component %s@%d is not registered.", n.ComponentType, n.ComponentVersion))
 				} else if validKind(n.Kind) && n.Kind != desc.NodeKind {
 					addErr(&errs, "node_kind_mismatch", pathString(f.path, ".kind"), fmt.Sprintf("Component %s@%d requires node kind %s.", n.ComponentType, n.ComponentVersion, desc.NodeKind))
 				}
-			}
-			if hasDesc && f.parent != nil && f.slot != nil && (!contains(desc.AllowedParents, f.parent.Type) || !contains(f.slot.Accepts, n.ComponentType) || !registry.CanPlace(n.ComponentType, f.parent.Type, f.slotName)) {
-				addErr(&errs, "placement_invalid", pathString(f.path, ""), fmt.Sprintf("Component %s cannot be placed in %s.%s.", n.ComponentType, f.parent.Type, f.slotName))
 			}
 			if n.Children == nil {
 				addErr(&errs, "node_children_invalid", pathString(f.path, ".children"), "Node children must be an object of named slot arrays.")
