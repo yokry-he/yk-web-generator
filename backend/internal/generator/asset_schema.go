@@ -1,6 +1,9 @@
 package generator
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // AssetSchemaResponse 是私有化部署 schema 接口的响应结构。
 //
@@ -15,15 +18,20 @@ type AssetSchemaResponse struct {
 
 // AssetTable 描述一张私有化部署表。
 //
-// Columns 继续保留为字符串数组，兼容前端和测试中已有的列名读取逻辑；
-// ColumnComments 和 TableComment 用于生成带中文 COMMENT 的 MySQL DDL。
+// Columns、ColumnComments、Indexes 继续保留原有形状和 JSON 字段名，兼容现有前端、
+// API 调用方与 001 迁移等值测试。新增的 Definitions、ForeignKeys、Checks 提供后续
+// 迁移所需的完整结构化语义，避免通过旧字符串列表反向猜测数据库约束。
 type AssetTable struct {
-	Name           string            `json:"name"`
-	Purpose        string            `json:"purpose"`
-	TableComment   string            `json:"tableComment"`
-	Columns        []string          `json:"columns"`
-	ColumnComments map[string]string `json:"columnComments"`
-	Indexes        []string          `json:"indexes"`
+	Name              string             `json:"name"`
+	Purpose           string             `json:"purpose"`
+	TableComment      string             `json:"tableComment"`
+	Columns           []string           `json:"columns"`
+	ColumnComments    map[string]string  `json:"columnComments"`
+	Indexes           []string           `json:"indexes"`
+	ColumnDefinitions []SchemaColumn     `json:"columnDefinitions"`
+	IndexDefinitions  []SchemaIndex      `json:"indexDefinitions"`
+	ForeignKeys       []SchemaForeignKey `json:"foreignKeys"`
+	Checks            []SchemaCheck      `json:"checks"`
 }
 
 // AssetSchema 返回当前版本的私有化部署数据库模型。
@@ -68,13 +76,51 @@ func assetTables() []AssetTable {
 
 // assetTable 是表定义的轻量构造器，集中补齐字段注释。
 func assetTable(name string, purpose string, tableComment string, columns []string, indexes []string) AssetTable {
+	comments := columnComments(columns)
+	columnDefinitions := make([]SchemaColumn, 0, len(columns))
+	for _, column := range columns {
+		sqlType, nullable := explicitColumnType(columnType(column))
+		columnDefinitions = append(columnDefinitions, SchemaColumn{
+			Name:     column,
+			SQLType:  sqlType,
+			Nullable: nullable,
+			Comment:  comments[column],
+		})
+	}
+
+	indexDefinitions := make([]SchemaIndex, 0, len(indexes))
+	for _, column := range indexes {
+		indexDefinitions = append(indexDefinitions, SchemaIndex{
+			Name:    "idx_" + name + "_" + column,
+			Columns: []string{column},
+		})
+	}
+
 	return AssetTable{
-		Name:           name,
-		Purpose:        purpose,
-		TableComment:   tableComment,
-		Columns:        columns,
-		ColumnComments: columnComments(columns),
-		Indexes:        indexes,
+		Name:              name,
+		Purpose:           purpose,
+		TableComment:      tableComment,
+		Columns:           columns,
+		ColumnComments:    comments,
+		Indexes:           indexes,
+		ColumnDefinitions: columnDefinitions,
+		IndexDefinitions:  indexDefinitions,
+		ForeignKeys:       []SchemaForeignKey{},
+		Checks:            []SchemaCheck{},
+	}
+}
+
+// explicitColumnType 把 001 基线沿用的“类型 + 可空性”字符串拆成结构化列属性。
+// 该转换只服务于兼容层：旧 Columns、Indexes 与生成 SQL 保持不变，后续迁移则可以直接
+// 声明 SchemaColumn，避免继续依赖字段名推断数据库行为。
+func explicitColumnType(legacyType string) (sqlType string, nullable bool) {
+	switch {
+	case strings.HasSuffix(legacyType, " NOT NULL"):
+		return strings.TrimSuffix(legacyType, " NOT NULL"), false
+	case strings.HasSuffix(legacyType, " NULL"):
+		return strings.TrimSuffix(legacyType, " NULL"), true
+	default:
+		return legacyType, false
 	}
 }
 
@@ -91,15 +137,21 @@ func assetSchemaSQL(tables []AssetTable) string {
 //
 // 字段注释和表注释都在这里落到 MySQL COMMENT 语法，确保接口返回的 SQL 与磁盘迁移脚本一致。
 func createTableSQL(table AssetTable) string {
-	var columns []string
-	for _, column := range table.Columns {
-		columns = append(columns, "  "+column+" "+columnType(column)+" COMMENT '"+escapeSQLComment(table.ColumnComments[column])+"'")
+	sql, err := RenderCreateTable(SchemaTable{
+		Name:         table.Name,
+		Purpose:      table.Purpose,
+		TableComment: table.TableComment,
+		Columns:      table.ColumnDefinitions,
+		Indexes:      table.IndexDefinitions,
+		ForeignKeys:  table.ForeignKeys,
+		Checks:       table.Checks,
+	})
+	if err != nil {
+		// AssetSchema 是编译进服务的静态元数据。这里选择立即失败，避免配置错误被包装成
+		// 看似可执行的 001 SQL 并延迟到客户数据库迁移阶段才暴露。
+		panic(fmt.Sprintf("render static asset schema table %q: %v", table.Name, err))
 	}
-	columns = append(columns, "  PRIMARY KEY (id)")
-	for _, index := range table.Indexes {
-		columns = append(columns, "  KEY idx_"+table.Name+"_"+index+" ("+index+")")
-	}
-	return "CREATE TABLE IF NOT EXISTS " + table.Name + " (\n" + strings.Join(columns, ",\n") + "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='" + escapeSQLComment(table.TableComment) + "';"
+	return sql
 }
 
 // columnType 根据统一字段命名约定推导 MySQL 类型。
@@ -291,7 +343,9 @@ func defaultColumnComment(column string) string {
 	}
 }
 
-// escapeSQLComment 转义 MySQL COMMENT 字符串中的单引号。
+// escapeSQLComment 转义 MySQL COMMENT 字符串中的反斜杠和单引号。
+// 先处理反斜杠可避免其改变后续引号的解析方式，再使用 SQL 标准的双单引号表示字面量引号。
 func escapeSQLComment(comment string) string {
+	comment = strings.ReplaceAll(comment, `\`, `\\`)
 	return strings.ReplaceAll(comment, "'", "''")
 }
