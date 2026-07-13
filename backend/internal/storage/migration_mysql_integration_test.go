@@ -3,10 +3,12 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,8 @@ import (
 )
 
 const migrationIntegrationDatabasePrefix = "yk_test_migration_"
+
+var errMigrationCleanupRestoreFailed = errors.New("migration cleanup foreign key restoration failed")
 
 func TestValidateMigrationIntegrationDSN(t *testing.T) {
 	for _, test := range []struct {
@@ -45,6 +49,102 @@ func TestValidateMigrationIntegrationDSN(t *testing.T) {
 	}
 }
 
+func TestDropMigrationIntegrationTablesUsesOneConnectionAndRestoresChecks(t *testing.T) {
+	executor := &recordingMigrationCleanupExecutor{}
+
+	if err := dropMigrationIntegrationTables(t.Context(), executor, []string{"yk_permissions", "yk_roles"}); err != nil {
+		t.Fatalf("drop isolated tables: %v", err)
+	}
+
+	want := []string{
+		"SET FOREIGN_KEY_CHECKS=0",
+		"DROP TABLE IF EXISTS `yk_permissions`",
+		"DROP TABLE IF EXISTS `yk_roles`",
+		"SET FOREIGN_KEY_CHECKS=1",
+	}
+	if strings.Join(executor.queries, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("queries=%q want=%q", executor.queries, want)
+	}
+}
+
+func TestDropMigrationIntegrationTablesJoinsDropAndRestoreErrors(t *testing.T) {
+	dropErr := errors.New("drop failed")
+	restoreErr := errors.New("restore failed")
+	executor := &recordingMigrationCleanupExecutor{errorsByQuery: map[string]error{
+		"DROP TABLE IF EXISTS `yk_permissions`": dropErr,
+		"SET FOREIGN_KEY_CHECKS=1":              restoreErr,
+	}}
+
+	err := dropMigrationIntegrationTables(t.Context(), executor, []string{"yk_permissions", "yk_roles"})
+	if !errors.Is(err, dropErr) || !errors.Is(err, restoreErr) {
+		t.Fatalf("error=%v must join drop=%v and restore=%v", err, dropErr, restoreErr)
+	}
+	want := []string{
+		"SET FOREIGN_KEY_CHECKS=0",
+		"DROP TABLE IF EXISTS `yk_permissions`",
+		"SET FOREIGN_KEY_CHECKS=1",
+	}
+	if strings.Join(executor.queries, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("queries=%q want=%q", executor.queries, want)
+	}
+}
+
+func TestDropMigrationIntegrationTablesRestoresAfterDisableFailureWithFreshContext(t *testing.T) {
+	disableErr := errors.New("disable failed")
+	restoreErr := errors.New("restore failed")
+	executor := &recordingMigrationCleanupExecutor{errorsByQuery: map[string]error{
+		"SET FOREIGN_KEY_CHECKS=0": disableErr,
+		"SET FOREIGN_KEY_CHECKS=1": restoreErr,
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err := dropMigrationIntegrationTables(ctx, executor, []string{"yk_permissions"})
+	if !errors.Is(err, disableErr) || !errors.Is(err, restoreErr) {
+		t.Fatalf("error=%v must join disable=%v and restore=%v", err, disableErr, restoreErr)
+	}
+	if len(executor.contextErrors) != 2 || executor.contextErrors[0] != context.Canceled || executor.contextErrors[1] != nil {
+		t.Fatalf("context errors=%v; restore must use a live context derived with WithoutCancel", executor.contextErrors)
+	}
+}
+
+func TestValidateMySQL84Version(t *testing.T) {
+	for _, test := range []struct {
+		version string
+		wantErr bool
+	}{
+		{version: "8.4.0"},
+		{version: "8.4.8-commercial"},
+		{version: "8.0.42", wantErr: true},
+		{version: "9.0.1", wantErr: true},
+		{version: "10.11.13-MariaDB", wantErr: true},
+	} {
+		t.Run(test.version, func(t *testing.T) {
+			err := validateMySQL84Version(test.version)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("validateMySQL84Version(%q) error=%v wantErr=%v", test.version, err, test.wantErr)
+			}
+		})
+	}
+}
+
+type recordingMigrationCleanupExecutor struct {
+	queries       []string
+	contextErrors []error
+	errorsByQuery map[string]error
+}
+
+func (executor *recordingMigrationCleanupExecutor) ExecContext(ctx context.Context, query string, _ ...any) (sql.Result, error) {
+	executor.queries = append(executor.queries, query)
+	executor.contextErrors = append(executor.contextErrors, ctx.Err())
+	return migrationCleanupResult(0), executor.errorsByQuery[query]
+}
+
+type migrationCleanupResult int64
+
+func (result migrationCleanupResult) LastInsertId() (int64, error) { return int64(result), nil }
+func (result migrationCleanupResult) RowsAffected() (int64, error) { return int64(result), nil }
+
 // TestMigrationRunnerMySQL84Integration 默认跳过。只有同时提供专用 DSN 和显式破坏性
 // gate 才运行，并且 DSN database 必须使用 yk_test_migration_ 前缀。测试只清理该专用库，
 // 永不枚举、连接或修改用户的普通 MySQL schema。
@@ -67,14 +167,25 @@ func TestMigrationRunnerMySQL84Integration(t *testing.T) {
 	if err := db.PingContext(ctx); err != nil {
 		t.Fatalf("ping isolated MySQL test database %s: %v", database, err)
 	}
+	var serverVersion string
+	if err := db.QueryRowContext(ctx, "SELECT VERSION()").Scan(&serverVersion); err != nil {
+		t.Fatalf("query isolated MySQL server version: %v", err)
+	}
+	if err := validateMySQL84Version(serverVersion); err != nil {
+		t.Fatalf("explicit MySQL 8.4 integration gate rejected server: %v", err)
+	}
 	reset := func(t *testing.T) {
 		t.Helper()
-		resetMigrationIntegrationDatabase(t, ctx, db, database)
+		if err := resetMigrationIntegrationDatabase(ctx, db, database); err != nil {
+			t.Fatalf("reset isolated migration database: %v", err)
+		}
 	}
 	t.Cleanup(func() {
 		cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
-		resetMigrationIntegrationDatabase(t, cleanupContext, db, database)
+		if err := resetMigrationIntegrationDatabase(cleanupContext, db, database); err != nil {
+			t.Errorf("final reset of isolated migration database: %v", err)
+		}
 	})
 
 	t.Run("clean_up_002_and_status", func(t *testing.T) {
@@ -149,45 +260,117 @@ func validateMigrationIntegrationDSN(dsn string) (string, error) {
 	return config.DBName, nil
 }
 
-func resetMigrationIntegrationDatabase(t *testing.T, ctx context.Context, db *sql.DB, database string) {
-	t.Helper()
-	if !strings.HasPrefix(strings.ToLower(database), migrationIntegrationDatabasePrefix) {
-		t.Fatalf("refusing cleanup for non-test database %q", database)
+func validateMySQL84Version(version string) error {
+	parts := strings.SplitN(strings.TrimSpace(version), ".", 3)
+	if len(parts) < 3 {
+		return fmt.Errorf("requires MySQL 8.4.x, server reported %q", version)
 	}
-	rows, err := db.QueryContext(ctx, "SELECT table_name FROM information_schema.tables WHERE table_schema = ?", database)
+	major, majorErr := strconv.Atoi(parts[0])
+	minor, minorErr := strconv.Atoi(parts[1])
+	if majorErr != nil || minorErr != nil || major != 8 || minor != 4 {
+		return fmt.Errorf("requires MySQL 8.4.x, server reported %q", version)
+	}
+	return nil
+}
+
+func resetMigrationIntegrationDatabase(ctx context.Context, db *sql.DB, database string) (err error) {
+	if !strings.HasPrefix(strings.ToLower(database), migrationIntegrationDatabasePrefix) {
+		return fmt.Errorf("refusing cleanup for non-test database %q", database)
+	}
+
+	// FOREIGN_KEY_CHECKS is scoped to a MySQL session. Reserve one connection for
+	// discovery, disabling checks, ordered drops, and restoration so a disabled
+	// session can never be returned to the pool or observed by unrelated tests.
+	conn, err := db.Conn(ctx)
 	if err != nil {
-		t.Fatalf("list isolated test tables: %v", err)
+		return fmt.Errorf("acquire isolated cleanup connection: %w", err)
+	}
+	discarded := false
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil && !(discarded && errors.Is(closeErr, sql.ErrConnDone)) {
+			err = errors.Join(err, fmt.Errorf("close isolated cleanup connection: %w", closeErr))
+		}
+	}()
+
+	rows, err := conn.QueryContext(ctx, "SELECT table_name FROM information_schema.tables WHERE table_schema = ? ORDER BY table_name", database)
+	if err != nil {
+		return fmt.Errorf("list isolated test tables: %w", err)
 	}
 	var tables []string
 	for rows.Next() {
 		var table string
 		if err := rows.Scan(&table); err != nil {
-			rows.Close()
-			t.Fatalf("scan isolated test table: %v", err)
+			return errors.Join(
+				fmt.Errorf("scan isolated test table: %w", err),
+				wrapMigrationCleanupRowsCloseError(rows.Close()),
+			)
 		}
 		tables = append(tables, table)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
-		t.Fatalf("iterate isolated test tables: %v", err)
+		return errors.Join(
+			fmt.Errorf("iterate isolated test tables: %w", err),
+			wrapMigrationCleanupRowsCloseError(rows.Close()),
+		)
 	}
 	if err := rows.Close(); err != nil {
-		t.Fatalf("close isolated table rows: %v", err)
+		return fmt.Errorf("close isolated table rows: %w", err)
 	}
-	if _, err := db.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS=0"); err != nil {
-		t.Fatalf("disable isolated foreign key checks: %v", err)
+	err = dropMigrationIntegrationTables(ctx, conn, tables)
+	if !errors.Is(err, errMigrationCleanupRestoreFailed) {
+		return err
 	}
+
+	// A failed restore leaves the session state unknown. Mark the physical
+	// driver connection bad before Close so database/sql discards it instead of
+	// returning a potentially FOREIGN_KEY_CHECKS=0 session to the shared pool.
+	discardErr := conn.Raw(func(any) error { return driver.ErrBadConn })
+	if errors.Is(discardErr, driver.ErrBadConn) {
+		discarded = true
+		return err
+	}
+	if discardErr == nil {
+		return errors.Join(err, errors.New("discard isolated cleanup connection did not mark it bad"))
+	}
+	return errors.Join(err, fmt.Errorf("discard isolated cleanup connection: %w", discardErr))
+}
+
+func wrapMigrationCleanupRowsCloseError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("close isolated table rows: %w", err)
+}
+
+type migrationCleanupExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func dropMigrationIntegrationTables(ctx context.Context, conn migrationCleanupExecutor, tables []string) (err error) {
+	// Register restoration before disabling checks. Even if MySQL reports an
+	// ambiguous SET failure, restoration is attempted on this same connection.
 	defer func() {
-		if _, err := db.ExecContext(context.WithoutCancel(ctx), "SET FOREIGN_KEY_CHECKS=1"); err != nil {
-			t.Errorf("restore isolated foreign key checks: %v", err)
+		restoreContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, restoreErr := conn.ExecContext(restoreContext, "SET FOREIGN_KEY_CHECKS=1"); restoreErr != nil {
+			err = errors.Join(
+				err,
+				errMigrationCleanupRestoreFailed,
+				fmt.Errorf("restore isolated foreign key checks: %w", restoreErr),
+			)
 		}
 	}()
+
+	if _, err := conn.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS=0"); err != nil {
+		return fmt.Errorf("disable isolated foreign key checks: %w", err)
+	}
 	for _, table := range tables {
 		quoted := "`" + strings.ReplaceAll(table, "`", "``") + "`"
-		if _, err := db.ExecContext(ctx, "DROP TABLE IF EXISTS "+quoted); err != nil {
-			t.Fatalf("drop isolated test table %s: %v", table, err)
+		if _, err := conn.ExecContext(ctx, "DROP TABLE IF EXISTS "+quoted); err != nil {
+			return fmt.Errorf("drop isolated test table %s: %w", table, err)
 		}
 	}
+	return nil
 }
 
 func assertMigrationLedgerVersions(t *testing.T, ctx context.Context, db *sql.DB, want []string) {
