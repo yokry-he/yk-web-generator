@@ -11,15 +11,17 @@ var schemaIdentifierPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 // SchemaColumn 是迁移生成器使用的显式列定义。
 //
 // SQLType 只描述数据库类型本身（例如 VARCHAR(64) 或 JSON）；可空性、默认值、
-// 生成列表达式和注释分别保存，避免后续迁移通过解析展示字符串来推断列行为。
-// DefaultSQL 与 GeneratedSQL 是受版本控制的 schema 元数据，不得由 API 请求值填充。
+// 生成列表达式、生成列存储方式和注释分别保存，避免后续迁移通过解析展示字符串来推断行为。
+// SQLType、DefaultSQL、GeneratedSQL、GeneratedStorage 都处于 SQL 信任边界内：它们只允许
+// 来自版本控制内的静态 Schema 定义，绝不能由 API 参数、表单值或其他运行时请求数据填充。
 type SchemaColumn struct {
-	Name         string `json:"name"`
-	SQLType      string `json:"sqlType"`
-	Nullable     bool   `json:"nullable"`
-	DefaultSQL   string `json:"defaultSql,omitempty"`
-	GeneratedSQL string `json:"generatedSql,omitempty"`
-	Comment      string `json:"comment"`
+	Name             string `json:"name"`
+	SQLType          string `json:"sqlType"`
+	Nullable         bool   `json:"nullable"`
+	DefaultSQL       string `json:"defaultSql,omitempty"`
+	GeneratedSQL     string `json:"generatedSql,omitempty"`
+	GeneratedStorage string `json:"generatedStorage,omitempty"`
+	Comment          string `json:"comment"`
 }
 
 // SchemaIndex 描述普通索引或唯一索引。Columns 的顺序具有业务含义，渲染时保持不变。
@@ -40,7 +42,8 @@ type SchemaForeignKey struct {
 	OnUpdate         string   `json:"onUpdate,omitempty"`
 }
 
-// SchemaCheck 描述具名检查约束。Expression 是受版本控制的 SQL 表达式，不能接收运行时请求值。
+// SchemaCheck 描述具名检查约束。Expression 与列上的 SQL 片段共享信任边界：只允许
+// 版本控制内的静态 Schema 表达式，绝不能拼入 API 参数或其他运行时请求值。
 type SchemaCheck struct {
 	Name       string `json:"name"`
 	Expression string `json:"expression"`
@@ -75,7 +78,13 @@ func RenderCreateTable(table SchemaTable) (string, error) {
 		definition := "  " + column.Name + " " + column.SQLType
 		if column.GeneratedSQL != "" {
 			definition += " GENERATED ALWAYS AS (" + column.GeneratedSQL + ")"
-		} else if column.Nullable {
+			if column.GeneratedStorage != "" {
+				definition += " " + column.GeneratedStorage
+			}
+		}
+		// MySQL 生成列语法要求 VIRTUAL/STORED 位于 NULL/NOT NULL 之前；普通列也沿用
+		// 同一显式可空性输出，避免数据库默认值掩盖 schema 意图。
+		if column.Nullable {
 			definition += " NULL"
 		} else {
 			definition += " NOT NULL"
@@ -122,12 +131,12 @@ func validateSchemaTable(table SchemaTable) error {
 		return fmt.Errorf("schema table %q must define at least one column", table.Name)
 	}
 
-	columnNames := make(map[string]struct{}, len(table.Columns))
+	columnDefinitions := make(map[string]SchemaColumn, len(table.Columns))
 	for _, column := range table.Columns {
 		if err := validateSchemaIdentifier("column", column.Name); err != nil {
 			return fmt.Errorf("table %q: %w", table.Name, err)
 		}
-		if _, exists := columnNames[column.Name]; exists {
+		if _, exists := columnDefinitions[column.Name]; exists {
 			return fmt.Errorf("table %q defines duplicate column %q", table.Name, column.Name)
 		}
 		if strings.TrimSpace(column.SQLType) == "" {
@@ -136,26 +145,40 @@ func validateSchemaTable(table SchemaTable) error {
 		if column.DefaultSQL != "" && column.GeneratedSQL != "" {
 			return fmt.Errorf("table %q column %q cannot define both defaultSql and generatedSql", table.Name, column.Name)
 		}
-		columnNames[column.Name] = struct{}{}
+		switch column.GeneratedStorage {
+		case "", "VIRTUAL", "STORED":
+		default:
+			return fmt.Errorf("table %q column %q generatedStorage %q must be VIRTUAL or STORED", table.Name, column.Name, column.GeneratedStorage)
+		}
+		if column.GeneratedStorage != "" && column.GeneratedSQL == "" {
+			return fmt.Errorf("table %q column %q cannot define generatedStorage without generatedSql", table.Name, column.Name)
+		}
+		columnDefinitions[column.Name] = column
 	}
-	if _, exists := columnNames["id"]; !exists {
+	if _, exists := columnDefinitions["id"]; !exists {
 		return fmt.Errorf("schema table %q must define the conventional id primary key", table.Name)
 	}
 
+	indexNames := make(map[string]struct{}, len(table.Indexes))
 	for _, index := range table.Indexes {
 		if err := validateSchemaIdentifier("index", index.Name); err != nil {
 			return fmt.Errorf("table %q: %w", table.Name, err)
 		}
+		if _, exists := indexNames[index.Name]; exists {
+			return fmt.Errorf("table %q defines duplicate index %q", table.Name, index.Name)
+		}
+		indexNames[index.Name] = struct{}{}
 		if len(index.Columns) == 0 {
 			return fmt.Errorf("table %q index %q must reference at least one column", table.Name, index.Name)
 		}
 		for _, column := range index.Columns {
-			if err := validateLocalColumn(table.Name, "index "+index.Name, column, columnNames); err != nil {
+			if err := validateLocalColumn(table.Name, "index "+index.Name, column, columnDefinitions); err != nil {
 				return err
 			}
 		}
 	}
 
+	foreignKeyNames := make(map[string]struct{}, len(table.ForeignKeys))
 	for _, foreignKey := range table.ForeignKeys {
 		if err := validateSchemaIdentifier("foreign key", foreignKey.Name); err != nil {
 			return fmt.Errorf("table %q: %w", table.Name, err)
@@ -163,11 +186,15 @@ func validateSchemaTable(table SchemaTable) error {
 		if err := validateSchemaIdentifier("referenced table", foreignKey.ReferenceTable); err != nil {
 			return fmt.Errorf("table %q foreign key %q: %w", table.Name, foreignKey.Name, err)
 		}
+		if _, exists := foreignKeyNames[foreignKey.Name]; exists {
+			return fmt.Errorf("table %q defines duplicate foreign key %q", table.Name, foreignKey.Name)
+		}
+		foreignKeyNames[foreignKey.Name] = struct{}{}
 		if len(foreignKey.Columns) == 0 || len(foreignKey.Columns) != len(foreignKey.ReferenceColumns) {
 			return fmt.Errorf("table %q foreign key %q must define equal non-zero local and referenced column counts", table.Name, foreignKey.Name)
 		}
 		for index, column := range foreignKey.Columns {
-			if err := validateLocalColumn(table.Name, "foreign key "+foreignKey.Name, column, columnNames); err != nil {
+			if err := validateLocalColumn(table.Name, "foreign key "+foreignKey.Name, column, columnDefinitions); err != nil {
 				return err
 			}
 			if err := validateSchemaIdentifier("referenced column", foreignKey.ReferenceColumns[index]); err != nil {
@@ -180,8 +207,24 @@ func validateSchemaTable(table SchemaTable) error {
 		if err := validateReferentialAction("ON UPDATE", foreignKey.OnUpdate); err != nil {
 			return fmt.Errorf("table %q foreign key %q: %w", table.Name, foreignKey.Name, err)
 		}
+		for _, action := range []struct {
+			clause string
+			value  string
+		}{
+			{clause: "ON DELETE", value: foreignKey.OnDelete},
+			{clause: "ON UPDATE", value: foreignKey.OnUpdate},
+		} {
+			if strings.EqualFold(action.value, "SET NULL") {
+				for _, columnName := range foreignKey.Columns {
+					if !columnDefinitions[columnName].Nullable {
+						return fmt.Errorf("table %q foreign key %q uses %s SET NULL but local column %q is not nullable", table.Name, foreignKey.Name, action.clause, columnName)
+					}
+				}
+			}
+		}
 	}
 
+	checkNames := make(map[string]struct{}, len(table.Checks))
 	for _, check := range table.Checks {
 		if err := validateSchemaIdentifier("check", check.Name); err != nil {
 			return fmt.Errorf("table %q: %w", table.Name, err)
@@ -189,6 +232,10 @@ func validateSchemaTable(table SchemaTable) error {
 		if strings.TrimSpace(check.Expression) == "" {
 			return fmt.Errorf("table %q check %q must define an expression", table.Name, check.Name)
 		}
+		if _, exists := checkNames[check.Name]; exists {
+			return fmt.Errorf("table %q defines duplicate check %q", table.Name, check.Name)
+		}
+		checkNames[check.Name] = struct{}{}
 	}
 	return nil
 }
@@ -197,10 +244,15 @@ func validateSchemaIdentifier(kind string, identifier string) error {
 	if !schemaIdentifierPattern.MatchString(identifier) {
 		return fmt.Errorf("%s identifier %q must match %s", kind, identifier, schemaIdentifierPattern.String())
 	}
+	// MySQL 的标识符上限按字节计算而不是按 Unicode 字符数计算。虽然当前命名规则仅
+	// 接受 ASCII，这里仍直接使用 len，明确锁定数据库真实限制并防止未来放宽正则后回归。
+	if len(identifier) > 64 {
+		return fmt.Errorf("%s identifier %q exceeds the MySQL limit of 64 bytes", kind, identifier)
+	}
 	return nil
 }
 
-func validateLocalColumn(tableName string, owner string, column string, columns map[string]struct{}) error {
+func validateLocalColumn(tableName string, owner string, column string, columns map[string]SchemaColumn) error {
 	if err := validateSchemaIdentifier("column", column); err != nil {
 		return fmt.Errorf("table %q %s: %w", tableName, owner, err)
 	}
