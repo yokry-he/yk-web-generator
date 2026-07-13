@@ -48,6 +48,33 @@ describe('ComponentRegistry', () => {
     )
   })
 
+  it('rejects a null descriptor with a deterministic configuration error', () => {
+    const registry = new ComponentRegistry()
+
+    expect(() =>
+      registry.register(null as unknown as ComponentDescriptor),
+    ).toThrow(/invalid component descriptor/i)
+  })
+
+  it.each([
+    [
+      'unsupported node kind',
+      descriptor('content.card', {
+        nodeKind: 'widget' as unknown as ComponentDescriptor['nodeKind'],
+      }),
+    ],
+    [
+      'null default props',
+      descriptor('content.card', {
+        defaultProps: null as unknown as Record<string, unknown>,
+      }),
+    ],
+  ])('rejects a descriptor with %s', (_case, invalidDescriptor) => {
+    const registry = new ComponentRegistry()
+
+    expect(() => registry.register(invalidDescriptor)).toThrow(/invalid/i)
+  })
+
   it.each([
     ['empty type', descriptor('')],
     ['zero version', descriptor('content.card', { version: 0 })],

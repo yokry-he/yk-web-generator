@@ -37,7 +37,22 @@ function isPositiveSafeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0
 }
 
+const BUILDER_NODE_KINDS = new Set<unknown>([
+  'page-root',
+  'section',
+  'container',
+  'grid',
+  'stack',
+  'slot',
+  'component',
+] satisfies BuilderNodeKind[])
+
 function assertDescriptorShape(descriptor: ComponentDescriptor): void {
+  if (!isRecord(descriptor)) {
+    throw new Error(
+      'Invalid component descriptor: expected a non-null object',
+    )
+  }
   if (!isNonEmptyString(descriptor.type)) {
     throw new Error(
       'Invalid component descriptor type: expected a non-empty string',
@@ -46,6 +61,11 @@ function assertDescriptorShape(descriptor: ComponentDescriptor): void {
   if (!isPositiveSafeInteger(descriptor.version)) {
     throw new Error(
       `Invalid component descriptor version for ${descriptor.type}: expected a positive safe integer`,
+    )
+  }
+  if (!BUILDER_NODE_KINDS.has(descriptor.nodeKind)) {
+    throw new Error(
+      `Invalid nodeKind for ${descriptor.type}@${descriptor.version}: expected a supported builder node kind`,
     )
   }
   if (!Array.isArray(descriptor.allowedParents)) {
@@ -61,6 +81,11 @@ function assertDescriptorShape(descriptor: ComponentDescriptor): void {
   if (!isRecord(descriptor.slots)) {
     throw new Error(
       `Invalid slots for ${descriptor.type}@${descriptor.version}: expected an object`,
+    )
+  }
+  if (!isRecord(descriptor.defaultProps)) {
+    throw new Error(
+      `Invalid defaultProps for ${descriptor.type}@${descriptor.version}: expected a non-null object`,
     )
   }
 
