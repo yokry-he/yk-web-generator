@@ -1,0 +1,227 @@
+import { describe, expect, it } from 'vitest'
+
+import { createBuilderFixture } from './fixtures'
+import { ComponentRegistry, createFixtureRegistry } from './registry'
+import type { BuilderDocument, BuilderNode } from './types'
+import { validateBuilderDocument } from './validation'
+
+const registry = createFixtureRegistry()
+
+function validate(document: BuilderDocument) {
+  return validateBuilderDocument(document, registry)
+}
+
+function expectError(
+  document: BuilderDocument,
+  code: string,
+  path?: string,
+) {
+  const errors = validate(document)
+  expect(errors).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        code,
+        ...(path === undefined ? {} : { path }),
+      }),
+    ]),
+  )
+}
+
+function homeNodes(document: BuilderDocument) {
+  const root = document.pages[0]!.root
+  const section = root.children.default![0]!
+  const container = section.children.default![0]!
+  const hero = container.children.default![0]!
+  return { root, section, container, hero }
+}
+
+function cloneNode(node: BuilderNode, id: string): BuilderNode {
+  return structuredClone({ ...node, id })
+}
+
+describe('validateBuilderDocument', () => {
+  it('accepts the valid builder fixture without mutating it', () => {
+    const document = createBuilderFixture()
+    const snapshot = structuredClone(document)
+
+    expect(validate(document)).toEqual([])
+    expect(document).toEqual(snapshot)
+  })
+
+  it('requires exactly one home page', () => {
+    const missing = createBuilderFixture()
+    missing.pages = []
+    expectError(missing, 'home_page_required', 'pages')
+
+    const duplicate = createBuilderFixture()
+    duplicate.pages.push({
+      ...structuredClone(duplicate.pages[0]!),
+      id: 'second-home',
+      key: 'second-home',
+    })
+    expectError(duplicate, 'home_page_duplicate', 'pages[1].routePath')
+  })
+
+  it.each([
+    ['page ID', 'id', 'page_id_duplicate', 'pages[1].id'],
+    ['page key', 'key', 'page_key_duplicate', 'pages[1].key'],
+    ['route', 'routePath', 'page_route_duplicate', 'pages[1].routePath'],
+  ] as const)(
+    'rejects a duplicate %s',
+    (_label, property, code, path) => {
+      const document = createBuilderFixture()
+      const second = structuredClone(document.pages[0]!)
+      second.id = 'about-page'
+      second.key = 'about'
+      second.routePath = '/about'
+      second.root.id = 'about-page-root'
+      second[property] = document.pages[0]![property]
+      document.pages.push(second)
+
+      expectError(document, code, path)
+    },
+  )
+
+  it('requires routes to start with a slash', () => {
+    const document = createBuilderFixture()
+    document.pages[0]!.routePath = 'home'
+
+    expectError(document, 'page_route_invalid', 'pages[0].routePath')
+  })
+
+  it('requires page roots to use the page-root node kind', () => {
+    const document = createBuilderFixture()
+    document.pages[0]!.root.kind = 'section'
+
+    expectError(document, 'page_root_kind_invalid', 'pages[0].root.kind')
+  })
+
+  it('rejects duplicate node IDs across the whole document', () => {
+    const document = createBuilderFixture()
+    const { root, hero } = homeNodes(document)
+    hero.id = root.id
+
+    expectError(
+      document,
+      'node_id_duplicate',
+      'pages[0].root.children.default[0].children.default[0].children.default[0].id',
+    )
+  })
+
+  it('reports unknown component types and unsupported exact versions', () => {
+    const unknown = createBuilderFixture()
+    homeNodes(unknown).hero.componentType = 'content.unknown'
+    expectError(
+      unknown,
+      'component_unknown',
+      'pages[0].root.children.default[0].children.default[0].children.default[0].componentType',
+    )
+
+    const unsupported = createBuilderFixture()
+    homeNodes(unsupported).hero.componentVersion = 2
+    expectError(
+      unsupported,
+      'component_version_unsupported',
+      'pages[0].root.children.default[0].children.default[0].children.default[0].componentVersion',
+    )
+  })
+
+  it('requires node kind to match the registered component descriptor', () => {
+    const document = createBuilderFixture()
+    homeNodes(document).hero.kind = 'container'
+
+    expectError(
+      document,
+      'node_kind_mismatch',
+      'pages[0].root.children.default[0].children.default[0].children.default[0].kind',
+    )
+  })
+
+  it('reports unknown slots and still traverses their children', () => {
+    const document = createBuilderFixture()
+    const { container, hero } = homeNodes(document)
+    container.children.default = []
+    const duplicateHero = cloneNode(hero, container.id)
+    container.children.sidebar = [duplicateHero]
+
+    expectError(
+      document,
+      'slot_unknown',
+      'pages[0].root.children.default[0].children.default[0].children.sidebar',
+    )
+    expectError(
+      document,
+      'node_id_duplicate',
+      'pages[0].root.children.default[0].children.default[0].children.sidebar[0].id',
+    )
+  })
+
+  it('enforces minimum and maximum slot sizes', () => {
+    const belowMinimum = createBuilderFixture()
+    belowMinimum.pages[0]!.root.children.default = []
+    expectError(
+      belowMinimum,
+      'slot_min_violation',
+      'pages[0].root.children.default',
+    )
+
+    const aboveMaximum = createBuilderFixture()
+    const { root, section } = homeNodes(aboveMaximum)
+    root.children.default!.push(cloneNode(section, 'second-section'))
+    expectError(
+      aboveMaximum,
+      'slot_max_violation',
+      'pages[0].root.children.default',
+    )
+  })
+
+  it('rejects illegal parent-child placement', () => {
+    const document = createBuilderFixture()
+    const { section, hero } = homeNodes(document)
+    section.children.default = [cloneNode(hero, 'misplaced-hero')]
+
+    expectError(
+      document,
+      'placement_invalid',
+      'pages[0].root.children.default[0].children.default[0]',
+    )
+  })
+
+  it('uses the child exact-version contract for placement validation', () => {
+    const versionedRegistry = new ComponentRegistry()
+    for (const descriptor of createFixtureRegistry().list()) {
+      versionedRegistry.register(
+        descriptor.type === 'content.hero'
+          ? { ...descriptor, allowedParents: [] }
+          : descriptor,
+      )
+    }
+    versionedRegistry.register({
+      ...createFixtureRegistry().get('content.hero', 1)!,
+      version: 2,
+      allowedParents: ['layout.container'],
+    })
+    versionedRegistry.validateConfiguration()
+
+    const errors = validateBuilderDocument(
+      createBuilderFixture(),
+      versionedRegistry,
+    )
+
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'placement_invalid',
+          path: 'pages[0].root.children.default[0].children.default[0].children.default[0]',
+        }),
+      ]),
+    )
+  })
+
+  it('reports unsupported schema versions as validation data', () => {
+    const document = createBuilderFixture()
+    ;(document as { schemaVersion: number }).schemaVersion = 2
+
+    expectError(document, 'schema_version_unsupported', 'schemaVersion')
+  })
+})
