@@ -523,6 +523,7 @@ type Command struct {
 	NodeIDs                 []string          `json:"nodeIds,omitempty"`
 	Wrapper                 *Node             `json:"wrapper,omitempty"`
 	Patch                   map[string]any    `json:"patch,omitempty"`
+	RemoveKeys              []string          `json:"removeKeys,omitempty"`
 	Property                string            `json:"property,omitempty"`
 	Breakpoint              BreakpointID      `json:"breakpoint,omitempty"`
 	Value                   any               `json:"value,omitempty"`
@@ -561,6 +562,9 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("unsupported builder command %q", typ)
 	}
 	allowedFields := append([]string{"type"}, fields...)
+	if typ == CommandUpdateProps {
+		allowedFields = append(allowedFields, "removeKeys")
+	}
 	if typ == CommandRestoreResponsiveProperty || typ == CommandRestoreBindingProperty {
 		allowedFields = append(allowedFields, "value")
 	}
@@ -584,6 +588,34 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 	if typ == CommandDuplicateNode {
 		if err := rejectNullRecordValues(data, "DuplicateNode command", "newIds"); err != nil {
 			return err
+		}
+	}
+	if typ == CommandUpdateProps {
+		var patch map[string]json.RawMessage
+		if err := json.Unmarshal(raw["patch"], &patch); err != nil {
+			return fmt.Errorf("UpdateProps command field patch must be an object: %w", err)
+		}
+		var removeKeys []string
+		if value, ok := raw["removeKeys"]; ok {
+			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				return fmt.Errorf("UpdateProps command field removeKeys cannot be null")
+			}
+			if err := json.Unmarshal(value, &removeKeys); err != nil {
+				return fmt.Errorf("UpdateProps command field removeKeys must be a string array: %w", err)
+			}
+		}
+		seen := map[string]struct{}{}
+		for _, key := range removeKeys {
+			if key == "" {
+				return fmt.Errorf("UpdateProps command removeKeys must contain non-empty strings")
+			}
+			if _, ok := seen[key]; ok {
+				return fmt.Errorf("UpdateProps command removeKeys must be unique")
+			}
+			seen[key] = struct{}{}
+			if _, ok := patch[key]; ok {
+				return fmt.Errorf("UpdateProps command patch and removeKeys must not overlap")
+			}
 		}
 	}
 	if typ == CommandWrapNodes || typ == CommandUnwrapNodes {
@@ -636,6 +668,9 @@ func (c Command) MarshalJSON() ([]byte, error) {
 		m["nodeIds"], m["parentId"], m["slot"], m["index"], m["wrapper"] = c.NodeIDs, c.ParentID, c.Slot, c.Index, c.Wrapper
 	case CommandUpdateProps:
 		m["nodeId"], m["patch"] = c.NodeID, c.Patch
+		if c.RemoveKeys != nil {
+			m["removeKeys"] = c.RemoveKeys
+		}
 	case CommandUpdateResponsiveValue:
 		m["nodeId"], m["property"], m["breakpoint"], m["value"] = c.NodeID, c.Property, c.Breakpoint, c.Value
 	case CommandBindDataSource:

@@ -13,6 +13,15 @@ export type BuilderNodeKind =
 
 export type BreakpointId = 'mobile' | 'tablet' | 'desktop'
 
+/** Values that can cross the editor persistence and Go API boundary unchanged. */
+export type BuilderJsonValue =
+  | null
+  | string
+  | number
+  | boolean
+  | BuilderJsonValue[]
+  | { [key: string]: BuilderJsonValue }
+
 export interface BreakpointDefinition {
   id: BreakpointId
   minWidth: number
@@ -41,9 +50,9 @@ export interface BuilderNode {
   kind: BuilderNodeKind
   componentType: string
   componentVersion: number
-  props: Record<string, unknown>
-  styles: Record<string, ResponsiveValue<unknown>>
-  responsive: Record<string, ResponsiveValue<unknown>>
+  props: Record<string, BuilderJsonValue>
+  styles: Record<string, ResponsiveValue<BuilderJsonValue>>
+  responsive: Record<string, ResponsiveValue<BuilderJsonValue>>
   effects: BuilderEffectConfig[]
   bindings: Record<string, DataBinding>
   visibility: ResponsiveValue<boolean>
@@ -73,7 +82,7 @@ export interface BuilderDocument {
     typography: { display: string; body: string; mono: string }
     seoDefaults: { titleSuffix: string; description: string }
   }
-  dataSources: Record<string, unknown>
+  dataSources: Record<string, BuilderJsonValue>
   assetIds: string[]
   pages: BuilderPage[]
 }

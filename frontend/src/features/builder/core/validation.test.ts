@@ -7,15 +7,11 @@ import { validateBuilderDocument } from './validation'
 
 const registry = createFixtureRegistry()
 
-function validate(document: BuilderDocument) {
+function validate(document: unknown) {
   return validateBuilderDocument(document, registry)
 }
 
-function expectError(
-  document: BuilderDocument,
-  code: string,
-  path?: string,
-) {
+function expectError(document: BuilderDocument, code: string, path?: string) {
   const errors = validate(document)
   expect(errors).toEqual(
     expect.arrayContaining([
@@ -40,6 +36,88 @@ function cloneNode(node: BuilderNode, id: string): BuilderNode {
 }
 
 describe('validateBuilderDocument', () => {
+  it.each([
+    [
+      'document revision',
+      (value: any) => {
+        value.revision = 'bad'
+      },
+      'revision',
+    ],
+    [
+      'nested unknown field',
+      (value: any) => {
+        value.globalSettings.typography.Display = 'bad'
+      },
+      'globalSettings.typography.Display',
+    ],
+    [
+      'missing nested field',
+      (value: any) => {
+        delete value.pages[0].seo.description
+      },
+      'pages[0].seo.description',
+    ],
+    [
+      'invalid responsive value',
+      (value: any) => {
+        value.pages[0].root.visibility.base = undefined
+      },
+      'pages[0].root.visibility.base',
+    ],
+    [
+      'invalid JSON data',
+      (value: any) => {
+        value.dataSources.profile = () => true
+      },
+      'dataSources.profile',
+    ],
+  ])(
+    'rejects complete persisted shape violations: %s',
+    (_label, mutate, path) => {
+      const document: unknown = createBuilderFixture()
+      mutate(document)
+      expect(validate(document)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'document_shape_invalid', path }),
+        ]),
+      )
+    },
+  )
+
+  it('rejects cyclic JSON values without throwing or mutating', () => {
+    const document = createBuilderFixture() as unknown as Record<
+      string,
+      unknown
+    >
+    const dataSources = document.dataSources as Record<string, unknown>
+    dataSources.loop = dataSources
+    expect(() => validate(document)).not.toThrow()
+    expect(validate(document)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'document_shape_invalid',
+          path: 'dataSources.loop.loop',
+        }),
+      ]),
+    )
+  })
+
+  it('rejects cyclic node trees without hanging or overflowing', () => {
+    const document = createBuilderFixture()
+    const root = document.pages[0]!.root
+    root.children.loop = [root]
+
+    expect(() => validate(document)).not.toThrow()
+    expect(validate(document)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'document_shape_invalid',
+          path: 'pages[0].root.children.loop[0]',
+        }),
+      ]),
+    )
+  })
   it('accepts the valid builder fixture without mutating it', () => {
     const document = createBuilderFixture()
     const snapshot = structuredClone(document)
@@ -66,21 +144,18 @@ describe('validateBuilderDocument', () => {
     ['page ID', 'id', 'page_id_duplicate', 'pages[1].id'],
     ['page key', 'key', 'page_key_duplicate', 'pages[1].key'],
     ['route', 'routePath', 'page_route_duplicate', 'pages[1].routePath'],
-  ] as const)(
-    'rejects a duplicate %s',
-    (_label, property, code, path) => {
-      const document = createBuilderFixture()
-      const second = structuredClone(document.pages[0]!)
-      second.id = 'about-page'
-      second.key = 'about'
-      second.routePath = '/about'
-      second.root.id = 'about-page-root'
-      second[property] = document.pages[0]![property]
-      document.pages.push(second)
+  ] as const)('rejects a duplicate %s', (_label, property, code, path) => {
+    const document = createBuilderFixture()
+    const second = structuredClone(document.pages[0]!)
+    second.id = 'about-page'
+    second.key = 'about'
+    second.routePath = '/about'
+    second.root.id = 'about-page-root'
+    second[property] = document.pages[0]![property]
+    document.pages.push(second)
 
-      expectError(document, code, path)
-    },
-  )
+    expectError(document, code, path)
+  })
 
   it('requires routes to start with a slash', () => {
     const document = createBuilderFixture()
@@ -240,7 +315,8 @@ describe('validateBuilderDocument', () => {
     let parent = container
 
     for (let index = 0; index < 6000; index += 1) {
-      const componentType = index % 2 === 0 ? 'layout.stack' : 'layout.container'
+      const componentType =
+        index % 2 === 0 ? 'layout.stack' : 'layout.container'
       const kind = index % 2 === 0 ? 'stack' : 'container'
       const child = cloneNode(parent, `deep-layout-${index}`)
       child.componentType = componentType

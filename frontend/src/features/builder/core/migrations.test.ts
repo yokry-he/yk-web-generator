@@ -40,8 +40,7 @@ function createDeepDocument(depth = 6000): BuilderDocument {
   const hero = findBuilderNode(document, 'hero-main')!
   let parent = container
   for (let index = 0; index < depth; index += 1) {
-    const componentType =
-      index % 2 === 0 ? 'layout.stack' : 'layout.container'
+    const componentType = index % 2 === 0 ? 'layout.stack' : 'layout.container'
     const child = createNode(`deep-${index}`, componentType)
     parent.children.default = [child]
     parent = child
@@ -78,7 +77,11 @@ describe('BuilderMigrationRegistry', () => {
       registerBuilderMigration(
         1,
         2,
-        (value) => ({ ...(value as object), schemaVersion: 2, marker: 'second' }),
+        (value) => ({
+          ...(value as object),
+          schemaVersion: 2,
+          marker: 'second',
+        }),
         migrations,
       ),
     ).toThrow(/duplicate/i)
@@ -260,6 +263,53 @@ describe('BuilderMigrationRegistry', () => {
 })
 
 describe('migrateBuilderDocument', () => {
+  it.each([
+    [
+      'bad revision',
+      (value: any) => {
+        value.revision = 'bad'
+      },
+    ],
+    [
+      'null global settings',
+      (value: any) => {
+        value.globalSettings = null
+      },
+    ],
+    [
+      'missing required field',
+      (value: any) => {
+        delete value.assetIds
+      },
+    ],
+    [
+      'invalid responsive value',
+      (value: any) => {
+        value.pages[0].root.visibility.tablet = undefined
+      },
+    ],
+    [
+      'unknown nested field',
+      (value: any) => {
+        value.pages[0].seo.extra = true
+      },
+    ],
+    [
+      'undefined persisted data',
+      (value: any) => {
+        value.dataSources.bad = undefined
+      },
+    ],
+  ])(
+    'rejects invalid current-version persisted payload: %s',
+    (_label, mutate) => {
+      const input: any = createBuilderFixture()
+      mutate(input)
+      expect(() => migrateBuilderDocument(input, components)).toThrow(
+        /document.*invalid/i,
+      )
+    },
+  )
   it('returns a validated, independently owned clone for the current version', () => {
     const input = createBuilderFixture()
     const output = migrateBuilderDocument(input, components)

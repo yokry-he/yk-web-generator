@@ -308,6 +308,20 @@ func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, er
 				}
 				l.node.Props[k] = cv
 			}
+			seen := map[string]struct{}{}
+			for _, key := range c.RemoveKeys {
+				if key == "" {
+					return Document{}, Command{}, fmt.Errorf("UpdateProps removeKeys must contain non-empty strings")
+				}
+				if _, ok := seen[key]; ok {
+					return Document{}, Command{}, fmt.Errorf("UpdateProps removeKeys must be unique")
+				}
+				seen[key] = struct{}{}
+				if _, ok := c.Patch[key]; ok {
+					return Document{}, Command{}, fmt.Errorf("UpdateProps patch and removeKeys must not overlap")
+				}
+				delete(l.node.Props, key)
+			}
 		}
 		if err != nil {
 			return Document{}, Command{}, err

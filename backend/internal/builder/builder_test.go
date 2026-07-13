@@ -346,6 +346,24 @@ func TestResponsiveValuePreservesExplicitNullPresence(t *testing.T) {
 	}
 }
 
+func TestResponsiveValueFirstTabletOverrideMarshalsRequiredNullBase(t *testing.T) {
+	var value ResponsiveValue
+	if err := value.Set(BreakpointTablet, 42); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != `{"base":null,"tablet":42}` {
+		t.Fatalf("unexpected JSON: %s", raw)
+	}
+	var decoded ResponsiveValue
+	if err = json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("strict decode rejected generated value: %v", err)
+	}
+}
+
 func TestResponsiveValueRepeatedDecodeClearsPresenceAndValues(t *testing.T) {
 	var value ResponsiveValue
 	if err := json.Unmarshal([]byte(`{"base":"first","tablet":null,"desktop":"wide"}`), &value); err != nil {
@@ -720,9 +738,10 @@ func TestMigrationContinuityOwnershipAndValidation(t *testing.T) {
 func TestUpdatePropsRoundTrip(t *testing.T) {
 	before := FixtureDocument()
 	after, inverse, err := ApplyCommand(before, FixtureRegistry(), Command{
-		Type:   CommandUpdateProps,
-		NodeID: "hero-main",
-		Patch:  map[string]any{"alignment": "center"},
+		Type:       CommandUpdateProps,
+		NodeID:     "hero-main",
+		Patch:      map[string]any{"alignment": "center"},
+		RemoveKeys: []string{"subtitle"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -733,6 +752,43 @@ func TestUpdatePropsRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(restored, before) {
 		t.Fatal("inverse did not restore document")
+	}
+}
+
+func TestUpdatePropsRemoveKeysWireAndValidation(t *testing.T) {
+	before := FixtureDocument()
+	raw := []byte(`{"type":"UpdateProps","nodeId":"hero-main","patch":{"alignment":"center"},"removeKeys":["subtitle"]}`)
+	var command Command
+	if err := json.Unmarshal(raw, &command); err != nil {
+		t.Fatal(err)
+	}
+	after, inverse, err := ApplyCommand(before, FixtureRegistry(), command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hero, _ := locate(&after, "hero-main")
+	if _, ok := hero.node.Props["subtitle"]; ok {
+		t.Fatal("removeKeys did not delete property")
+	}
+	encoded, err := json.Marshal(command)
+	if err != nil || !bytes.Contains(encoded, []byte(`"removeKeys"`)) {
+		t.Fatalf("removeKeys missing from wire: %s %v", encoded, err)
+	}
+	restored, _, err := ApplyCommand(after, FixtureRegistry(), inverse)
+	if err != nil || !reflect.DeepEqual(restored, before) {
+		t.Fatal("inverse did not restore props")
+	}
+
+	bad := []string{
+		`{"type":"UpdateProps","nodeId":"hero-main","patch":{"x":null},"removeKeys":["x"]}`,
+		`{"type":"UpdateProps","nodeId":"hero-main","patch":{},"removeKeys":["x","x"]}`,
+		`{"type":"UpdateProps","nodeId":"hero-main","patch":{},"removeKeys":[""]}`,
+	}
+	for _, input := range bad {
+		var invalid Command
+		if err := json.Unmarshal([]byte(input), &invalid); err == nil {
+			t.Fatalf("invalid command accepted: %s", input)
+		}
 	}
 }
 

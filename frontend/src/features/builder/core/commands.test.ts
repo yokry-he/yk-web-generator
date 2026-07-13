@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { createBuilderFixture } from './fixtures'
 import { createFixtureRegistry } from './registry'
-import type { BuilderDocument, BuilderNode } from './types'
+import type { BuilderDocument, BuilderJsonValue, BuilderNode } from './types'
 import {
   executeBuilderCommand,
   findBuilderNode,
@@ -57,7 +57,11 @@ function container(document: BuilderDocument) {
   return findBuilderNode(document, 'home-hero-container')!
 }
 
-function defineOwn(record: Record<string, unknown>, key: string, value: unknown) {
+function defineOwn(
+  record: Record<string, unknown>,
+  key: string,
+  value: unknown,
+) {
   Object.defineProperty(record, key, {
     value,
     enumerable: true,
@@ -85,7 +89,7 @@ function createDeepDocument(depth = 6000) {
 }
 
 describe('executeBuilderCommand', () => {
-  it('updates props with shallow merge and undefined deletion without mutating input', () => {
+  it('updates props with shallow merge and explicit removeKeys without mutating input', () => {
     const before = createBuilderFixture()
     const originalRoot = before.pages[0]!.root
     const hero = findBuilderNode(before, 'hero-main')!
@@ -94,15 +98,59 @@ describe('executeBuilderCommand', () => {
     const after = executeRoundTrip(before, {
       type: 'UpdateProps',
       nodeId: 'hero-main',
-      patch: { alignment: 'center', removed: undefined },
+      patch: { alignment: 'center' },
+      removeKeys: ['removed'],
     })
 
     expect(findBuilderNode(after, 'hero-main')!.props).toMatchObject({
       alignment: 'center',
     })
-    expect(findBuilderNode(after, 'hero-main')!.props).not.toHaveProperty('removed')
+    expect(findBuilderNode(after, 'hero-main')!.props).not.toHaveProperty(
+      'removed',
+    )
     expect(after.pages[0]!.root).not.toBe(originalRoot)
     expect(after.globalSettings).toBe(before.globalSettings)
+  })
+
+  it('rejects undefined patch deletion and invalid removeKeys atomically', () => {
+    const before = createBuilderFixture()
+    const snapshot = structuredClone(before)
+    expect(() =>
+      executeBuilderCommand(before, registry, {
+        type: 'UpdateProps',
+        nodeId: 'hero-main',
+        patch: { removed: undefined } as any,
+      }),
+    ).toThrow(/removeKeys/i)
+    expect(() =>
+      executeBuilderCommand(before, registry, {
+        type: 'UpdateProps',
+        nodeId: 'hero-main',
+        patch: { alignment: 'x' },
+        removeKeys: ['alignment'],
+      }),
+    ).toThrow(/overlap/i)
+    expect(() =>
+      executeBuilderCommand(before, registry, {
+        type: 'UpdateProps',
+        nodeId: 'hero-main',
+        patch: {},
+        removeKeys: ['x', 'x'],
+      }),
+    ).toThrow(/unique/i)
+    expect(before).toEqual(snapshot)
+  })
+
+  it('serializes explicit prop deletion and never loses it like undefined', () => {
+    const command = {
+      type: 'UpdateProps',
+      nodeId: 'hero-main',
+      patch: {},
+      removeKeys: ['subtitle'],
+    } satisfies BuilderCommand
+    const wire = JSON.stringify(command)
+    expect(JSON.parse(wire)).toEqual(command)
+    expect(wire).toContain('removeKeys')
   })
 
   it('owns mutable prop and responsive command payloads', () => {
@@ -123,16 +171,51 @@ describe('executeBuilderCommand', () => {
 
     propValue.color = 'externally-mutated'
     responsiveValue.columns = 9
-    expect(findBuilderNode(withResponsive, 'hero-main')!.props.appearance).toEqual({ color: 'mint' })
-    expect(findBuilderNode(withResponsive, 'hero-main')!.responsive.layout!.desktop).toEqual({ columns: 3 })
+    expect(
+      findBuilderNode(withResponsive, 'hero-main')!.props.appearance,
+    ).toEqual({ color: 'mint' })
+    expect(
+      findBuilderNode(withResponsive, 'hero-main')!.responsive.layout!.desktop,
+    ).toEqual({ columns: 3 })
   })
+
+  it.each(['tablet', 'desktop'] as const)(
+    'creates a serializable null base for the first %s override',
+    (breakpoint) => {
+      const before = createBuilderFixture()
+      const result = executeBuilderCommand(before, registry, {
+        type: 'UpdateResponsiveValue',
+        nodeId: 'hero-main',
+        property: 'newValue',
+        breakpoint,
+        value: 42,
+      })
+      const value = findBuilderNode(result.document, 'hero-main')!.responsive
+        .newValue!
+      expect(Object.hasOwn(value, 'base')).toBe(true)
+      expect(value.base).toBeNull()
+      expect(JSON.parse(JSON.stringify(value))).toEqual({
+        base: null,
+        [breakpoint]: 42,
+      })
+      expect(
+        executeBuilderCommand(result.document, registry, result.inverse)
+          .document,
+      ).toEqual(before)
+    },
+  )
 
   it('preserves prototype-like business keys as own data properties', () => {
     const before = createBuilderFixture()
-    const patch: Record<string, unknown> = { constructor: 'ctor', prototype: 'proto' }
+    const patch: Record<string, BuilderJsonValue> = {
+      constructor: 'ctor',
+      prototype: 'proto',
+    }
     defineOwn(patch, '__proto__', { safe: true })
     const propsResult = executeBuilderCommand(before, registry, {
-      type: 'UpdateProps', nodeId: 'hero-main', patch,
+      type: 'UpdateProps',
+      nodeId: 'hero-main',
+      patch,
     })
     const props = findBuilderNode(propsResult.document, 'hero-main')!.props
     expect(Object.getPrototypeOf(props)).toBe(Object.prototype)
@@ -140,43 +223,90 @@ describe('executeBuilderCommand', () => {
     expect(props.__proto__).toEqual({ safe: true })
     expect(props.constructor).toBe('ctor')
     expect(props.prototype).toBe('proto')
-    const propsRestored = executeBuilderCommand(propsResult.document, registry, propsResult.inverse).document
-    expect(Object.hasOwn(findBuilderNode(propsRestored, 'hero-main')!.props, '__proto__')).toBe(false)
+    const propsRestored = executeBuilderCommand(
+      propsResult.document,
+      registry,
+      propsResult.inverse,
+    ).document
+    expect(
+      Object.hasOwn(
+        findBuilderNode(propsRestored, 'hero-main')!.props,
+        '__proto__',
+      ),
+    ).toBe(false)
 
-    const bindingResult = executeBuilderCommand(propsResult.document, registry, {
-      type: 'BindDataSource', nodeId: 'hero-main', property: '__proto__',
-      binding: { sourceId: 'profile', path: 'name' },
-    })
-    const responsiveResult = executeBuilderCommand(bindingResult.document, registry, {
-      type: 'UpdateResponsiveValue', nodeId: 'hero-main', property: '__proto__',
-      breakpoint: 'desktop', value: 'safe',
-    })
+    const bindingResult = executeBuilderCommand(
+      propsResult.document,
+      registry,
+      {
+        type: 'BindDataSource',
+        nodeId: 'hero-main',
+        property: '__proto__',
+        binding: { sourceId: 'profile', path: 'name' },
+      },
+    )
+    const responsiveResult = executeBuilderCommand(
+      bindingResult.document,
+      registry,
+      {
+        type: 'UpdateResponsiveValue',
+        nodeId: 'hero-main',
+        property: '__proto__',
+        breakpoint: 'desktop',
+        value: 'safe',
+      },
+    )
     const hero = findBuilderNode(responsiveResult.document, 'hero-main')!
     expect(Object.getPrototypeOf(hero.bindings)).toBe(Object.prototype)
     expect(Object.hasOwn(hero.bindings, '__proto__')).toBe(true)
-    expect(hero.bindings.__proto__).toEqual({ sourceId: 'profile', path: 'name' })
+    expect(hero.bindings.__proto__).toEqual({
+      sourceId: 'profile',
+      path: 'name',
+    })
     expect(Object.getPrototypeOf(hero.responsive)).toBe(Object.prototype)
     expect(Object.hasOwn(hero.responsive, '__proto__')).toBe(true)
     expect(hero.responsive.__proto__!.desktop).toBe('safe')
-    expect(JSON.parse(JSON.stringify(hero.props)).__proto__).toEqual({ safe: true })
+    expect(JSON.parse(JSON.stringify(hero.props)).__proto__).toEqual({
+      safe: true,
+    })
 
     const responsiveRestored = executeBuilderCommand(
-      responsiveResult.document, registry, responsiveResult.inverse,
+      responsiveResult.document,
+      registry,
+      responsiveResult.inverse,
     ).document
-    expect(Object.hasOwn(findBuilderNode(responsiveRestored, 'hero-main')!.responsive, '__proto__')).toBe(false)
+    expect(
+      Object.hasOwn(
+        findBuilderNode(responsiveRestored, 'hero-main')!.responsive,
+        '__proto__',
+      ),
+    ).toBe(false)
     const bindingRestored = executeBuilderCommand(
-      bindingResult.document, registry, bindingResult.inverse,
+      bindingResult.document,
+      registry,
+      bindingResult.inverse,
     ).document
-    expect(Object.hasOwn(findBuilderNode(bindingRestored, 'hero-main')!.bindings, '__proto__')).toBe(false)
+    expect(
+      Object.hasOwn(
+        findBuilderNode(bindingRestored, 'hero-main')!.bindings,
+        '__proto__',
+      ),
+    ).toBe(false)
   })
 
   it('updates and inverses a valid 6000-level tree without stack overflow', () => {
     const before = createDeepDocument()
     const result = executeBuilderCommand(before, registry, {
-      type: 'UpdateProps', nodeId: 'hero-main', patch: { deep: true },
+      type: 'UpdateProps',
+      nodeId: 'hero-main',
+      patch: { deep: true },
     })
     expect(findBuilderNode(result.document, 'hero-main')!.props.deep).toBe(true)
-    const restored = executeBuilderCommand(result.document, registry, result.inverse).document
+    const restored = executeBuilderCommand(
+      result.document,
+      registry,
+      result.inverse,
+    ).document
     expect(findBuilderNode(restored, 'hero-main')!.props.deep).toBeUndefined()
     expect(validateBuilderDocument(restored, registry)).toEqual([])
     let depth = 0
@@ -192,10 +322,13 @@ describe('executeBuilderCommand', () => {
   it('restores and owns a 6000-level snapshot without stack overflow', () => {
     const snapshot = createDeepDocument()
     const result = executeBuilderCommand(createBuilderFixture(), registry, {
-      type: 'RestoreSnapshot', document: snapshot,
+      type: 'RestoreSnapshot',
+      document: snapshot,
     })
     findBuilderNode(snapshot, 'hero-main')!.props.external = true
-    expect(findBuilderNode(result.document, 'hero-main')!.props.external).toBeUndefined()
+    expect(
+      findBuilderNode(result.document, 'hero-main')!.props.external,
+    ).toBeUndefined()
     expect(findBuilderNode(result.document, 'hero-main')).toBeDefined()
   })
 
@@ -265,11 +398,14 @@ describe('executeBuilderCommand', () => {
     expect(container(after).children.default!.map(({ id }) => id)).toEqual([
       'hero-stack',
     ])
-    expect(findBuilderNode(after, 'hero-stack')!.children.default!.map(({ id }) => id)).toEqual([
-      'hero-main',
-      'hero-secondary',
-    ])
-    expect(executeBuilderCommand(after, registry, result.inverse).document).toEqual(before)
+    expect(
+      findBuilderNode(after, 'hero-stack')!.children.default!.map(
+        ({ id }) => id,
+      ),
+    ).toEqual(['hero-main', 'hero-secondary'])
+    expect(
+      executeBuilderCommand(after, registry, result.inverse).document,
+    ).toEqual(before)
   })
 
   it('rejects an UnwrapNodes inverse when the wrapper moved and leaves input unchanged', () => {
@@ -293,9 +429,9 @@ describe('executeBuilderCommand', () => {
     }).document
     const snapshot = cloneForAssertion(moved)
 
-    expect(() => executeBuilderCommand(moved, registry, wrapped.inverse)).toThrow(
-      /expected position/i,
-    )
+    expect(() =>
+      executeBuilderCommand(moved, registry, wrapped.inverse),
+    ).toThrow(/expected position/i)
     expect(moved).toEqual(snapshot)
   })
 
@@ -309,11 +445,9 @@ describe('executeBuilderCommand', () => {
       slot: 'default',
       index: 2,
     })
-    expect(container(movedForward).children.default!.map(({ id }) => id)).toEqual([
-      'hero-2',
-      'hero-3',
-      'hero-main',
-    ])
+    expect(
+      container(movedForward).children.default!.map(({ id }) => id),
+    ).toEqual(['hero-2', 'hero-3', 'hero-main'])
 
     const backward = structuredClone(forward)
     const movedBackward = executeRoundTrip(backward, {
@@ -323,11 +457,9 @@ describe('executeBuilderCommand', () => {
       slot: 'default',
       index: 0,
     })
-    expect(container(movedBackward).children.default!.map(({ id }) => id)).toEqual([
-      'hero-3',
-      'hero-main',
-      'hero-2',
-    ])
+    expect(
+      container(movedBackward).children.default!.map(({ id }) => id),
+    ).toEqual(['hero-3', 'hero-main', 'hero-2'])
   })
 
   it('moves across parents and slots', () => {
@@ -344,7 +476,9 @@ describe('executeBuilderCommand', () => {
     expect(container(after).children.default!.map(({ id }) => id)).toEqual([
       'target-stack',
     ])
-    expect(findBuilderNode(after, 'target-stack')!.children.default![0]!.id).toBe('hero-main')
+    expect(
+      findBuilderNode(after, 'target-stack')!.children.default![0]!.id,
+    ).toBe('hero-main')
   })
 
   it('updates one responsive breakpoint while preserving the others', () => {
@@ -385,7 +519,9 @@ describe('executeBuilderCommand', () => {
       property: 'heading',
       binding: null,
     })
-    expect(findBuilderNode(unbound, 'hero-main')!.bindings).not.toHaveProperty('heading')
+    expect(findBuilderNode(unbound, 'hero-main')!.bindings).not.toHaveProperty(
+      'heading',
+    )
   })
 
   it('applies a theme and restores a cloned snapshot', () => {
@@ -407,16 +543,91 @@ describe('executeBuilderCommand', () => {
   })
 
   it.each([
-    ['missing parent', { type: 'InsertNode', parentId: 'missing', slot: 'default', index: 0, node: node('new') }],
+    [
+      'missing parent',
+      {
+        type: 'InsertNode',
+        parentId: 'missing',
+        slot: 'default',
+        index: 0,
+        node: node('new'),
+      },
+    ],
     ['missing node', { type: 'RemoveNode', nodeId: 'missing' }],
     ['root removal', { type: 'RemoveNode', nodeId: 'home-page-root' }],
-    ['root movement', { type: 'MoveNode', nodeId: 'home-page-root', parentId: 'home-hero-container', slot: 'default', index: 0 }],
-    ['root duplication', { type: 'DuplicateNode', nodeId: 'home-page-root', newIds: { 'home-page-root': 'copy-root', 'home-hero-section': 'copy-section', 'home-hero-container': 'copy-container', 'hero-main': 'copy-hero' } }],
-    ['duplicate insert ID', { type: 'InsertNode', parentId: 'home-hero-container', slot: 'default', index: 0, node: node('hero-main') }],
-    ['unknown slot', { type: 'InsertNode', parentId: 'home-hero-container', slot: 'sidebar', index: 0, node: node('new') }],
-    ['negative index', { type: 'InsertNode', parentId: 'home-hero-container', slot: 'default', index: -1, node: node('new') }],
-    ['too-large index', { type: 'InsertNode', parentId: 'home-hero-container', slot: 'default', index: 2, node: node('new') }],
-    ['illegal placement', { type: 'InsertNode', parentId: 'home-hero-section', slot: 'default', index: 0, node: node('new') }],
+    [
+      'root movement',
+      {
+        type: 'MoveNode',
+        nodeId: 'home-page-root',
+        parentId: 'home-hero-container',
+        slot: 'default',
+        index: 0,
+      },
+    ],
+    [
+      'root duplication',
+      {
+        type: 'DuplicateNode',
+        nodeId: 'home-page-root',
+        newIds: {
+          'home-page-root': 'copy-root',
+          'home-hero-section': 'copy-section',
+          'home-hero-container': 'copy-container',
+          'hero-main': 'copy-hero',
+        },
+      },
+    ],
+    [
+      'duplicate insert ID',
+      {
+        type: 'InsertNode',
+        parentId: 'home-hero-container',
+        slot: 'default',
+        index: 0,
+        node: node('hero-main'),
+      },
+    ],
+    [
+      'unknown slot',
+      {
+        type: 'InsertNode',
+        parentId: 'home-hero-container',
+        slot: 'sidebar',
+        index: 0,
+        node: node('new'),
+      },
+    ],
+    [
+      'negative index',
+      {
+        type: 'InsertNode',
+        parentId: 'home-hero-container',
+        slot: 'default',
+        index: -1,
+        node: node('new'),
+      },
+    ],
+    [
+      'too-large index',
+      {
+        type: 'InsertNode',
+        parentId: 'home-hero-container',
+        slot: 'default',
+        index: 2,
+        node: node('new'),
+      },
+    ],
+    [
+      'illegal placement',
+      {
+        type: 'InsertNode',
+        parentId: 'home-hero-section',
+        slot: 'default',
+        index: 0,
+        node: node('new'),
+      },
+    ],
   ] as const)('rejects %s without mutating the document', (_label, command) => {
     const before = createBuilderFixture()
     const snapshot = structuredClone(before)
@@ -426,33 +637,69 @@ describe('executeBuilderCommand', () => {
 
   it.each([
     ['incomplete mapping', { 'home-hero-container': 'copy-container' }],
-    ['existing ID conflict', { 'home-hero-container': 'copy-container', 'hero-main': 'home-hero-section' }],
-    ['duplicate mapped IDs', { 'home-hero-container': 'copy', 'hero-main': 'copy' }],
-    ['extra mapping', { 'home-hero-container': 'copy-container', 'hero-main': 'copy-hero', ghost: 'copy-ghost' }],
+    [
+      'existing ID conflict',
+      {
+        'home-hero-container': 'copy-container',
+        'hero-main': 'home-hero-section',
+      },
+    ],
+    [
+      'duplicate mapped IDs',
+      { 'home-hero-container': 'copy', 'hero-main': 'copy' },
+    ],
+    [
+      'extra mapping',
+      {
+        'home-hero-container': 'copy-container',
+        'hero-main': 'copy-hero',
+        ghost: 'copy-ghost',
+      },
+    ],
   ])('rejects duplicate subtree with %s', (_label, newIds) => {
     const before = createBuilderFixture()
-    expect(() => executeBuilderCommand(before, registry, {
-      type: 'DuplicateNode',
-      nodeId: 'home-hero-container',
-      newIds,
-    })).toThrow()
+    expect(() =>
+      executeBuilderCommand(before, registry, {
+        type: 'DuplicateNode',
+        nodeId: 'home-hero-container',
+        newIds,
+      }),
+    ).toThrow()
   })
 
   it('rejects non-contiguous or mismatched wrapping and a wrapper that cannot accept children', () => {
     const before = createBuilderFixture()
     container(before).children.default!.push(node('hero-2'), node('hero-3'))
 
-    expect(() => executeBuilderCommand(before, registry, {
-      type: 'WrapNodes', nodeIds: ['hero-main', 'hero-3'], parentId: 'home-hero-container', slot: 'default', index: 0,
-      wrapper: node('stack', 'layout.stack', 'stack'),
-    })).toThrow()
-    expect(() => executeBuilderCommand(before, registry, {
-      type: 'WrapNodes', nodeIds: ['hero-main'], parentId: 'home-hero-section', slot: 'default', index: 0,
-      wrapper: node('stack', 'layout.stack', 'stack'),
-    })).toThrow()
-    expect(() => executeBuilderCommand(before, registry, {
-      type: 'WrapNodes', nodeIds: ['hero-main'], parentId: 'home-hero-container', slot: 'default', index: 0,
-      wrapper: node('hero-wrapper'),
-    })).toThrow()
+    expect(() =>
+      executeBuilderCommand(before, registry, {
+        type: 'WrapNodes',
+        nodeIds: ['hero-main', 'hero-3'],
+        parentId: 'home-hero-container',
+        slot: 'default',
+        index: 0,
+        wrapper: node('stack', 'layout.stack', 'stack'),
+      }),
+    ).toThrow()
+    expect(() =>
+      executeBuilderCommand(before, registry, {
+        type: 'WrapNodes',
+        nodeIds: ['hero-main'],
+        parentId: 'home-hero-section',
+        slot: 'default',
+        index: 0,
+        wrapper: node('stack', 'layout.stack', 'stack'),
+      }),
+    ).toThrow()
+    expect(() =>
+      executeBuilderCommand(before, registry, {
+        type: 'WrapNodes',
+        nodeIds: ['hero-main'],
+        parentId: 'home-hero-container',
+        slot: 'default',
+        index: 0,
+        wrapper: node('hero-wrapper'),
+      }),
+    ).toThrow()
   })
 })

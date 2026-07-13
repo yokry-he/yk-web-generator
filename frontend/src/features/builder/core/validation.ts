@@ -67,6 +67,457 @@ function formatPath(path: ValidationPath, suffix = ''): string {
   return `${segments.reverse().join('')}${suffix}`
 }
 
+type ShapeKind =
+  | 'document'
+  | 'globalSettings'
+  | 'typography'
+  | 'seoDefaults'
+  | 'breakpoint'
+  | 'page'
+  | 'seo'
+  | 'node'
+  | 'effect'
+  | 'binding'
+  | 'editor'
+  | 'responsiveJson'
+  | 'responsiveBoolean'
+  | 'json'
+  | 'jsonExit'
+  | 'nodeExit'
+interface ShapeTask {
+  kind: ShapeKind
+  value: unknown
+  path: ValidationPath
+}
+
+const SHAPE_FIELDS: Record<
+  Exclude<
+    ShapeKind,
+    'responsiveJson' | 'responsiveBoolean' | 'json' | 'jsonExit' | 'nodeExit'
+  >,
+  readonly string[]
+> = {
+  document: [
+    'id',
+    'projectId',
+    'templatePackageId',
+    'schemaVersion',
+    'revision',
+    'globalSettings',
+    'dataSources',
+    'assetIds',
+    'pages',
+  ],
+  globalSettings: [
+    'defaultThemeId',
+    'breakpoints',
+    'typography',
+    'seoDefaults',
+  ],
+  typography: ['display', 'body', 'mono'],
+  seoDefaults: ['titleSuffix', 'description'],
+  breakpoint: ['id', 'minWidth'],
+  page: ['id', 'key', 'title', 'routePath', 'sortOrder', 'seo', 'root'],
+  seo: ['title', 'description'],
+  node: [
+    'id',
+    'kind',
+    'componentType',
+    'componentVersion',
+    'props',
+    'styles',
+    'responsive',
+    'effects',
+    'bindings',
+    'visibility',
+    'editor',
+    'children',
+  ],
+  effect: ['id', 'enabled', 'intensity', 'options'],
+  binding: ['sourceId', 'path'],
+  editor: ['locked', 'label'],
+}
+
+function validatePersistedShape(input: unknown): BuilderValidationError[] {
+  const errors: BuilderValidationError[] = []
+  const rootPath: ValidationPath = { segment: '' }
+  const tasks: ShapeTask[] = [
+    { kind: 'document', value: input, path: rootPath },
+  ]
+  const activeJson = new WeakSet<object>()
+  const activeNodes = new WeakSet<object>()
+  const childPath = (path: ValidationPath, segment: string) =>
+    appendPath(path, segment)
+  const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+    isRecord(value) &&
+    (Object.getPrototypeOf(value) === Object.prototype ||
+      Object.getPrototypeOf(value) === null)
+  const invalid = (path: ValidationPath, message: string) =>
+    addError(errors, 'document_shape_invalid', formatPath(path), message)
+  const ownValue = (
+    record: Record<string, unknown>,
+    key: string,
+    path: ValidationPath,
+  ): unknown => {
+    const descriptor = Object.getOwnPropertyDescriptor(record, key)
+    if (descriptor === undefined) {
+      invalid(path, `Required persisted field ${key} is missing.`)
+      return undefined
+    }
+    if (!Object.hasOwn(descriptor, 'value')) {
+      invalid(path, `Persisted field ${key} must be a data property.`)
+      return undefined
+    }
+    return descriptor.value
+  }
+  const objectFields = (
+    task: ShapeTask,
+  ): Record<string, unknown> | undefined => {
+    if (!isPlainRecord(task.value)) {
+      invalid(task.path, 'Persisted value must be a plain object.')
+      return undefined
+    }
+    const allowed = SHAPE_FIELDS[task.kind as keyof typeof SHAPE_FIELDS]
+    for (const key of Object.keys(task.value)) {
+      if (!allowed.includes(key))
+        invalid(
+          childPath(task.path, task.path.segment === '' ? key : `.${key}`),
+          `Unknown persisted field ${key}.`,
+        )
+    }
+    return task.value
+  }
+  const string = (value: unknown, path: ValidationPath) => {
+    if (typeof value !== 'string')
+      invalid(path, 'Persisted value must be a string.')
+  }
+  const boolean = (value: unknown, path: ValidationPath) => {
+    if (typeof value !== 'boolean')
+      invalid(path, 'Persisted value must be a boolean.')
+  }
+  const integer = (value: unknown, path: ValidationPath, min: number) => {
+    if (!Number.isSafeInteger(value) || (value as number) < min)
+      invalid(path, `Persisted value must be a safe integer >= ${min}.`)
+  }
+  const enqueueRecordValues = (
+    value: unknown,
+    path: ValidationPath,
+    kind: ShapeKind,
+  ) => {
+    if (!isPlainRecord(value)) {
+      invalid(path, 'Persisted value must be a plain object.')
+      return
+    }
+    for (const key of Object.keys(value)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key)
+      const entryPath = childPath(path, `.${key}`)
+      if (descriptor === undefined || !Object.hasOwn(descriptor, 'value'))
+        invalid(entryPath, 'Persisted value must be a data property.')
+      else tasks.push({ kind, value: descriptor.value, path: entryPath })
+    }
+  }
+  const arrayEntries = (
+    value: unknown[],
+    path: ValidationPath,
+  ): Array<{ value: unknown; path: ValidationPath }> => {
+    const entries: Array<{ value: unknown; path: ValidationPath }> = []
+    for (const key of Object.keys(value)) {
+      if (!/^(0|[1-9]\d*)$/.test(key) || Number(key) >= value.length)
+        invalid(
+          childPath(path, `.${key}`),
+          'Persisted arrays cannot have named properties.',
+        )
+    }
+    for (let index = 0; index < value.length; index += 1) {
+      const entryPath = childPath(path, `[${index}]`)
+      const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
+      if (descriptor === undefined)
+        invalid(entryPath, 'Persisted arrays cannot contain sparse entries.')
+      else if (!Object.hasOwn(descriptor, 'value'))
+        invalid(entryPath, 'Persisted array entries must be data properties.')
+      else entries.push({ value: descriptor.value, path: entryPath })
+    }
+    return entries
+  }
+
+  while (tasks.length > 0) {
+    const task = tasks.pop()!
+    // Sentinel exits for dynamic JSON traversal use a private task shape.
+    if (task.kind === 'jsonExit') {
+      activeJson.delete(task.value as object)
+      continue
+    }
+    if (task.kind === 'nodeExit') {
+      activeNodes.delete(task.value as object)
+      continue
+    }
+    if (task.kind === 'json') {
+      const value = task.value
+      if (
+        value === null ||
+        typeof value === 'string' ||
+        typeof value === 'boolean'
+      )
+        continue
+      if (typeof value === 'number') {
+        if (!Number.isFinite(value))
+          invalid(task.path, 'JSON numbers must be finite.')
+        continue
+      }
+      if (typeof value !== 'object') {
+        invalid(
+          task.path,
+          'Persisted value must be JSON-compatible; use removeKeys for prop deletion.',
+        )
+        continue
+      }
+      if (activeJson.has(value)) {
+        invalid(task.path, 'Persisted JSON values cannot contain cycles.')
+        continue
+      }
+      if (!Array.isArray(value) && !isPlainRecord(value)) {
+        invalid(task.path, 'Persisted JSON objects must be plain objects.')
+        continue
+      }
+      activeJson.add(value)
+      tasks.push({ kind: 'jsonExit', value, path: task.path })
+      if (Array.isArray(value)) {
+        const entries = arrayEntries(value, task.path)
+        for (let index = entries.length - 1; index >= 0; index -= 1)
+          tasks.push({ kind: 'json', ...entries[index]! })
+      } else
+        for (const key of Object.keys(value)) {
+          const descriptor = Object.getOwnPropertyDescriptor(value, key)
+          const entryPath = childPath(task.path, `.${key}`)
+          if (descriptor === undefined || !Object.hasOwn(descriptor, 'value'))
+            invalid(entryPath, 'Persisted JSON values must be data properties.')
+          else
+            tasks.push({
+              kind: 'json',
+              value: descriptor.value,
+              path: entryPath,
+            })
+        }
+      continue
+    }
+    if (task.kind === 'responsiveJson' || task.kind === 'responsiveBoolean') {
+      if (!isPlainRecord(task.value)) {
+        invalid(task.path, 'Responsive value must be a plain object.')
+        continue
+      }
+      for (const key of Object.keys(task.value))
+        if (!['base', 'tablet', 'desktop'].includes(key))
+          invalid(
+            childPath(task.path, `.${key}`),
+            `Unknown responsive field ${key}.`,
+          )
+      const basePath = childPath(task.path, '.base')
+      const base = ownValue(task.value, 'base', basePath)
+      const valueKind = task.kind === 'responsiveJson' ? 'json' : undefined
+      if (valueKind)
+        tasks.push({ kind: valueKind, value: base, path: basePath })
+      else boolean(base, basePath)
+      for (const key of ['tablet', 'desktop'] as const)
+        if (Object.hasOwn(task.value, key)) {
+          const overridePath = childPath(task.path, `.${key}`)
+          const value = ownValue(task.value, key, overridePath)
+          if (valueKind)
+            tasks.push({ kind: valueKind, value, path: overridePath })
+          else boolean(value, overridePath)
+        }
+      continue
+    }
+    // Node identity and a non-object child already have canonical semantic
+    // errors shared with Go. Keep those diagnostics stable while the shape
+    // layer owns persisted JSON containers and all remaining fields.
+    if (task.kind === 'node' && !isRecord(task.value)) continue
+    if (task.kind === 'node') {
+      if (activeNodes.has(task.value as object)) {
+        invalid(task.path, 'Builder nodes cannot contain reference cycles.')
+        continue
+      }
+      activeNodes.add(task.value as object)
+      tasks.push({ kind: 'nodeExit', value: task.value, path: task.path })
+    }
+    const record = objectFields(task)
+    if (record === undefined) continue
+    const at = (key: string) =>
+      childPath(task.path, task.path.segment === '' ? key : `.${key}`)
+    const value = (key: string) => ownValue(record, key, at(key))
+    switch (task.kind) {
+      case 'document': {
+        string(value('id'), at('id'))
+        string(value('projectId'), at('projectId'))
+        string(value('templatePackageId'), at('templatePackageId'))
+        integer(value('schemaVersion'), at('schemaVersion'), 1)
+        integer(value('revision'), at('revision'), 0)
+        tasks.push({
+          kind: 'globalSettings',
+          value: value('globalSettings'),
+          path: at('globalSettings'),
+        })
+        enqueueRecordValues(value('dataSources'), at('dataSources'), 'json')
+        const assetsPath = at('assetIds')
+        const assets = value('assetIds')
+        if (!Array.isArray(assets))
+          invalid(assetsPath, 'assetIds must be an array.')
+        else
+          for (const entry of arrayEntries(assets, assetsPath))
+            string(entry.value, entry.path)
+        const pagesPath = at('pages')
+        const pages = value('pages')
+        if (!Array.isArray(pages)) invalid(pagesPath, 'pages must be an array.')
+        else {
+          const entries = arrayEntries(pages, pagesPath)
+          for (let i = entries.length - 1; i >= 0; i--)
+            tasks.push({ kind: 'page', ...entries[i]! })
+        }
+        break
+      }
+      case 'globalSettings': {
+        string(value('defaultThemeId'), at('defaultThemeId'))
+        const breakpointsPath = at('breakpoints')
+        const breakpoints = value('breakpoints')
+        if (!Array.isArray(breakpoints))
+          invalid(breakpointsPath, 'breakpoints must be an array.')
+        else {
+          const entries = arrayEntries(breakpoints, breakpointsPath)
+          for (let i = entries.length - 1; i >= 0; i--)
+            tasks.push({ kind: 'breakpoint', ...entries[i]! })
+        }
+        tasks.push(
+          {
+            kind: 'typography',
+            value: value('typography'),
+            path: at('typography'),
+          },
+          {
+            kind: 'seoDefaults',
+            value: value('seoDefaults'),
+            path: at('seoDefaults'),
+          },
+        )
+        break
+      }
+      case 'typography':
+        string(value('display'), at('display'))
+        string(value('body'), at('body'))
+        string(value('mono'), at('mono'))
+        break
+      case 'seoDefaults':
+      case 'seo':
+        string(
+          value('titleSuffix' in record ? 'titleSuffix' : 'title'),
+          at('titleSuffix' in record ? 'titleSuffix' : 'title'),
+        )
+        string(value('description'), at('description'))
+        break
+      case 'breakpoint': {
+        const id = value('id')
+        if (!['mobile', 'tablet', 'desktop'].includes(id as string))
+          invalid(at('id'), 'Breakpoint id is invalid.')
+        integer(value('minWidth'), at('minWidth'), 0)
+        break
+      }
+      case 'page':
+        string(value('id'), at('id'))
+        string(value('key'), at('key'))
+        string(value('title'), at('title'))
+        string(value('routePath'), at('routePath'))
+        integer(value('sortOrder'), at('sortOrder'), 0)
+        tasks.push(
+          { kind: 'seo', value: value('seo'), path: at('seo') },
+          { kind: 'node', value: value('root'), path: at('root') },
+        )
+        break
+      case 'node': {
+        const loose = (key: string) =>
+          Object.getOwnPropertyDescriptor(record, key)?.value
+        // These four fields are checked by the canonical semantic validator.
+        loose('id')
+        loose('kind')
+        loose('componentType')
+        loose('componentVersion')
+        enqueueRecordValues(value('props'), at('props'), 'json')
+        enqueueRecordValues(value('styles'), at('styles'), 'responsiveJson')
+        enqueueRecordValues(
+          value('responsive'),
+          at('responsive'),
+          'responsiveJson',
+        )
+        const effectsPath = at('effects')
+        const effects = value('effects')
+        if (!Array.isArray(effects))
+          invalid(effectsPath, 'effects must be an array.')
+        else {
+          const entries = arrayEntries(effects, effectsPath)
+          for (let i = entries.length - 1; i >= 0; i--)
+            tasks.push({ kind: 'effect', ...entries[i]! })
+        }
+        enqueueRecordValues(value('bindings'), at('bindings'), 'binding')
+        tasks.push(
+          {
+            kind: 'responsiveBoolean',
+            value: value('visibility'),
+            path: at('visibility'),
+          },
+          { kind: 'editor', value: value('editor'), path: at('editor') },
+        )
+        const childrenPath = at('children')
+        const children = value('children')
+        if (!isPlainRecord(children))
+          invalid(childrenPath, 'children must be a plain object.')
+        else
+          for (const slot of Object.keys(children)) {
+            const slotPath = childPath(childrenPath, `.${slot}`)
+            const list = ownValue(children, slot, slotPath)
+            if (!Array.isArray(list))
+              invalid(slotPath, 'Child slot must be an array.')
+            else {
+              const entries = arrayEntries(list, slotPath)
+              for (let i = entries.length - 1; i >= 0; i--)
+                tasks.push({ kind: 'node', ...entries[i]! })
+            }
+          }
+        break
+      }
+      case 'effect': {
+        string(value('id'), at('id'))
+        boolean(value('enabled'), at('enabled'))
+        if (!['low', 'medium', 'high'].includes(value('intensity') as string))
+          invalid(at('intensity'), 'Effect intensity is invalid.')
+        const optionsPath = at('options')
+        const options = value('options')
+        if (!isPlainRecord(options))
+          invalid(optionsPath, 'Effect options must be a plain object.')
+        else
+          for (const key of Object.keys(options)) {
+            const optionPath = childPath(optionsPath, `.${key}`)
+            const option = ownValue(options, key, optionPath)
+            if (
+              !['string', 'number', 'boolean'].includes(typeof option) ||
+              (typeof option === 'number' && !Number.isFinite(option))
+            )
+              invalid(
+                optionPath,
+                'Effect option must be a string, finite number, or boolean.',
+              )
+          }
+        break
+      }
+      case 'binding':
+        string(value('sourceId'), at('sourceId'))
+        string(value('path'), at('path'))
+        break
+      case 'editor':
+        boolean(value('locked'), at('locked'))
+        if (Object.hasOwn(record, 'label')) string(value('label'), at('label'))
+        break
+    }
+  }
+  return errors
+}
+
 /**
  * Validates document-owned data without throwing or changing the input.
  *
@@ -74,26 +525,20 @@ function formatPath(path: ValidationPath, suffix = ''): string {
  * be attached to API payloads, editor controls, and diagnostics consistently.
  */
 export function validateBuilderDocument(
-  document: BuilderDocument,
+  document: unknown,
   registry: ComponentRegistry,
 ): BuilderValidationError[] {
+  const shapeErrors = validatePersistedShape(document)
+  if (shapeErrors.length > 0) return shapeErrors
   const errors: BuilderValidationError[] = []
-  if (!isRecord(document)) {
-    addError(
-      errors,
-      'document_invalid',
-      '',
-      'Builder document must be an object.',
-    )
-    return errors
-  }
+  const typedDocument = document as BuilderDocument
 
-  if (document.schemaVersion !== BUILDER_SCHEMA_VERSION) {
+  if (typedDocument.schemaVersion !== BUILDER_SCHEMA_VERSION) {
     addError(
       errors,
       'schema_version_unsupported',
       'schemaVersion',
-      `Schema version ${String(document.schemaVersion)} is unsupported; expected ${BUILDER_SCHEMA_VERSION}.`,
+      `Schema version ${String(typedDocument.schemaVersion)} is unsupported; expected ${BUILDER_SCHEMA_VERSION}.`,
     )
   }
 
@@ -101,17 +546,13 @@ export function validateBuilderDocument(
   const knownComponentTypes = new Set(
     descriptors.map((descriptor) => descriptor.type),
   )
-  const pages = Array.isArray(document.pages) ? document.pages : []
+  const pages = typedDocument.pages
   const pageIds = new Set<string>()
   const pageKeys = new Set<string>()
   const pageRoutes = new Set<string>()
   const nodeIds = new Set<string>()
   const activeNodes = new WeakSet<object>()
   let homePageCount = 0
-
-  if (!Array.isArray(document.pages)) {
-    addError(errors, 'pages_invalid', 'pages', 'Pages must be an array.')
-  }
 
   const reportDuplicate = (
     value: unknown,
@@ -266,9 +707,7 @@ export function validateBuilderDocument(
       const nodeIdValid = isNonEmptyString(node.id)
       const componentTypeValid = isNonEmptyString(node.componentType)
       const nodeKindValid = BUILDER_NODE_KINDS.has(node.kind)
-      const componentVersionValid = isPositiveSafeInteger(
-        node.componentVersion,
-      )
+      const componentVersionValid = isPositiveSafeInteger(node.componentVersion)
 
       if (!nodeIdValid) {
         addError(
@@ -401,7 +840,12 @@ export function validateBuilderDocument(
   pages.forEach((pageValue, pageIndex) => {
     const pagePath = `pages[${pageIndex}]`
     if (!isRecord(pageValue)) {
-      addError(errors, 'page_invalid', pagePath, 'Builder page must be an object.')
+      addError(
+        errors,
+        'page_invalid',
+        pagePath,
+        'Builder page must be an object.',
+      )
       return
     }
 

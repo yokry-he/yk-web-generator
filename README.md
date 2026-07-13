@@ -106,7 +106,8 @@ BuilderDocument
 - `schemaVersion` 表示持久化 JSON 结构版本；v1 的规范值为 `1`。它只通过显式迁移提升，不等同于文档编辑次数。
 - `revision` 表示同一 schema 下的编辑修订号，后续可用于乐观并发控制。
 - 每个页面必须拥有 `page-root`，节点 ID 在整份文档中唯一；组件的类型和版本必须存在于 registry，父组件与目标 slot 必须同时允许该放置关系。
-- Go 持久化模型按精确大小写拒绝未知结构字段，且错误会标识对应模型与字段；`dataSources`、`props`、样式属性、响应式属性、binding 属性、children slot 和 effect option 等动态 Record 仍允许业务自定义键，但其中的结构化值继续执行严格解码。
+- JSON 持久化边界在 TypeScript 与 Go 两端都执行严格检查。TypeScript 在语义校验前，以迭代方式验证 required own field、结构化对象的精确字段白名单、JSON 值域和引用环；Go 在 `json.Unmarshal` 时按精确大小写拒绝未知或缺失字段。两端对已经成功解码的合法领域模型继续使用 canonical semantic `ValidationError`（组件、版本、ID、slot 与 placement）；JSON shape/解码错误文本不要求跨语言逐字一致。
+- `dataSources`、`props`、样式属性、响应式属性、binding 属性、children slot 和 effect option 等动态 Record 允许业务自定义键，但值必须满足各自的严格结构。JSON 数据不得包含 `undefined`、函数、symbol、bigint、非有限数字或引用环；响应式值始终持有自己的 `base` 字段，首次只写 tablet/desktop 时以 `base: null` 表示尚无移动端覆盖。
 - 命令执行具备原子性：校验失败不会修改输入；成功时返回新文档和可执行的 inverse。新命令会清空 redo 栈，历史最多保留 100 步。
 - `backend/internal/builder/testdata/document-v1.json` 是 v1 fixture 的唯一事实源，固定使用两空格缩进并保留文件末尾换行。前端通过静态 JSON import 使用它，Go 通过 `go:embed` 使用同一文件，因此浏览器运行时不依赖文件系统。
 - `createBuilderFixture()` 与 `FixtureDocument()` 每次都返回完全独立的对象；调用方修改嵌套节点、数组或 map 不会污染后续调用。
@@ -116,6 +117,8 @@ BuilderDocument
 新增组件描述符时，在前端 `createFixtureRegistry` 与 Go `FixtureRegistry` 中注册同一个 `type@version`，同时声明节点种类、允许的父组件、命名 slot 的 `accepts/min/max` 以及默认属性。新增或调整后必须补充 registry、placement 和 document validation 测试，避免仅在 UI 层限制非法结构。
 
 新增编辑命令时，应在两端命令联合类型中增加明确的 JSON 字段，保持零值、显式 `null` 和字段存在性语义；实现必须不修改输入，并提供能精确恢复原状态的紧凑 inverse。命令测试至少覆盖成功、inverse 往返、非法 ID/索引/放置关系、调用方传入对象的所有权和失败原子性。
+
+`UpdateProps` 的公共协议是 `{ patch, removeKeys? }`：`patch` 只承载可序列化的新值，删除必须放入唯一、非空且不与 `patch` 键重叠的 `removeKeys`。禁止用 `patch: { key: undefined }` 表示删除，因为 JSON 序列化会静默丢失该键，使前后端执行不同的命令。执行时先写入 `patch` 再删除 `removeKeys`；任何字段非法时整条命令原子失败。内部 `RestoreProps` inverse 保存完整的旧 props，也必须保持 JSON-compatible。
 
 新增 schema 版本时，先定义旧版本到下一连续版本的单步迁移，再分别注册到 TypeScript 与 Go migration registry。迁移必须复制输入、更新 `schemaVersion`、保留未知业务数据，并测试缺失迁移、重复注册、迁移异常和最终文档校验。不要直接让读取代码“兼容所有历史形状”，也不要用 `revision` 代替 schema migration。
 
