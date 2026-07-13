@@ -38,6 +38,17 @@ func TestMySQLConfigFromEnvUsesPrivateDefaults(t *testing.T) {
 	}
 }
 
+func TestMySQLConfigStringRedactsPasswordAndDSN(t *testing.T) {
+	config := MySQLConfig{Host: "mysql", Port: "3306", Database: "yk_private", User: "yk_admin", Password: "super-secret"}
+	got := config.String()
+	if strings.Contains(got, "super-secret") || strings.Contains(got, "@tcp(") {
+		t.Fatalf("safe config string leaked password or DSN syntax: %q", got)
+	}
+	if !strings.Contains(got, "mysql:3306") || !strings.Contains(got, "yk_private") {
+		t.Fatalf("safe config string lacks useful endpoint context: %q", got)
+	}
+}
+
 func TestPrivateAssetMigrationPlanSeedsBuiltInCatalogs(t *testing.T) {
 	plan := PrivateAssetMigrationPlan()
 	if plan.Schema.Engine != "mysql" {

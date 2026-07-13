@@ -7,8 +7,10 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -109,6 +111,19 @@ var (
 	previewWorker    *worker.PreviewWorker
 	deploymentMu     sync.Mutex
 	deploymentWorker *worker.DeploymentWorker
+
+	// runPrivateMigration 是 HTTP 层与迁移基础设施之间的窄边界，测试可替换它而无需连接真实 MySQL。
+	// 服务启动不会调用该函数；只有受开关保护的显式 POST 请求会推进到 002，且永不暴露 down。
+	runPrivateMigration = func(ctx context.Context) error {
+		config := storage.MySQLConfigFromEnv(os.Getenv)
+		db, err := storage.OpenMySQL(ctx, config)
+		if err != nil {
+			return fmt.Errorf("open mysql for migration: %w", err)
+		}
+		defer db.Close()
+		runner := storage.MigrationRunner{DB: db, Migrations: storage.DefaultMigrations()}
+		return runner.Up(ctx, "002")
+	}
 )
 
 func main() {
@@ -218,35 +233,35 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	config := storage.MySQLConfigFromEnv(os.Getenv)
-	db, err := storage.OpenMySQL(r.Context(), config)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "mysql_connect_failed", err.Error())
-		return
-	}
-	defer db.Close()
-
-	// 迁移计划由代码中的资产目录动态生成，保证 MySQL 初始化后的内置模板、
-	// 行业包、预设、主题与当前二进制版本一致。
-	plan := storage.PrivateAssetMigrationPlan()
-	if err := storage.RunPrivateAssetMigration(r.Context(), db, plan); err != nil {
-		recordRequestAudit(r, "private_deployment.migrate", "migration", plan.Schema.Version, "failure", map[string]string{
+	if err := runPrivateMigration(r.Context()); err != nil {
+		recordRequestAudit(r, "private_deployment.migrate", "migration", "002", "failure", map[string]string{
 			"error": err.Error(),
 		})
-		writeError(w, http.StatusInternalServerError, "migration_failed", err.Error())
+		status, code := http.StatusInternalServerError, "migration_failed"
+		switch {
+		case errors.Is(err, storage.ErrMigrationChecksumMismatch):
+			status, code = http.StatusConflict, "migration_checksum_mismatch"
+		case errors.Is(err, storage.ErrMigrationLockUnavailable):
+			status, code = http.StatusLocked, "migration_lock_unavailable"
+		case errors.Is(err, storage.ErrBaselineSchemaIncomplete):
+			status, code = http.StatusConflict, "baseline_schema_incomplete"
+		}
+		writeError(w, status, code, err.Error())
 		return
 	}
 
-	recordRequestAudit(r, "private_deployment.migrate", "migration", plan.Schema.Version, "success", map[string]string{
-		"tables":         strconv.Itoa(len(plan.Schema.Tables)),
-		"seedStatements": strconv.Itoa(len(plan.SeedStatements)),
+	migration := generator.BuilderPersistenceMigration()
+	tableCount := strings.Count(migration.UpSQL, "CREATE TABLE ")
+	recordRequestAudit(r, "private_deployment.migrate", "migration", "002", "success", map[string]string{
+		"tables":         strconv.Itoa(tableCount),
+		"seedStatements": "0",
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"engine":         plan.Schema.Engine,
-		"version":        plan.Schema.Version,
-		"migrationPath":  plan.Schema.MigrationPath,
-		"tables":         len(plan.Schema.Tables),
-		"seedStatements": len(plan.SeedStatements),
+		"engine":         "mysql",
+		"version":        "002",
+		"migrationPath":  migration.UpPath,
+		"tables":         tableCount,
+		"seedStatements": 0,
 	})
 }
 

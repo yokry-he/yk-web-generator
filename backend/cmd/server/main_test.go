@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"yk-web-generator/backend/internal/platform"
+	"yk-web-generator/backend/internal/storage"
 	"yk-web-generator/backend/internal/worker"
 )
 
@@ -35,6 +37,65 @@ func TestPrivateDeploymentMigrationRequiresExplicitEnable(t *testing.T) {
 	if !strings.Contains(response.Body.String(), "migration_disabled") {
 		t.Fatalf("expected migration_disabled response, got %s", response.Body.String())
 	}
+}
+
+func TestPrivateDeploymentMigrationUsesVersionedRunner(t *testing.T) {
+	withEnabledMigration(t)
+	original := runPrivateMigration
+	t.Cleanup(func() { runPrivateMigration = original })
+	called := false
+	runPrivateMigration = func(context.Context) error { called = true; return nil }
+	request := httptest.NewRequest(http.MethodPost, "/api/private-deployment/migrate", nil)
+	response := httptest.NewRecorder()
+	handlePrivateDeploymentMigration(response, request)
+	if response.Code != http.StatusOK || !called {
+		t.Fatalf("expected runner success, code=%d called=%v body=%s", response.Code, called, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), `"version":"002"`) {
+		t.Fatalf("expected 002 response, got %s", response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/002_builder_persistence.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":8`) {
+		t.Fatalf("expected backward-compatible migration response metadata, got %s", response.Body.String())
+	}
+}
+
+func TestPrivateDeploymentMigrationMapsStableRunnerErrors(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{"checksum", storage.ErrMigrationChecksumMismatch, http.StatusConflict, "migration_checksum_mismatch"},
+		{"lock", storage.ErrMigrationLockUnavailable, http.StatusLocked, "migration_lock_unavailable"},
+		{"runner", errors.New("ddl failed"), http.StatusInternalServerError, "migration_failed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			withEnabledMigration(t)
+			original := runPrivateMigration
+			t.Cleanup(func() { runPrivateMigration = original })
+			runPrivateMigration = func(context.Context) error { return test.err }
+			request := httptest.NewRequest(http.MethodPost, "/api/private-deployment/migrate", nil)
+			response := httptest.NewRecorder()
+			handlePrivateDeploymentMigration(response, request)
+			if response.Code != test.status || !strings.Contains(response.Body.String(), test.code) {
+				t.Fatalf("got status=%d body=%s", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+func withEnabledMigration(t *testing.T) {
+	t.Helper()
+	original, ok := os.LookupEnv("ALLOW_PRIVATE_DB_MIGRATION")
+	t.Cleanup(func() {
+		if ok {
+			_ = os.Setenv("ALLOW_PRIVATE_DB_MIGRATION", original)
+		} else {
+			_ = os.Unsetenv("ALLOW_PRIVATE_DB_MIGRATION")
+		}
+	})
+	_ = os.Setenv("ALLOW_PRIVATE_DB_MIGRATION", "true")
 }
 
 func TestGeneratePersistsProjectBlueprintAndArtifacts(t *testing.T) {

@@ -40,6 +40,12 @@ type MySQLConfig struct {
 	Params   map[string]string
 }
 
+// String 返回可安全记录的连接摘要。它刻意不采用 DSN 语法且永不包含 Password，
+// 避免 fmt、结构化日志或错误包装在排障时意外泄漏数据库凭据。
+func (config MySQLConfig) String() string {
+	return fmt.Sprintf("mysql endpoint=%s:%s database=%s user=%s", config.Host, config.Port, config.Database, config.User)
+}
+
 // MigrationPlan 描述一次私有化资产迁移。
 //
 // Schema 是建表 SQL 和表元数据，SeedStatements 是基于内置模板目录生成的种子数据。
@@ -101,11 +107,12 @@ func (config MySQLConfig) DSN() string {
 func OpenMySQL(ctx context.Context, config MySQLConfig) (*sql.DB, error) {
 	db, err := sql.Open("mysql", config.DSN())
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open mysql driver: %w", err)
 	}
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return nil, err
+		// 错误只提供连接阶段上下文，不拼接 DSN，避免账号和密码进入日志或 HTTP 响应。
+		return nil, fmt.Errorf("ping mysql database: %w", err)
 	}
 	return db, nil
 }

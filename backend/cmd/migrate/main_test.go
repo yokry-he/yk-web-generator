@@ -1,0 +1,161 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+
+	"yk-web-generator/backend/internal/storage"
+)
+
+func TestRunCLIRejectsInvalidSyntaxBeforeOpeningDatabase(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		args     []string
+		contains string
+	}{
+		{"empty", nil, "usage:"},
+		{"unknown", []string{"explode"}, "unknown migrate command"},
+		{"unknown_flag", []string{"status", "--wat"}, "usage:"},
+		{"extra_status_arg", []string{"status", "extra"}, "usage:"},
+		{"missing_target", []string{"up"}, "requires exactly --to"},
+		{"extra_up_arg", []string{"up", "--to", "002", "extra"}, "requires exactly --to"},
+		{"forbidden_zero", []string{"down", "--to", "000"}, "target 000 is forbidden"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			opened := false
+			code := runCLIWithRunner(context.Background(), test.args, func(string) string { return "" }, &stdout, &stderr,
+				func(context.Context, storage.MySQLConfig) (*sql.DB, error) {
+					opened = true
+					return nil, errors.New("must not open")
+				}, nil)
+			if code != 2 || opened || !strings.Contains(stderr.String(), test.contains) {
+				t.Fatalf("code=%d opened=%v stderr=%q", code, opened, stderr.String())
+			}
+		})
+	}
+}
+
+func TestRunCLIDownRequiresExactConfirmation(t *testing.T) {
+	for _, confirmation := range []string{"", "001", " 002 ", "true"} {
+		var stdout, stderr bytes.Buffer
+		opened := false
+		code := runCLIWithRunner(context.Background(), []string{"down", "--to", "001"}, func(key string) string {
+			if key == "CONFIRM_DESTRUCTIVE_MIGRATION" {
+				return confirmation
+			}
+			return ""
+		}, &stdout, &stderr,
+			func(context.Context, storage.MySQLConfig) (*sql.DB, error) { opened = true; return nil, nil }, nil)
+		if code != 2 || opened || !strings.Contains(stderr.String(), "CONFIRM_DESTRUCTIVE_MIGRATION=002") {
+			t.Fatalf("confirmation=%q code=%d opened=%v stderr=%q", confirmation, code, opened, stderr.String())
+		}
+	}
+}
+
+func TestRunCLIStatusUpAndDownCallRunner(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		args       []string
+		confirm    string
+		wantCall   string
+		wantOutput string
+	}{
+		{"status", []string{"status"}, "", "status", "001\tprivate_asset_model\tapplied"},
+		{"up", []string{"up", "--to", "002"}, "", "up:002", "up migration target 002 completed"},
+		{"down", []string{"down", "--to", "001"}, "002", "down:001", "down migration target 001 completed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := openNoopDB(t)
+			fake := &fakeMigrationCommands{statuses: []storage.MigrationStatus{{Version: "001", Name: "private_asset_model", Checksum: strings.Repeat("a", 64), Applied: true, ChecksumMatch: true}}}
+			var stdout, stderr bytes.Buffer
+			code := runCLIWithRunner(context.Background(), test.args, func(key string) string {
+				if key == "CONFIRM_DESTRUCTIVE_MIGRATION" {
+					return test.confirm
+				}
+				if key == "MYSQL_PASSWORD" {
+					return "super-secret"
+				}
+				return ""
+			}, &stdout, &stderr,
+				func(context.Context, storage.MySQLConfig) (*sql.DB, error) { return db, nil }, func(*sql.DB) migrationCommands { return fake })
+			if code != 0 || fake.call != test.wantCall || !strings.Contains(stdout.String(), test.wantOutput) {
+				t.Fatalf("code=%d call=%q stdout=%q stderr=%q", code, fake.call, stdout.String(), stderr.String())
+			}
+			if strings.Contains(stdout.String()+stderr.String(), "super-secret") {
+				t.Fatal("CLI leaked MySQL password")
+			}
+		})
+	}
+}
+
+func TestRunCLIDoesNotPrintDSNOrPasswordOnFailure(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := runCLIWithRunner(context.Background(), []string{"status"}, func(key string) string {
+		if key == "MYSQL_PASSWORD" {
+			return "super-secret"
+		}
+		return ""
+	}, &stdout, &stderr,
+		func(context.Context, storage.MySQLConfig) (*sql.DB, error) {
+			return nil, errors.New("connection refused")
+		}, nil)
+	if code != 1 || strings.Contains(stderr.String(), "super-secret") || strings.Contains(stderr.String(), "@tcp(") {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
+	}
+}
+
+type fakeMigrationCommands struct {
+	statuses []storage.MigrationStatus
+	err      error
+	call     string
+}
+
+func (f *fakeMigrationCommands) Status(context.Context) ([]storage.MigrationStatus, error) {
+	f.call = "status"
+	return f.statuses, f.err
+}
+func (f *fakeMigrationCommands) Up(_ context.Context, target string) error {
+	f.call = "up:" + target
+	return f.err
+}
+func (f *fakeMigrationCommands) Down(_ context.Context, target string) error {
+	f.call = "down:" + target
+	return f.err
+}
+
+type noopDriver struct{}
+
+func (noopDriver) Open(string) (driver.Conn, error) { return noopConn{}, nil }
+
+type noopConn struct{}
+
+func (noopConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("not supported") }
+func (noopConn) Close() error                        { return nil }
+func (noopConn) Begin() (driver.Tx, error)           { return nil, errors.New("not supported") }
+
+type noopRows struct{}
+
+func (noopRows) Columns() []string         { return nil }
+func (noopRows) Close() error              { return nil }
+func (noopRows) Next([]driver.Value) error { return io.EOF }
+
+var registerNoopDriverOnce sync.Once
+
+func openNoopDB(t *testing.T) *sql.DB {
+	t.Helper()
+	const driverName = "migrate-cli-noop"
+	registerNoopDriverOnce.Do(func() { sql.Register(driverName, noopDriver{}) })
+	db, err := sql.Open(driverName, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
