@@ -63,9 +63,10 @@ func MigrationInfrastructureSQL() string {
 	return "CREATE TABLE IF NOT EXISTS yk_schema_migrations (\n" +
 		"  version VARCHAR(32) NOT NULL COMMENT '迁移版本主键，例如 002；由 runner 按字符串精确匹配，禁止复用或改写已发布版本。',\n" +
 		"  name VARCHAR(190) NOT NULL COMMENT '迁移稳定名称，用于运维审计和故障定位；同一 version 只能对应一个名称。',\n" +
-		"  up_checksum CHAR(64) NOT NULL COMMENT '已执行 up SQL 完整字节的 SHA-256 小写十六进制摘要，用于检测发布后脚本漂移。',\n" +
+		"  checksum CHAR(64) NOT NULL COMMENT '已执行迁移 UpSQL 完整字节的 SHA-256 小写十六进制摘要；runner 用它检测发布后脚本漂移。',\n" +
 		"  down_checksum CHAR(64) NOT NULL COMMENT '配套 down SQL 完整字节的 SHA-256 小写十六进制摘要，用于回滚前完整性核验。',\n" +
 		"  applied_at DATETIME(6) NOT NULL COMMENT '迁移成功提交的 UTC 时间，精确到微秒；由 runner 在成功后写入。',\n" +
+		"  execution_ms BIGINT UNSIGNED NOT NULL COMMENT '迁移 UpSQL 从开始执行到成功提交的耗时毫秒数；无符号类型保证记录值非负，用于运维观测。',\n" +
 		"  PRIMARY KEY (version)\n" +
 		") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='数据库迁移台账，记录已成功应用的版本及规范 SQL 摘要；由迁移基础设施管理，不属于 002 业务表。';\n"
 }
