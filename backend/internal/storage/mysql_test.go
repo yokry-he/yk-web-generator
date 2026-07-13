@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -80,6 +81,35 @@ func TestPrivateAssetMigrationPlanSeedsBuiltInCatalogs(t *testing.T) {
 	}
 }
 
+func TestPrivateAssetSeedPlanContainsOnlyIdempotentDML(t *testing.T) {
+	plan := PrivateAssetSeedPlan()
+	if len(plan.Statements) == 0 {
+		t.Fatal("expected private asset seed statements")
+	}
+	for _, statement := range plan.Statements {
+		if !strings.HasPrefix(statement.SQL, "INSERT INTO ") || !strings.Contains(statement.SQL, "ON DUPLICATE KEY UPDATE") || strings.Contains(statement.SQL, "CREATE TABLE") {
+			t.Fatalf("seed plan contains non-idempotent DML: %q", statement.SQL)
+		}
+	}
+}
+
+func TestRunPrivateAssetSeedsStopsOnFailureAndCanRetry(t *testing.T) {
+	plan := PrivateAssetSeedPlan()
+	failure := errors.New("seed unavailable")
+	exec := &recordingExecutor{failAt: 2, err: failure}
+	err := RunPrivateAssetSeeds(context.Background(), exec, plan)
+	if !errors.Is(err, ErrPrivateAssetSeed) || !errors.Is(err, failure) {
+		t.Fatalf("expected stable seed error, got %v", err)
+	}
+	retry := &recordingExecutor{}
+	if err := RunPrivateAssetSeeds(context.Background(), retry, plan); err != nil {
+		t.Fatalf("idempotent retry failed: %v", err)
+	}
+	if len(retry.queries) != len(plan.Statements) {
+		t.Fatalf("retry executed %d statements, want %d", len(retry.queries), len(plan.Statements))
+	}
+}
+
 func TestRunPrivateAssetMigrationExecutesSchemaBeforeSeeds(t *testing.T) {
 	exec := &recordingExecutor{}
 	plan := PrivateAssetMigrationPlan()
@@ -101,10 +131,15 @@ func TestRunPrivateAssetMigrationExecutesSchemaBeforeSeeds(t *testing.T) {
 type recordingExecutor struct {
 	queries []string
 	args    [][]any
+	failAt  int
+	err     error
 }
 
 func (exec *recordingExecutor) ExecContext(_ context.Context, query string, args ...any) (Result, error) {
 	exec.queries = append(exec.queries, query)
 	exec.args = append(exec.args, args)
+	if exec.failAt > 0 && len(exec.queries) == exec.failAt {
+		return nil, exec.err
+	}
 	return nil, nil
 }

@@ -254,6 +254,12 @@ git commit -m "feat: define builder persistence migration"
 
 ## Task 3: Add the migration ledger, upgrade/down runner, and CLI
 
+实现补充：私有迁移 HTTP 入口在 feature flag 之外必须通过 `settings.manage` 鉴权；MySQL
+连接失败稳定映射为 502。001 adoption 与每个新版本 DDL 都使用 generator schema metadata
+驱动的 `information_schema` 验收，required 对象精确匹配后才写 ledger，同时允许额外客户表、
+列和索引。内置目录 seed 与 DDL 分离，在 runner 成功后执行幂等 DML；seed 失败可安全重试。
+MySQL DDL 非文件级原子，DDL 后验收失败需要人工修复或受控 Down 后再次执行。
+
 **Files:**
 
 - Create: `backend/internal/storage/migrations.go`

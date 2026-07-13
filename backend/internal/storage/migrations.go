@@ -29,11 +29,12 @@ var (
 // Migration 是 runner 使用的规范迁移内容。Checksum 必须等于 UpSQL 原始字节的 SHA-256；
 // DownSQL 的摘要在写入台账时单独计算，使升级和回滚都能检测发布后脚本漂移。
 type Migration struct {
-	Version  string
-	Name     string
-	Checksum string
-	UpSQL    string
-	DownSQL  string
+	Version      string
+	Name         string
+	Checksum     string
+	UpSQL        string
+	DownSQL      string
+	schemaTables []generator.SchemaTable
 }
 
 // MigrationStatus 是 status 命令与运维接口共享的稳定状态结构。
@@ -103,8 +104,8 @@ func DefaultMigrations() []Migration {
 	baseline := generator.AssetSchema()
 	builder := generator.BuilderPersistenceMigration()
 	return []Migration{
-		{Version: baseline.Version, Name: "private_asset_model", Checksum: checksum(baseline.SQL), UpSQL: baseline.SQL, DownSQL: ""},
-		{Version: builder.Version, Name: builder.Name, Checksum: builder.UpChecksum, UpSQL: builder.UpSQL, DownSQL: builder.DownSQL},
+		{Version: baseline.Version, Name: "private_asset_model", Checksum: checksum(baseline.SQL), UpSQL: baseline.SQL, DownSQL: "", schemaTables: assetSchemaTables()},
+		{Version: builder.Version, Name: builder.Name, Checksum: builder.UpChecksum, UpSQL: builder.UpSQL, DownSQL: builder.DownSQL, schemaTables: builder.Tables},
 	}
 }
 
@@ -170,7 +171,7 @@ func (r *MigrationRunner) Up(ctx context.Context, target string) error {
 				continue
 			}
 			if migration.Version == "001" {
-				adopt, inspectErr := inspectBaseline(ctx, conn)
+				adopt, inspectErr := inspectBaseline(ctx, conn, migration)
 				if inspectErr != nil {
 					return inspectErr
 				}
@@ -358,61 +359,25 @@ func validateAppliedChecksums(catalog []Migration, applied map[string]appliedMig
 // inspectBaseline 将 information_schema 限定到 SELECT DATABASE() 返回的当前 schema。
 // 只有 0 张已知表可新建、或全部表全部明确列且类型/可空性匹配时可接管；任何部分状态均拒绝自动补列。
 // 用户自建的额外表和额外列不属于 001 required contract，允许保留，避免安全接管破坏客户扩展。
-func inspectBaseline(ctx context.Context, conn migrationConnection) (bool, error) {
-	var database string
-	if err := conn.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database); err != nil {
-		return false, fmt.Errorf("read current database for baseline inspection: %w", err)
-	}
-	if strings.TrimSpace(database) == "" {
-		return false, fmt.Errorf("%w: current database is empty", ErrBaselineSchemaIncomplete)
-	}
-	rows, err := conn.QueryContext(ctx, "SELECT table_name, column_name, column_type, is_nullable FROM information_schema.columns WHERE table_schema = ? ORDER BY table_name, ordinal_position", database)
+func inspectBaseline(ctx context.Context, conn migrationConnection, migration Migration) (bool, error) {
+	actual, err := inspectMigrationSchema(ctx, conn, migration.schemaTables)
 	if err != nil {
 		return false, fmt.Errorf("inspect baseline schema: %w", err)
 	}
-	defer rows.Close()
-	type columnState struct{ columnType, nullable string }
-	actual := map[string]map[string]columnState{}
-	for rows.Next() {
-		var table, column, columnType, nullable string
-		if err := rows.Scan(&table, &column, &columnType, &nullable); err != nil {
-			return false, fmt.Errorf("scan baseline schema: %w", err)
-		}
-		if actual[table] == nil {
-			actual[table] = map[string]columnState{}
-		}
-		actual[table][column] = columnState{strings.ToLower(columnType), strings.ToUpper(nullable)}
-	}
-	if err := rows.Err(); err != nil {
-		return false, fmt.Errorf("iterate baseline schema: %w", err)
-	}
-	knownTables := map[string]generator.AssetTable{}
-	for _, table := range generator.AssetSchema().Tables {
-		knownTables[table.Name] = table
-	}
 	present := 0
-	for table := range knownTables {
-		if _, ok := actual[table]; ok {
+	for _, table := range migration.schemaTables {
+		if _, ok := actual[table.Name]; ok {
 			present++
 		}
 	}
 	if present == 0 {
 		return false, nil
 	}
-	if present != len(knownTables) {
-		return false, fmt.Errorf("%w: found %d of %d baseline tables", ErrBaselineSchemaIncomplete, present, len(knownTables))
+	if present != len(migration.schemaTables) {
+		return false, fmt.Errorf("%w: found %d of %d baseline tables", ErrBaselineSchemaIncomplete, present, len(migration.schemaTables))
 	}
-	for name, table := range knownTables {
-		for _, expected := range table.ColumnDefinitions {
-			got, ok := actual[name][expected.Name]
-			wantNullable := "NO"
-			if expected.Nullable {
-				wantNullable = "YES"
-			}
-			if !ok || got.columnType != strings.ToLower(expected.SQLType) || got.nullable != wantNullable {
-				return false, fmt.Errorf("%w: %s.%s expected %s nullable=%s, got %+v", ErrBaselineSchemaIncomplete, name, expected.Name, strings.ToLower(expected.SQLType), wantNullable, got)
-			}
-		}
+	if err := compareMigrationSchema(migration.Version, migration.schemaTables, actual); err != nil {
+		return false, fmt.Errorf("%w: %v", ErrBaselineSchemaIncomplete, err)
 	}
 	return true, nil
 }
@@ -421,6 +386,11 @@ func executeUp(ctx context.Context, conn migrationConnection, now func() time.Ti
 	started := now()
 	if _, err := conn.ExecContext(ctx, migration.UpSQL); err != nil {
 		return fmt.Errorf("up migration %s (%s): %w", migration.Version, migration.Name, err)
+	}
+	if len(migration.schemaTables) > 0 {
+		if err := verifyMigrationSchema(ctx, conn, migration.Version, migration.schemaTables); err != nil {
+			return fmt.Errorf("verify migration %s after DDL; MySQL DDL may already be committed and requires repair or Down before retry: %w", migration.Version, err)
+		}
 	}
 	finished := now()
 	executionMS := finished.Sub(started).Milliseconds()

@@ -279,9 +279,14 @@ deployments/server.Dockerfile
 To initialize a private MySQL database, copy `deployments/private.env.example` to `deployments/private.env`, set the MySQL and `PLATFORM_ADMIN_PASSWORD` values, temporarily set `ALLOW_PRIVATE_DB_MIGRATION=true`, start the stack, then call:
 
 ```bash
-curl -X POST http://localhost:8090/api/private-deployment/migrate
+curl -X POST http://localhost:8090/api/private-deployment/migrate \
+  -H "Authorization: Bearer <platform-session-token>"
 ```
 
+该接口还要求登录会话具备 `settings.manage` 权限。runner 会在每段 DDL 后使用当前数据库的
+`information_schema` 验收表、列、索引、外键、生成列和检查约束，验收通过后才写迁移台账；
+额外的客户表、列和索引会保留。随后独立执行可重试的幂等内置目录 seed。MySQL DDL 会隐式
+提交，因此 schema 验收失败时应先人工修复或执行受控 Down 后重试；seed 失败可直接重试接口。
 Set `ALLOW_PRIVATE_DB_MIGRATION=false` again after migration.
 
 The local bootstrap platform account defaults to `admin@example.local` / `admin123` if the platform admin environment variables are not set. Change these values before using a private deployment beyond local development.

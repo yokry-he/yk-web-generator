@@ -29,6 +29,9 @@ type MigrationDefinition struct {
 	DownSQL      string
 	UpChecksum   string
 	DownChecksum string
+	// Tables 是生成 UpSQL 的完整、受版本控制 schema contract；每次返回均为深拷贝，
+	// 供迁移执行器在 DDL 后从 information_schema 验收真实结构。
+	Tables []SchemaTable
 }
 
 // BuilderPersistenceMigration 返回 Builder 持久化域的 002 迁移。
@@ -52,7 +55,27 @@ func BuilderPersistenceMigration() MigrationDefinition {
 		DownSQL:      downSQL,
 		UpChecksum:   migrationChecksum(upSQL),
 		DownChecksum: migrationChecksum(downSQL),
+		Tables:       cloneSchemaTables(tables),
 	}
+}
+
+func cloneSchemaTables(tables []SchemaTable) []SchemaTable {
+	payload := make([]SchemaTable, len(tables))
+	for i, table := range tables {
+		payload[i] = table
+		payload[i].Columns = append([]SchemaColumn(nil), table.Columns...)
+		payload[i].Indexes = append([]SchemaIndex(nil), table.Indexes...)
+		for j := range payload[i].Indexes {
+			payload[i].Indexes[j].Columns = append([]string(nil), table.Indexes[j].Columns...)
+		}
+		payload[i].ForeignKeys = append([]SchemaForeignKey(nil), table.ForeignKeys...)
+		for j := range payload[i].ForeignKeys {
+			payload[i].ForeignKeys[j].Columns = append([]string(nil), table.ForeignKeys[j].Columns...)
+			payload[i].ForeignKeys[j].ReferenceColumns = append([]string(nil), table.ForeignKeys[j].ReferenceColumns...)
+		}
+		payload[i].Checks = append([]SchemaCheck(nil), table.Checks...)
+	}
+	return payload
 }
 
 // MigrationInfrastructureSQL 只定义跨版本共用的迁移台账。

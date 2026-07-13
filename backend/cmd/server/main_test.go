@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -44,8 +45,8 @@ func TestPrivateDeploymentMigrationUsesVersionedRunner(t *testing.T) {
 	original := runPrivateMigration
 	t.Cleanup(func() { runPrivateMigration = original })
 	called := false
-	runPrivateMigration = func(context.Context) error { called = true; return nil }
-	request := httptest.NewRequest(http.MethodPost, "/api/private-deployment/migrate", nil)
+	runPrivateMigration = func(context.Context) (int, error) { called = true; return 42, nil }
+	request := authorizedMigrationRequest(t)
 	response := httptest.NewRecorder()
 	handlePrivateDeploymentMigration(response, request)
 	if response.Code != http.StatusOK || !called {
@@ -56,6 +57,40 @@ func TestPrivateDeploymentMigrationUsesVersionedRunner(t *testing.T) {
 	}
 	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/002_builder_persistence.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":8`) {
 		t.Fatalf("expected backward-compatible migration response metadata, got %s", response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), `"seedStatements":42`) {
+		t.Fatalf("expected real seed count, got %s", response.Body.String())
+	}
+}
+
+func TestPrivateDeploymentMigrationRequiresSettingsManageBeforeWorkflow(t *testing.T) {
+	withEnabledMigration(t)
+	original := runPrivateMigration
+	t.Cleanup(func() { runPrivateMigration = original })
+	called := false
+	runPrivateMigration = func(context.Context) (int, error) { called = true; return 0, nil }
+	request := httptest.NewRequest(http.MethodPost, "/api/private-deployment/migrate", nil)
+	response := httptest.NewRecorder()
+	handlePrivateDeploymentMigration(response, request)
+	if response.Code != http.StatusUnauthorized || called {
+		t.Fatalf("expected unauthenticated request rejected before workflow, code=%d called=%v", response.Code, called)
+	}
+}
+
+func TestPrivateDeploymentMigrationRejectsSessionWithoutPermission(t *testing.T) {
+	withEnabledMigration(t)
+	originalAuth, originalRun := authorizePrivateMigration, runPrivateMigration
+	t.Cleanup(func() { authorizePrivateMigration, runPrivateMigration = originalAuth, originalRun })
+	called := false
+	authorizePrivateMigration = func(w http.ResponseWriter, _ *http.Request) bool {
+		writeError(w, http.StatusForbidden, "permission_denied", "Required permission: settings.manage")
+		return false
+	}
+	runPrivateMigration = func(context.Context) (int, error) { called = true; return 0, nil }
+	response := httptest.NewRecorder()
+	handlePrivateDeploymentMigration(response, httptest.NewRequest(http.MethodPost, "/api/private-deployment/migrate", nil))
+	if response.Code != http.StatusForbidden || called {
+		t.Fatalf("expected permission rejection before workflow, code=%d called=%v", response.Code, called)
 	}
 }
 
@@ -68,21 +103,97 @@ func TestPrivateDeploymentMigrationMapsStableRunnerErrors(t *testing.T) {
 	}{
 		{"checksum", storage.ErrMigrationChecksumMismatch, http.StatusConflict, "migration_checksum_mismatch"},
 		{"lock", storage.ErrMigrationLockUnavailable, http.StatusLocked, "migration_lock_unavailable"},
+		{"connect", storage.ErrMySQLConnect, http.StatusBadGateway, "mysql_connect_failed"},
+		{"seed", storage.ErrPrivateAssetSeed, http.StatusInternalServerError, "private_asset_seed_failed"},
 		{"runner", errors.New("ddl failed"), http.StatusInternalServerError, "migration_failed"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			withEnabledMigration(t)
 			original := runPrivateMigration
 			t.Cleanup(func() { runPrivateMigration = original })
-			runPrivateMigration = func(context.Context) error { return test.err }
-			request := httptest.NewRequest(http.MethodPost, "/api/private-deployment/migrate", nil)
+			runPrivateMigration = func(context.Context) (int, error) { return 0, test.err }
+			request := authorizedMigrationRequest(t)
 			response := httptest.NewRecorder()
 			handlePrivateDeploymentMigration(response, request)
 			if response.Code != test.status || !strings.Contains(response.Body.String(), test.code) {
 				t.Fatalf("got status=%d body=%s", response.Code, response.Body.String())
 			}
+			if test.name == "seed" && !strings.Contains(response.Body.String(), "safe to retry") {
+				t.Fatalf("seed failure lacks recovery guidance: %s", response.Body.String())
+			}
 		})
 	}
+}
+
+func TestPrivateMigrationWorkflowRunsSeedsOnlyAfterRunner(t *testing.T) {
+	originalOpen, originalUp, originalSeeds := openPrivateMigrationDatabase, applyPrivateMigrations, applyPrivateSeeds
+	t.Cleanup(func() {
+		openPrivateMigrationDatabase, applyPrivateMigrations, applyPrivateSeeds = originalOpen, originalUp, originalSeeds
+	})
+	db, err := sql.Open("mysql", "ignored:ignored@tcp(127.0.0.1:1)/ignored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	openPrivateMigrationDatabase = func(context.Context, storage.MySQLConfig) (*sql.DB, error) { return db, nil }
+	order := []string{}
+	applyPrivateMigrations = func(context.Context, *sql.DB) error { order = append(order, "up"); return nil }
+	applyPrivateSeeds = func(context.Context, *sql.DB) (int, error) { order = append(order, "seed"); return 7, nil }
+	count, err := defaultPrivateMigrationWorkflow(context.Background())
+	if err != nil || count != 7 || strings.Join(order, ",") != "up,seed" {
+		t.Fatalf("count=%d order=%v err=%v", count, order, err)
+	}
+
+	db2, _ := sql.Open("mysql", "ignored:ignored@tcp(127.0.0.1:1)/ignored")
+	openPrivateMigrationDatabase = func(context.Context, storage.MySQLConfig) (*sql.DB, error) { return db2, nil }
+	order = nil
+	applyPrivateMigrations = func(context.Context, *sql.DB) error { order = append(order, "up"); return errors.New("runner failed") }
+	if _, err := defaultPrivateMigrationWorkflow(context.Background()); err == nil || strings.Join(order, ",") != "up" {
+		t.Fatalf("seed ran after runner failure: order=%v err=%v", order, err)
+	}
+}
+
+func TestAuthorizedPrivateMigrationRecordsAudit(t *testing.T) {
+	withEnabledMigration(t)
+	service := platform.NewService(platform.Config{AdminEmail: "owner@example.com", AdminPassword: "secret"})
+	session, err := service.Login(platform.LoginRequest{Email: "owner@example.com", Password: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := setPlatformServiceForTest(service)
+	t.Cleanup(restore)
+	original := runPrivateMigration
+	t.Cleanup(func() { runPrivateMigration = original })
+	runPrivateMigration = func(context.Context) (int, error) { return 3, nil }
+	request := httptest.NewRequest(http.MethodPost, "/api/private-deployment/migrate", nil)
+	request.Header.Set("Authorization", "Bearer "+session.Token)
+	response := httptest.NewRecorder()
+	handlePrivateDeploymentMigration(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("migration failed: %s", response.Body.String())
+	}
+	found := false
+	for _, event := range service.AuditEvents() {
+		if event.Action == "private_deployment.migrate" && event.Outcome == "success" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("authorized migration did not record success audit")
+	}
+}
+
+func authorizedMigrationRequest(t *testing.T) *http.Request {
+	t.Helper()
+	service := platform.NewService(platform.Config{AdminEmail: "owner@example.com", AdminPassword: "secret"})
+	session, err := service.Login(platform.LoginRequest{Email: "owner@example.com", Password: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := setPlatformServiceForTest(service)
+	t.Cleanup(restore)
+	request := httptest.NewRequest(http.MethodPost, "/api/private-deployment/migrate", nil)
+	request.Header.Set("Authorization", "Bearer "+session.Token)
+	return request
 }
 
 func withEnabledMigration(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,19 +113,36 @@ var (
 	deploymentMu     sync.Mutex
 	deploymentWorker *worker.DeploymentWorker
 
-	// runPrivateMigration 是 HTTP 层与迁移基础设施之间的窄边界，测试可替换它而无需连接真实 MySQL。
-	// 服务启动不会调用该函数；只有受开关保护的显式 POST 请求会推进到 002，且永不暴露 down。
-	runPrivateMigration = func(ctx context.Context) error {
-		config := storage.MySQLConfigFromEnv(os.Getenv)
-		db, err := storage.OpenMySQL(ctx, config)
-		if err != nil {
-			return fmt.Errorf("open mysql for migration: %w", err)
-		}
-		defer db.Close()
+	authorizePrivateMigration = func(w http.ResponseWriter, r *http.Request) bool {
+		_, ok := requirePlatformSession(w, r, "settings.manage")
+		return ok
+	}
+	openPrivateMigrationDatabase = storage.OpenMySQL
+	applyPrivateMigrations       = func(ctx context.Context, db *sql.DB) error {
 		runner := storage.MigrationRunner{DB: db, Migrations: storage.DefaultMigrations()}
 		return runner.Up(ctx, "002")
 	}
+	applyPrivateSeeds = func(ctx context.Context, db *sql.DB) (int, error) {
+		plan := storage.PrivateAssetSeedPlan()
+		if err := storage.RunPrivateAssetSeeds(ctx, db, plan); err != nil {
+			return 0, err
+		}
+		return len(plan.Statements), nil
+	}
+	runPrivateMigration = defaultPrivateMigrationWorkflow
 )
+
+func defaultPrivateMigrationWorkflow(ctx context.Context) (int, error) {
+	db, err := openPrivateMigrationDatabase(ctx, storage.MySQLConfigFromEnv(os.Getenv))
+	if err != nil {
+		return 0, fmt.Errorf("open mysql for migration: %w", err)
+	}
+	defer db.Close()
+	if err := applyPrivateMigrations(ctx, db); err != nil {
+		return 0, err
+	}
+	return applyPrivateSeeds(ctx, db)
+}
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
@@ -232,12 +250,17 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "migration_disabled", "Set ALLOW_PRIVATE_DB_MIGRATION=true before running private deployment migrations.")
 		return
 	}
+	if !authorizePrivateMigration(w, r) {
+		return
+	}
 
-	if err := runPrivateMigration(r.Context()); err != nil {
+	seedCount, err := runPrivateMigration(r.Context())
+	if err != nil {
 		recordRequestAudit(r, "private_deployment.migrate", "migration", "002", "failure", map[string]string{
 			"error": err.Error(),
 		})
 		status, code := http.StatusInternalServerError, "migration_failed"
+		message := err.Error()
 		switch {
 		case errors.Is(err, storage.ErrMigrationChecksumMismatch):
 			status, code = http.StatusConflict, "migration_checksum_mismatch"
@@ -245,8 +268,15 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 			status, code = http.StatusLocked, "migration_lock_unavailable"
 		case errors.Is(err, storage.ErrBaselineSchemaIncomplete):
 			status, code = http.StatusConflict, "baseline_schema_incomplete"
+		case errors.Is(err, storage.ErrMigrationSchemaMismatch):
+			status, code = http.StatusConflict, "migration_schema_mismatch"
+		case errors.Is(err, storage.ErrMySQLConnect):
+			status, code = http.StatusBadGateway, "mysql_connect_failed"
+		case errors.Is(err, storage.ErrPrivateAssetSeed):
+			status, code = http.StatusInternalServerError, "private_asset_seed_failed"
+			message = "Migration 002 schema is applied, but idempotent seed failed; it is safe to retry this endpoint. " + err.Error()
 		}
-		writeError(w, status, code, err.Error())
+		writeError(w, status, code, message)
 		return
 	}
 
@@ -254,14 +284,14 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 	tableCount := strings.Count(migration.UpSQL, "CREATE TABLE ")
 	recordRequestAudit(r, "private_deployment.migrate", "migration", "002", "success", map[string]string{
 		"tables":         strconv.Itoa(tableCount),
-		"seedStatements": "0",
+		"seedStatements": strconv.Itoa(seedCount),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"engine":         "mysql",
 		"version":        "002",
 		"migrationPath":  migration.UpPath,
 		"tables":         tableCount,
-		"seedStatements": 0,
+		"seedStatements": seedCount,
 	})
 }
 

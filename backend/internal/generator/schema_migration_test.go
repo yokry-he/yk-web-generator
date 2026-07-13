@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -13,6 +14,9 @@ import (
 
 func TestBuilderMigrationDefinesEveryGovernedTable(t *testing.T) {
 	migration := BuilderPersistenceMigration()
+	if len(migration.Tables) != 8 {
+		t.Fatalf("expected migration metadata for 8 tables, got %d", len(migration.Tables))
+	}
 	wantTables := []string{
 		"yk_builder_documents",
 		"yk_builder_pages",
@@ -26,6 +30,16 @@ func TestBuilderMigrationDefinesEveryGovernedTable(t *testing.T) {
 	gotTables := createTableNames(migration.UpSQL)
 	if strings.Join(gotTables, ",") != strings.Join(wantTables, ",") {
 		t.Fatalf("unexpected CREATE TABLE sequence: got %v, want %v", gotTables, wantTables)
+	}
+}
+
+func TestBuilderMigrationReturnsIndependentSchemaMetadata(t *testing.T) {
+	first := BuilderPersistenceMigration()
+	first.Tables[0].Columns[0].Name = "mutated"
+	first.Tables[0].Indexes[0].Columns[0] = "mutated"
+	second := BuilderPersistenceMigration()
+	if second.Tables[0].Columns[0].Name == "mutated" || second.Tables[0].Indexes[0].Columns[0] == "mutated" {
+		t.Fatal("migration schema metadata aliases a previous caller")
 	}
 }
 
@@ -271,7 +285,7 @@ func TestMigrationInfrastructureSQLLocksLedgerContract(t *testing.T) {
 func TestBuilderMigrationMetadataChecksumsAndDiskFilesAreDeterministic(t *testing.T) {
 	first := BuilderPersistenceMigration()
 	second := BuilderPersistenceMigration()
-	if first != second {
+	if !reflect.DeepEqual(first, second) {
 		t.Fatalf("expected deterministic migration metadata, first=%+v second=%+v", first, second)
 	}
 	if first.Version != "002" || first.Name != "builder_persistence" {

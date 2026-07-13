@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"sort"
@@ -64,6 +65,14 @@ type SeedStatement struct {
 	Args  []any
 }
 
+var (
+	ErrPrivateAssetSeed = errors.New("private_asset_seed_failed")
+	ErrMySQLConnect     = errors.New("mysql_connect_failed")
+)
+
+// PrivateAssetSeedPlan 是独立于 schema DDL 的幂等内置目录写入计划。
+type AssetSeedPlan struct{ Statements []SeedStatement }
+
 // MySQLConfigFromEnv 从环境变量读取 MySQL 配置。
 //
 // 默认值面向本地私有化开发环境；生产部署通常通过 deployments/private.env 覆盖。
@@ -107,12 +116,12 @@ func (config MySQLConfig) DSN() string {
 func OpenMySQL(ctx context.Context, config MySQLConfig) (*sql.DB, error) {
 	db, err := sql.Open("mysql", config.DSN())
 	if err != nil {
-		return nil, fmt.Errorf("open mysql driver: %w", err)
+		return nil, fmt.Errorf("open mysql driver: %w", errors.Join(ErrMySQLConnect, err))
 	}
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		// 错误只提供连接阶段上下文，不拼接 DSN，避免账号和密码进入日志或 HTTP 响应。
-		return nil, fmt.Errorf("ping mysql database: %w", err)
+		return nil, fmt.Errorf("ping mysql database: %w", errors.Join(ErrMySQLConnect, err))
 	}
 	return db, nil
 }
@@ -122,6 +131,13 @@ func OpenMySQL(ctx context.Context, config MySQLConfig) (*sql.DB, error) {
 // 建表 SQL 来自 generator.AssetSchema，种子数据来自当前内置权限、角色、模板家族、
 // 行业包、模板、预设和主题目录。这样数据库初始化后的目录与代码中的内置目录保持一致。
 func PrivateAssetMigrationPlan() MigrationPlan {
+	seedPlan := PrivateAssetSeedPlan()
+	return MigrationPlan{Schema: generator.AssetSchema(), SeedStatements: seedPlan.Statements}
+}
+
+// PrivateAssetSeedPlan 只生成 ON DUPLICATE KEY UPDATE DML，使 ledger 已提交后的 seed
+// 失败可以安全重试，而不会重复执行任何 CREATE TABLE。
+func PrivateAssetSeedPlan() AssetSeedPlan {
 	catalog := generator.StackCatalog()
 	statements := []SeedStatement{}
 
@@ -175,10 +191,18 @@ func PrivateAssetMigrationPlan() MigrationPlan {
 		})
 	}
 
-	return MigrationPlan{
-		Schema:         generator.AssetSchema(),
-		SeedStatements: statements,
+	return AssetSeedPlan{Statements: statements}
+}
+
+// RunPrivateAssetSeeds 按稳定顺序执行全部幂等 DML。当前 SQLExecutor 兼容旧部署入口，
+// 因此不强制事务；任一失败立即停止并返回稳定错误，调用方可安全重跑整个计划。
+func RunPrivateAssetSeeds(ctx context.Context, exec SQLExecutor, plan AssetSeedPlan) error {
+	for _, statement := range plan.Statements {
+		if _, err := exec.ExecContext(ctx, statement.SQL, statement.Args...); err != nil {
+			return fmt.Errorf("seed table %s: %w", statement.Table, errors.Join(ErrPrivateAssetSeed, err))
+		}
 	}
+	return nil
 }
 
 // RunPrivateAssetMigration 先执行 schema，再按顺序写入种子数据。

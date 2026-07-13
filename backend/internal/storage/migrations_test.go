@@ -17,13 +17,9 @@ import (
 
 func TestMigrationRunnerBootstrapsCleanDatabaseInOrder(t *testing.T) {
 	steps := commonUpSteps(nil, nil)
-	steps = append(steps,
-		execStep(generator.AssetSchema().SQL),
-		insertStep("001"),
-		execStep(generator.BuilderPersistenceMigration().UpSQL),
-		insertStep("002"),
-		releaseStep(),
-	)
+	steps = append(steps, successfulMigrationSteps(DefaultMigrations()[0])...)
+	steps = append(steps, successfulMigrationSteps(DefaultMigrations()[1])...)
+	steps = append(steps, releaseStep())
 	runner, fake := newScriptedMigrationRunner(t, steps)
 	if err := runner.Up(context.Background(), "002"); err != nil {
 		t.Fatalf("Up returned error: %v", err)
@@ -35,10 +31,9 @@ func TestMigrationRunnerAdoptsComplete001AndApplies002(t *testing.T) {
 	steps := commonUpSteps(nil, baselineColumnRows())
 	steps = append(steps,
 		insertStep("001"),
-		execStep(generator.BuilderPersistenceMigration().UpSQL),
-		insertStep("002"),
-		releaseStep(),
 	)
+	steps = append(steps, successfulMigrationSteps(DefaultMigrations()[1])...)
+	steps = append(steps, releaseStep())
 	runner, fake := newScriptedMigrationRunner(t, steps)
 	if err := runner.Up(context.Background(), "002"); err != nil {
 		t.Fatalf("Up returned error: %v", err)
@@ -126,7 +121,7 @@ func TestMigrationRunnerLockAndFailurePaths(t *testing.T) {
 		{"lock_false", []dbStep{queryRowStep("SELECT GET_LOCK(?, ?)", []driver.Value{migrationLockName, 10}, []string{"locked"}, [][]driver.Value{{int64(0)}})}, func(r *MigrationRunner) error { _, err := r.Status(context.Background()); return err }, ErrMigrationLockUnavailable},
 		{"unknown_target_releases", []dbStep{acquireStep(), releaseStep()}, func(r *MigrationRunner) error { return r.Up(context.Background(), "999") }, ErrUnknownMigrationTarget},
 		{"ddl_failure_releases_without_ledger", append(commonUpSteps(nil, nil), dbStep{kind: "exec", contains: generator.AssetSchema().SQL, err: ddlFailure}, releaseStep()), func(r *MigrationRunner) error { return r.Up(context.Background(), "002") }, ddlFailure},
-		{"ledger_insert_failure_releases", append(commonUpSteps(nil, nil), execStep(generator.AssetSchema().SQL), dbStep{kind: "exec", contains: "INSERT INTO yk_schema_migrations", args: []driver.Value{"001"}, err: insertFailure}, releaseStep()), func(r *MigrationRunner) error { return r.Up(context.Background(), "002") }, insertFailure},
+		{"ledger_insert_failure_releases", append(append(append(commonUpSteps(nil, nil), execStep(generator.AssetSchema().SQL)), schemaVerificationSteps(DefaultMigrations()[0].schemaTables)...), dbStep{kind: "exec", contains: "INSERT INTO yk_schema_migrations", args: []driver.Value{"001"}, err: insertFailure}, releaseStep()), func(r *MigrationRunner) error { return r.Up(context.Background(), "002") }, insertFailure},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			runner, fake := newScriptedMigrationRunner(t, test.steps)
@@ -262,7 +257,8 @@ func TestMigrationRunnerBaselineAdoptionBoundaries(t *testing.T) {
 			if test.adopt {
 				steps = append(steps, insertStep("001"), releaseStep())
 			} else if test.columns == nil {
-				steps = append(steps, execStep(generator.AssetSchema().SQL), insertStep("001"), releaseStep())
+				steps = append(steps, successfulMigrationSteps(DefaultMigrations()[0])...)
+				steps = append(steps, releaseStep())
 			} else {
 				steps = append(steps, releaseStep())
 			}
@@ -278,6 +274,55 @@ func TestMigrationRunnerBaselineAdoptionBoundaries(t *testing.T) {
 			fake.assertDone(t)
 		})
 	}
+}
+
+func TestMigrationRunnerRejects001ConstraintMismatchBeforeAdoption(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		edit func(*dbStep)
+	}{
+		{"missing_primary", func(step *dbStep) {
+			step.rows = removeRows(step.rows, func(row []driver.Value) bool { return row[1] == "PRIMARY" })
+		}},
+		{"missing_required_index", func(step *dbStep) {
+			step.rows = removeRows(step.rows, func(row []driver.Value) bool { return row[1] == "idx_yk_users_email" })
+		}},
+		{"wrong_index_order_unique", func(step *dbStep) {
+			for _, row := range step.rows {
+				if row[1] == "idx_yk_users_email" {
+					row[2], row[3] = int64(0), int64(2)
+				}
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			steps := commonUpSteps(nil, baselineColumnRows())
+			test.edit(&steps[6])
+			steps = append(steps, releaseStep())
+			runner, fake := newScriptedMigrationRunner(t, steps)
+			if err := runner.Up(context.Background(), "001"); !errors.Is(err, ErrBaselineSchemaIncomplete) {
+				t.Fatalf("expected baseline incomplete, got %v", err)
+			}
+			fake.assertDone(t)
+		})
+	}
+}
+
+func TestMigrationRunnerVerifies002AfterDDLBeforeLedger(t *testing.T) {
+	steps := commonUpSteps(nil, baselineColumnRows())
+	steps = append(steps, insertStep("001"), execStep(DefaultMigrations()[1].UpSQL))
+	verify := schemaVerificationSteps(DefaultMigrations()[1].schemaTables)
+	verify[1].rows = [][]driver.Value{{"yk_media_assets", "InnoDB", "utf8mb4_0900_ai_ci"}}
+	verify[2].rows = [][]driver.Value{{"yk_media_assets", "id", "varchar(64)", "NO", nil, "", ""}}
+	verify[3].rows = [][]driver.Value{{"yk_media_assets", "PRIMARY", int64(0), int64(1), "id"}}
+	verify[4].rows, verify[5].rows = nil, nil
+	steps = append(steps, verify...)
+	steps = append(steps, releaseStep())
+	runner, fake := newScriptedMigrationRunner(t, steps)
+	if err := runner.Up(context.Background(), "002"); !errors.Is(err, ErrMigrationSchemaMismatch) {
+		t.Fatalf("expected schema mismatch, got %v", err)
+	}
+	fake.assertDone(t)
 }
 
 func TestMigrationRunnerPreservesPrimaryErrorWhenReleaseFails(t *testing.T) {
@@ -369,7 +414,8 @@ func TestMigrationRunnerStatusSortedAndExecutionMSClamped(t *testing.T) {
 	fake.assertDone(t)
 
 	// 倒退的注入时钟必须被 clamp 为 0；insertStep 会精确检查参数类型与非负值。
-	upSteps := append(commonUpSteps(nil, nil), execStep(generator.AssetSchema().SQL), insertStep("001"), releaseStep())
+	upSteps := append(commonUpSteps(nil, nil), successfulMigrationSteps(DefaultMigrations()[0])...)
+	upSteps = append(upSteps, releaseStep())
 	runner, fake = newScriptedMigrationRunner(t, upSteps)
 	times := []time.Time{time.Unix(2, 0), time.Unix(1, 0), time.Unix(3, 0)}
 	runner.Now = func() time.Time { value := times[0]; times = times[1:]; return value }
@@ -381,7 +427,8 @@ func TestMigrationRunnerStatusSortedAndExecutionMSClamped(t *testing.T) {
 		t.Fatalf("expected negative duration clamp 0, got %d", got)
 	}
 
-	positiveSteps := append(commonUpSteps(nil, nil), execStep(generator.AssetSchema().SQL), insertStep("001"), releaseStep())
+	positiveSteps := append(commonUpSteps(nil, nil), successfulMigrationSteps(DefaultMigrations()[0])...)
+	positiveSteps = append(positiveSteps, releaseStep())
 	runner, fake = newScriptedMigrationRunner(t, positiveSteps)
 	times = []time.Time{time.Unix(5, 0), time.Unix(5, int64(25*time.Millisecond)), time.Unix(6, 0)}
 	runner.Now = func() time.Time { value := times[0]; times = times[1:]; return value }
@@ -404,13 +451,32 @@ func ledgerExecutionMS(calls []dbCall) int64 {
 }
 
 func commonUpSteps(ledgerRows, columns [][]driver.Value) []dbStep {
-	return []dbStep{
+	steps := []dbStep{
 		acquireStep(),
 		execStep(generator.MigrationInfrastructureSQL()),
 		ledgerStep(ledgerRows),
-		queryRowStep("SELECT DATABASE()", nil, []string{"database"}, [][]driver.Value{{"yk_test"}}),
-		queryStep("FROM information_schema.columns", []driver.Value{"yk_test"}, []string{"table_name", "column_name", "column_type", "is_nullable"}, columns),
 	}
+	verification := schemaVerificationSteps(DefaultMigrations()[0].schemaTables)
+	present := map[string]bool{}
+	converted := make([][]driver.Value, 0, len(columns))
+	for _, row := range columns {
+		present[row[0].(string)] = true
+		converted = append(converted, []driver.Value{row[0], row[1], row[2], row[3], nil, "", ""})
+	}
+	verification[1].rows = removeRows(verification[1].rows, func(row []driver.Value) bool { return !present[row[0].(string)] })
+	verification[2].rows = converted
+	if len(columns) == 0 {
+		verification[3].rows = nil
+		verification[4].rows = nil
+		verification[5].rows = nil
+	}
+	return append(steps, verification...)
+}
+
+func successfulMigrationSteps(migration Migration) []dbStep {
+	steps := []dbStep{execStep(migration.UpSQL)}
+	steps = append(steps, schemaVerificationSteps(migration.schemaTables)...)
+	return append(steps, insertStep(migration.Version))
 }
 
 func baselineColumnRows() [][]driver.Value {
@@ -636,6 +702,14 @@ func scanValues(dest []any, values []driver.Value) error {
 				return fmt.Errorf("cannot scan %T into sql.NullInt64", values[i])
 			}
 			*nullInt = sql.NullInt64{Int64: value.Convert(reflect.TypeOf(int64(0))).Int(), Valid: true}
+			continue
+		}
+		if nullString, ok := dest[i].(*sql.NullString); ok {
+			if values[i] == nil {
+				*nullString = sql.NullString{}
+			} else {
+				*nullString = sql.NullString{String: fmt.Sprint(values[i]), Valid: true}
+			}
 			continue
 		}
 		pointer := reflect.ValueOf(dest[i])
