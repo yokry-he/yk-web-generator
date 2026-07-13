@@ -108,6 +108,112 @@ func TestDocumentJSONRoundTripPreservesExplicitNullablePresence(t *testing.T) {
 	}
 }
 
+func TestStructuredPersistenceModelsRejectUnknownExactCaseFields(t *testing.T) {
+	type mutation func(map[string]any)
+	nodeAt := func(document map[string]any) map[string]any {
+		page := document["pages"].([]any)[0].(map[string]any)
+		root := page["root"].(map[string]any)
+		section := root["children"].(map[string]any)["default"].([]any)[0].(map[string]any)
+		container := section["children"].(map[string]any)["default"].([]any)[0].(map[string]any)
+		return container["children"].(map[string]any)["default"].([]any)[0].(map[string]any)
+	}
+	cases := []struct {
+		name    string
+		context string
+		field   string
+		mutate  mutation
+	}{
+		{"document top level", "builder document", "rogue", func(d map[string]any) { d["rogue"] = true }},
+		{"exact key casing", "builder document", "SchemaVersion", func(d map[string]any) { d["SchemaVersion"] = 1 }},
+		{"global settings", "global settings", "rogue", func(d map[string]any) { d["globalSettings"].(map[string]any)["rogue"] = true }},
+		{"breakpoint", "breakpoint", "rogue", func(d map[string]any) {
+			d["globalSettings"].(map[string]any)["breakpoints"].([]any)[0].(map[string]any)["rogue"] = true
+		}},
+		{"typography", "typography", "rogue", func(d map[string]any) {
+			d["globalSettings"].(map[string]any)["typography"].(map[string]any)["rogue"] = true
+		}},
+		{"SEO defaults", "SEO defaults", "rogue", func(d map[string]any) {
+			d["globalSettings"].(map[string]any)["seoDefaults"].(map[string]any)["rogue"] = true
+		}},
+		{"page", "page", "rogue", func(d map[string]any) { d["pages"].([]any)[0].(map[string]any)["rogue"] = true }},
+		{"page SEO", "page SEO", "rogue", func(d map[string]any) { d["pages"].([]any)[0].(map[string]any)["seo"].(map[string]any)["rogue"] = true }},
+		{"node", "builder node", "rogue", func(d map[string]any) { nodeAt(d)["rogue"] = true }},
+		{"editor", "editor metadata", "rogue", func(d map[string]any) { nodeAt(d)["editor"].(map[string]any)["rogue"] = true }},
+		{"effect", "effect", "rogue", func(d map[string]any) {
+			nodeAt(d)["effects"] = []any{map[string]any{"id": "glow", "enabled": true, "intensity": "low", "options": map[string]any{"vendorFlag": true}, "rogue": true}}
+		}},
+		{"binding", "data binding", "rogue", func(d map[string]any) {
+			nodeAt(d)["bindings"].(map[string]any)["heading"] = map[string]any{"sourceId": "profile", "path": "name", "rogue": true}
+		}},
+		{"responsive value", "responsive value", "rogue", func(d map[string]any) {
+			nodeAt(d)["responsive"].(map[string]any)["width"] = map[string]any{"base": "auto", "rogue": true}
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var payload map[string]any
+			if err := json.Unmarshal(canonicalDocumentV1, &payload); err != nil {
+				t.Fatal(err)
+			}
+			tc.mutate(payload)
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document Document
+			err = json.Unmarshal(raw, &document)
+			if err == nil || !strings.Contains(err.Error(), tc.context) || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("expected exact unknown-field error containing %q and %q, got %v", tc.context, tc.field, err)
+			}
+		})
+	}
+}
+
+func TestDynamicRecordKeysRemainLegalUnderStrictModelDecoding(t *testing.T) {
+	var payload map[string]any
+	if err := json.Unmarshal(canonicalDocumentV1, &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["dataSources"].(map[string]any)["custom-source"] = map[string]any{"providerSpecific": map[string]any{"freeForm": true}}
+	page := payload["pages"].([]any)[0].(map[string]any)
+	root := page["root"].(map[string]any)
+	section := root["children"].(map[string]any)["default"].([]any)[0].(map[string]any)
+	container := section["children"].(map[string]any)["default"].([]any)[0].(map[string]any)
+	hero := container["children"].(map[string]any)["default"].([]any)[0].(map[string]any)
+	hero["props"].(map[string]any)["vendor-property"] = map[string]any{"freeForm": true}
+	hero["styles"].(map[string]any)["--brand-accent"] = map[string]any{"base": "red"}
+	hero["responsive"].(map[string]any)["vendor-width"] = map[string]any{"base": "auto", "tablet": nil}
+	hero["bindings"].(map[string]any)["vendor-property"] = map[string]any{"sourceId": "custom-source", "path": "providerSpecific"}
+	hero["children"].(map[string]any)["vendor-slot"] = []any{}
+	hero["effects"] = []any{map[string]any{"id": "glow", "enabled": true, "intensity": "low", "options": map[string]any{"vendorFlag": true}}}
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document Document
+	if err = json.Unmarshal(raw, &document); err != nil {
+		t.Fatalf("dynamic record key was treated as a structural field: %v", err)
+	}
+}
+
+func TestCanonicalFixtureDecoderRejectsTamperedUnknownField(t *testing.T) {
+	var payload map[string]any
+	if err := json.Unmarshal(canonicalDocumentV1, &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["rogue"] = true
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = decodeFixtureDocument(raw)
+	if err == nil || !strings.Contains(err.Error(), "builder document") || !strings.Contains(err.Error(), "rogue") {
+		t.Fatalf("expected strict canonical decode failure, got %v", err)
+	}
+}
+
 func heroNode(id string) *Node {
 	return node(id, NodeComponent, "content.hero", map[string]any{"heading": id}, map[string][]*Node{"default": {}}, id)
 }

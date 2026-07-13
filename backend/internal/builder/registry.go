@@ -17,7 +17,7 @@ type SlotDescriptor struct {
 }
 
 func (s *SlotDescriptor) UnmarshalJSON(data []byte) error {
-	if err := requireJSONFields(data, "component slot", "accepts", "min"); err != nil {
+	if err := requireJSONFieldsWithOptional(data, "component slot", []string{"max"}, "accepts", "min"); err != nil {
 		return err
 	}
 	if err := rejectJSONNullFields(data, "component slot", "max"); err != nil {

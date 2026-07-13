@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 )
 
 const BuilderSchemaVersion = 1
@@ -90,6 +91,9 @@ func (v ResponsiveValue) MarshalJSON() ([]byte, error) {
 	return json.Marshal(m)
 }
 func (v *ResponsiveValue) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFieldsAllowingNull(data, "responsive value", []string{"tablet", "desktop"}, []string{"base"}, "base"); err != nil {
+		return err
+	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -169,7 +173,7 @@ type EditorMetadata struct {
 }
 
 func (e *EditorMetadata) UnmarshalJSON(data []byte) error {
-	if err := requireJSONFields(data, "editor metadata", "locked"); err != nil {
+	if err := requireJSONFieldsWithOptional(data, "editor metadata", []string{"label"}, "locked"); err != nil {
 		return err
 	}
 	if err := rejectJSONNullFields(data, "editor metadata", "label"); err != nil {
@@ -351,23 +355,70 @@ func (d *Document) UnmarshalJSON(data []byte) error {
 }
 
 func requireJSONFields(data []byte, context string, fields ...string) error {
+	return requireJSONFieldsAllowingNull(data, context, nil, nil, fields...)
+}
+
+// requireJSONFieldsWithOptional validates an exact, case-sensitive structural
+// object schema. Optional fields are allowed but, unlike required fields, their
+// nullability is left to the model-specific validation that follows.
+func requireJSONFieldsWithOptional(data []byte, context string, optional []string, fields ...string) error {
+	return requireJSONFieldsAllowingNull(data, context, optional, nil, fields...)
+}
+
+// requireJSONFieldsAllowingNull is the shared strict boundary used by custom
+// UnmarshalJSON methods. encoding/json's DisallowUnknownFields does not inspect
+// inside a custom unmarshaler, so every structured model must enforce its own
+// exact allowlist. Dynamic business records remain unrestricted because only
+// their containing structural field is listed here.
+func requireJSONFieldsAllowingNull(data []byte, context string, optional, nullableRequired []string, fields ...string) error {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
+		return fmt.Errorf("decode %s object: %w", context, err)
 	}
 	if raw == nil {
 		return fmt.Errorf("%s must be a JSON object", context)
+	}
+
+	allowed := make(map[string]struct{}, len(fields)+len(optional))
+	for _, field := range fields {
+		allowed[field] = struct{}{}
+	}
+	for _, field := range optional {
+		allowed[field] = struct{}{}
+	}
+	if err := rejectUnknownJSONFields(raw, context, allowed); err != nil {
+		return err
+	}
+
+	nullable := make(map[string]struct{}, len(nullableRequired))
+	for _, field := range nullableRequired {
+		nullable[field] = struct{}{}
 	}
 	for _, field := range fields {
 		value, ok := raw[field]
 		if !ok {
 			return fmt.Errorf("%s field %s is required", context, field)
 		}
-		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+		_, permitsNull := nullable[field]
+		if !permitsNull && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return fmt.Errorf("%s field %s cannot be null", context, field)
 		}
 	}
 	return nil
+}
+
+func rejectUnknownJSONFields(raw map[string]json.RawMessage, context string, allowed map[string]struct{}) error {
+	unknown := make([]string, 0)
+	for field := range raw {
+		if _, ok := allowed[field]; !ok {
+			unknown = append(unknown, field)
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	sort.Strings(unknown)
+	return fmt.Errorf("%s field %s is unknown", context, unknown[0])
 }
 
 func rejectJSONNullFields(data []byte, context string, fields ...string) error {
@@ -491,7 +542,10 @@ type Command struct {
 func (c *Command) UnmarshalJSON(data []byte) error {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
+		return fmt.Errorf("decode builder command object: %w", err)
+	}
+	if raw == nil {
+		return fmt.Errorf("builder command must be a JSON object")
 	}
 	typeRaw, ok := raw["type"]
 	if !ok {
@@ -505,6 +559,17 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 	fields, ok := required[typ]
 	if !ok {
 		return fmt.Errorf("unsupported builder command %q", typ)
+	}
+	allowedFields := append([]string{"type"}, fields...)
+	if typ == CommandRestoreResponsiveProperty || typ == CommandRestoreBindingProperty {
+		allowedFields = append(allowedFields, "value")
+	}
+	allowed := make(map[string]struct{}, len(allowedFields))
+	for _, field := range allowedFields {
+		allowed[field] = struct{}{}
+	}
+	if err := rejectUnknownJSONFields(raw, string(typ)+" command", allowed); err != nil {
+		return err
 	}
 	for _, field := range fields {
 		value, ok := raw[field]

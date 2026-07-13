@@ -25,20 +25,31 @@ func node(id string, kind NodeKind, typ string, props map[string]any, children m
 // An invalid embedded fixture is a build-time programming error, so it panics
 // immediately rather than allowing tests or examples to proceed inconsistently.
 func FixtureDocument() Document {
-	decoder := json.NewDecoder(bytes.NewReader(canonicalDocumentV1))
+	document, err := decodeFixtureDocument(canonicalDocumentV1)
+	if err != nil {
+		panic(err)
+	}
+	return document
+}
+
+// decodeFixtureDocument keeps the embedded canonical asset and contract tests
+// on the same strict single-value decoder. Custom model unmarshalers enforce
+// exact structural keys at every nested boundary.
+func decodeFixtureDocument(data []byte) (Document, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 
 	var document Document
 	if err := decoder.Decode(&document); err != nil {
-		panic(fmt.Errorf("decode canonical builder v1 fixture: %w", err))
+		return Document{}, fmt.Errorf("decode canonical builder v1 fixture: %w", err)
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		if err == nil {
-			panic("canonical builder v1 fixture has a trailing JSON value")
+			return Document{}, fmt.Errorf("canonical builder v1 fixture has a trailing JSON value")
 		}
-		panic(fmt.Errorf("canonical builder v1 fixture has trailing data: %w", err))
+		return Document{}, fmt.Errorf("canonical builder v1 fixture has trailing data: %w", err)
 	}
-	return document
+	return document, nil
 }
 
 // FixtureRegistry returns a fresh registry matching FixtureDocument.

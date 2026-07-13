@@ -106,6 +106,7 @@ BuilderDocument
 - `schemaVersion` 表示持久化 JSON 结构版本；v1 的规范值为 `1`。它只通过显式迁移提升，不等同于文档编辑次数。
 - `revision` 表示同一 schema 下的编辑修订号，后续可用于乐观并发控制。
 - 每个页面必须拥有 `page-root`，节点 ID 在整份文档中唯一；组件的类型和版本必须存在于 registry，父组件与目标 slot 必须同时允许该放置关系。
+- Go 持久化模型按精确大小写拒绝未知结构字段，且错误会标识对应模型与字段；`dataSources`、`props`、样式属性、响应式属性、binding 属性、children slot 和 effect option 等动态 Record 仍允许业务自定义键，但其中的结构化值继续执行严格解码。
 - 命令执行具备原子性：校验失败不会修改输入；成功时返回新文档和可执行的 inverse。新命令会清空 redo 栈，历史最多保留 100 步。
 - `backend/internal/builder/testdata/document-v1.json` 是 v1 fixture 的唯一事实源，固定使用两空格缩进并保留文件末尾换行。前端通过静态 JSON import 使用它，Go 通过 `go:embed` 使用同一文件，因此浏览器运行时不依赖文件系统。
 - `createBuilderFixture()` 与 `FixtureDocument()` 每次都返回完全独立的对象；调用方修改嵌套节点、数组或 map 不会污染后续调用。
