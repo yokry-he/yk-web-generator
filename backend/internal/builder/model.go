@@ -34,6 +34,19 @@ type BreakpointDefinition struct {
 	MinWidth int          `json:"minWidth"`
 }
 
+func (b *BreakpointDefinition) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFields(data, "id", "minWidth"); err != nil {
+		return err
+	}
+	type alias BreakpointDefinition
+	var next alias
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	*b = BreakpointDefinition(next)
+	return nil
+}
+
 // ResponsiveValue stores a required mobile/base value and optional wider
 // overrides. Values remain schema-governed because each component descriptor
 // decides the concrete value type.
@@ -84,21 +97,23 @@ func (v *ResponsiveValue) UnmarshalJSON(data []byte) error {
 	if !ok {
 		return fmt.Errorf("responsive value requires base")
 	}
-	if err := json.Unmarshal(b, &v.Base); err != nil {
+	next := ResponsiveValue{}
+	if err := json.Unmarshal(b, &next.Base); err != nil {
 		return err
 	}
 	if b, ok = raw["tablet"]; ok {
-		v.tabletPresent = true
-		if err := json.Unmarshal(b, &v.Tablet); err != nil {
+		next.tabletPresent = true
+		if err := json.Unmarshal(b, &next.Tablet); err != nil {
 			return err
 		}
 	}
 	if b, ok = raw["desktop"]; ok {
-		v.desktopPresent = true
-		if err := json.Unmarshal(b, &v.Desktop); err != nil {
+		next.desktopPresent = true
+		if err := json.Unmarshal(b, &next.Desktop); err != nil {
 			return err
 		}
 	}
+	*v = next
 	return nil
 }
 
@@ -117,9 +132,36 @@ type EffectConfig struct {
 	Intensity string         `json:"intensity"`
 	Options   map[string]any `json:"options"`
 }
+
+func (e *EffectConfig) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFields(data, "id", "enabled", "intensity", "options"); err != nil {
+		return err
+	}
+	type alias EffectConfig
+	var next alias
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	*e = EffectConfig(next)
+	return nil
+}
+
 type EditorMetadata struct {
 	Locked bool   `json:"locked"`
 	Label  string `json:"label,omitempty"`
+}
+
+func (e *EditorMetadata) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFields(data, "locked"); err != nil {
+		return err
+	}
+	type alias EditorMetadata
+	var next alias
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	*e = EditorMetadata(next)
+	return nil
 }
 
 // Node ID is stable across revisions. Children is a record of named slots;
@@ -139,6 +181,20 @@ type Node struct {
 	Editor           EditorMetadata             `json:"editor"`
 	Children         map[string][]*Node         `json:"children"`
 }
+
+func (n *Node) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFields(data, "id", "kind", "componentType", "componentVersion", "props", "styles", "responsive", "effects", "bindings", "visibility", "editor", "children"); err != nil {
+		return err
+	}
+	type alias Node
+	var next alias
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	*n = Node(next)
+	return nil
+}
+
 type PageSEO struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
@@ -152,6 +208,20 @@ type Page struct {
 	SEO       PageSEO `json:"seo"`
 	Root      *Node   `json:"root"`
 }
+
+func (p *Page) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFields(data, "id", "key", "title", "routePath", "sortOrder", "seo", "root"); err != nil {
+		return err
+	}
+	type alias Page
+	var next alias
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	*p = Page(next)
+	return nil
+}
+
 type Typography struct {
 	Display string `json:"display"`
 	Body    string `json:"body"`
@@ -187,15 +257,8 @@ type Document struct {
 // hide the difference. Revision zero is valid for a new document, so presence
 // cannot be inferred from its decoded numeric value.
 func (d *Document) UnmarshalJSON(data []byte) error {
-	var required map[string]json.RawMessage
-	if err := json.Unmarshal(data, &required); err != nil {
+	if err := requireJSONFields(data, "id", "projectId", "templatePackageId", "schemaVersion", "revision", "globalSettings", "dataSources", "assetIds", "pages"); err != nil {
 		return err
-	}
-	if _, ok := required["schemaVersion"]; !ok {
-		return fmt.Errorf("builder document requires schemaVersion")
-	}
-	if _, ok := required["revision"]; !ok {
-		return fmt.Errorf("builder document requires revision")
 	}
 	type documentAlias Document
 	var decoded documentAlias
@@ -203,6 +266,22 @@ func (d *Document) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*d = Document(decoded)
+	return nil
+}
+
+func requireJSONFields(data []byte, fields ...string) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw == nil {
+		return fmt.Errorf("expected JSON object")
+	}
+	for _, field := range fields {
+		if _, ok := raw[field]; !ok {
+			return fmt.Errorf("required JSON field %s is missing", field)
+		}
+	}
 	return nil
 }
 
@@ -252,6 +331,49 @@ type Command struct {
 	StartIndex              int               `json:"startIndex,omitempty"`
 	WrapperComponentType    string            `json:"wrapperComponentType,omitempty"`
 	WrapperComponentVersion int               `json:"wrapperComponentVersion,omitempty"`
+}
+
+func (c *Command) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	typeRaw, ok := raw["type"]
+	if !ok {
+		return fmt.Errorf("required JSON field type is missing")
+	}
+	var typ CommandType
+	if err := json.Unmarshal(typeRaw, &typ); err != nil {
+		return err
+	}
+	required := map[CommandType][]string{CommandInsertNode: {"parentId", "slot", "index", "node"}, CommandMoveNode: {"nodeId", "parentId", "slot", "index"}, CommandRemoveNode: {"nodeId"}, CommandDuplicateNode: {"nodeId", "newIds"}, CommandWrapNodes: {"nodeIds", "parentId", "slot", "index", "wrapper"}, CommandUpdateProps: {"nodeId", "patch"}, CommandUpdateResponsiveValue: {"nodeId", "property", "breakpoint", "value"}, CommandBindDataSource: {"nodeId", "property", "binding"}, CommandApplyTheme: {"themeId"}, CommandRestoreSnapshot: {"document"}, CommandRestoreProps: {"nodeId", "props"}, CommandRestoreResponsiveProperty: {"nodeId", "property", "existed"}, CommandRestoreBindingProperty: {"nodeId", "property", "existed"}, CommandUnwrapNodes: {"wrapperId", "parentId", "slot", "wrapperIndex", "startIndex", "nodeIds", "wrapperComponentType", "wrapperComponentVersion"}}
+	fields, ok := required[typ]
+	if !ok {
+		return fmt.Errorf("unsupported builder command %q", typ)
+	}
+	for _, field := range fields {
+		if _, ok := raw[field]; !ok {
+			return fmt.Errorf("%s command requires JSON field %s", typ, field)
+		}
+	}
+	if typ == CommandRestoreResponsiveProperty || typ == CommandRestoreBindingProperty {
+		var existed bool
+		if err := json.Unmarshal(raw["existed"], &existed); err != nil {
+			return err
+		}
+		if existed {
+			if _, ok := raw["value"]; !ok {
+				return fmt.Errorf("%s command requires JSON field value when existed is true", typ)
+			}
+		}
+	}
+	type alias Command
+	var next alias
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	*c = Command(next)
+	return nil
 }
 
 // MarshalJSON emits the same discriminated-union shape as TypeScript. A

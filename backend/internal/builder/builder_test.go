@@ -146,6 +146,126 @@ func TestResponsiveValuePreservesExplicitNullPresence(t *testing.T) {
 	}
 }
 
+func TestResponsiveValueRepeatedDecodeClearsPresenceAndValues(t *testing.T) {
+	var value ResponsiveValue
+	if err := json.Unmarshal([]byte(`{"base":"first","tablet":null,"desktop":"wide"}`), &value); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"base":null}`), &value); err != nil {
+		t.Fatal(err)
+	}
+	if value.Base != nil || value.Tablet != nil || value.Desktop != nil || value.HasTablet() || value.HasDesktop() {
+		t.Fatalf("reused decode retained stale state: %#v", value)
+	}
+	raw, _ := json.Marshal(value)
+	if string(raw) != `{"base":null}` {
+		t.Fatalf("unexpected re-encoding: %s", raw)
+	}
+}
+
+func TestCommandJSONRequiresEveryUnionFieldIncludingZeroAndNull(t *testing.T) {
+	valid := []string{
+		`{"type":"InsertNode","parentId":"p","slot":"default","index":0,"node":null}`,
+		`{"type":"MoveNode","nodeId":"n","parentId":"p","slot":"default","index":0}`,
+		`{"type":"WrapNodes","nodeIds":[],"parentId":"p","slot":"default","index":0,"wrapper":null}`,
+		`{"type":"BindDataSource","nodeId":"n","property":"x","binding":null}`,
+		`{"type":"UpdateResponsiveValue","nodeId":"n","property":"x","breakpoint":"mobile","value":null}`,
+		`{"type":"RestoreResponsiveProperty","nodeId":"n","property":"x","existed":false}`,
+		`{"type":"RestoreBindingProperty","nodeId":"n","property":"x","existed":false}`,
+		`{"type":"UnwrapNodes","wrapperId":"w","parentId":"p","slot":"default","wrapperIndex":0,"startIndex":0,"nodeIds":[],"wrapperComponentType":"layout.stack","wrapperComponentVersion":1}`,
+	}
+	for _, raw := range valid {
+		var c Command
+		if err := json.Unmarshal([]byte(raw), &c); err != nil {
+			t.Fatalf("valid zero/null/false command rejected: %s: %v", raw, err)
+		}
+	}
+	missing := []string{
+		`{"type":"InsertNode","parentId":"p","slot":"default","node":null}`,
+		`{"type":"MoveNode","nodeId":"n","parentId":"p","slot":"default"}`,
+		`{"type":"WrapNodes","nodeIds":[],"parentId":"p","slot":"default","wrapper":null}`,
+		`{"type":"BindDataSource","nodeId":"n","property":"x"}`,
+		`{"type":"UpdateResponsiveValue","nodeId":"n","property":"x","breakpoint":"mobile"}`,
+		`{"type":"RestoreResponsiveProperty","nodeId":"n","property":"x"}`,
+		`{"type":"RestoreBindingProperty","nodeId":"n","property":"x"}`,
+		`{"type":"UnwrapNodes","wrapperId":"w","parentId":"p","slot":"default","startIndex":0,"nodeIds":[],"wrapperComponentType":"layout.stack","wrapperComponentVersion":1}`,
+		`{"type":"UnwrapNodes","wrapperId":"w","parentId":"p","slot":"default","wrapperIndex":0,"nodeIds":[],"wrapperComponentType":"layout.stack","wrapperComponentVersion":1}`,
+		`{"type":"UnwrapNodes","wrapperId":"w","parentId":"p","slot":"default","wrapperIndex":0,"startIndex":0,"nodeIds":[],"wrapperComponentType":"layout.stack"}`,
+	}
+	for _, raw := range missing {
+		var c Command
+		if err := json.Unmarshal([]byte(raw), &c); err == nil {
+			t.Fatalf("missing required union field accepted: %s", raw)
+		}
+	}
+}
+
+func TestJSONModelsRequireZeroAndFalseValuedFields(t *testing.T) {
+	cases := []struct {
+		label  string
+		target any
+		raw    string
+	}{{"breakpoint minWidth", &BreakpointDefinition{}, `{"id":"mobile"}`}, {"effect enabled", &EffectConfig{}, `{"id":"fade","intensity":"low","options":{}}`}, {"editor locked", &EditorMetadata{}, `{}`}, {"page sortOrder", &Page{}, `{"id":"p","key":"p","title":"P","routePath":"/","seo":{"title":"P","description":""},"root":null}`}, {"node componentVersion", &Node{}, `{"id":"n","kind":"component","componentType":"content.hero","props":{},"styles":{},"responsive":{},"effects":[],"bindings":{},"visibility":{"base":true},"editor":{"locked":false},"children":{"default":[]}}`}}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			if err := json.Unmarshal([]byte(tc.raw), tc.target); err == nil {
+				t.Fatalf("missing required zero/false field accepted: %s", tc.raw)
+			}
+		})
+	}
+}
+
+func TestValidationScalarErrorsShortCircuitRegistryLookup(t *testing.T) {
+	doc := FixtureDocument()
+	hero, _ := locate(&doc, "hero-main")
+	hero.node.ComponentType = "   "
+	errs := ValidateDocument(doc, FixtureRegistry())
+	codes := []string{}
+	for _, e := range errs {
+		codes = append(codes, e.Code)
+	}
+	if !reflect.DeepEqual(codes, []string{"component_type_invalid"}) {
+		t.Fatalf("blank type errors = %v", codes)
+	}
+	doc = FixtureDocument()
+	hero, _ = locate(&doc, "hero-main")
+	hero.node.ComponentVersion = maxSafeInteger + 1
+	errs = ValidateDocument(doc, FixtureRegistry())
+	codes = nil
+	for _, e := range errs {
+		codes = append(codes, e.Code)
+	}
+	if !reflect.DeepEqual(codes, []string{"component_version_invalid"}) {
+		t.Fatalf("unsafe version errors = %v", codes)
+	}
+}
+
+func TestRegistryRejectsUnsafeSlotBoundsAndPreservesEmptySlices(t *testing.T) {
+	for _, slot := range []SlotDescriptor{{Accepts: []string{}, Min: maxSafeInteger + 1}, {Accepts: []string{}, Min: 0, Max: func() *int { v := maxSafeInteger + 1; return &v }()}} {
+		r := NewRegistry()
+		err := r.Register(ComponentDescriptor{Type: "x", Version: 1, NodeKind: NodeComponent, AllowedParents: []string{}, Slots: map[string]SlotDescriptor{"default": slot}, DefaultProps: map[string]any{}})
+		if err == nil {
+			t.Fatalf("unsafe slot bound accepted: %+v", slot)
+		}
+	}
+	r := NewRegistry()
+	d := ComponentDescriptor{Type: "x", Version: 1, NodeKind: NodeComponent, AllowedParents: []string{}, Slots: map[string]SlotDescriptor{"default": {Accepts: []string{}, Min: 0}}, DefaultProps: map[string]any{}}
+	if err := r.Register(d); err != nil {
+		t.Fatal(err)
+	}
+	listed := r.List()
+	raw, _ := json.Marshal(listed[0])
+	if !strings.Contains(string(raw), `"allowedParents":[]`) || !strings.Contains(string(raw), `"accepts":[]`) {
+		t.Fatalf("non-nil empty arrays collapsed: %s", raw)
+	}
+	d.AllowedParents = append(d.AllowedParents, "mutated")
+	d.Slots["default"] = SlotDescriptor{Accepts: []string{"mutated"}}
+	stored, _ := r.Get("x", 1)
+	if len(stored.AllowedParents) != 0 || len(stored.Slots["default"].Accepts) != 0 {
+		t.Fatal("registry leaked descriptor ownership")
+	}
+}
+
 func TestDocumentAndNullableCommandsJSONRoundTrip(t *testing.T) {
 	before := FixtureDocument()
 	raw, err := json.Marshal(before)

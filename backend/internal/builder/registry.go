@@ -1,6 +1,7 @@
 package builder
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -13,6 +14,19 @@ type SlotDescriptor struct {
 	Accepts []string `json:"accepts"`
 	Min     int      `json:"min"`
 	Max     *int     `json:"max,omitempty"`
+}
+
+func (s *SlotDescriptor) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFields(data, "accepts", "min"); err != nil {
+		return err
+	}
+	type alias SlotDescriptor
+	var next alias
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	*s = SlotDescriptor(next)
+	return nil
 }
 
 // ComponentDescriptor is one exact version of a component contract. Version is
@@ -64,7 +78,7 @@ func (r *Registry) Register(d ComponentDescriptor) error {
 		}
 	}
 	for name, s := range d.Slots {
-		if strings.TrimSpace(name) == "" || s.Accepts == nil || s.Min < 0 || (s.Max != nil && *s.Max < s.Min) {
+		if strings.TrimSpace(name) == "" || s.Accepts == nil || s.Min < 0 || s.Min > maxSafeInteger || (s.Max != nil && (*s.Max < s.Min || *s.Max > maxSafeInteger)) {
 			return fmt.Errorf("invalid slot %q for %s@%d", name, d.Type, d.Version)
 		}
 		for _, a := range s.Accepts {
@@ -86,7 +100,7 @@ func (r *Registry) Register(d ComponentDescriptor) error {
 	return nil
 }
 func (r *Registry) Get(typ string, version int) (ComponentDescriptor, bool) {
-	if r == nil || strings.TrimSpace(typ) == "" || version <= 0 {
+	if r == nil || strings.TrimSpace(typ) == "" || version <= 0 || version > maxSafeInteger {
 		return ComponentDescriptor{}, false
 	}
 	d, ok := r.descriptors[registryKey{typ, version}]
@@ -159,10 +173,13 @@ func cloneDescriptor(d ComponentDescriptor) (ComponentDescriptor, error) {
 		return ComponentDescriptor{}, err
 	}
 	d.DefaultProps = p
-	d.AllowedParents = append([]string(nil), d.AllowedParents...)
+	parents := make([]string, len(d.AllowedParents))
+	copy(parents, d.AllowedParents)
+	d.AllowedParents = parents
 	slots := map[string]SlotDescriptor{}
 	for n, s := range d.Slots {
-		s.Accepts = append([]string(nil), s.Accepts...)
+		s.Accepts = make([]string, len(s.Accepts))
+		copy(s.Accepts, d.Slots[n].Accepts)
 		if s.Max != nil {
 			v := *s.Max
 			s.Max = &v

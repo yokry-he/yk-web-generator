@@ -41,7 +41,7 @@ func validInput(doc Document, r *Registry, label string) error {
 	return nil
 }
 func insertionIndex(i, n int) error {
-	if i < 0 || i > n {
+	if i < 0 || i > maxSafeInteger || i > n {
 		return fmt.Errorf("index %d is outside the insertion range 0..%d", i, n)
 	}
 	return nil
