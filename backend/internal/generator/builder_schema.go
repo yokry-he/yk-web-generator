@@ -128,9 +128,9 @@ func builderPagesTable() SchemaTable {
 	return SchemaTable{
 		Name:         "yk_builder_pages",
 		Purpose:      "把 Builder 文档拆分为可独立并发编辑、排序和路由的页面记录。",
-		TableComment: "Builder 页面表；页面键、路由和排序位置均在单个文档内唯一，页面 JSON 由 page_revision 独立保护。",
+		TableComment: "Builder 页面表；页面键、路由和排序位置在文档内唯一，并提供 (document_id,id) 候选键供跨表聚合归属校验。",
 		Columns: []SchemaColumn{
-			{Name: "id", SQLType: "VARCHAR(64)", Comment: "页面主键；使用稳定字符串 ID，可被命令回执和资产引用关联。"},
+			{Name: "id", SQLType: "VARCHAR(64)", Comment: "页面主键；使用稳定字符串 ID，并与 document_id 组成候选键供资产引用强制校验聚合归属。"},
 			{Name: "document_id", SQLType: "VARCHAR(64)", Comment: "所属 Builder 文档 ID，引用 yk_builder_documents.id；文档删除时页面级联删除。"},
 			{Name: "page_key", SQLType: "VARCHAR(190)", Comment: "页面在文档内的稳定业务键；同一文档内唯一，重命名标题或路由时应保持不变。"},
 			{Name: "route_path", SQLType: "VARCHAR(512)", Comment: "页面真实应用路由，例如 /about；同一文档内唯一，必须由业务层规范为可发布的绝对路径。"},
@@ -142,10 +142,12 @@ func builderPagesTable() SchemaTable {
 			{Name: "updated_at", SQLType: "DATETIME(6)", Comment: "页面最近成功修改的 UTC 时间，精确到微秒，并与 page_revision 同步推进。"},
 		},
 		Indexes: []SchemaIndex{
-			// 三个复合唯一索引分别稳定页面身份、发布路由和导航顺序，作用域都限定为文档。
+			// 前三个复合唯一索引稳定页面身份、发布路由和导航顺序；document_id+id
+			// 则为资产引用复合外键提供候选键，确保被引用页面属于同一文档聚合。
 			{Name: "uq_builder_pages_document_key", Columns: []string{"document_id", "page_key"}, Unique: true},
 			{Name: "uq_builder_pages_document_route", Columns: []string{"document_id", "route_path"}, Unique: true},
 			{Name: "uq_builder_pages_document_sort", Columns: []string{"document_id", "sort_order"}, Unique: true},
+			{Name: "uq_builder_pages_document_id", Columns: []string{"document_id", "id"}, Unique: true},
 		},
 		ForeignKeys: []SchemaForeignKey{
 			// 页面是文档聚合内部实体，文档删除后没有独立保留价值，因此采用 CASCADE。
@@ -158,7 +160,7 @@ func builderCommandReceiptsTable() SchemaTable {
 	return SchemaTable{
 		Name:         "yk_builder_command_receipts",
 		Purpose:      "持久化 Builder 写命令的幂等状态、租约和响应，支持安全重试。",
-		TableComment: "Builder 命令回执表；以文档和幂等键去重请求，并记录 processing、completed、failed 全生命周期。",
+		TableComment: "Builder 命令回执表；以文档和幂等键去重请求，page_id 仅作诊断定位且不因页面删除丢失审计记录。",
 		Columns: []SchemaColumn{
 			{Name: "id", SQLType: "VARCHAR(64)", Comment: "命令回执主键；使用稳定字符串 ID 便于日志、追踪链路和人工排障关联。"},
 			{Name: "document_id", SQLType: "VARCHAR(64)", Comment: "命令作用的 Builder 文档 ID，引用 yk_builder_documents.id；文档删除时回执级联清理。"},
@@ -167,7 +169,7 @@ func builderCommandReceiptsTable() SchemaTable {
 			{Name: "status", SQLType: "VARCHAR(32)", Comment: "命令状态，仅允许 processing、completed 或 failed；状态转换由仓储事务原子维护。"},
 			{Name: "base_revision", SQLType: "BIGINT UNSIGNED", Comment: "执行命令前客户端声明的文档修订号；用于聚合根级乐观并发校验。"},
 			{Name: "result_revision", SQLType: "BIGINT UNSIGNED", Nullable: true, Comment: "命令完成后生成的文档修订号；processing 时为 NULL，失败且未修改文档时也可为 NULL。"},
-			{Name: "page_id", SQLType: "VARCHAR(64)", Nullable: true, Comment: "可选的目标页面 ID，引用 yk_builder_pages.id；文档级命令为 NULL，页面删除后置 NULL 以保留回执审计。"},
+			{Name: "page_id", SQLType: "VARCHAR(64)", Nullable: true, Comment: "可选目标页面 ID，仅作为命令诊断定位元数据且不建立外键；仓储写入时若非空必须验证页面属于同一 document，页面删除后回执继续按保留策略存在。"},
 			{Name: "base_page_revision", SQLType: "BIGINT UNSIGNED", Nullable: true, Comment: "页面命令执行前的页面修订号；文档级命令或无需页面乐观锁时为 NULL。"},
 			{Name: "result_page_revision", SQLType: "BIGINT UNSIGNED", Nullable: true, Comment: "页面命令完成后的页面修订号；processing、失败或文档级命令时可为 NULL。"},
 			{Name: "client_session_id", SQLType: "VARCHAR(190)", Nullable: true, Comment: "可选客户端编辑会话标识，用于协同排障和行为追踪；不作为鉴权凭证或强关联。"},
@@ -187,9 +189,9 @@ func builderCommandReceiptsTable() SchemaTable {
 			{Name: "idx_builder_receipts_page", Columns: []string{"page_id"}},
 		},
 		ForeignKeys: []SchemaForeignKey{
-			// 文档删除时清理回执；页面删除只清空可选定位，保留幂等结果和审计证据。
+			// 文档删除时清理整个聚合的回执；page_id 刻意不建外键，使页面删除后仍能按保留期
+			// 保存幂等结果和诊断证据，仓储写入负责校验非空 page_id 的文档归属。
 			{Name: "fk_builder_receipts_document", Columns: []string{"document_id"}, ReferenceTable: "yk_builder_documents", ReferenceColumns: []string{"id"}, OnDelete: "CASCADE"},
-			{Name: "fk_builder_receipts_page", Columns: []string{"page_id"}, ReferenceTable: "yk_builder_pages", ReferenceColumns: []string{"id"}, OnDelete: "SET NULL"},
 		},
 		Checks: []SchemaCheck{
 			// 数据库层只接受幂等协议的三个状态，具体租约与终态字段组合由事务仓储校验。
@@ -334,15 +336,15 @@ func builderAssetReferencesTable() SchemaTable {
 	return SchemaTable{
 		Name:         "yk_builder_asset_references",
 		Purpose:      "建立 Builder 文档、页面或节点属性到媒体资产的权威引用关系。",
-		TableComment: "Builder 资产引用表；NULL 作用域通过持久生成列规范为空字符串，使文档级与未来节点级引用都能可靠去重。",
+		TableComment: "Builder 资产引用表；复合页面外键保证文档归属，page_scope 使用 VIRTUAL 兼容级联删除，节点与属性 scope 使用 STORED。",
 		Columns: []SchemaColumn{
 			{Name: "id", SQLType: "VARCHAR(64)", Comment: "资产引用主键；使用稳定字符串 ID，便于差量同步、审计和引用删除。"},
 			{Name: "document_id", SQLType: "VARCHAR(64)", Comment: "引用所属 Builder 文档 ID，引用 yk_builder_documents.id；删除文档时所有引用级联删除。"},
 			{Name: "asset_id", SQLType: "VARCHAR(64)", Comment: "被引用媒体资产 ID，引用 yk_media_assets.id；存在引用时限制删除资产，避免页面产生悬空资源。"},
-			{Name: "page_id", SQLType: "VARCHAR(64)", Nullable: true, Comment: "可选页面 ID，引用 yk_builder_pages.id；NULL 表示文档级引用，页面删除时页面范围引用级联删除。"},
+			{Name: "page_id", SQLType: "VARCHAR(64)", Nullable: true, Comment: "可选页面 ID；与 document_id 组成复合外键引用 yk_builder_pages(document_id,id)，NULL 表示文档级引用，页面删除时页面范围引用级联删除。"},
 			{Name: "node_id", SQLType: "VARCHAR(64)", Nullable: true, Comment: "可选页面节点稳定 ID；Phase 2 文档级引用为 NULL，后续节点级写入时与 page_id 一起定位节点。"},
 			{Name: "property_path", SQLType: "VARCHAR(512)", Nullable: true, Comment: "可选节点属性路径，例如 props.cover.assetId；Phase 2 为 NULL，未来用于区分同一节点上的不同资产槽位。"},
-			{Name: "page_scope", SQLType: "VARCHAR(64)", GeneratedSQL: "COALESCE(page_id, '')", GeneratedStorage: "STORED", Comment: "由 page_id 持久生成的非空去重作用域；文档级 NULL 规范为空字符串，消除唯一索引的 NULL 漏洞。"},
+			{Name: "page_scope", SQLType: "VARCHAR(64)", GeneratedSQL: "COALESCE(page_id, '')", GeneratedStorage: "VIRTUAL", Comment: "由 page_id 虚拟生成的非空去重作用域；因 page_id 复合外键使用 CASCADE，采用 VIRTUAL 兼容 MySQL 8.4，同时消除唯一索引的 NULL 漏洞。"},
 			{Name: "node_scope", SQLType: "VARCHAR(64)", GeneratedSQL: "COALESCE(node_id, '')", GeneratedStorage: "STORED", Comment: "由 node_id 持久生成的非空去重作用域；未定位节点时规范为空字符串，为未来节点级引用保留结构。"},
 			{Name: "property_scope", SQLType: "VARCHAR(512)", GeneratedSQL: "COALESCE(property_path, '')", GeneratedStorage: "STORED", Comment: "由 property_path 持久生成的非空去重作用域；未定位属性时规范为空字符串，确保相同范围引用可可靠去重。"},
 			{Name: "created_at", SQLType: "DATETIME(6)", Comment: "引用创建 UTC 时间，精确到微秒；用于资产使用审计和垃圾回收安全窗口判断。"},
@@ -354,22 +356,23 @@ func builderAssetReferencesTable() SchemaTable {
 			{Name: "idx_builder_asset_refs_page", Columns: []string{"page_id"}},
 		},
 		ForeignKeys: []SchemaForeignKey{
-			// 文档和页面删除可级联清理引用；资产删除必须 RESTRICT，防止仍被页面使用的对象失效。
+			// 文档和页面删除可级联清理引用；复合页面外键同时保证 page_id 属于同一 document。
+			// 资产删除必须 RESTRICT，防止仍被页面使用的对象失效。
 			{Name: "fk_builder_asset_refs_document", Columns: []string{"document_id"}, ReferenceTable: "yk_builder_documents", ReferenceColumns: []string{"id"}, OnDelete: "CASCADE"},
 			{Name: "fk_builder_asset_refs_asset", Columns: []string{"asset_id"}, ReferenceTable: "yk_media_assets", ReferenceColumns: []string{"id"}, OnDelete: "RESTRICT"},
-			{Name: "fk_builder_asset_refs_page", Columns: []string{"page_id"}, ReferenceTable: "yk_builder_pages", ReferenceColumns: []string{"id"}, OnDelete: "CASCADE"},
+			{Name: "fk_builder_asset_refs_page_document", Columns: []string{"document_id", "page_id"}, ReferenceTable: "yk_builder_pages", ReferenceColumns: []string{"document_id", "id"}, OnDelete: "CASCADE"},
 		},
 	}
 }
 
 // validateSchemaCollection 验证单次迁移中跨表才可判定的不变量。
 //
-// yk_projects(id) 是 001 已存在的唯一外部依赖。其余外键必须指向本集合中更早声明的表，
-// 从而保证顺序执行 CREATE TABLE 时引用目标已经存在；外键和检查约束在整个 schema 中
-// 共享名称空间，避免 MySQL 环境差异或后续运维工具产生歧义。
+// yk_projects(id) 是 001 已存在的唯一外部依赖，其类型也作为白名单契约显式保存。其余
+// 外键必须指向本集合中更早声明的表；所有本地/父列类型必须一致。MySQL 禁止 STORED
+// 生成列的基列使用 CASCADE/SET NULL，因此集合校验还会在渲染前拒绝该组合。
 func validateSchemaCollection(tables []SchemaTable) error {
-	externalTables := map[string]map[string]struct{}{
-		"yk_projects": {"id": {}},
+	externalTables := map[string]map[string]string{
+		"yk_projects": {"id": "VARCHAR(64)"},
 	}
 	allTables := make(map[string]SchemaTable, len(tables))
 	for index, table := range tables {
@@ -385,17 +388,26 @@ func validateSchemaCollection(tables []SchemaTable) error {
 	createdTables := make(map[string]SchemaTable, len(tables))
 	constraintOwners := make(map[string]string)
 	for index, table := range tables {
+		localColumns := schemaColumnsByName(table)
 		for _, foreignKey := range table.ForeignKeys {
 			if owner, exists := constraintOwners[foreignKey.Name]; exists {
 				return fmt.Errorf("table %q foreign key constraint %q is already defined by %s", table.Name, foreignKey.Name, owner)
 			}
 			constraintOwners[foreignKey.Name] = fmt.Sprintf("table %q foreign key", table.Name)
+			if err := validateStoredGeneratedForeignKeyActions(table, foreignKey); err != nil {
+				return err
+			}
 
 			referencedColumns, external := externalTables[foreignKey.ReferenceTable]
 			if external {
-				for _, column := range foreignKey.ReferenceColumns {
-					if _, exists := referencedColumns[column]; !exists {
+				for position, column := range foreignKey.ReferenceColumns {
+					referencedType, exists := referencedColumns[column]
+					if !exists {
 						return fmt.Errorf("table %q foreign key %q references unknown external column %q on table %q", table.Name, foreignKey.Name, column, foreignKey.ReferenceTable)
+					}
+					localColumn := localColumns[foreignKey.Columns[position]]
+					if normalizeSQLType(localColumn.SQLType) != normalizeSQLType(referencedType) {
+						return fmt.Errorf("table %q foreign key %q local column %q type %q does not match external table %q column %q type %q", table.Name, foreignKey.Name, localColumn.Name, localColumn.SQLType, foreignKey.ReferenceTable, column, referencedType)
 					}
 				}
 				continue
@@ -408,10 +420,15 @@ func validateSchemaCollection(tables []SchemaTable) error {
 			if _, exists := createdTables[foreignKey.ReferenceTable]; !exists {
 				return fmt.Errorf("table %q at position %d foreign key %q requires referenced table %q to be created before it", table.Name, index, foreignKey.Name, foreignKey.ReferenceTable)
 			}
-			columns := schemaColumnNames(referencedTable)
-			for _, column := range foreignKey.ReferenceColumns {
-				if _, exists := columns[column]; !exists {
+			internalReferencedColumns := schemaColumnsByName(referencedTable)
+			for position, column := range foreignKey.ReferenceColumns {
+				referencedColumn, exists := internalReferencedColumns[column]
+				if !exists {
 					return fmt.Errorf("table %q foreign key %q references unknown column %q on table %q", table.Name, foreignKey.Name, column, foreignKey.ReferenceTable)
+				}
+				localColumn := localColumns[foreignKey.Columns[position]]
+				if normalizeSQLType(localColumn.SQLType) != normalizeSQLType(referencedColumn.SQLType) {
+					return fmt.Errorf("table %q foreign key %q local column %q type %q does not match referenced table %q column %q type %q", table.Name, foreignKey.Name, localColumn.Name, localColumn.SQLType, foreignKey.ReferenceTable, referencedColumn.Name, referencedColumn.SQLType)
 				}
 			}
 		}
@@ -426,12 +443,94 @@ func validateSchemaCollection(tables []SchemaTable) error {
 	return nil
 }
 
-func schemaColumnNames(table SchemaTable) map[string]struct{} {
-	columns := make(map[string]struct{}, len(table.Columns))
+func schemaColumnsByName(table SchemaTable) map[string]SchemaColumn {
+	columns := make(map[string]SchemaColumn, len(table.Columns))
 	for _, column := range table.Columns {
-		columns[column.Name] = struct{}{}
+		columns[column.Name] = column
 	}
 	return columns
+}
+
+func normalizeSQLType(sqlType string) string {
+	return strings.ToUpper(strings.Join(strings.Fields(sqlType), " "))
+}
+
+func validateStoredGeneratedForeignKeyActions(table SchemaTable, foreignKey SchemaForeignKey) error {
+	dangerousAction := func(action string) bool {
+		switch strings.ToUpper(action) {
+		case "CASCADE", "SET NULL":
+			return true
+		default:
+			return false
+		}
+	}
+	for _, generatedColumn := range table.Columns {
+		if generatedColumn.GeneratedStorage != "STORED" || generatedColumn.GeneratedSQL == "" {
+			continue
+		}
+		dependencies := generatedExpressionIdentifiers(generatedColumn.GeneratedSQL)
+		for _, localColumn := range foreignKey.Columns {
+			if _, depends := dependencies[localColumn]; !depends {
+				continue
+			}
+			for _, action := range []struct {
+				clause string
+				value  string
+			}{
+				{clause: "ON DELETE", value: foreignKey.OnDelete},
+				{clause: "ON UPDATE", value: foreignKey.OnUpdate},
+			} {
+				if dangerousAction(action.value) {
+					return fmt.Errorf("table %q foreign key %q local column %q is a base column of stored generated column %q and cannot use %s %s in MySQL", table.Name, foreignKey.Name, localColumn, generatedColumn.Name, action.clause, strings.ToUpper(action.value))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// generatedExpressionIdentifiers 对版本控制内的受信任静态表达式做保守标识符提取，
+// 仅服务于生成列/FK 兼容校验，并不是通用 SQL parser。扫描器跳过使用 SQL 双单引号
+// 转义的字符串字面量，避免把 COALESCE(other_id, 'page_id') 中的 page_id 误判为依赖。
+func generatedExpressionIdentifiers(expression string) map[string]struct{} {
+	identifiers := make(map[string]struct{})
+	for index := 0; index < len(expression); {
+		if expression[index] == '\'' {
+			index++
+			for index < len(expression) {
+				if expression[index] != '\'' {
+					index++
+					continue
+				}
+				if index+1 < len(expression) && expression[index+1] == '\'' {
+					index += 2
+					continue
+				}
+				index++
+				break
+			}
+			continue
+		}
+		if !isSchemaIdentifierStart(expression[index]) {
+			index++
+			continue
+		}
+		start := index
+		index++
+		for index < len(expression) && isSchemaIdentifierPart(expression[index]) {
+			index++
+		}
+		identifiers[strings.ToLower(expression[start:index])] = struct{}{}
+	}
+	return identifiers
+}
+
+func isSchemaIdentifierStart(character byte) bool {
+	return character == '_' || character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z'
+}
+
+func isSchemaIdentifierPart(character byte) bool {
+	return isSchemaIdentifierStart(character) || character >= '0' && character <= '9'
 }
 
 func renderSchemaCollection(tables []SchemaTable) string {

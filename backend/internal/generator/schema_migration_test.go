@@ -86,7 +86,7 @@ UNIQUE KEY uq_builder_documents_project (project_id)
 CONSTRAINT fk_builder_documents_project FOREIGN KEY (project_id) REFERENCES yk_projects (id) ON DELETE CASCADE
 CONSTRAINT chk_builder_documents_schema_version CHECK (schema_version > 0)
 CONSTRAINT chk_builder_documents_status CHECK (status IN ('draft', 'archived'))`,
-	"yk_builder_pages": `id VARCHAR(64) NOT NULL COMMENT '页面主键；使用稳定字符串 ID，可被命令回执和资产引用关联。'
+	"yk_builder_pages": `id VARCHAR(64) NOT NULL COMMENT '页面主键；使用稳定字符串 ID，并与 document_id 组成候选键供资产引用强制校验聚合归属。'
 document_id VARCHAR(64) NOT NULL COMMENT '所属 Builder 文档 ID，引用 yk_builder_documents.id；文档删除时页面级联删除。'
 page_key VARCHAR(190) NOT NULL COMMENT '页面在文档内的稳定业务键；同一文档内唯一，重命名标题或路由时应保持不变。'
 route_path VARCHAR(512) NOT NULL COMMENT '页面真实应用路由，例如 /about；同一文档内唯一，必须由业务层规范为可发布的绝对路径。'
@@ -100,6 +100,7 @@ PRIMARY KEY (id)
 UNIQUE KEY uq_builder_pages_document_key (document_id, page_key)
 UNIQUE KEY uq_builder_pages_document_route (document_id, route_path)
 UNIQUE KEY uq_builder_pages_document_sort (document_id, sort_order)
+UNIQUE KEY uq_builder_pages_document_id (document_id, id)
 CONSTRAINT fk_builder_pages_document FOREIGN KEY (document_id) REFERENCES yk_builder_documents (id) ON DELETE CASCADE`,
 	"yk_builder_command_receipts": `id VARCHAR(64) NOT NULL COMMENT '命令回执主键；使用稳定字符串 ID 便于日志、追踪链路和人工排障关联。'
 document_id VARCHAR(64) NOT NULL COMMENT '命令作用的 Builder 文档 ID，引用 yk_builder_documents.id；文档删除时回执级联清理。'
@@ -108,7 +109,7 @@ request_fingerprint CHAR(64) NOT NULL COMMENT '规范化请求字节的 SHA-256 
 status VARCHAR(32) NOT NULL COMMENT '命令状态，仅允许 processing、completed 或 failed；状态转换由仓储事务原子维护。'
 base_revision BIGINT UNSIGNED NOT NULL COMMENT '执行命令前客户端声明的文档修订号；用于聚合根级乐观并发校验。'
 result_revision BIGINT UNSIGNED NULL COMMENT '命令完成后生成的文档修订号；processing 时为 NULL，失败且未修改文档时也可为 NULL。'
-page_id VARCHAR(64) NULL COMMENT '可选的目标页面 ID，引用 yk_builder_pages.id；文档级命令为 NULL，页面删除后置 NULL 以保留回执审计。'
+page_id VARCHAR(64) NULL COMMENT '可选目标页面 ID，仅作为命令诊断定位元数据且不建立外键；仓储写入时若非空必须验证页面属于同一 document，页面删除后回执继续按保留策略存在。'
 base_page_revision BIGINT UNSIGNED NULL COMMENT '页面命令执行前的页面修订号；文档级命令或无需页面乐观锁时为 NULL。'
 result_page_revision BIGINT UNSIGNED NULL COMMENT '页面命令完成后的页面修订号；processing、失败或文档级命令时可为 NULL。'
 client_session_id VARCHAR(190) NULL COMMENT '可选客户端编辑会话标识，用于协同排障和行为追踪；不作为鉴权凭证或强关联。'
@@ -125,7 +126,6 @@ KEY idx_builder_receipts_expiry (expires_at)
 KEY idx_builder_receipts_processing_expiry (status, processing_expires_at)
 KEY idx_builder_receipts_page (page_id)
 CONSTRAINT fk_builder_receipts_document FOREIGN KEY (document_id) REFERENCES yk_builder_documents (id) ON DELETE CASCADE
-CONSTRAINT fk_builder_receipts_page FOREIGN KEY (page_id) REFERENCES yk_builder_pages (id) ON DELETE SET NULL
 CONSTRAINT chk_builder_receipts_status CHECK (status IN ('processing', 'completed', 'failed'))`,
 	"yk_builder_versions": `id VARCHAR(64) NOT NULL COMMENT '文档版本主键；使用稳定字符串 ID，供发布记录、回滚操作和审计链路引用。'
 document_id VARCHAR(64) NOT NULL COMMENT '版本所属 Builder 文档 ID，引用 yk_builder_documents.id；删除文档时历史版本级联清理。'
@@ -198,10 +198,10 @@ CONSTRAINT chk_media_assets_byte_size CHECK (byte_size >= 0)`,
 	"yk_builder_asset_references": `id VARCHAR(64) NOT NULL COMMENT '资产引用主键；使用稳定字符串 ID，便于差量同步、审计和引用删除。'
 document_id VARCHAR(64) NOT NULL COMMENT '引用所属 Builder 文档 ID，引用 yk_builder_documents.id；删除文档时所有引用级联删除。'
 asset_id VARCHAR(64) NOT NULL COMMENT '被引用媒体资产 ID，引用 yk_media_assets.id；存在引用时限制删除资产，避免页面产生悬空资源。'
-page_id VARCHAR(64) NULL COMMENT '可选页面 ID，引用 yk_builder_pages.id；NULL 表示文档级引用，页面删除时页面范围引用级联删除。'
+page_id VARCHAR(64) NULL COMMENT '可选页面 ID；与 document_id 组成复合外键引用 yk_builder_pages(document_id,id)，NULL 表示文档级引用，页面删除时页面范围引用级联删除。'
 node_id VARCHAR(64) NULL COMMENT '可选页面节点稳定 ID；Phase 2 文档级引用为 NULL，后续节点级写入时与 page_id 一起定位节点。'
 property_path VARCHAR(512) NULL COMMENT '可选节点属性路径，例如 props.cover.assetId；Phase 2 为 NULL，未来用于区分同一节点上的不同资产槽位。'
-page_scope VARCHAR(64) GENERATED ALWAYS AS (COALESCE(page_id, '')) STORED NOT NULL COMMENT '由 page_id 持久生成的非空去重作用域；文档级 NULL 规范为空字符串，消除唯一索引的 NULL 漏洞。'
+page_scope VARCHAR(64) GENERATED ALWAYS AS (COALESCE(page_id, '')) VIRTUAL NOT NULL COMMENT '由 page_id 虚拟生成的非空去重作用域；因 page_id 复合外键使用 CASCADE，采用 VIRTUAL 兼容 MySQL 8.4，同时消除唯一索引的 NULL 漏洞。'
 node_scope VARCHAR(64) GENERATED ALWAYS AS (COALESCE(node_id, '')) STORED NOT NULL COMMENT '由 node_id 持久生成的非空去重作用域；未定位节点时规范为空字符串，为未来节点级引用保留结构。'
 property_scope VARCHAR(512) GENERATED ALWAYS AS (COALESCE(property_path, '')) STORED NOT NULL COMMENT '由 property_path 持久生成的非空去重作用域；未定位属性时规范为空字符串，确保相同范围引用可可靠去重。'
 created_at DATETIME(6) NOT NULL COMMENT '引用创建 UTC 时间，精确到微秒；用于资产使用审计和垃圾回收安全窗口判断。'
@@ -211,18 +211,18 @@ KEY idx_builder_asset_refs_asset (asset_id)
 KEY idx_builder_asset_refs_page (page_id)
 CONSTRAINT fk_builder_asset_refs_document FOREIGN KEY (document_id) REFERENCES yk_builder_documents (id) ON DELETE CASCADE
 CONSTRAINT fk_builder_asset_refs_asset FOREIGN KEY (asset_id) REFERENCES yk_media_assets (id) ON DELETE RESTRICT
-CONSTRAINT fk_builder_asset_refs_page FOREIGN KEY (page_id) REFERENCES yk_builder_pages (id) ON DELETE CASCADE`,
+CONSTRAINT fk_builder_asset_refs_page_document FOREIGN KEY (document_id, page_id) REFERENCES yk_builder_pages (document_id, id) ON DELETE CASCADE`,
 }
 
 var expectedBuilderTableSuffixes = map[string]string{
 	"yk_builder_documents":         "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 当前文档表；每个 yk_projects 项目最多一条记录，作为页面、版本、命令回执和资产引用的聚合根。';",
-	"yk_builder_pages":             "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 页面表；页面键、路由和排序位置均在单个文档内唯一，页面 JSON 由 page_revision 独立保护。';",
-	"yk_builder_command_receipts":  "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 命令回执表；以文档和幂等键去重请求，并记录 processing、completed、failed 全生命周期。';",
+	"yk_builder_pages":             "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 页面表；页面键、路由和排序位置在文档内唯一，并提供 (document_id,id) 候选键供跨表聚合归属校验。';",
+	"yk_builder_command_receipts":  "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 命令回执表；以文档和幂等键去重请求，page_id 仅作诊断定位且不因页面删除丢失审计记录。';",
 	"yk_builder_versions":          "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 文档版本表；同一文档的版本号和内容摘要分别唯一，快照创建后不得原地修改。';",
 	"yk_builder_templates":         "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 模板主表；owner_scope 把 NULL 官方所有者规范化为 official，确保官方与个人模板 slug 都有可靠唯一作用域。';",
 	"yk_builder_template_versions": "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 模板版本表；版本号和内容摘要在模板内唯一，个人模板与文档来源仅通过业务元数据关联而不建立反向强外键。';",
 	"yk_media_assets":              "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='媒体资产表；对象位置全局唯一，同一所有者下相同内容摘要唯一，实际二进制存放在受管对象存储。';",
-	"yk_builder_asset_references":  "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 资产引用表；NULL 作用域通过持久生成列规范为空字符串，使文档级与未来节点级引用都能可靠去重。';",
+	"yk_builder_asset_references":  "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 资产引用表；复合页面外键保证文档归属，page_scope 使用 VIRTUAL 兼容级联删除，节点与属性 scope 使用 STORED。';",
 }
 
 func TestBuilderMigrationDownSQLIsExactReverseDependencyOrder(t *testing.T) {
@@ -288,19 +288,7 @@ func TestBuilderMigrationMetadataChecksumsAndDiskFilesAreDeterministic(t *testin
 }
 
 func TestBuilderMigrationDiskSyncIsIndependentOfWorkingDirectory(t *testing.T) {
-	originalWorkingDirectory, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("get original working directory: %v", err)
-	}
-	defer func() {
-		if err := os.Chdir(originalWorkingDirectory); err != nil {
-			t.Errorf("restore working directory: %v", err)
-		}
-	}()
-
-	if err := os.Chdir(t.TempDir()); err != nil {
-		t.Fatalf("change to non-repository working directory: %v", err)
-	}
+	t.Chdir(t.TempDir())
 	migration := BuilderPersistenceMigration()
 	assertMigrationFileMatches(t, migration.UpPath, migration.UpSQL)
 	assertMigrationFileMatches(t, migration.DownPath, migration.DownSQL)
@@ -412,6 +400,131 @@ func TestValidateSchemaCollectionAllowsOnlyProjectsIDAsExternalReference(t *test
 				}
 			}
 		})
+	}
+}
+
+func TestBuilderMigrationEnforcesPageDocumentAggregation(t *testing.T) {
+	migration := BuilderPersistenceMigration()
+	pages, err := parseCreateTableDefinitions(migration.UpSQL, "yk_builder_pages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	references, err := parseCreateTableDefinitions(migration.UpSQL, "yk_builder_asset_references")
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts, err := parseCreateTableDefinitions(migration.UpSQL, "yk_builder_command_receipts")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertDefinitionPresent(t, pages, "UNIQUE KEY uq_builder_pages_document_id (document_id, id)")
+	assertDefinitionPresent(t, references, "page_scope VARCHAR(64) GENERATED ALWAYS AS (COALESCE(page_id, '')) VIRTUAL NOT NULL COMMENT '由 page_id 虚拟生成的非空去重作用域；因 page_id 复合外键使用 CASCADE，采用 VIRTUAL 兼容 MySQL 8.4，同时消除唯一索引的 NULL 漏洞。'")
+	assertDefinitionPresent(t, references, "CONSTRAINT fk_builder_asset_refs_page_document FOREIGN KEY (document_id, page_id) REFERENCES yk_builder_pages (document_id, id) ON DELETE CASCADE")
+	assertDefinitionAbsent(t, references, "CONSTRAINT fk_builder_asset_refs_page FOREIGN KEY (page_id) REFERENCES yk_builder_pages (id) ON DELETE CASCADE")
+	assertDefinitionAbsent(t, receipts, "CONSTRAINT fk_builder_receipts_page FOREIGN KEY (page_id) REFERENCES yk_builder_pages (id) ON DELETE SET NULL")
+}
+
+func TestValidateSchemaCollectionRejectsForeignKeyTypeMismatch(t *testing.T) {
+	parent := validCollectionTable("parents")
+	parent.Columns[0].SQLType = "BIGINT UNSIGNED"
+	child := validCollectionChild()
+	err := validateSchemaCollection([]SchemaTable{parent, child})
+	if err == nil {
+		t.Fatal("expected internal foreign key type mismatch to be rejected")
+	}
+	for _, fragment := range []string{`table "children"`, `foreign key "fk_children_parent"`, `column "parent_id"`, "VARCHAR(64)", `table "parents"`, `column "id"`, "BIGINT UNSIGNED"} {
+		if !strings.Contains(err.Error(), fragment) {
+			t.Fatalf("expected error %q to contain %q", err, fragment)
+		}
+	}
+}
+
+func TestValidateSchemaCollectionRejectsExternalForeignKeyTypeMismatch(t *testing.T) {
+	document := validCollectionTable("documents")
+	document.Columns = append(document.Columns, SchemaColumn{Name: "project_id", SQLType: "BIGINT UNSIGNED", Comment: "错误类型的项目 ID。"})
+	document.ForeignKeys = []SchemaForeignKey{{Name: "fk_documents_project", Columns: []string{"project_id"}, ReferenceTable: "yk_projects", ReferenceColumns: []string{"id"}}}
+	err := validateSchemaCollection([]SchemaTable{document})
+	if err == nil {
+		t.Fatal("expected external foreign key type mismatch to be rejected")
+	}
+	for _, fragment := range []string{`table "documents"`, `foreign key "fk_documents_project"`, `column "project_id"`, "BIGINT UNSIGNED", `external table "yk_projects"`, `column "id"`, "VARCHAR(64)"} {
+		if !strings.Contains(err.Error(), fragment) {
+			t.Fatalf("expected error %q to contain %q", err, fragment)
+		}
+	}
+}
+
+func TestValidateSchemaCollectionRejectsStoredGeneratedForeignKeyActionDependency(t *testing.T) {
+	tests := []struct {
+		name     string
+		deletion string
+		update   string
+	}{
+		{name: "delete cascade", deletion: "CASCADE"},
+		{name: "delete set null", deletion: "SET NULL"},
+		{name: "update cascade", update: "CASCADE"},
+		{name: "update set null", update: "SET NULL"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			parent, child := generatedDependencyCollection("STORED", "COALESCE(parent_id, 'parent_id literal')")
+			child.ForeignKeys[0].OnDelete = test.deletion
+			child.ForeignKeys[0].OnUpdate = test.update
+			err := validateSchemaCollection([]SchemaTable{parent, child})
+			if err == nil {
+				t.Fatal("expected stored generated foreign-key dependency to reject cascading action")
+			}
+			for _, fragment := range []string{`table "children"`, `foreign key "fk_children_parent"`, `column "parent_id"`, `stored generated column "parent_scope"`} {
+				if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(fragment)) {
+					t.Fatalf("expected error %q to contain %q", err, fragment)
+				}
+			}
+		})
+	}
+}
+
+func TestValidateSchemaCollectionAllowsVirtualOrQuotedLiteralNonDependency(t *testing.T) {
+	parent, virtualChild := generatedDependencyCollection("VIRTUAL", "COALESCE(parent_id, 'parent_id literal')")
+	virtualChild.ForeignKeys[0].OnDelete = "CASCADE"
+	if err := validateSchemaCollection([]SchemaTable{parent, virtualChild}); err != nil {
+		t.Fatalf("expected virtual generated dependency to allow CASCADE: %v", err)
+	}
+
+	parent, storedChild := generatedDependencyCollection("STORED", "COALESCE(other_id, 'parent_id')")
+	storedChild.ForeignKeys[0].OnDelete = "CASCADE"
+	if err := validateSchemaCollection([]SchemaTable{parent, storedChild}); err != nil {
+		t.Fatalf("expected quoted identifier text not to count as a dependency: %v", err)
+	}
+}
+
+func generatedDependencyCollection(storage string, expression string) (SchemaTable, SchemaTable) {
+	parent := validCollectionTable("parents")
+	child := validCollectionChild()
+	child.Columns[1].Nullable = true
+	child.Columns = append(child.Columns,
+		SchemaColumn{Name: "other_id", SQLType: "VARCHAR(64)", Nullable: true, Comment: "与外键无关的普通列。"},
+		SchemaColumn{Name: "parent_scope", SQLType: "VARCHAR(64)", GeneratedSQL: expression, GeneratedStorage: storage, Comment: "生成作用域。"},
+	)
+	return parent, child
+}
+
+func assertDefinitionPresent(t *testing.T, definitions []string, want string) {
+	t.Helper()
+	for _, definition := range definitions {
+		if definition == want {
+			return
+		}
+	}
+	t.Fatalf("expected exact definition %q in %q", want, definitions)
+}
+
+func assertDefinitionAbsent(t *testing.T, definitions []string, unwanted string) {
+	t.Helper()
+	for _, definition := range definitions {
+		if definition == unwanted {
+			t.Fatalf("unexpected obsolete definition %q in %q", unwanted, definitions)
+		}
 	}
 }
 

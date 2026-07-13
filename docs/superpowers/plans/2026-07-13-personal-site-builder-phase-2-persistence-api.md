@@ -233,8 +233,9 @@ Create `MigrationDefinition` with `Version`, `Name`, `UpPath`, `DownPath`, `UpSQ
 
 - `MigrationInfrastructureSQL()` defines `yk_schema_migrations`; it is created by the runner before reading versions, is not part of 002 SQL, and is never dropped by 002 down.
 - Receipt rows have `processing_token`, `processing_expires_at`, and final `expires_at`.
-- Template owner scope and asset reference nullable scopes use stored generated columns before composite unique indexes.
-- `yk_builder_asset_references.page_id` uses `ON DELETE CASCADE`; `asset_id` uses `ON DELETE RESTRICT`.
+- Template `owner_scope` and asset-reference `node_scope/property_scope` use STORED generated columns. `page_scope` must use VIRTUAL because MySQL 8.4 rejects CASCADE/SET NULL on a foreign-key base column used by a STORED generated column; all scopes remain database-maintained and participate in the composite unique index.
+- Add candidate key `yk_builder_pages(document_id,id)`. Asset references use `(document_id,page_id) REFERENCES yk_builder_pages(document_id,id) ON DELETE CASCADE`; `asset_id` uses `ON DELETE RESTRICT`. The nullable page component preserves document-level references while preventing cross-document page references.
+- Receipt `page_id` is diagnostic metadata, not a foreign key. Task 5/8 repository writes must verify a non-empty page ID belongs to the same document; deleting a page must not delete or rewrite retained receipts.
 - Every column and table has a detailed Chinese comment describing business meaning, expected values, relation, and change reason.
 - Down SQL drops only 002 business tables in reverse foreign-key order and deletes migration version `002` from the ledger.
 
@@ -460,6 +461,8 @@ Implement these real-MySQL cases:
 | `TestMySQLBuilderRepositoryLocksOneDocumentRow` | transaction A locks one document; transaction B tries the same document with a 250 ms context | B times out before A commits and succeeds afterward; another document remains writable |
 | `TestMySQLBuilderRepositoryRollsBackPartialPageSave` | save global row plus a page with an injected FK failure | commit fails; global revision and page rows remain unchanged |
 | `TestMySQLBuilderRepositoryEnforcesCompositeUniques` | insert duplicate route, idempotency key, and template version in separate transactions | each maps to repository conflict and leaves exactly one row |
+| `TestMySQLBuilderRepositoryRejectsCrossDocumentPageReference` | create page in document A, insert asset reference using document B plus A page ID | composite FK rejects the write; document-level `page_id=NULL` reference still succeeds |
+| `TestMySQLBuilderRepositoryValidatesReceiptPageOwnership` | reserve/complete a receipt with page ID from another document | repository rejects before receipt write; same-document page ID and empty page ID succeed |
 
 - [ ] **Step 2: Verify the tests skip or fail for missing implementation**
 
@@ -483,6 +486,8 @@ Use Phase 1 `json.Marshal`/strict `json.Unmarshal` for page/global fields. Read 
 - Upsert changed pages with explicit revision predicates.
 - For restore, replace the full page set transactionally.
 - Replace document-level asset reference rows from `Document.AssetIDs`; do not inspect arbitrary strings in props.
+- When persisting an asset reference with non-empty `page_id`, always supply the owning `document_id`; rely on the composite FK as the final consistency boundary.
+- Before writing receipt diagnostic metadata, query/lock the claimed page and reject it unless its `document_id` matches the receipt document. Do not add a receipt page FK: retained receipts must survive page deletion.
 - Enforce serialized page/snapshot limits before SQL execution.
 
 - [ ] **Step 6: Verify and commit**
@@ -608,6 +613,8 @@ git commit -m "feat: apply optimistic builder command batches"
 | `TestOldProcessingTokenCannotCompleteTakenOverReceipt` | token B owns receipt | token A cannot update document or complete receipt |
 | `TestDomainFailureStoresReplayableFailedResponse` | valid reservation, invalid command | canonical failed 422 response commits and replays |
 | `TestPersistenceFailureLeavesProcessingLeaseForSafeTakeover` | injected save error | write rolls back; receipt becomes takeover-eligible after clock advance |
+| `TestReceiptPageIDMustBelongToCommandDocument` | request claims a page from another document | reject before completing receipt; no document mutation and no mismatched diagnostic metadata |
+| `TestDeletedPageDoesNotDeleteCompletedReceipt` | completed receipt points to a page later deleted | receipt remains replayable until `expires_at`; page ID remains diagnostic historical metadata |
 
 - [ ] **Step 2: Verify RED**
 
@@ -622,6 +629,8 @@ Fingerprint a private struct containing document ID, revisions, page ID, session
 - [ ] **Step 4: Implement two-transaction lease flow**
 
 Transaction A reserves a two-minute processing token or returns replay/conflict. Transaction B locks the receipt and document, requires the same processing token, applies the batch, and completes receipt plus document atomically. Completed/failed responses expire after 24 hours. Store status, headers, and JSON error/success envelope so replay is byte-for-byte stable.
+
+When `page_id` is non-empty, Transaction B must verify the page belongs to the locked document before mutation and receipt completion. The database intentionally has no receipt→page FK, so page deletion cannot erase or rewrite replay evidence; this repository check is mandatory in both unit and real-MySQL matrices.
 
 - [ ] **Step 5: Add real-MySQL concurrent duplicate test**
 
@@ -916,6 +925,8 @@ CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 ./scripts/verify-builder-migration.sh
 ```
 
 Expected: 002 up succeeds; real constraints and repository/API integration tests pass; down removes only 002 business tables; 001 row counts remain unchanged; final re-up succeeds.
+
+Inspect `SHOW CREATE TABLE yk_builder_asset_references` and require VIRTUAL `page_scope`, STORED `node_scope/property_scope`, and the `(document_id,page_id)` cascading FK. Insert a cross-document page reference and require FK rejection; insert a document-level NULL page reference and require success. This is the release gate for the MySQL generated-column compatibility adjustment made before 002 first deployment.
 
 - [ ] **Step 4: Run real-MySQL integration and concurrency tests**
 

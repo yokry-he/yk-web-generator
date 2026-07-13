@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS yk_builder_documents (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 当前文档表；每个 yk_projects 项目最多一条记录，作为页面、版本、命令回执和资产引用的聚合根。';
 
 CREATE TABLE IF NOT EXISTS yk_builder_pages (
-  id VARCHAR(64) NOT NULL COMMENT '页面主键；使用稳定字符串 ID，可被命令回执和资产引用关联。',
+  id VARCHAR(64) NOT NULL COMMENT '页面主键；使用稳定字符串 ID，并与 document_id 组成候选键供资产引用强制校验聚合归属。',
   document_id VARCHAR(64) NOT NULL COMMENT '所属 Builder 文档 ID，引用 yk_builder_documents.id；文档删除时页面级联删除。',
   page_key VARCHAR(190) NOT NULL COMMENT '页面在文档内的稳定业务键；同一文档内唯一，重命名标题或路由时应保持不变。',
   route_path VARCHAR(512) NOT NULL COMMENT '页面真实应用路由，例如 /about；同一文档内唯一，必须由业务层规范为可发布的绝对路径。',
@@ -37,8 +37,9 @@ CREATE TABLE IF NOT EXISTS yk_builder_pages (
   UNIQUE KEY uq_builder_pages_document_key (document_id, page_key),
   UNIQUE KEY uq_builder_pages_document_route (document_id, route_path),
   UNIQUE KEY uq_builder_pages_document_sort (document_id, sort_order),
+  UNIQUE KEY uq_builder_pages_document_id (document_id, id),
   CONSTRAINT fk_builder_pages_document FOREIGN KEY (document_id) REFERENCES yk_builder_documents (id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 页面表；页面键、路由和排序位置均在单个文档内唯一，页面 JSON 由 page_revision 独立保护。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 页面表；页面键、路由和排序位置在文档内唯一，并提供 (document_id,id) 候选键供跨表聚合归属校验。';
 
 CREATE TABLE IF NOT EXISTS yk_builder_command_receipts (
   id VARCHAR(64) NOT NULL COMMENT '命令回执主键；使用稳定字符串 ID 便于日志、追踪链路和人工排障关联。',
@@ -48,7 +49,7 @@ CREATE TABLE IF NOT EXISTS yk_builder_command_receipts (
   status VARCHAR(32) NOT NULL COMMENT '命令状态，仅允许 processing、completed 或 failed；状态转换由仓储事务原子维护。',
   base_revision BIGINT UNSIGNED NOT NULL COMMENT '执行命令前客户端声明的文档修订号；用于聚合根级乐观并发校验。',
   result_revision BIGINT UNSIGNED NULL COMMENT '命令完成后生成的文档修订号；processing 时为 NULL，失败且未修改文档时也可为 NULL。',
-  page_id VARCHAR(64) NULL COMMENT '可选的目标页面 ID，引用 yk_builder_pages.id；文档级命令为 NULL，页面删除后置 NULL 以保留回执审计。',
+  page_id VARCHAR(64) NULL COMMENT '可选目标页面 ID，仅作为命令诊断定位元数据且不建立外键；仓储写入时若非空必须验证页面属于同一 document，页面删除后回执继续按保留策略存在。',
   base_page_revision BIGINT UNSIGNED NULL COMMENT '页面命令执行前的页面修订号；文档级命令或无需页面乐观锁时为 NULL。',
   result_page_revision BIGINT UNSIGNED NULL COMMENT '页面命令完成后的页面修订号；processing、失败或文档级命令时可为 NULL。',
   client_session_id VARCHAR(190) NULL COMMENT '可选客户端编辑会话标识，用于协同排障和行为追踪；不作为鉴权凭证或强关联。',
@@ -65,9 +66,8 @@ CREATE TABLE IF NOT EXISTS yk_builder_command_receipts (
   KEY idx_builder_receipts_processing_expiry (status, processing_expires_at),
   KEY idx_builder_receipts_page (page_id),
   CONSTRAINT fk_builder_receipts_document FOREIGN KEY (document_id) REFERENCES yk_builder_documents (id) ON DELETE CASCADE,
-  CONSTRAINT fk_builder_receipts_page FOREIGN KEY (page_id) REFERENCES yk_builder_pages (id) ON DELETE SET NULL,
   CONSTRAINT chk_builder_receipts_status CHECK (status IN ('processing', 'completed', 'failed'))
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 命令回执表；以文档和幂等键去重请求，并记录 processing、completed、failed 全生命周期。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 命令回执表；以文档和幂等键去重请求，page_id 仅作诊断定位且不因页面删除丢失审计记录。';
 
 CREATE TABLE IF NOT EXISTS yk_builder_versions (
   id VARCHAR(64) NOT NULL COMMENT '文档版本主键；使用稳定字符串 ID，供发布记录、回滚操作和审计链路引用。',
@@ -153,10 +153,10 @@ CREATE TABLE IF NOT EXISTS yk_builder_asset_references (
   id VARCHAR(64) NOT NULL COMMENT '资产引用主键；使用稳定字符串 ID，便于差量同步、审计和引用删除。',
   document_id VARCHAR(64) NOT NULL COMMENT '引用所属 Builder 文档 ID，引用 yk_builder_documents.id；删除文档时所有引用级联删除。',
   asset_id VARCHAR(64) NOT NULL COMMENT '被引用媒体资产 ID，引用 yk_media_assets.id；存在引用时限制删除资产，避免页面产生悬空资源。',
-  page_id VARCHAR(64) NULL COMMENT '可选页面 ID，引用 yk_builder_pages.id；NULL 表示文档级引用，页面删除时页面范围引用级联删除。',
+  page_id VARCHAR(64) NULL COMMENT '可选页面 ID；与 document_id 组成复合外键引用 yk_builder_pages(document_id,id)，NULL 表示文档级引用，页面删除时页面范围引用级联删除。',
   node_id VARCHAR(64) NULL COMMENT '可选页面节点稳定 ID；Phase 2 文档级引用为 NULL，后续节点级写入时与 page_id 一起定位节点。',
   property_path VARCHAR(512) NULL COMMENT '可选节点属性路径，例如 props.cover.assetId；Phase 2 为 NULL，未来用于区分同一节点上的不同资产槽位。',
-  page_scope VARCHAR(64) GENERATED ALWAYS AS (COALESCE(page_id, '')) STORED NOT NULL COMMENT '由 page_id 持久生成的非空去重作用域；文档级 NULL 规范为空字符串，消除唯一索引的 NULL 漏洞。',
+  page_scope VARCHAR(64) GENERATED ALWAYS AS (COALESCE(page_id, '')) VIRTUAL NOT NULL COMMENT '由 page_id 虚拟生成的非空去重作用域；因 page_id 复合外键使用 CASCADE，采用 VIRTUAL 兼容 MySQL 8.4，同时消除唯一索引的 NULL 漏洞。',
   node_scope VARCHAR(64) GENERATED ALWAYS AS (COALESCE(node_id, '')) STORED NOT NULL COMMENT '由 node_id 持久生成的非空去重作用域；未定位节点时规范为空字符串，为未来节点级引用保留结构。',
   property_scope VARCHAR(512) GENERATED ALWAYS AS (COALESCE(property_path, '')) STORED NOT NULL COMMENT '由 property_path 持久生成的非空去重作用域；未定位属性时规范为空字符串，确保相同范围引用可可靠去重。',
   created_at DATETIME(6) NOT NULL COMMENT '引用创建 UTC 时间，精确到微秒；用于资产使用审计和垃圾回收安全窗口判断。',
@@ -166,5 +166,5 @@ CREATE TABLE IF NOT EXISTS yk_builder_asset_references (
   KEY idx_builder_asset_refs_page (page_id),
   CONSTRAINT fk_builder_asset_refs_document FOREIGN KEY (document_id) REFERENCES yk_builder_documents (id) ON DELETE CASCADE,
   CONSTRAINT fk_builder_asset_refs_asset FOREIGN KEY (asset_id) REFERENCES yk_media_assets (id) ON DELETE RESTRICT,
-  CONSTRAINT fk_builder_asset_refs_page FOREIGN KEY (page_id) REFERENCES yk_builder_pages (id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 资产引用表；NULL 作用域通过持久生成列规范为空字符串，使文档级与未来节点级引用都能可靠去重。';
+  CONSTRAINT fk_builder_asset_refs_page_document FOREIGN KEY (document_id, page_id) REFERENCES yk_builder_pages (document_id, id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Builder 资产引用表；复合页面外键保证文档归属，page_scope 使用 VIRTUAL 兼容级联删除，节点与属性 scope 使用 STORED。';

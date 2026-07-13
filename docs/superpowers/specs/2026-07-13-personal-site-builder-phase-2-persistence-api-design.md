@@ -170,6 +170,7 @@ Infrastructure
 - `UNIQUE(document_id, page_key)`。
 - `UNIQUE(document_id, route_path)`。
 - `UNIQUE(document_id, sort_order)`。
+- `UNIQUE(document_id, id)`：作为资产引用复合外键的候选键，强制页面与文档聚合归属一致。
 - `FOREIGN KEY(document_id) ... ON DELETE CASCADE`。
 
 ### 6.3 `yk_builder_command_receipts`
@@ -183,7 +184,7 @@ Infrastructure
 - `request_fingerprint CHAR(64)`：规范请求体 SHA-256。
 - `status VARCHAR(32)`：`processing`、`completed`、`failed`。
 - `base_revision`、`result_revision`。
-- `page_id`、`base_page_revision`、`result_page_revision`。
+- `page_id`、`base_page_revision`、`result_page_revision`。其中 `page_id` 是诊断定位元数据，不建立页面外键；写入时若非空，仓储必须验证页面属于同一 `document_id`，页面删除后回执继续按 24 小时保留策略存在。
 - `client_session_id VARCHAR(190)`。
 - `processing_token CHAR(64)`、`processing_expires_at DATETIME(6)`：处理中请求的短租约所有权和过期时间，防止进程崩溃后 key 永久卡死。
 - `request_json JSON`、`response_json JSON`。
@@ -282,7 +283,8 @@ Phase 2 只建立资产元数据，不实现上传。
 约束：
 
 - 使用不可空生成列把 NULL 规范化为空字符串，再建立 `UNIQUE(document_id, page_scope, node_scope, property_scope, asset_id)`，避免 MySQL 复合唯一索引对 NULL 的重复放行。
-- 文档、页面、资产均使用外键；文档/页面删除级联，资产被引用时使用 `RESTRICT`。
+- `page_scope` 必须是 `VIRTUAL GENERATED ALWAYS AS (COALESCE(page_id,''))`；`node_scope`、`property_scope` 保持 `STORED`。MySQL 8.4 禁止 STORED 生成列的基列使用 `CASCADE` 或 `SET NULL` 外键动作，而 `page_id` 需要随页面级联清理，因此 VIRTUAL 是数据库可执行且仍由数据库维护/可索引的长期方案。
+- 页面引用使用 `(document_id,page_id) REFERENCES yk_builder_pages(document_id,id) ON DELETE CASCADE`，从数据库层阻止跨文档页面引用；`page_id` 为 NULL 时按 MySQL MATCH SIMPLE 语义表示文档级引用。文档外键继续级联，资产外键使用 `RESTRICT`。
 
 Phase 2 尚未交付个人主页组件包及其资产属性 Schema，因此只为 `BuilderDocument.assetIds` 写入文档级引用，`page_id/node_id/property_path` 为空。Phase 4 注册真实组件后，由模板包提供 AssetReferenceResolver，把粗粒度引用替换为节点属性级引用；Phase 2 不扫描任意字符串猜测资产 ID。
 
@@ -459,6 +461,8 @@ preflight
 
 down migration按外键依赖逆序删除 002 表与 002 账本记录，不删除 001 表。若迁移过程中失败，runner 记录失败步骤并停止；DDL 行为以 MySQL 实际事务能力为准，不能声称整个 DDL 文件天然原子。
 
+`page_scope` 从 STORED 调整为 VIRTUAL、页面候选键和复合外键均在 002 首次上线前完成，因此没有生产数据迁移或双写兼容负担。若验证失败，使用 002 Down 删除本版本业务表，再用修正后的 Up 重建；回滚不会触碰 001。该选择避免通过额外 scope 列或应用层清理制造长期一致性债务，并由 Task 14 在真实 MySQL 8.4 上执行 up→down→up、`SHOW CREATE TABLE` 和跨文档非法引用测试。
+
 ### 13.3 小范围备选方案
 
 如果迁移元数据治理影响现有 schema API，最小备选是保留原 AssetSchema 实现，仅为 002 增加独立迁移 catalog。妥协是 001 和 002 使用两套表描述方式，长期维护成本更高，因此只在兼容测试证明结构化扩展无法保持现有响应时采用。
@@ -482,6 +486,8 @@ down migration按外键依赖逆序删除 002 表与 002 账本记录，不删�
 - 已有 001→002。
 - 002 up→down→up。
 - 外键、复合唯一索引、JSON 和检查约束实际生效。
+- `SHOW CREATE TABLE` 确认 `page_scope` 为 VIRTUAL、`node_scope/property_scope` 为 STORED，复合页面外键可创建且页面级联删除生效。
+- 跨文档 `(document_id,page_id)` 资产引用写入失败；文档级 `page_id=NULL` 引用成功。
 - 两连接并发提交同页、不同页和同一幂等 key。
 - 事务中途失败不产生半保存页面或 completed 回执。
 
