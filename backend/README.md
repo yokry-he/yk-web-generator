@@ -18,7 +18,7 @@ backend/
   cmd/server/              HTTP API 入口，负责路由注册、请求响应、CORS、审计和 worker 编排
   internal/generator/      模板目录、宏扫描、蓝图生成、资产 schema 和 SQL 生成
   internal/platform/       平台账号、角色、权限、会话和审计领域逻辑
-  internal/storage/        MySQL 连接配置、迁移计划和种子数据写入
+  internal/storage/        MySQL 连接、迁移、种子数据与 Builder repository
   internal/worker/         本地预览和部署运行 worker
 ```
 
@@ -97,6 +97,8 @@ MySQL 建表脚本位于：
 
 ```text
 deployments/mysql/001_private_asset_model.sql
+deployments/mysql/002_builder_persistence.up.sql
+deployments/mysql/002_builder_persistence.down.sql
 ```
 
 后端接口返回和执行的 schema 由 `internal/generator/asset_schema.go` 动态生成。维护表结构时需要同时保持迁移文件和 schema 生成器一致，避免文档脚本与实际迁移接口产生差异。
@@ -117,6 +119,22 @@ metadata 验收当前 schema，只有 required 表、列、主键/索引、外�
 事务会回滚本次全部目录写入，可通过再次调用安全重试。schema 验收失败时由于 MySQL DDL 隐式提交，
 该版本尚未记账，`Down` 不会清理残留对象；必须人工修复或删除错误所指向的未记账对象，再重新执行
 `up`。迁移完成后应关闭 `ALLOW_PRIVATE_DB_MIGRATION`。
+
+### Builder repository 验证
+
+Builder MySQL 集成测试默认跳过，且只允许连接名称以 `yk_test_builder_` 开头的专用库。
+运行会清理该专用库中的业务数据，因此还必须设置精确的破坏性测试确认值：
+
+```bash
+BUILDER_MYSQL_TEST_DSN='user:password@tcp(127.0.0.1:3306)/yk_test_builder_example?parseTime=true&charset=utf8mb4&multiStatements=true' \
+BUILDER_MYSQL_TEST_ALLOW_DESTRUCTIVE=builder-repository \
+go test ./backend/internal/storage -run MySQLBuilderRepository -v
+```
+
+repository 把 Builder 聚合作为文档主行、按 `sort_order,id` 排序的页面行和独立页面修订号装配；
+持久化 JSON 会经过严格单值解码、模板包 registry、迁移与领域校验。版本游标采用不透明的
+base64url `version_number:id`，模板游标采用不透明的 base64url `updated_at_unix_micro:id`；
+调用方只能回传游标，不应解析或构造其内容。
 
 ## 权限和审计原则
 

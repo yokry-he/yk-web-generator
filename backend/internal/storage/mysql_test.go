@@ -25,7 +25,7 @@ func TestMySQLConfigFromEnvBuildsPrivateDeploymentDSN(t *testing.T) {
 		return env[key]
 	})
 
-	expected := "yk_admin:secret@tcp(mysql:3307)/yk_private?charset=utf8mb4&multiStatements=true&parseTime=true"
+	expected := "yk_admin:secret@tcp(mysql:3307)/yk_private?charset=utf8mb4&loc=UTC&multiStatements=true&parseTime=true"
 	if config.DSN() != expected {
 		t.Fatalf("expected DSN %q, got %q", expected, config.DSN())
 	}

@@ -85,6 +85,7 @@ func MySQLConfigFromEnv(getenv func(string) string) MySQLConfig {
 		Password: getenv("MYSQL_PASSWORD"),
 		Params: map[string]string{
 			"charset":         "utf8mb4",
+			"loc":             "UTC",
 			"multiStatements": "true",
 			"parseTime":       "true",
 		},

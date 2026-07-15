@@ -1,0 +1,208 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"yk-web-generator/backend/internal/builderapp"
+)
+
+type receiptResponseEnvelope struct {
+	Outcome   builderapp.ResponseOutcome `json:"outcome"`
+	ErrorCode string                     `json:"errorCode"`
+	ETag      string                     `json:"etag"`
+	Body      []byte                     `json:"bodyBase64"`
+}
+
+func (s *mySQLBuilderStore) ReserveReceipt(ctx context.Context, request builderapp.ReceiptReservation) (builderapp.ReceiptReservationResult, error) {
+	if err := s.requireTransaction(); err != nil {
+		return builderapp.ReceiptReservationResult{}, err
+	}
+	if strings.TrimSpace(request.ID) == "" || strings.TrimSpace(request.DocumentID) == "" || strings.TrimSpace(request.IdempotencyKey) == "" || len(request.RequestFingerprint) != 64 || len(request.ProcessingToken) != 64 || !jsonValid(request.RequestJSON) || request.CreatedAt.IsZero() || !request.ProcessingExpiresAt.After(request.CreatedAt) || request.ExpiresAt.Before(request.ProcessingExpiresAt) {
+		return builderapp.ReceiptReservationResult{}, fmt.Errorf("receipt reservation is invalid: %w", builderapp.ErrValidation)
+	}
+	// 先锁定同 key 的历史回执，使终态重放不依赖诊断页面继续存在；只有新建
+	// processing 行才要求页面当前仍属于文档。
+	if existing, err := s.LockReceipt(ctx, request.DocumentID, request.IdempotencyKey); err == nil {
+		return s.resolveExistingReceipt(ctx, request, existing)
+	} else if !errors.Is(err, builderapp.ErrNotFound) {
+		return builderapp.ReceiptReservationResult{}, err
+	}
+	if err := s.validateReceiptPage(ctx, request.DocumentID, request.PageID); err != nil {
+		return builderapp.ReceiptReservationResult{}, err
+	}
+	_, err := s.exec.ExecContext(ctx, `INSERT INTO yk_builder_command_receipts (id,document_id,idempotency_key,request_fingerprint,status,base_revision,result_revision,page_id,base_page_revision,result_page_revision,client_session_id,processing_token,processing_expires_at,request_json,response_json,expires_at,created_at,completed_at) VALUES (?,?,?,?, 'processing',?,NULL,?,?,NULL,?,?,?, ?,NULL,?,?,NULL)`, request.ID, request.DocumentID, request.IdempotencyKey, request.RequestFingerprint, request.BaseRevision, nullableString(request.PageID), nullableUint64(request.BasePageRevision), nullableString(request.ClientSessionID), request.ProcessingToken, utcTime(request.ProcessingExpiresAt), request.RequestJSON, utcTime(request.ExpiresAt), utcTime(request.CreatedAt))
+	if err == nil {
+		result := builderapp.ReceiptReservationResult{Disposition: builderapp.ReceiptReserved, Receipt: receiptFromReservation(request)}
+		return result.Clone(), nil
+	}
+	var mysqlError *mysql.MySQLError
+	if !errors.As(err, &mysqlError) || mysqlError.Number != 1062 {
+		return builderapp.ReceiptReservationResult{}, mapWriteError("reserve builder receipt", err, builderapp.ErrValidation)
+	}
+
+	existing, err := s.LockReceipt(ctx, request.DocumentID, request.IdempotencyKey)
+	if err != nil {
+		return builderapp.ReceiptReservationResult{}, err
+	}
+	return s.resolveExistingReceipt(ctx, request, existing)
+}
+
+func (s *mySQLBuilderStore) resolveExistingReceipt(ctx context.Context, request builderapp.ReceiptReservation, existing builderapp.CommandReceipt) (builderapp.ReceiptReservationResult, error) {
+	if existing.RequestFingerprint != request.RequestFingerprint {
+		return builderapp.ReceiptReservationResult{}, fmt.Errorf("receipt fingerprint differs: %w", builderapp.ErrIdempotencyReuse)
+	}
+	if existing.Status == builderapp.ReceiptCompleted || existing.Status == builderapp.ReceiptFailed {
+		result := builderapp.ReceiptReservationResult{Disposition: builderapp.ReceiptReplay, Receipt: existing}
+		return result.Clone(), nil
+	}
+	if existing.ProcessingExpiresAt != nil && existing.ProcessingExpiresAt.After(request.CreatedAt.UTC()) {
+		result := builderapp.ReceiptReservationResult{Disposition: builderapp.ReceiptBusy, Receipt: existing}
+		return result.Clone(), nil
+	}
+	result, err := s.exec.ExecContext(ctx, `UPDATE yk_builder_command_receipts SET processing_token=?,processing_expires_at=?,expires_at=? WHERE id=? AND status='processing' AND request_fingerprint=? AND (processing_expires_at IS NULL OR processing_expires_at<=?)`, request.ProcessingToken, utcTime(request.ProcessingExpiresAt), utcTime(request.ExpiresAt), existing.ID, request.RequestFingerprint, utcTime(request.CreatedAt))
+	if err != nil {
+		return builderapp.ReceiptReservationResult{}, mapWriteError("take over builder receipt", err, builderapp.ErrValidation)
+	}
+	count, err := affected(result)
+	if err != nil {
+		return builderapp.ReceiptReservationResult{}, persistenceError("read receipt takeover count", err)
+	}
+	if count != 1 {
+		return builderapp.ReceiptReservationResult{}, fmt.Errorf("receipt lease changed concurrently: %w", builderapp.ErrRequestInProgress)
+	}
+	existing.ProcessingToken = request.ProcessingToken
+	existing.ProcessingExpiresAt = cloneTime(&request.ProcessingExpiresAt)
+	existing.ExpiresAt = request.ExpiresAt.UTC()
+	return builderapp.ReceiptReservationResult{Disposition: builderapp.ReceiptReserved, Receipt: existing.Clone()}, nil
+}
+
+func (s *mySQLBuilderStore) LockReceipt(ctx context.Context, documentID, key string) (builderapp.CommandReceipt, error) {
+	if err := s.requireTransaction(); err != nil {
+		return builderapp.CommandReceipt{}, err
+	}
+	receipt, err := scanReceipt(s.exec.QueryRowContext(ctx, `SELECT id,document_id,idempotency_key,request_fingerprint,status,base_revision,result_revision,page_id,base_page_revision,result_page_revision,client_session_id,processing_token,processing_expires_at,request_json,response_json,expires_at,created_at,completed_at FROM yk_builder_command_receipts WHERE document_id=? AND idempotency_key=? FOR UPDATE`, documentID, key))
+	if err != nil {
+		return builderapp.CommandReceipt{}, mapQueryError("lock builder receipt", err)
+	}
+	return receipt.Clone(), nil
+}
+
+func (s *mySQLBuilderStore) CompleteReceipt(ctx context.Context, receipt builderapp.CommandReceipt) error {
+	if err := s.requireTransaction(); err != nil {
+		return err
+	}
+	if receipt.Status != builderapp.ReceiptCompleted && receipt.Status != builderapp.ReceiptFailed || len(receipt.ProcessingToken) != 64 || receipt.CompletedAt == nil || !receipt.ResponseOutcome.Valid() || !jsonValid(receipt.ResponseJSON) {
+		return fmt.Errorf("completed receipt is invalid: %w", builderapp.ErrValidation)
+	}
+	if err := s.validateReceiptPage(ctx, receipt.DocumentID, receipt.PageID); err != nil {
+		return err
+	}
+	envelope, err := json.Marshal(receiptResponseEnvelope{Outcome: receipt.ResponseOutcome, ErrorCode: receipt.ResponseErrorCode, ETag: receipt.ResponseETag, Body: append([]byte(nil), receipt.ResponseJSON...)})
+	if err != nil || len(envelope) > s.limits.MaxSnapshotJSONBytes {
+		return fmt.Errorf("receipt response cannot be persisted: %w", builderapp.ErrLimitExceeded)
+	}
+	result, err := s.exec.ExecContext(ctx, `UPDATE yk_builder_command_receipts SET status=?,result_revision=?,result_page_revision=?,processing_token=NULL,processing_expires_at=NULL,response_json=?,expires_at=?,completed_at=? WHERE id=? AND processing_token=? AND status='processing'`, receipt.Status, nullableUint64(receipt.ResultRevision), nullableUint64(receipt.ResultPageRevision), envelope, utcTime(receipt.ExpiresAt), utcTime(*receipt.CompletedAt), receipt.ID, receipt.ProcessingToken)
+	if err != nil {
+		return mapWriteError("complete builder receipt", err, builderapp.ErrValidation)
+	}
+	count, err := affected(result)
+	if err != nil {
+		return persistenceError("read receipt completion count", err)
+	}
+	if count != 1 {
+		return fmt.Errorf("receipt processing token no longer owns row: %w", builderapp.ErrProcessingTokenLost)
+	}
+	return nil
+}
+
+func (s *mySQLBuilderStore) DeleteExpiredReceipts(ctx context.Context, before time.Time, limit int) (int, error) {
+	if err := s.requireTransaction(); err != nil {
+		return 0, err
+	}
+	if limit <= 0 || limit > s.limits.MaxPageSize {
+		return 0, fmt.Errorf("receipt delete limit is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	result, err := s.exec.ExecContext(ctx, `DELETE FROM yk_builder_command_receipts WHERE expires_at<? AND NOT (status='processing' AND processing_expires_at>=?) ORDER BY expires_at,id LIMIT ?`, utcTime(before), utcTime(before), limit)
+	if err != nil {
+		return 0, persistenceError("delete expired builder receipts", err)
+	}
+	count, err := affected(result)
+	return int(count), err
+}
+
+func (s *mySQLBuilderStore) validateReceiptPage(ctx context.Context, documentID, pageID string) error {
+	if pageID == "" {
+		return nil
+	}
+	var found string
+	err := s.exec.QueryRowContext(ctx, `SELECT id FROM yk_builder_pages WHERE document_id=? AND id=? FOR UPDATE`, documentID, pageID).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("receipt page does not belong to document: %w", builderapp.ErrValidation)
+	}
+	if err != nil {
+		return persistenceError("validate receipt page ownership", err)
+	}
+	return nil
+}
+
+func receiptFromReservation(request builderapp.ReceiptReservation) builderapp.CommandReceipt {
+	expires := request.ProcessingExpiresAt.UTC()
+	return builderapp.CommandReceipt{ID: request.ID, DocumentID: request.DocumentID, IdempotencyKey: request.IdempotencyKey, RequestFingerprint: request.RequestFingerprint, Status: builderapp.ReceiptProcessing, BaseRevision: request.BaseRevision, PageID: request.PageID, BasePageRevision: cloneUint64(request.BasePageRevision), ClientSessionID: request.ClientSessionID, ProcessingToken: request.ProcessingToken, ProcessingExpiresAt: &expires, RequestJSON: append(json.RawMessage(nil), request.RequestJSON...), ExpiresAt: request.ExpiresAt.UTC(), CreatedAt: request.CreatedAt.UTC()}
+}
+
+func scanReceipt(scanner rowScanner) (builderapp.CommandReceipt, error) {
+	var receipt builderapp.CommandReceipt
+	var resultRevision, basePageRevision, resultPageRevision sql.NullInt64
+	var pageID, sessionID, processingToken sql.NullString
+	var processingExpiresAt, completedAt sql.NullTime
+	var responseJSON []byte
+	if err := scanner.Scan(&receipt.ID, &receipt.DocumentID, &receipt.IdempotencyKey, &receipt.RequestFingerprint, &receipt.Status, &receipt.BaseRevision, &resultRevision, &pageID, &basePageRevision, &resultPageRevision, &sessionID, &processingToken, &processingExpiresAt, &receipt.RequestJSON, &responseJSON, &receipt.ExpiresAt, &receipt.CreatedAt, &completedAt); err != nil {
+		return builderapp.CommandReceipt{}, err
+	}
+	receipt.ResultRevision = nullUint64(resultRevision)
+	receipt.BasePageRevision = nullUint64(basePageRevision)
+	receipt.ResultPageRevision = nullUint64(resultPageRevision)
+	receipt.PageID, receipt.ClientSessionID, receipt.ProcessingToken = pageID.String, sessionID.String, processingToken.String
+	if processingExpiresAt.Valid {
+		receipt.ProcessingExpiresAt = cloneTime(&processingExpiresAt.Time)
+	}
+	if completedAt.Valid {
+		receipt.CompletedAt = cloneTime(&completedAt.Time)
+	}
+	receipt.ExpiresAt, receipt.CreatedAt = receipt.ExpiresAt.UTC(), receipt.CreatedAt.UTC()
+	if !receipt.Status.Valid() || !jsonValid(receipt.RequestJSON) || (receipt.Status == builderapp.ReceiptProcessing && (receipt.ProcessingToken == "" || receipt.ProcessingExpiresAt == nil)) || (receipt.Status != builderapp.ReceiptProcessing && receipt.CompletedAt == nil) {
+		return builderapp.CommandReceipt{}, validationError("persisted receipt state is invalid", nil)
+	}
+	if len(responseJSON) != 0 {
+		var envelope receiptResponseEnvelope
+		if err := decodeSingleJSON(responseJSON, &envelope); err != nil || !envelope.Outcome.Valid() || !jsonValid(envelope.Body) {
+			return builderapp.CommandReceipt{}, validationError("decode receipt response envelope", err)
+		}
+		receipt.ResponseOutcome, receipt.ResponseErrorCode, receipt.ResponseETag = envelope.Outcome, envelope.ErrorCode, envelope.ETag
+		receipt.ResponseJSON = append(json.RawMessage(nil), envelope.Body...)
+	}
+	return receipt, nil
+}
+
+func nullUint64(value sql.NullInt64) *uint64 {
+	if !value.Valid {
+		return nil
+	}
+	converted := uint64(value.Int64)
+	return &converted
+}
+
+func cloneTime(value *time.Time) *time.Time {
+	if value == nil {
+		return nil
+	}
+	copy := value.UTC()
+	return &copy
+}

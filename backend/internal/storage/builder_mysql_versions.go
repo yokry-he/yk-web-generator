@@ -1,0 +1,254 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+
+	"yk-web-generator/backend/internal/builder"
+	"yk-web-generator/backend/internal/builderapp"
+)
+
+func (s *mySQLBuilderStore) CreateVersion(ctx context.Context, version builderapp.StoredVersion) error {
+	if err := s.requireTransaction(); err != nil {
+		return err
+	}
+	if err := s.validateSnapshot(version.DocumentJSON); err != nil {
+		return err
+	}
+	if version.ID == "" || version.DocumentID == "" || version.VersionNumber == 0 || version.SchemaVersion <= 0 || len(version.ContentSHA256) != 64 {
+		return fmt.Errorf("builder version metadata is invalid: %w", builderapp.ErrValidation)
+	}
+	_, err := s.exec.ExecContext(ctx, `INSERT INTO yk_builder_versions (id,document_id,version_number,source_revision,schema_version,label,description,document_json,content_sha256,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, version.ID, version.DocumentID, version.VersionNumber, version.SourceRevision, version.SchemaVersion, nullableString(version.Label), nullableString(version.Description), version.DocumentJSON, version.ContentSHA256, nullableString(version.CreatedBy), utcTime(version.CreatedAt))
+	return mapWriteError("create builder version", err, builderapp.ErrValidation)
+}
+
+// Version cursor is opaque base64url("version_number:id") and denotes the
+// exclusive last row of the previous descending page.
+func (s *mySQLBuilderStore) ListVersions(ctx context.Context, documentID string, page builderapp.PageRequest) ([]builderapp.VersionSummary, error) {
+	if err := s.validatePageRequest(page); err != nil {
+		return nil, err
+	}
+	query := `SELECT id,document_id,version_number,source_revision,schema_version,COALESCE(label,''),COALESCE(description,''),content_sha256,COALESCE(created_by,''),created_at FROM yk_builder_versions WHERE document_id=?`
+	args := []any{documentID}
+	if page.Cursor != "" {
+		number, id, err := decodeVersionCursor(page.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		query += ` AND (version_number<? OR (version_number=? AND id<?))`
+		args = append(args, number, number, id)
+	}
+	query += ` ORDER BY version_number DESC,id DESC LIMIT ?`
+	args = append(args, page.Limit)
+	rows, err := s.exec.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, persistenceError("list builder versions", err)
+	}
+	defer rows.Close()
+	result := []builderapp.VersionSummary{}
+	for rows.Next() {
+		var version builderapp.VersionSummary
+		if err := rows.Scan(&version.ID, &version.DocumentID, &version.VersionNumber, &version.SourceRevision, &version.SchemaVersion, &version.Label, &version.Description, &version.ContentSHA256, &version.CreatedBy, &version.CreatedAt); err != nil {
+			return nil, persistenceError("scan builder version", err)
+		}
+		version.CreatedAt = version.CreatedAt.UTC()
+		result = append(result, version)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, persistenceError("iterate builder versions", err)
+	}
+	return result, nil
+}
+
+func (s *mySQLBuilderStore) GetVersion(ctx context.Context, documentID, id string) (builderapp.StoredVersion, error) {
+	var version builderapp.StoredVersion
+	err := s.exec.QueryRowContext(ctx, `SELECT id,document_id,version_number,source_revision,schema_version,COALESCE(label,''),COALESCE(description,''),content_sha256,COALESCE(created_by,''),created_at,document_json FROM yk_builder_versions WHERE document_id=? AND id=?`, documentID, id).Scan(&version.ID, &version.DocumentID, &version.VersionNumber, &version.SourceRevision, &version.SchemaVersion, &version.Label, &version.Description, &version.ContentSHA256, &version.CreatedBy, &version.CreatedAt, &version.DocumentJSON)
+	if err != nil {
+		return builderapp.StoredVersion{}, mapQueryError("get builder version", err)
+	}
+	if err := s.validateSnapshot(version.DocumentJSON); err != nil {
+		return builderapp.StoredVersion{}, err
+	}
+	version.CreatedAt = version.CreatedAt.UTC()
+	return version.Clone(), nil
+}
+
+func (s *mySQLBuilderStore) CreateTemplateVersion(ctx context.Context, template builderapp.StoredTemplate, version builderapp.StoredTemplateVersion) error {
+	if err := s.requireTransaction(); err != nil {
+		return err
+	}
+	if err := s.validateSnapshot(version.DocumentJSON); err != nil {
+		return err
+	}
+	t := template.TemplateSummary
+	if t.ID == "" || t.TemplatePackageID == "" || t.Name == "" || t.Slug == "" || !t.Kind.Valid() || !t.Status.Valid() || (t.Kind == builderapp.TemplateOfficial && t.OwnerID != "") || (t.Kind == builderapp.TemplatePersonal && t.OwnerID == "") || version.TemplateID != t.ID || !reflect.DeepEqual(version.Template, t) || version.VersionNumber == 0 || version.SchemaVersion <= 0 || len(version.ContentSHA256) != 64 || t.CurrentVersionNumber == nil || *t.CurrentVersionNumber != version.VersionNumber {
+		return fmt.Errorf("builder template version metadata is inconsistent: %w", builderapp.ErrValidation)
+	}
+	_, err := s.exec.ExecContext(ctx, `INSERT INTO yk_builder_templates (id,template_package_id,owner_id,kind,name,slug,description,status,current_version_number,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE template_package_id=VALUES(template_package_id),owner_id=VALUES(owner_id),kind=VALUES(kind),name=VALUES(name),slug=VALUES(slug),description=VALUES(description),status=VALUES(status),current_version_number=VALUES(current_version_number),updated_at=VALUES(updated_at)`, t.ID, t.TemplatePackageID, nullableString(t.OwnerID), t.Kind, t.Name, t.Slug, nullableString(t.Description), t.Status, nullableUint64(t.CurrentVersionNumber), utcTime(t.CreatedAt), utcTime(t.UpdatedAt))
+	if err := mapWriteError("write builder template", err, builderapp.ErrValidation); err != nil {
+		return err
+	}
+	_, err = s.exec.ExecContext(ctx, `INSERT INTO yk_builder_template_versions (id,template_id,version_number,schema_version,document_json,content_sha256,release_notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)`, version.ID, version.TemplateID, version.VersionNumber, version.SchemaVersion, version.DocumentJSON, version.ContentSHA256, nullableString(version.ReleaseNotes), nullableString(version.CreatedBy), utcTime(version.CreatedAt))
+	return mapWriteError("create builder template version", err, builderapp.ErrValidation)
+}
+
+// Template cursor is opaque base64url("updated_at_unix_micro:id") and denotes
+// the exclusive last row of the previous descending page.
+func (s *mySQLBuilderStore) ListTemplates(ctx context.Context, filter builderapp.TemplateFilter) ([]builderapp.TemplateSummary, error) {
+	if err := s.validatePageRequest(filter.Page); err != nil {
+		return nil, err
+	}
+	if filter.Kind != "" && !filter.Kind.Valid() || filter.Status != "" && !filter.Status.Valid() {
+		return nil, fmt.Errorf("template filter enum is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	query := `SELECT id,template_package_id,owner_id,kind,name,slug,COALESCE(description,''),status,current_version_number,created_at,updated_at FROM yk_builder_templates WHERE 1=1`
+	args := []any{}
+	if filter.OwnerID != "" {
+		query += ` AND owner_id=?`
+		args = append(args, filter.OwnerID)
+	}
+	if filter.Kind != "" {
+		query += ` AND kind=?`
+		args = append(args, filter.Kind)
+	}
+	if filter.Status != "" {
+		query += ` AND status=?`
+		args = append(args, filter.Status)
+	}
+	if filter.TemplatePackageID != "" {
+		query += ` AND template_package_id=?`
+		args = append(args, filter.TemplatePackageID)
+	}
+	if filter.Page.Cursor != "" {
+		updatedAt, id, err := decodeTemplateCursor(filter.Page.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		query += ` AND (updated_at<? OR (updated_at=? AND id<?))`
+		args = append(args, updatedAt, updatedAt, id)
+	}
+	query += ` ORDER BY updated_at DESC,id DESC LIMIT ?`
+	args = append(args, filter.Page.Limit)
+	rows, err := s.exec.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, persistenceError("list builder templates", err)
+	}
+	defer rows.Close()
+	result := []builderapp.TemplateSummary{}
+	for rows.Next() {
+		template, err := scanTemplateSummary(rows)
+		if err != nil {
+			return nil, persistenceError("scan builder template", err)
+		}
+		result = append(result, template)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, persistenceError("iterate builder templates", err)
+	}
+	return result, nil
+}
+
+func (s *mySQLBuilderStore) GetTemplateVersion(ctx context.Context, templateID string, number *uint64) (builderapp.StoredTemplateVersion, error) {
+	query := `SELECT t.id,t.template_package_id,t.owner_id,t.kind,t.name,t.slug,COALESCE(t.description,''),t.status,t.current_version_number,t.created_at,t.updated_at,v.id,v.template_id,v.version_number,v.schema_version,v.document_json,v.content_sha256,COALESCE(v.release_notes,''),COALESCE(v.created_by,''),v.created_at FROM yk_builder_templates t JOIN yk_builder_template_versions v ON v.template_id=t.id WHERE t.id=?`
+	args := []any{templateID}
+	if number == nil {
+		query += ` AND v.version_number=t.current_version_number`
+	} else {
+		query += ` AND v.version_number=?`
+		args = append(args, *number)
+	}
+	var version builderapp.StoredTemplateVersion
+	var ownerID sql.NullString
+	var current sql.NullInt64
+	err := s.exec.QueryRowContext(ctx, query, args...).Scan(&version.Template.ID, &version.Template.TemplatePackageID, &ownerID, &version.Template.Kind, &version.Template.Name, &version.Template.Slug, &version.Template.Description, &version.Template.Status, &current, &version.Template.CreatedAt, &version.Template.UpdatedAt, &version.ID, &version.TemplateID, &version.VersionNumber, &version.SchemaVersion, &version.DocumentJSON, &version.ContentSHA256, &version.ReleaseNotes, &version.CreatedBy, &version.CreatedAt)
+	if err != nil {
+		return builderapp.StoredTemplateVersion{}, mapQueryError("get builder template version", err)
+	}
+	version.Template.OwnerID = ownerID.String
+	version.Template.CurrentVersionNumber = nullUint64(current)
+	version.Template.CreatedAt, version.Template.UpdatedAt, version.CreatedAt = version.Template.CreatedAt.UTC(), version.Template.UpdatedAt.UTC(), version.CreatedAt.UTC()
+	if err := s.validateSnapshot(version.DocumentJSON); err != nil {
+		return builderapp.StoredTemplateVersion{}, err
+	}
+	return version.Clone(), nil
+}
+
+func (s *mySQLBuilderStore) validateSnapshot(snapshot []byte) error {
+	if s.limits.MaxSnapshotJSONBytes <= 0 || len(snapshot) > s.limits.MaxSnapshotJSONBytes {
+		return fmt.Errorf("builder snapshot exceeds limit: %w", builderapp.ErrLimitExceeded)
+	}
+	var document builder.Document
+	if err := decodeSingleJSON(snapshot, &document); err != nil {
+		return validationError("decode builder snapshot", err)
+	}
+	registry, err := registryFor(s.registry, document.TemplatePackageID)
+	if err != nil {
+		return err
+	}
+	document, err = builder.MigrateDocument(document, registry)
+	if err != nil {
+		return validationError("migrate builder snapshot", err)
+	}
+	if problems := builder.ValidateDocument(document, registry); len(problems) != 0 {
+		return validationError("validate builder snapshot", fmt.Errorf("%s at %s", problems[0].Code, problems[0].Path))
+	}
+	return nil
+}
+
+func (s *mySQLBuilderStore) validatePageRequest(page builderapp.PageRequest) error {
+	if page.Limit <= 0 || page.Limit > s.limits.MaxPageSize {
+		return fmt.Errorf("builder page size is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	return nil
+}
+
+func scanTemplateSummary(scanner rowScanner) (builderapp.TemplateSummary, error) {
+	var template builderapp.TemplateSummary
+	var ownerID sql.NullString
+	var current sql.NullInt64
+	if err := scanner.Scan(&template.ID, &template.TemplatePackageID, &ownerID, &template.Kind, &template.Name, &template.Slug, &template.Description, &template.Status, &current, &template.CreatedAt, &template.UpdatedAt); err != nil {
+		return builderapp.TemplateSummary{}, err
+	}
+	template.OwnerID = ownerID.String
+	template.CurrentVersionNumber = nullUint64(current)
+	template.CreatedAt, template.UpdatedAt = template.CreatedAt.UTC(), template.UpdatedAt.UTC()
+	return template, nil
+}
+
+func decodeVersionCursor(cursor string) (uint64, string, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return 0, "", fmt.Errorf("version cursor is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	parts := strings.SplitN(string(decoded), ":", 2)
+	if len(parts) != 2 || parts[1] == "" {
+		return 0, "", fmt.Errorf("version cursor is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	number, err := strconv.ParseUint(parts[0], 10, 64)
+	if err != nil {
+		return 0, "", fmt.Errorf("version cursor is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	return number, parts[1], nil
+}
+
+func decodeTemplateCursor(cursor string) (time.Time, string, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return time.Time{}, "", fmt.Errorf("template cursor is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	parts := strings.SplitN(string(decoded), ":", 2)
+	if len(parts) != 2 || parts[1] == "" {
+		return time.Time{}, "", fmt.Errorf("template cursor is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	micros, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		return time.Time{}, "", fmt.Errorf("template cursor is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	return time.UnixMicro(micros).UTC(), parts[1], nil
+}
