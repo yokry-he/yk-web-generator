@@ -518,12 +518,135 @@ describe('builder session', () => {
     })
   })
 
+  it('preserves an unfrozen semantic rebase block across refresh and lets undo clear it', async () => {
+    const storage = memoryRecoveryStorage()
+    const originalApi = new FakeBuilderApi(createBuilderFixture())
+    const original = createBuilderSession({ api: originalApi, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    original.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'local draft' } })
+    original.dispose()
+    const stored = loadRecovery(storage, { actorId: originalApi.actorId, documentId: originalApi.initial.document.id })!
+
+    const canonical = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), { type: 'RemoveNode', nodeId: 'hero-main' }).document
+    canonical.revision = 1
+    const refreshedApi = new FakeBuilderApi(canonical)
+    refreshedApi.initial.pageRevisions['home-page'] = 1
+    refreshedApi.authoritative = cloneBuilderValue(refreshedApi.initial)
+    const refreshed = createBuilderSession({ api: refreshedApi, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+
+    expect(refreshedApi.commandCalls).toHaveLength(0)
+    expect(refreshed.state.value).toMatchObject({ status: 'error', rebaseBlocked: true, acknowledgedRevision: 1 })
+    expect(refreshed.state.value.optimistic).toEqual(refreshed.state.value.acknowledged)
+    expect(loadRecovery(storage, { actorId: refreshedApi.actorId, documentId: refreshedApi.initial.document.id })).toEqual(stored)
+    await expect(refreshed.flush()).rejects.toMatchObject({ code: 'builder_session_rebase_failed', cause: undefined })
+    expect(refreshedApi.commandCalls).toHaveLength(0)
+    refreshed.undo()
+    expect(refreshed.state.value).toMatchObject({ status: 'saved', rebaseBlocked: false })
+    expect(storage.entries.size).toBe(0)
+  })
+
+  it('exactly replays a frozen request after refresh when the server already applied it', async () => {
+    const storage = memoryRecoveryStorage()
+    const firstApi = new FakeBuilderApi(createBuilderFixture())
+    const lostResponse = deferred<BuilderDocumentEnvelope>()
+    firstApi.deferredResponses.push(lostResponse)
+    const firstSession = createBuilderSession({ api: firstApi, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    firstSession.dispatch({ type: 'RemoveNode', nodeId: 'hero-main' })
+    void firstSession.flush()
+    await vi.waitFor(() => expect(firstApi.commandCalls).toHaveLength(1))
+    const originalRequest = cloneBuilderValue(firstApi.commandCalls[0]!)
+    const serverDocument = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), originalRequest.commands[0]!).document
+    serverDocument.revision = 1
+    const serverEnvelope: BuilderDocumentEnvelope = {
+      document: serverDocument,
+      revision: 1,
+      pageRevisions: { 'home-page': 1 },
+      etag: 'builder-builder-fixture-v1-r1',
+      requestId: 'req_exact_replay',
+    }
+    firstSession.dispose()
+    const frozenRecovery = loadRecovery(storage, { actorId: firstApi.actorId, documentId: firstApi.initial.document.id })!
+    expect(frozenRecovery.batches[0]).toMatchObject({ frozen: true })
+
+    const replayCalls: CommandCall[] = []
+    const replayApi: BuilderSessionApi = {
+      actorId: firstApi.actorId,
+      initial: cloneBuilderValue(serverEnvelope),
+      async applyCommands(documentId, payload, etag, idempotencyKey) {
+        replayCalls.push(cloneBuilderValue({ documentId, ...payload, etag, idempotencyKey }))
+        return cloneBuilderValue(serverEnvelope)
+      },
+      async getDocument() { return cloneBuilderValue(serverEnvelope) },
+    }
+    const refreshed = createBuilderSession({ api: replayApi, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    expect(replayCalls).toHaveLength(0)
+    expect(refreshed.state.value).toMatchObject({ status: 'error', rebaseBlocked: true, acknowledgedRevision: 1 })
+    expect(loadRecovery(storage, { actorId: replayApi.actorId, documentId: replayApi.initial.document.id })).toEqual(frozenRecovery)
+    expect(refreshed.canUndo.value).toBe(false)
+
+    await refreshed.retry()
+    expect(replayCalls).toHaveLength(1)
+    expect(replayCalls[0]).toEqual(originalRequest)
+    expect(refreshed.state.value).toMatchObject({ status: 'saved', rebaseBlocked: false, acknowledgedRevision: 1 })
+    expect(storage.entries.size).toBe(0)
+  })
+
+  it('exactly replays a frozen head then rebases and sends its later pending batch', async () => {
+    const storage = memoryRecoveryStorage()
+    const firstApi = new FakeBuilderApi(createBuilderFixture())
+    const lostResponse = deferred<BuilderDocumentEnvelope>()
+    firstApi.deferredResponses.push(lostResponse)
+    const firstSession = createBuilderSession({ api: firstApi, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    firstSession.dispatch({ type: 'RemoveNode', nodeId: 'hero-main' })
+    void firstSession.flush()
+    await vi.waitFor(() => expect(firstApi.commandCalls).toHaveLength(1))
+    firstSession.dispatch({ type: 'ApplyTheme', themeId: 'mint' })
+    const originalHead = cloneBuilderValue(firstApi.commandCalls[0]!)
+    const serverDocument = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), originalHead.commands[0]!).document
+    serverDocument.revision = 1
+    let serverEnvelope: BuilderDocumentEnvelope = {
+      document: serverDocument,
+      revision: 1,
+      pageRevisions: { 'home-page': 1 },
+      etag: 'builder-builder-fixture-v1-r1',
+      requestId: 'req_head_replay',
+    }
+    firstSession.dispose()
+    const recovery = loadRecovery(storage, { actorId: firstApi.actorId, documentId: firstApi.initial.document.id })!
+    expect(recovery.batches).toHaveLength(2)
+
+    const replayCalls: CommandCall[] = []
+    const replayApi: BuilderSessionApi = {
+      actorId: firstApi.actorId,
+      initial: cloneBuilderValue(serverEnvelope),
+      async applyCommands(documentId, payload, etag, idempotencyKey) {
+        replayCalls.push(cloneBuilderValue({ documentId, ...payload, etag, idempotencyKey }))
+        if (replayCalls.length === 1) return cloneBuilderValue(serverEnvelope)
+        let document = cloneBuilderValue(serverEnvelope.document)
+        for (const command of payload.commands) document = executeBuilderCommand(document, createFixtureRegistry(), command).document
+        document.revision = 2
+        serverEnvelope = { document, revision: 2, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r2', requestId: 'req_later' }
+        return cloneBuilderValue(serverEnvelope)
+      },
+      async getDocument() { return cloneBuilderValue(serverEnvelope) },
+    }
+    const refreshed = createBuilderSession({ api: replayApi, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    expect(refreshed.state.value).toMatchObject({ status: 'error', rebaseBlocked: true })
+    await refreshed.retry()
+    expect(replayCalls).toHaveLength(2)
+    expect(replayCalls[0]).toEqual(originalHead)
+    expect(replayCalls[1]).toMatchObject({ baseRevision: 1, etag: 'builder-builder-fixture-v1-r1', commands: [{ type: 'ApplyTheme', themeId: 'mint' }] })
+    expect(refreshed.state.value).toMatchObject({ status: 'saved', acknowledgedRevision: 2, rebaseBlocked: false })
+    expect(storage.entries.size).toBe(0)
+  })
+
   it('rejects recovery whose declared scope does not match its commands', () => {
     const storage = memoryRecoveryStorage()
     const recovered = baseRecovery()
     recovered.batches[0]!.scope = { kind: 'theme' }
-    saveRecovery(storage, recovered)
+    expect(() => saveRecovery(storage, recovered)).toThrowError(expect.objectContaining({ code: 'recovery_invalid_payload', cause: undefined }))
+    storage.setItem(recoveryStorageKey(recovered.actorId, recovered.documentId), JSON.stringify(recovered))
     expect(() => createBuilderSession({ api: new FakeBuilderApi(createBuilderFixture()), registry: createFixtureRegistry(), storage })).toThrowError(expect.objectContaining({ code: 'recovery_invalid_stored_payload', cause: undefined }))
+    expect(storage.entries.size).toBe(0)
   })
 
   it('publishes only the canonical acknowledgement when later replay fails and undo clears the blocked command', async () => {

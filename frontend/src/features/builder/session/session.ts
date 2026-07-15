@@ -223,17 +223,15 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
   let sessionId = createSessionId(cryptoSource, usedIds)
   let batches: BuilderLogicalBatch[] = []
   let recoveredHistory: BuilderHistory | undefined
+  let recoveredRebaseBlocked = false
   const recovered = loadRecovery(options.storage, { actorId, documentId: initial.document.id, now: now() })
   if (recovered !== null) {
     sessionId = recovered.sessionId
     usedIds.clear()
     usedIds.add(sessionId)
     batches = recoveryBatches(recovered)
+    for (const batch of batches) usedIds.add(batch.idempotencyKey)
     try {
-      for (const batch of batches) {
-        if (usedIds.has(batch.idempotencyKey)) throw new Error('duplicate ID')
-        usedIds.add(batch.idempotencyKey)
-      }
       recoveredHistory = new BuilderHistory(initial.document, options.registry)
       for (const batch of batches) {
         for (const command of batch.commands) {
@@ -243,11 +241,16 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
         }
       }
     } catch {
-      clearRecovery(options.storage, actorId, initial.document.id)
-      throw new BuilderRecoveryError('recovery_invalid_stored_payload')
+      // The payload has already passed storage/schema/security validation.
+      // Failure against a newer canonical document is a semantic rebase block,
+      // not evidence that the persisted recovery is corrupt.
+      recoveredHistory = undefined
+      recoveredRebaseBlocked = true
     }
   }
-  let history = recoveredHistory ?? buildHistory(initial.document, options.registry, pendingCommands(batches))
+  let history = recoveredRebaseBlocked
+    ? new BuilderHistory(initial.document, options.registry)
+    : recoveredHistory ?? buildHistory(initial.document, options.registry, pendingCommands(batches))
   const internalState = shallowRef<BuilderSessionState>({
     acknowledged: cloneBuilderValue(initial.document),
     optimistic: history.document,
@@ -258,15 +261,17 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
     selectedPageId: initial.document.pages[0]!.id,
     selectedNodeId: null,
     conflict: null,
-    rebaseBlocked: false,
+    rebaseBlocked: recoveredRebaseBlocked,
   })
   const queueVersion = shallowRef(0)
   let redoCommands: Array<{ command: PublicBuilderCommand; scope: BuilderBatchScope }> = []
   let activeFlush: Promise<void> | null = null
   let disposed = false
   let cleanupPending = false
-  let terminalError: unknown
-  let rebaseBlocked = false
+  let terminalError: unknown = recoveredRebaseBlocked
+    ? new BuilderSessionError('builder_session_rebase_failed')
+    : undefined
+  let rebaseBlocked = recoveredRebaseBlocked
   const scheduler = createAutosaveScheduler(options.debounceMs ?? 500)
 
   const state = computed(() => cloneBuilderValue(internalState.value))
@@ -606,19 +611,28 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
     if (activeFlush !== null) return activeFlush
     if (internalState.value.status === 'conflict') return Promise.reject(terminalError ?? new Error('Builder session has an unresolved conflict'))
     if (rebaseBlocked) {
-      let rebuilt: BuilderHistory
-      try {
-        rebuilt = buildHistory(internalState.value.acknowledged, options.registry, pendingCommands(batches))
-      } catch {
-        const error = new BuilderSessionError('builder_session_rebase_failed')
-        terminalError = error
-        setState({ status: 'error', rebaseBlocked: true })
-        return Promise.reject(error)
+      if (batches[0]?.frozen) {
+        // A frozen head may already have reached the server before the client
+        // crashed. It must be replayed byte-for-byte with its original key,
+        // payload, base ETag, and idempotency semantics.
+        rebaseBlocked = false
+        terminalError = undefined
+        setState({ rebaseBlocked: false })
+      } else {
+        let rebuilt: BuilderHistory
+        try {
+          rebuilt = buildHistory(internalState.value.acknowledged, options.registry, pendingCommands(batches))
+        } catch {
+          const error = new BuilderSessionError('builder_session_rebase_failed')
+          terminalError = error
+          setState({ status: 'error', rebaseBlocked: true })
+          return Promise.reject(error)
+        }
+        history = rebuilt
+        rebaseBlocked = false
+        terminalError = undefined
+        setState({ optimistic: history.document, rebaseBlocked: false })
       }
-      history = rebuilt
-      rebaseBlocked = false
-      terminalError = undefined
-      setState({ optimistic: history.document, rebaseBlocked: false })
     }
     const operation = runFlush()
     activeFlush = operation.finally(() => { activeFlush = null })

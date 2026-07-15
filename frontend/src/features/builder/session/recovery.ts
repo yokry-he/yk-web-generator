@@ -200,15 +200,38 @@ function assertScope(value: unknown, label: string): asserts value is BuilderBat
   } else throw new Error(`${label}.kind is invalid`)
 }
 
+function assertCommandScopeShape(command: PublicBuilderCommand, scope: BuilderBatchScope, label: string): void {
+  switch (command.type) {
+    case 'ApplyTheme':
+      if (scope.kind !== 'theme') throw new Error(`${label} requires theme scope`)
+      return
+    case 'AddPage':
+    case 'MovePage':
+    case 'RemovePage':
+      if (scope.kind !== 'page-set') throw new Error(`${label} requires page-set scope`)
+      return
+    case 'UpdatePage':
+      if (scope.kind === 'theme' || scope.kind === 'page' && scope.pageId !== command.pageId) throw new Error(`${label} has invalid page scope`)
+      return
+    default:
+      if (scope.kind !== 'page') throw new Error(`${label} requires page scope`)
+  }
+}
+
 function assertBatch(value: unknown, index: number, sessionId: string, documentId: string): asserts value is BuilderRecoveryBatch {
   const label = `recovery.batches[${index}]`
   if (!isPlainRecord(value)) throw new Error(`${label} must be a plain object`)
   assertKeys(value, ['idempotencyKey', 'scope', 'frozen', 'commands', 'payload', 'etag'], label)
   if (!sessionIdPattern.test(String(value.idempotencyKey))) throw new Error(`${label}.idempotencyKey is invalid`)
   assertScope(value.scope, `${label}.scope`)
+  const scope = value.scope
   if (typeof value.frozen !== 'boolean') throw new Error(`${label}.frozen must be boolean`)
   if (!Array.isArray(value.commands) || value.commands.length === 0 || value.commands.length > 100) throw new Error(`${label}.commands length is invalid`)
-  value.commands.forEach((command, commandIndex) => assertPublicCommand(command, `${label}.commands[${commandIndex}]`))
+  value.commands.forEach((command, commandIndex) => {
+    const commandLabel = `${label}.commands[${commandIndex}]`
+    assertPublicCommand(command, commandLabel)
+    assertCommandScopeShape(command, scope, commandLabel)
+  })
   if (value.frozen) {
     if (!isPlainRecord(value.payload)) throw new Error(`${label}.payload is required when frozen`)
     assertKeys(value.payload, ['baseRevision', 'pageId', 'basePageRevision', 'clientSessionId', 'commands'], `${label}.payload`)
