@@ -7,7 +7,8 @@
 - 模板生成：读取内置模板、行业包、功能预设和主题 Token，生成可下载或可写入本地目录的项目蓝图。
 - 多组件库主题：同一个自定义主题可以声明多个组件库，生成器会为当前前端技术栈匹配的每个组件库输出独立主题 adapter，并保留 `componentLibrary` / `componentTheme` 旧字段作为主组件库兼容层。
 - 平台治理：维护私有化部署中的平台用户、角色、权限、会话和审计事件。
-- 资产迁移：向 MySQL 初始化模板、预设、主题、项目、预览、部署和审计相关表结构。
+- 资产迁移：通过显式 migration CLI 初始化并验证平台资产与 Builder persistence 表；API 启动本身不自动迁移。
+- Builder persistence：持久化文档/页面、幂等命令回执、不可变版本/模板快照和媒体资产引用，并提供乐观并发 API。
 - 本地预览：为已生成项目创建临时预览工作区，并记录进程、端口、日志和过期时间。
 - 部署运行：管理本地静态部署、后续 Docker/SSH 部署目标和部署运行日志。
 
@@ -76,6 +77,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - `PLATFORM_ADMIN_NAME`：平台初始管理员显示名称。
 - `PLATFORM_ADMIN_PASSWORD`：平台初始管理员密码。生产或演示环境必须显式设置。
 - `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`：MySQL 连接配置。
+- `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有 002 已应用且 `verify --to 002` 成功后才可设为 `true`。
 - `ALLOW_PRIVATE_DB_MIGRATION`：只有设置为 `true` 时，`POST /api/private-deployment/migrate` 才会执行数据库迁移。
 - `PREVIEW_WORKSPACE_DIR`、`PREVIEW_BASE_URL`、`PREVIEW_TTL_MINUTES`、`PREVIEW_BIND_HOST`、`PREVIEW_PYTHON_PATH`：预览 worker 配置。
 - `DEPLOYMENT_WORKSPACE_DIR`、`DEPLOYMENT_BIND_HOST`、`DEPLOYMENT_PYTHON_PATH`：部署 worker 配置。
@@ -90,6 +92,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - 项目生成：`POST /api/projects/generate`、`POST /api/projects/package`、`POST /api/projects/write`
 - 项目管理：`GET /api/projects`、`GET /api/projects/{id}/blueprint`、`GET /api/projects/{id}/artifacts`
 - 预览和部署：`POST /api/projects/{id}/preview`、`POST /api/projects/{id}/deployments`、`GET /api/jobs/{id}/logs`
+- Builder persistence：`POST /api/builder/documents`、`GET /api/builder/documents/{id}`、`POST /api/builder/documents/{id}/commands`、`GET|POST /api/builder/documents/{id}/versions`、`GET /api/builder/documents/{id}/versions/{versionId}`、`POST /api/builder/documents/{id}/versions/{versionId}/restore`、`POST /api/builder/documents/{id}/templates`、`GET /api/builder/templates`、`POST /api/builder/templates/{id}/clone`
 
 ## 数据库迁移说明
 
@@ -102,6 +105,22 @@ deployments/mysql/002_builder_persistence.down.sql
 ```
 
 后端接口返回和执行的 schema 由 `internal/generator/asset_schema.go` 动态生成。维护表结构时需要同时保持迁移文件和 schema 生成器一致，避免文档脚本与实际迁移接口产生差异。
+
+Builder API 启用前的标准命令是：
+
+```bash
+go run ./backend/cmd/migrate up --to 002
+go run ./backend/cmd/migrate verify --to 002
+go run ./backend/cmd/migrate status
+```
+
+`verify` 不执行 DDL，也不创建 ledger；它只检查 002 已记账、checksum 未漂移且 live schema 符合契约。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空 Compose 数据库中运行：
+
+```bash
+CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 ./scripts/verify-builder-migration.sh
+```
+
+脚本会拒绝任何非 `phase2_verify_` Builder/媒体业务行，并在 down 后异常退出时尝试恢复 002。生产回滚应用代码时应保留 002 数据表，不要运行 migration down。
 
 所有私有化部署物理表统一使用 `yk_` 前缀，例如 `yk_users`、`yk_roles`、`yk_projects`、`yk_deployment_runs`。API 路由和权限编码不使用数据库前缀，仍保持 `/api/users`、`projects.generate` 这类业务语义命名。
 
@@ -145,6 +164,8 @@ MySQL JSON 后会重新规范化字节再校验摘要，避免数据库格式化
 文档版本、模板和模板版本 ID 必须符合最长 64 字符的稳定 ID 规则，持久版本号限制在
 JavaScript 安全整数范围。终态回执中 `completed/succeeded` 不允许错误码，`failed` 的
 `rejected/failed` 响应必须携带稳定的非空错误码，防止损坏记录以零值响应参与重放。
+
+Phase 2 persistence/API 不包含可视化编辑器 UI、实时多人协同、发布流水线、对象存储上传 API、持久化平台 session 或事务型审计 outbox。当前平台审计桥接为可观测 best-effort；sink 失败不会反转已提交 Builder mutation。
 
 ## 权限和审计原则
 

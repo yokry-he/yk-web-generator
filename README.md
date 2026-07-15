@@ -146,7 +146,32 @@ npm --prefix templates/personal-homepage-vue/source run build
 
 Phase 1 **没有**新增数据库表、数据库迁移、HTTP route、可视化编辑器 UI、拖拽交互、`dnd-kit` 集成、个人主页业务组件，也没有改变生成项目的输出。当前交付只锁定领域模型、校验、命令/逆命令、历史、schema migration 和跨语言 fixture。
 
-Phase 2 将在该核心之上接入编辑器应用层与界面，包括画布/图层树/组件面板/属性面板、断点预览、真实个人主页组件描述符、拖拽适配器、草稿保存 API 与持久化设计；生成器消费 BuilderDocument 的转换流程也会在边界和兼容策略明确后单独实现。
+Phase 2 已在该核心之上交付 MySQL repository、应用用例、HTTP API、乐观并发、幂等回执、文档版本和个人模板快照；可视化画布、图层树、属性面板、拖拽适配器以及生成器消费 BuilderDocument 的流程仍属于后续阶段。
+
+## 个人站点 Builder Phase 2 persistence/API
+
+Builder persistence 兼容默认值为 `BUILDER_PERSISTENCE_ENABLED=false`。关闭时 `/api/builder/*` 返回 503，但健康检查和原有生成/预览/部署 API 不受影响。启用前必须显式执行迁移并通过只读验证；API 启动只验证 002 ledger/checksum/live schema，不会自动迁移：
+
+```bash
+go run ./backend/cmd/migrate up --to 002
+go run ./backend/cmd/migrate verify --to 002
+go run ./backend/cmd/migrate status
+```
+
+当前 Builder 路由共 10 个 method/path：
+
+- `POST /api/builder/documents`
+- `GET /api/builder/documents/{id}`
+- `POST /api/builder/documents/{id}/commands`
+- `GET /api/builder/documents/{id}/versions`
+- `POST /api/builder/documents/{id}/versions`
+- `GET /api/builder/documents/{id}/versions/{versionId}`
+- `POST /api/builder/documents/{id}/versions/{versionId}/restore`
+- `POST /api/builder/documents/{id}/templates`
+- `GET /api/builder/templates`
+- `POST /api/builder/templates/{id}/clone`
+
+Phase 2 尚不包含可视化编辑器 UI、实时协同、发布流水线、对象存储上传 API、持久化平台 session 或事务型审计 outbox。完整表结构、备份、上线、checksum/schema 故障处理、幂等租约、冲突排查和破坏性回滚验证见 [Builder persistence 运维手册](docs/builder-persistence-runbook.md)。
 
 ## Run
 
@@ -214,6 +239,8 @@ The frontend dev server proxies `/api` to `http://localhost:8090`.
 - `POST /api/projects/generate`
 - `POST /api/projects/package`
 - `POST /api/projects/write`
+
+Builder persistence 启用后还提供上节列出的 10 个 `/api/builder/*` method/path；这些路由使用当前平台 Bearer session 和 `builder.read` / `builder.edit` 权限。
 
 Example generation request:
 

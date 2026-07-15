@@ -1,0 +1,328 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENV_FILE="${BUILDER_MIGRATION_ENV_FILE:-${ROOT_DIR}/deployments/private.env}"
+COMPOSE_FILE="${ROOT_DIR}/deployments/docker-compose.private.yml"
+SYNTHETIC_PREFIX="phase2_verify_"
+MIGRATION_DOWN=0
+MODE="verify"
+
+if [[ "$#" -eq 1 && "$1" == "--recover-002" ]]; then
+  MODE="recover"
+elif [[ "$#" -ne 0 ]]; then
+  echo "usage: verify-builder-migration.sh [--recover-002]" >&2
+  exit 2
+fi
+
+fail() {
+  echo "Builder migration verification failed: $*" >&2
+  exit 1
+}
+
+parse_env_file() {
+  [[ -f "${ENV_FILE}" ]] || fail "environment file not found: ${ENV_FILE}"
+  local line key value
+  MYSQL_HOST=""
+  MYSQL_PORT=""
+  MYSQL_DATABASE=""
+  MYSQL_USER=""
+  MYSQL_PASSWORD=""
+  MYSQL_ROOT_PASSWORD=""
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    [[ -z "${line}" || "${line}" == \#* ]] && continue
+    if [[ ! "${line}" =~ ^[A-Za-z_][A-Za-z0-9_]*=[^[:cntrl:]]*$ ]]; then
+      fail "invalid environment assignment; expected KEY=VALUE without shell syntax"
+    fi
+    key="${line%%=*}"
+    value="${line#*=}"
+    if [[ "${value}" == *'$('* || "${value}" == *'`'* ]]; then
+      fail "environment values cannot contain shell command syntax"
+    fi
+    case "${key}" in
+      MYSQL_HOST) MYSQL_HOST="${value}" ;;
+      MYSQL_PORT) MYSQL_PORT="${value}" ;;
+      MYSQL_DATABASE) MYSQL_DATABASE="${value}" ;;
+      MYSQL_USER) MYSQL_USER="${value}" ;;
+      MYSQL_PASSWORD) MYSQL_PASSWORD="${value}" ;;
+      MYSQL_ROOT_PASSWORD) MYSQL_ROOT_PASSWORD="${value}" ;;
+    esac
+  done <"${ENV_FILE}"
+
+  MYSQL_HOST="${MYSQL_HOST:-mysql}"
+  MYSQL_PORT="${MYSQL_PORT:-3306}"
+  MYSQL_DATABASE="${MYSQL_DATABASE:-yk_web_generator}"
+  MYSQL_USER="${MYSQL_USER:-yk_admin}"
+  MYSQL_PASSWORD="${MYSQL_PASSWORD:-change-me}"
+  [[ -n "${MYSQL_ROOT_PASSWORD}" ]] || fail "MYSQL_ROOT_PASSWORD is required for the fail-closed processlist gate"
+  [[ "${MYSQL_HOST}" =~ ^[A-Za-z0-9_.:-]+$ ]] || fail "MYSQL_HOST contains unsupported characters"
+  [[ "${MYSQL_PORT}" =~ ^[0-9]+$ ]] || fail "MYSQL_PORT must be numeric"
+  [[ "${MYSQL_DATABASE}" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "MYSQL_DATABASE contains unsupported characters"
+  [[ "${MYSQL_USER}" =~ ^[A-Za-z0-9_.@-]+$ ]] || fail "MYSQL_USER contains unsupported characters"
+  # This script verifies the Compose mysql service only. Forcing loopback
+  # prevents migration CLI writes from targeting a remote instance while SQL
+  # preflight inspects the local container.
+  MIGRATION_HOST="127.0.0.1"
+}
+
+compose() {
+  docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" "$@"
+}
+
+mysql_query() {
+  local sql="$1"
+  # Password expansion occurs inside the container from the Compose-managed
+  # MYSQL_PASSWORD variable. It is never copied into this process argv/output.
+  compose exec -T mysql sh -c \
+    'MYSQL_PWD="${MYSQL_PASSWORD}" exec mysql --batch --raw --skip-column-names --user="${MYSQL_USER}" "${MYSQL_DATABASE}" --execute "$1"' \
+    verify-builder-migration "${sql}"
+}
+
+mysql_root_query() {
+  local sql="$1"
+  # Compose forwards the local MYSQL_PWD environment by name. The root
+  # password value is absent from argv/output while granting PROCESS visibility
+  # for the destructive no-other-connections gate only.
+  MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" compose exec -T -e MYSQL_PWD mysql \
+    mysql --batch --raw --skip-column-names --user=root "${MYSQL_DATABASE}" --execute "${sql}"
+}
+
+migrate() {
+  (
+    cd "${ROOT_DIR}"
+    MYSQL_HOST="${MIGRATION_HOST}" \
+      MYSQL_PORT="${MYSQL_PORT}" \
+      MYSQL_DATABASE="${MYSQL_DATABASE}" \
+      MYSQL_USER="${MYSQL_USER}" \
+      MYSQL_PASSWORD="${MYSQL_PASSWORD}" \
+      go run ./backend/cmd/migrate "$@"
+  )
+}
+
+manual_recovery() {
+  echo "Manual recovery target: host=${MIGRATION_HOST}:${MYSQL_PORT} database=${MYSQL_DATABASE} container=mysql" >&2
+  echo "Manual recovery (the same env file supplies the password without printing it):" >&2
+  printf '  BUILDER_MIGRATION_ENV_FILE=%q %q --recover-002\n' "${ENV_FILE}" "${ROOT_DIR}/scripts/verify-builder-migration.sh" >&2
+  echo "Keep BUILDER_PERSISTENCE_ENABLED=false until recovery succeeds." >&2
+}
+
+recover_after_down() {
+  local status=$?
+  trap - EXIT
+  if [[ "${MIGRATION_DOWN}" -eq 1 ]]; then
+    echo "Verification exited after migration down; attempting final migration up to 002." >&2
+    set +e
+    migrate up --to 002
+    local up_status=$?
+    if [[ "${up_status}" -eq 0 ]]; then
+      migrate verify --to 002
+      up_status=$?
+    fi
+    if [[ "${up_status}" -eq 0 ]]; then
+      migrate status
+      up_status=$?
+    fi
+    set -e
+    if [[ "${up_status}" -eq 0 ]]; then
+      echo "Automatic recovery restored and verified migration 002." >&2
+    else
+      echo "Automatic recovery failed." >&2
+    fi
+    manual_recovery
+  fi
+  exit "${status}"
+}
+trap recover_after_down EXIT
+
+parse_env_file
+
+echo "Builder migration verification target: host=${MIGRATION_HOST}:${MYSQL_PORT} database=${MYSQL_DATABASE} container=mysql"
+command -v docker >/dev/null 2>&1 || fail "docker is required"
+command -v go >/dev/null 2>&1 || fail "go is required"
+container_id="$(compose ps -q mysql)"
+[[ -n "${container_id}" ]] || fail "Compose mysql container is not running"
+api_container_id="$(compose ps -q api)"
+[[ -z "${api_container_id}" ]] || fail "Compose api service must be stopped so no Builder writer can race rollback preflight"
+published_endpoint="$(compose port mysql 3306)"
+[[ "${published_endpoint}" =~ ^[^[:space:]]+:[0-9]+$ ]] || fail "cannot resolve a single published mysql port"
+published_port="${published_endpoint##*:}"
+[[ "${published_port}" == "${MYSQL_PORT}" ]] || fail "running Compose mysql published port does not match MYSQL_PORT"
+echo "Resolved container=mysql (${container_id})"
+container_database="$(mysql_query "/* phase=target_database */ SELECT DATABASE();")"
+[[ "${container_database}" == "${MYSQL_DATABASE}" ]] || fail "running Compose mysql database does not match MYSQL_DATABASE"
+
+if [[ "${MODE}" == "recover" ]]; then
+  echo "Restoring and verifying migration 002 without running rollback..."
+  migrate up --to 002
+  migrate verify --to 002
+  migrate status
+  echo "Migration 002 recovery completed successfully."
+  exit 0
+fi
+
+if [[ "${CONFIRM_BUILDER_MIGRATION_ROLLBACK:-}" != "1" ]]; then
+  fail "destructive rollback verification requires CONFIRM_BUILDER_MIGRATION_ROLLBACK=1"
+fi
+
+writer_connections() {
+  local phase="$1"
+  mysql_root_query "/* phase=${phase} */ SELECT COUNT(*) FROM information_schema.processlist WHERE DB=DATABASE() AND ID <> CONNECTION_ID();"
+}
+
+initial_writer_connections="$(writer_connections writer_connections)"
+[[ "${initial_writer_connections}" =~ ^[0-9]+$ ]] || fail "root processlist gate returned an invalid count"
+[[ "${initial_writer_connections}" == "0" ]] || fail "target database has other active connections; stop all external writers"
+
+echo "Applying and verifying migration 002 before inspection..."
+migrate up --to 002
+migrate verify --to 002
+migrate status
+
+builder_tables="'yk_builder_documents','yk_builder_pages','yk_builder_command_receipts','yk_builder_versions','yk_builder_templates','yk_builder_template_versions','yk_media_assets','yk_builder_asset_references'"
+before_schema_sql="/* phase=before_schema */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (${builder_tables});"
+before_schema_count="$(mysql_query "${before_schema_sql}")"
+[[ "${before_schema_count}" == "8" ]] || fail "expected all 8 Builder tables before rollback, found ${before_schema_count}"
+
+echo "Builder row counts before rollback:"
+mysql_query "/* phase=builder_row_counts_before */
+SELECT 'yk_builder_documents', COUNT(*) FROM yk_builder_documents UNION ALL
+SELECT 'yk_builder_pages', COUNT(*) FROM yk_builder_pages UNION ALL
+SELECT 'yk_builder_command_receipts', COUNT(*) FROM yk_builder_command_receipts UNION ALL
+SELECT 'yk_builder_versions', COUNT(*) FROM yk_builder_versions UNION ALL
+SELECT 'yk_builder_templates', COUNT(*) FROM yk_builder_templates UNION ALL
+SELECT 'yk_builder_template_versions', COUNT(*) FROM yk_builder_template_versions UNION ALL
+SELECT 'yk_media_assets', COUNT(*) FROM yk_media_assets UNION ALL
+SELECT 'yk_builder_asset_references', COUNT(*) FROM yk_builder_asset_references;"
+
+foreign_row_count() {
+  local phase="$1"
+  mysql_query "/* phase=${phase} */
+SELECT
+  (SELECT COUNT(*) FROM yk_builder_documents WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
+  (SELECT COUNT(*) FROM yk_builder_pages WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
+  (SELECT COUNT(*) FROM yk_builder_command_receipts WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
+  (SELECT COUNT(*) FROM yk_builder_versions WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
+  (SELECT COUNT(*) FROM yk_builder_templates WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
+  (SELECT COUNT(*) FROM yk_builder_template_versions WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
+  (SELECT COUNT(*) FROM yk_media_assets WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
+  (SELECT COUNT(*) FROM yk_builder_asset_references WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}');"
+}
+
+foreign_rows="$(foreign_row_count foreign_rows)"
+[[ "${foreign_rows}" =~ ^[0-9]+$ ]] || fail "non-synthetic row preflight returned an invalid count"
+if [[ "${foreign_rows}" -ne 0 ]]; then
+  fail "found ${foreign_rows} non-synthetic Builder rows; rollback would destroy business data"
+fi
+
+baseline_query() {
+  local phase="$1"
+  mysql_query "/* phase=${phase} */
+SELECT 'yk_users', COUNT(*) FROM yk_users UNION ALL
+SELECT 'yk_roles', COUNT(*) FROM yk_roles UNION ALL
+SELECT 'yk_permissions', COUNT(*) FROM yk_permissions UNION ALL
+SELECT 'yk_sessions', COUNT(*) FROM yk_sessions UNION ALL
+SELECT 'yk_template_families', COUNT(*) FROM yk_template_families UNION ALL
+SELECT 'yk_templates', COUNT(*) FROM yk_templates UNION ALL
+SELECT 'yk_template_versions', COUNT(*) FROM yk_template_versions UNION ALL
+SELECT 'yk_industry_packs', COUNT(*) FROM yk_industry_packs UNION ALL
+SELECT 'yk_presets', COUNT(*) FROM yk_presets UNION ALL
+SELECT 'yk_themes', COUNT(*) FROM yk_themes UNION ALL
+SELECT 'yk_projects', COUNT(*) FROM yk_projects UNION ALL
+SELECT 'yk_generation_runs', COUNT(*) FROM yk_generation_runs UNION ALL
+SELECT 'yk_preview_sessions', COUNT(*) FROM yk_preview_sessions UNION ALL
+SELECT 'yk_deploy_targets', COUNT(*) FROM yk_deploy_targets UNION ALL
+SELECT 'yk_deployment_runs', COUNT(*) FROM yk_deployment_runs UNION ALL
+SELECT 'yk_audit_events', COUNT(*) FROM yk_audit_events;"
+}
+
+echo "Selected 001 row counts before rollback:"
+baseline_before="$(baseline_query 001_before)"
+printf '%s\n' "${baseline_before}"
+
+echo "Removing stale synthetic verification rows only..."
+mysql_query "/* phase=synthetic_cleanup */
+DELETE FROM yk_builder_asset_references WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_media_assets WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_builder_template_versions WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_builder_templates WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_builder_versions WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_builder_command_receipts WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_builder_pages WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_builder_documents WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_projects WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';"
+
+echo "Running synthetic Builder integration with phase2_verify_ IDs..."
+mysql_query "/* phase=synthetic_integration */
+START TRANSACTION;
+INSERT INTO yk_projects (id,name,description,stack_json,features_json,variables_json,status,created_by,created_at,updated_at)
+VALUES ('phase2_verify_project','Phase 2 migration verification','synthetic rollback verification',JSON_OBJECT(),JSON_ARRAY(),JSON_OBJECT(),'draft','phase2_verify_actor',UTC_TIMESTAMP(),UTC_TIMESTAMP());
+INSERT INTO yk_builder_documents (id,project_id,template_package_id,schema_version,revision,status,global_settings_json,data_sources_json,asset_ids_json,created_by,updated_by,created_at,updated_at)
+VALUES ('phase2_verify_document','phase2_verify_project','personal-site',1,0,'draft',JSON_OBJECT(),JSON_OBJECT(),JSON_ARRAY('phase2_verify_asset'),'phase2_verify_actor','phase2_verify_actor',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6));
+INSERT INTO yk_builder_pages (id,document_id,page_key,route_path,title,sort_order,page_revision,page_json,created_at,updated_at)
+VALUES ('phase2_verify_page','phase2_verify_document','home','/','Home',0,0,JSON_OBJECT(),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6));
+INSERT INTO yk_builder_command_receipts (id,document_id,idempotency_key,request_fingerprint,status,base_revision,page_id,base_page_revision,client_session_id,processing_token,processing_expires_at,request_json,expires_at,created_at)
+VALUES ('phase2_verify_receipt','phase2_verify_document','phase2_verify_key',REPEAT('0',64),'processing',0,'phase2_verify_page',0,'phase2_verify_session',REPEAT('a',64),TIMESTAMPADD(MINUTE,5,UTC_TIMESTAMP(6)),JSON_OBJECT(),TIMESTAMPADD(DAY,1,UTC_TIMESTAMP(6)),UTC_TIMESTAMP(6));
+INSERT INTO yk_builder_versions (id,document_id,version_number,source_revision,schema_version,label,document_json,content_sha256,created_by,created_at)
+VALUES ('phase2_verify_version','phase2_verify_document',1,0,1,'Synthetic',JSON_OBJECT(),REPEAT('1',64),'phase2_verify_actor',UTC_TIMESTAMP(6));
+INSERT INTO yk_builder_templates (id,template_package_id,owner_id,kind,name,slug,status,current_version_number,created_at,updated_at)
+VALUES ('phase2_verify_template','personal-site','phase2_verify_actor','personal','Synthetic','phase2-verify','draft',1,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6));
+INSERT INTO yk_builder_template_versions (id,template_id,version_number,schema_version,document_json,content_sha256,created_by,created_at)
+VALUES ('phase2_verify_template_version','phase2_verify_template',1,1,JSON_OBJECT(),REPEAT('2',64),'phase2_verify_actor',UTC_TIMESTAMP(6));
+INSERT INTO yk_media_assets (id,owner_id,kind,mime_type,byte_size,storage_provider,object_key,sha256,status,created_at,updated_at)
+VALUES ('phase2_verify_asset','phase2_verify_actor','image','image/png',1,'verification','phase2_verify_object',REPEAT('3',64),'ready',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6));
+INSERT INTO yk_builder_asset_references (id,document_id,asset_id,page_id,node_id,property_path,created_at)
+VALUES ('phase2_verify_asset_ref','phase2_verify_document','phase2_verify_asset','phase2_verify_page','phase2_verify_node','props.cover.assetId',UTC_TIMESTAMP(6));
+COMMIT;"
+
+echo "Synthetic row counts:"
+mysql_query "/* phase=synthetic_counts */
+SELECT 'documents', COUNT(*) FROM yk_builder_documents WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}'))=BINARY '${SYNTHETIC_PREFIX}' UNION ALL
+SELECT 'pages', COUNT(*) FROM yk_builder_pages WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}'))=BINARY '${SYNTHETIC_PREFIX}' UNION ALL
+SELECT 'templates', COUNT(*) FROM yk_builder_templates WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}'))=BINARY '${SYNTHETIC_PREFIX}' UNION ALL
+SELECT 'assets', COUNT(*) FROM yk_media_assets WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}'))=BINARY '${SYNTHETIC_PREFIX}';"
+
+echo "Cleaning synthetic rows before destructive rollback..."
+mysql_query "/* phase=synthetic_cleanup */
+DELETE FROM yk_builder_asset_references WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_media_assets WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_builder_template_versions WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_builder_templates WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_builder_versions WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_builder_command_receipts WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_builder_pages WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_builder_documents WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_projects WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';"
+
+remaining_rows="$(mysql_query "/* phase=remaining_rows */ SELECT
+  (SELECT COUNT(*) FROM yk_builder_documents) + (SELECT COUNT(*) FROM yk_builder_pages) +
+  (SELECT COUNT(*) FROM yk_builder_command_receipts) + (SELECT COUNT(*) FROM yk_builder_versions) +
+  (SELECT COUNT(*) FROM yk_builder_templates) + (SELECT COUNT(*) FROM yk_builder_template_versions) +
+  (SELECT COUNT(*) FROM yk_media_assets) + (SELECT COUNT(*) FROM yk_builder_asset_references);")"
+[[ "${remaining_rows}" == "0" ]] || fail "Builder tables are not empty after synthetic cleanup; refusing rollback"
+
+final_writer_connections="$(writer_connections writer_connections_final)"
+[[ "${final_writer_connections}" =~ ^[0-9]+$ ]] || fail "final root processlist gate returned an invalid count"
+[[ "${final_writer_connections}" == "0" ]] || fail "target database gained another connection before rollback"
+final_foreign_rows="$(foreign_row_count foreign_rows_final)"
+[[ "${final_foreign_rows}" == "0" ]] || fail "non-synthetic Builder rows appeared before rollback"
+
+echo "Rolling migration 002 down to 001..."
+MIGRATION_DOWN=1
+CONFIRM_DESTRUCTIVE_MIGRATION=002 migrate down --to 001
+
+after_schema_count="$(mysql_query "/* phase=after_down_schema */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (${builder_tables});")"
+[[ "${after_schema_count}" == "0" ]] || fail "Builder tables remain after rollback: ${after_schema_count}"
+
+echo "Selected 001 row counts after rollback:"
+baseline_after="$(baseline_query 001_after)"
+printf '%s\n' "${baseline_after}"
+[[ "${baseline_after}" == "${baseline_before}" ]] || fail "selected 001 row counts changed across migration 002 rollback"
+
+echo "Restoring and verifying migration 002..."
+migrate up --to 002
+migrate verify --to 002
+migrate status
+MIGRATION_DOWN=0
+
+echo "Builder migration rollback verification completed successfully."

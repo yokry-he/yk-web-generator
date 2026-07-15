@@ -1,0 +1,310 @@
+# Builder persistence 运维手册
+
+本文面向 YK Web Generator 私有化部署的开发、发布和数据库运维人员，说明 Builder Phase 2 的 MySQL 架构、迁移 002 的上线与回滚验证、数据约束和故障处理。所有命令默认从仓库根目录执行。
+
+> 迁移 002 的 `down` 会删除全部 8 张 Builder/媒体表以及其中的数据。生产库、共享库或包含任何业务记录的库不得执行回滚验证脚本。目标必须是隔离且无其他 writer 的验证库，并停止 Compose `api` service；先备份，再核对目标，最后才允许显式确认。
+
+## 1. 交付边界与数据流
+
+Builder persistence 默认关闭。`BUILDER_PERSISTENCE_ENABLED=false` 时，`/api/builder/*` 返回 `503 builder_persistence_disabled`，健康检查和旧 API 保持可用。设为 `true` 后，API 启动顺序为：
+
+```text
+读取 MySQL 配置
+  -> 连接 MySQL
+  -> 只读 Verify(002)：ledger + checksum + live schema
+  -> 组装 MySQL repository / builderapp / builderapi
+  -> 开始监听 HTTP
+```
+
+API 启动不会创建 migration ledger、执行 DDL 或自动升级数据库。迁移必须由运维命令先完成；验证失败时服务在监听端口前退出，错误不会包含 DSN 或密码。
+
+Phase 2 当前包含持久化 repository、应用服务、HTTP API、乐观并发、幂等回执、不可变版本/模板快照和进程内平台审计桥接。它不包含可视化编辑器 UI、实时多人协同、发布流水线、对象存储上传 API、持久化平台会话或事务型审计 outbox。审计投递是可观测的 best-effort：投递失败会写脱敏日志，但不会把已经提交的业务写反转为 `503`。
+
+## 2. 迁移与表职责
+
+- `001_private_asset_model`：平台账号、模板目录、项目、生成/预览/部署和审计基线，共 16 张 `yk_` 表。
+- `002_builder_persistence`：Builder 持久化与媒体资产元数据，共 8 张表。
+- `yk_schema_migrations`：迁移 ledger，保存版本、名称、up/down checksum、耗时和应用时间。
+
+| 表 | 职责 | 关键约束 |
+| --- | --- | --- |
+| `yk_builder_documents` | 每个项目的当前 Builder 聚合根 | `project_id` 唯一；引用 `yk_projects`；`schema_version > 0`；状态仅 `draft/archived` |
+| `yk_builder_pages` | 页面树、路由、排序和页面修订号 | 文档内 `page_key`、`route_path`、`sort_order` 唯一；删除文档级联 |
+| `yk_builder_command_receipts` | 幂等请求、处理租约和终态重放 | `(document_id,idempotency_key)` 唯一；状态仅 `processing/completed/failed` |
+| `yk_builder_versions` | 不可变文档版本快照 | 文档内版本号和内容 SHA-256 分别唯一 |
+| `yk_builder_templates` | 官方/个人 Builder 模板元数据 | `owner_scope + slug` 唯一；kind、owner 和 status 检查约束 |
+| `yk_builder_template_versions` | 不可变模板版本快照 | 模板内版本号和内容 SHA-256 分别唯一 |
+| `yk_media_assets` | 媒体对象位置、摘要和状态元数据 | provider/object key 全局唯一；owner/SHA-256 唯一；不保存签名 URL |
+| `yk_builder_asset_references` | 文档/页面到媒体资产的强引用 | 文档和资产外键；复合页面外键保证页面属于同一文档 |
+
+### 2.1 业务不变量
+
+- 一个 `yk_projects` 项目最多拥有一个当前 Builder 文档。
+- 文档 `revision` 与页面 `page_revision` 是独立的单调乐观锁；冲突必须重新读取，不得在数据库中手工改小修订号。
+- 页面按 `sort_order,id` 稳定装配；页面键、路由和排序位置在同一文档内不可重复。
+- 版本和模板版本创建后不可原地改写。恢复历史版本会写入当前文档的新 revision，不修改历史快照。
+- personal 模板必须有 owner，official 模板不得有 owner；模板 package、owner、kind、slug 和 `created_at` 创建后保持不可变。
+- 媒体二进制不在 MySQL 中；`yk_media_assets` 只保存受管对象存储位置与元数据。有引用时资产删除受限制。
+- 所有应用时间以 UTC 写入 `DATETIME(6)`；不要依赖 MySQL session timezone 生成业务时间。
+
+## 3. 环境变量
+
+| 变量 | 默认/要求 | 用途 |
+| --- | --- | --- |
+| `MYSQL_HOST` | `127.0.0.1`（Go 默认）；Compose 通常为 `mysql` | MySQL 主机 |
+| `MYSQL_PORT` | `3306` | MySQL 端口 |
+| `MYSQL_DATABASE` | `yk_web_generator` | 目标数据库 |
+| `MYSQL_USER` | `yk_admin` | 应用/迁移账号 |
+| `MYSQL_PASSWORD` | 必须由部署安全配置 | MySQL 密码；不得写入终端、工单或日志 |
+| `MYSQL_ROOT_PASSWORD` | 验证脚本必需 | 仅在容器内 root processlist gate 使用，以确保能看见所有用户连接；值不进入 argv/输出 |
+| `BUILDER_PERSISTENCE_ENABLED` | `false` | 只有 002 已应用且 verify 成功后才设为 `true` |
+| `CONFIRM_DESTRUCTIVE_MIGRATION` | unset | migration CLI 执行 `down --to 001` 时必须临时为 `002` |
+| `CONFIRM_BUILDER_MIGRATION_ROLLBACK` | unset | 回滚验证脚本必须临时为 `1` |
+| `BUILDER_MIGRATION_ENV_FILE` | `deployments/private.env` | 验证脚本的可选 env 文件覆盖；测试/隔离环境使用 |
+
+`scripts/verify-builder-migration.sh` 逐行解析 `KEY=VALUE`，不会 `source` 或 `eval` env 文件。`deployments/private.env` 中的 `MYSQL_HOST=mysql` 是容器内服务名；脚本在宿主机运行 migration CLI 时强制使用 `127.0.0.1`，并要求 `docker compose port mysql 3306` 的实际发布端口与 `MYSQL_PORT` 一致，SQL 检查则通过同一个 Compose `mysql` service 执行。脚本不允许远程 host override，避免 CLI 修改一套库而 preflight 检查另一套库。它只打印 CLI 实际 host、port、database、Compose service/container，不打印密码或完整 DSN。密码仅作为迁移子进程环境和容器内 `MYSQL_PWD` 使用。
+
+## 4. 日常状态、升级与启动
+
+### 4.1 状态与只读验证
+
+```bash
+go run ./backend/cmd/migrate status
+go run ./backend/cmd/migrate verify --to 002
+```
+
+`status` 显示 catalog 与 ledger 状态；如果 migration ledger 尚不存在，它会通过 `CREATE TABLE IF NOT EXISTS` 初始化 ledger，因此不能视为绝对只读。`verify` 才是 query-only 检查：目标版本必须已记账，所有已应用 checksum 必须与仓库一致，002 的表、列、主键/索引、外键、生成列、默认值和检查约束必须匹配。
+
+### 4.2 首次升级或正常发布
+
+1. 确认 `BUILDER_PERSISTENCE_ENABLED=false`。
+2. 记录 `status`，完成备份并验证备份可读取。
+3. 执行并验证迁移：
+
+   ```bash
+   go run ./backend/cmd/migrate up --to 002
+   go run ./backend/cmd/migrate verify --to 002
+   go run ./backend/cmd/migrate status
+   ```
+
+4. 只有三个命令都成功后，设置 `BUILDER_PERSISTENCE_ENABLED=true` 并启动/重启 API。
+5. 检查 `/api/health`、受认证 Builder 读请求、API 启动日志和平台审计。
+
+开发脚本 `scripts/dev-backend-local-mysql.sh` 与 `scripts/dev-backend-docker-mysql.sh` 已按 `false -> up 002 -> verify 002 -> status -> true -> server` 顺序执行。
+
+## 5. 备份与恢复
+
+### 5.1 Compose MySQL 逻辑备份
+
+下面的命令从容器已有环境读取密码，不会把密码展开到宿主机 argv。备份文件必须存入受控目录并按组织策略加密。
+
+```bash
+mkdir -p backups
+docker compose \
+  --env-file deployments/private.env \
+  -f deployments/docker-compose.private.yml \
+  exec -T mysql sh -c \
+  'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump --single-transaction --routines --triggers --user="$MYSQL_USER" "$MYSQL_DATABASE"' \
+  > "backups/yk_web_generator-$(date +%Y%m%d-%H%M%S).sql"
+```
+
+验证文件非空，并在隔离数据库做恢复演练；不要把首次恢复直接指向当前生产库。
+
+```bash
+test -s backups/<backup>.sql
+```
+
+恢复前停止写流量、再次备份目标库，并由数据库负责人确认目标库名称。恢复操作本身不由本手册自动执行。
+
+## 6. 破坏性回滚验证脚本
+
+`scripts/verify-builder-migration.sh` 用于空的、可丢弃的 Compose MySQL 验证环境。Task 13 的合同测试只使用 fake `docker`/`go`，不会执行真实脚本。
+
+```bash
+CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  ./scripts/verify-builder-migration.sh
+```
+
+脚本依次执行：
+
+1. 打印目标 host/database/container，用容器内 `SELECT DATABASE()` 确认运行中 schema 与 env 一致，再执行 `up 002 -> verify 002 -> status`。
+2. 要求 Compose `api` 已停止；仅此连接门使用容器 root 和 `information_schema.processlist` 检查目标库没有任何用户的其他连接，root 密码只按环境变量名转发且不进入 argv/日志。随后再检查 8 张 Builder 表行数和全部 16 张 001 表基线行数。
+3. 只要发现 ID 不以精确小写保留前缀 `phase2_verify_` 开始的 Builder/媒体业务行，立即中止；前缀使用 binary 比较，不受表的大小写不敏感 collation 影响。
+4. 定向清理旧的 `phase2_verify_` 数据，插入覆盖 001 project、8 张 002 表及外键的合成记录，再次定向清理。
+5. 确认 Builder 表为空后，紧邻 down 再次检查其他连接和 non-synthetic 行；两者仍为零才以 CLI 执行 `down --to 001`，随后验证 8 张表消失且 001 行数完全不变。
+6. 执行 `up 002 -> verify 002 -> status` 恢复最终状态。
+
+脚本要求 Compose `api` service 已停止，并从不对不具备精确小写 `phase2_verify_` 前缀的 ID 执行 `DELETE`。该前缀是运维验证保留命名空间，业务代码和导入数据不得使用。脚本不能阻止 Compose 之外的 writer，因此数据库必须隔离且整个验证窗口不得有其他连接写入；最终空表检查到 DDL down 之间仍按这一运维前提执行。如果 down 成功后任何检查异常，EXIT trap 会尝试最终 `up/verify/status`，同时打印复用同一安全 env 文件的 `--recover-002` 命令；恢复模式只执行 `up/verify/status`，不会再次 down，也不会打印密码。即使自动恢复成功，原始验证仍以失败退出，必须调查原因。
+
+## 7. 精确校验查询
+
+优先使用 migration CLI，因为它同时检查 catalog checksum 和完整 schema。需要定位 verifier 指出的对象时，可在目标库的只读 MySQL session 中运行以下查询。
+
+### 7.1 Ledger 与表集合
+
+```sql
+SELECT version, name, checksum, down_checksum, applied_at, execution_ms
+FROM yk_schema_migrations
+ORDER BY version;
+
+SELECT table_name
+FROM information_schema.tables
+WHERE table_schema = DATABASE()
+  AND table_name IN (
+    'yk_builder_documents', 'yk_builder_pages',
+    'yk_builder_command_receipts', 'yk_builder_versions',
+    'yk_builder_templates', 'yk_builder_template_versions',
+    'yk_media_assets', 'yk_builder_asset_references'
+  )
+ORDER BY table_name;
+```
+
+002 正常应用后，第二条查询必须返回 8 行。不要手工更新 ledger checksum 来“修复”漂移。
+
+### 7.2 列、生成列与默认值
+
+```sql
+SELECT table_name, ordinal_position, column_name, column_type,
+       is_nullable, column_default, extra, generation_expression
+FROM information_schema.columns
+WHERE table_schema = DATABASE()
+  AND (table_name LIKE 'yk_builder\_%' OR table_name = 'yk_media_assets')
+ORDER BY table_name, ordinal_position;
+```
+
+### 7.3 索引、外键和检查约束
+
+```sql
+SELECT table_name, index_name, non_unique,
+       GROUP_CONCAT(column_name ORDER BY seq_in_index) AS columns_in_order
+FROM information_schema.statistics
+WHERE table_schema = DATABASE()
+  AND (table_name LIKE 'yk_builder\_%' OR table_name = 'yk_media_assets')
+GROUP BY table_name, index_name, non_unique
+ORDER BY table_name, index_name;
+
+SELECT table_name, constraint_name, referenced_table_name,
+       update_rule, delete_rule
+FROM information_schema.referential_constraints
+WHERE constraint_schema = DATABASE()
+  AND table_name LIKE 'yk_builder\_%'
+ORDER BY table_name, constraint_name;
+
+SELECT tc.table_name, tc.constraint_name, cc.check_clause
+FROM information_schema.table_constraints AS tc
+JOIN information_schema.check_constraints AS cc
+  ON cc.constraint_schema = tc.constraint_schema
+ AND cc.constraint_name = tc.constraint_name
+WHERE tc.constraint_schema = DATABASE()
+  AND tc.constraint_type = 'CHECK'
+  AND (tc.table_name LIKE 'yk_builder\_%' OR tc.table_name = 'yk_media_assets')
+ORDER BY tc.table_name, tc.constraint_name;
+```
+
+### 7.4 业务行数与处理租约
+
+```sql
+SELECT 'documents' AS object_type, COUNT(*) AS row_count FROM yk_builder_documents
+UNION ALL SELECT 'pages', COUNT(*) FROM yk_builder_pages
+UNION ALL SELECT 'receipts', COUNT(*) FROM yk_builder_command_receipts
+UNION ALL SELECT 'versions', COUNT(*) FROM yk_builder_versions
+UNION ALL SELECT 'templates', COUNT(*) FROM yk_builder_templates
+UNION ALL SELECT 'template_versions', COUNT(*) FROM yk_builder_template_versions
+UNION ALL SELECT 'assets', COUNT(*) FROM yk_media_assets
+UNION ALL SELECT 'asset_references', COUNT(*) FROM yk_builder_asset_references;
+
+SELECT status, COUNT(*) AS row_count,
+       MIN(processing_expires_at) AS oldest_processing_expiry,
+       MAX(processing_expires_at) AS newest_processing_expiry
+FROM yk_builder_command_receipts
+GROUP BY status
+ORDER BY status;
+```
+
+## 8. Checksum 漂移与 schema mismatch
+
+`migration_checksum_mismatch` 表示 ledger 保存的 up/down checksum 与当前版本控制内容不同。处理方式：
+
+1. 停止发布并保持 Builder persistence 关闭。
+2. 核对部署 commit、迁移文件和 ledger；确认是否部署了错误版本或有人修改了已发布迁移。
+3. 恢复与 ledger 对应的原始迁移文件，或由数据库负责人制定新的前向迁移。不要改写旧迁移，也不要直接更新 ledger checksum。
+4. 重新执行 `status` 和 `verify --to 002`。
+
+`migration_schema_mismatch` 表示 live schema 与版本契约不一致。保存完整错误中的 table/object/mismatch，再用上一节的 `information_schema` 查询定位。额外客户对象允许存在，但必需对象的类型、顺序、约束或表达式不能漂移。
+
+## 9. 未记账的 partial-DDL 修复
+
+MySQL DDL 会隐式提交，因此某个 002 语句成功、后续语句失败时可能留下“对象存在但版本未记账”的状态。修复必须由运维人员逐对象判断，本项目不会自动清理：对象所有权和已有客户数据都需要人工审查。
+
+1. 运行 `go run ./backend/cmd/migrate status`，确认失败版本没有出现在 `yk_schema_migrations` 的已应用记录中。
+2. 保存 verifier 的完整错误，包括 table、object 和 mismatch 详情；修改任何对象前先完成数据库备份。
+3. 使用 `information_schema` 将错误命名的对象与版本控制中的 migration SQL 对比。未记账版本执行 `Down` 会被 runner 跳过，因此不要对它调用 `Down`。
+4. 将对象人工修复到精确契约，或者只删除该次失败尝试创建且未记账的残留表，并按外键反向顺序删除。绝不删除 001 表或 `yk_schema_migrations`。
+5. 重新运行 `up`，然后运行 `status`；要求 ledger checksum 匹配且 001、002 都为 applied。把修复命令和验证结果记录到运维日志。
+
+禁止添加自动 partial-DDL cleanup。无法证明对象属于失败尝试时，停止操作并升级给数据库负责人。
+
+## 10. 幂等回执与租约运维
+
+- 同一 `(document_id,idempotency_key)` 和相同 fingerprint 会重放终态响应；同 key 不同 fingerprint 返回 `idempotency_key_reused`。
+- `processing` receipt 持有不可预测的 `processing_token` 和 UTC `processing_expires_at`。租约未过期时返回 `request_in_progress`；过期后新执行者可原子接管。
+- 旧执行者在 token 丢失后不得完成回执，应用返回 `processing_token_lost`。不要手工复制、清空或延长 token 来绕过该保护。
+- 清理任务只删除超过保留期、符合仓储删除条件的回执；活跃 processing 记录不得删除。
+- `completed` 必须有 succeeded 响应且无错误码；`failed` 必须有 rejected/failed 响应和稳定非空错误码。发现不符合约束的历史记录应先备份并定位写入来源，不要直接伪造终态。
+
+排查处理中请求时，只查询 ID、status、过期时间和修订号；`request_json`、`response_json`、token 和 idempotency key 可能含业务上下文，不应复制到普通日志或工单。
+
+## 11. 冲突排查
+
+| 错误码 | 含义 | 处理 |
+| --- | --- | --- |
+| `document_revision_conflict` | 文档 revision 已变化 | 重新 GET 文档，基于新 revision 重新生成命令 |
+| `page_revision_conflict` | 目标页面 revision 已变化 | 重新读取文档/页面修订号，仅重放仍适用的页面修改 |
+| `request_in_progress` | 相同幂等请求租约仍有效 | 等待租约/原请求完成，不要更换 payload 重用同 key |
+| `idempotency_key_reused` | 同 key 的 fingerprint 不同 | 生成新幂等键；检查客户端重试逻辑 |
+| `processing_token_lost` | 执行者租约已被接管 | 停止旧执行者提交，读取终态或安全重试 |
+| `project_builder_exists` | 项目已有当前 Builder 文档 | 读取已有文档，不要重复创建 |
+| `repository_conflict` | SQL 乐观锁或唯一约束竞争 | 重新读取权威状态并有限重试 |
+| `template_immutable` | 请求试图改写不可变模板身份/版本 | 创建新模板版本，不更新历史快照 |
+
+Builder conflict 会以 `builder.conflict`、`outcome=rejected` 写入平台审计；metadata 只含稳定错误码和非敏感 ID。
+
+## 12. Builder HTTP API
+
+所有路由使用当前 Bearer session 转换出的 Actor，并按 `builder.read` / `builder.edit` 鉴权：
+
+```text
+POST /api/builder/documents
+GET  /api/builder/documents/{id}
+POST /api/builder/documents/{id}/commands
+GET  /api/builder/documents/{id}/versions
+POST /api/builder/documents/{id}/versions
+GET  /api/builder/documents/{id}/versions/{versionId}
+POST /api/builder/documents/{id}/versions/{versionId}/restore
+POST /api/builder/documents/{id}/templates
+GET  /api/builder/templates
+POST /api/builder/templates/{id}/clone
+```
+
+`platform-admin` 与 `template-manager` 拥有 read/edit/template-manage；`generator-operator` 拥有 read/edit；`deployment-operator` 只有 read。`builder.templates.manage` 已作为稳定治理权限保留，当前 10 个 Phase 2 路由尚无官方模板发布/变更端点。
+
+## 13. 发布与回滚检查清单
+
+发布前：
+
+- [ ] 确认目标 host、port、database、Compose service/container。
+- [ ] `BUILDER_PERSISTENCE_ENABLED=false`。
+- [ ] 备份完成且恢复演练有效。
+- [ ] `status` 无未知版本或 checksum 漂移。
+- [ ] `up --to 002`、`verify --to 002`、`status` 全部成功。
+- [ ] 启用后健康检查、认证、权限和至少一个只读 Builder 请求成功。
+
+需要回滚应用但保留数据时，只回滚应用版本并保持 002 表，不要执行 migration down。只有可丢弃且通过零业务行 preflight 的验证库才允许运行破坏性脚本。
+
+故障恢复后：
+
+- [ ] 002 最终为 applied 且 verify 成功。
+- [ ] 16 张 001 表行数与操作前一致。
+- [ ] 8 张 Builder 表存在，业务行数符合预期。
+- [ ] API 启动不含 DSN/密码，Builder route 不再返回 disabled 503。
+- [ ] 将命令、时间、目标、备份位置和验证结果写入受控运维日志。

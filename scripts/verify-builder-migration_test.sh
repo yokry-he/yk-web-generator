@@ -1,0 +1,343 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT="${ROOT_DIR}/scripts/verify-builder-migration.sh"
+TEMP_DIR="$(mktemp -d)"
+trap 'rm -rf "${TEMP_DIR}"' EXIT
+
+fail() {
+  echo "contract failure: $*" >&2
+  exit 1
+}
+
+assert_contains() {
+  local file="$1"
+  local expected="$2"
+  grep -Fq -- "${expected}" "${file}" || fail "${file} does not contain: ${expected}"
+}
+
+assert_not_contains() {
+  local file="$1"
+  local unexpected="$2"
+  if grep -Fq -- "${unexpected}" "${file}"; then
+    fail "${file} unexpectedly contains: ${unexpected}"
+  fi
+}
+
+assert_sequence() {
+  local file="$1"
+  shift
+  local last_line=0
+  local expected line
+  for expected in "$@"; do
+    line="$(awk -v start="${last_line}" -v expected="${expected}" 'NR > start && index($0, expected) { print NR; exit }' "${file}")"
+    [[ -n "${line}" ]] || fail "${file} has no ${expected} after line ${last_line}"
+    last_line="${line}"
+  done
+}
+
+FAKE_BIN="${TEMP_DIR}/bin"
+mkdir -p "${FAKE_BIN}"
+
+cat >"${FAKE_BIN}/go" <<'FAKE_GO'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${MYSQL_HOST:-}" == "127.0.0.1" ]] || { echo "fake go received wrong MYSQL_HOST" >&2; exit 91; }
+[[ "${MYSQL_PORT:-}" == "3307" ]] || { echo "fake go received wrong MYSQL_PORT" >&2; exit 91; }
+[[ "${MYSQL_DATABASE:-}" == "contract_builder" ]] || { echo "fake go received wrong MYSQL_DATABASE" >&2; exit 91; }
+[[ "${MYSQL_USER:-}" == "contract_user" ]] || { echo "fake go received wrong MYSQL_USER" >&2; exit 91; }
+[[ "${MYSQL_PASSWORD:-}" == "contract-secret" ]] || { echo "fake go received wrong MYSQL_PASSWORD" >&2; exit 91; }
+printf 'go confirm=%s ' "${CONFIRM_DESTRUCTIVE_MIGRATION:-}" >>"${VERIFY_EVENT_LOG}"
+printf '%s ' "$@" >>"${VERIFY_EVENT_LOG}"
+printf '\n' >>"${VERIFY_EVENT_LOG}"
+if [[ " $* " == *" down --to 001 "* ]]; then
+  printf 'down\n' >"${VERIFY_STATE_FILE}"
+fi
+exit 0
+FAKE_GO
+
+cat >"${FAKE_BIN}/docker" <<'FAKE_DOCKER'
+#!/usr/bin/env bash
+set -euo pipefail
+{
+  printf 'docker '
+  printf '%s ' "$@"
+  printf '\n'
+} | tr '\n' ' ' >>"${VERIFY_EVENT_LOG}"
+printf '\n' >>"${VERIFY_EVENT_LOG}"
+
+arguments="$*"
+if [[ "${arguments}" == *" ps -q mysql"* ]]; then
+  printf 'fake-mysql-container\n'
+  exit 0
+fi
+if [[ "${arguments}" == *" ps -q api"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "api_running" ]]; then
+    printf 'fake-api-container\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *" port mysql 3306"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "port_mismatch" ]]; then
+    printf '0.0.0.0:3308\n'
+  else
+    printf '0.0.0.0:3307\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=foreign_rows"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "foreign" || "${VERIFY_SCENARIO:-success}" == "case_variant" || "${VERIFY_SCENARIO:-success}" == "wildcard_variant" ]]; then
+    printf '1\n'
+  else
+    printf '0\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=target_database"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "database_mismatch" ]]; then
+    printf 'other_database\n'
+  else
+    printf 'contract_builder\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=writer_connections"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "root_permission" ]]; then
+    echo "root processlist denied" >&2
+    exit 43
+  fi
+  if [[ "${VERIFY_SCENARIO:-success}" == "connections" ]]; then
+    printf '1\n'
+  elif [[ "${VERIFY_SCENARIO:-success}" == "root_empty" ]]; then
+    exit 0
+  elif [[ "${VERIFY_SCENARIO:-success}" == "root_invalid" ]]; then
+    printf 'not-a-number\n'
+  else
+    printf '0\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=001_before"* ]]; then
+  printf 'yk_users\t2\nyk_roles\t1\nyk_permissions\t4\nyk_sessions\t0\nyk_template_families\t0\nyk_templates\t0\nyk_template_versions\t0\nyk_industry_packs\t0\nyk_presets\t0\nyk_themes\t0\nyk_projects\t4\nyk_generation_runs\t0\nyk_preview_sessions\t0\nyk_deploy_targets\t0\nyk_deployment_runs\t0\nyk_audit_events\t3\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=001_after"* ]]; then
+  printf 'yk_users\t2\nyk_roles\t1\nyk_permissions\t4\nyk_sessions\t0\nyk_template_families\t0\nyk_templates\t0\nyk_template_versions\t0\nyk_industry_packs\t0\nyk_presets\t0\nyk_themes\t0\nyk_projects\t4\nyk_generation_runs\t0\nyk_preview_sessions\t0\nyk_deploy_targets\t0\nyk_deployment_runs\t0\nyk_audit_events\t3\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=before_schema"* ]]; then
+  printf '8\n'
+  exit 0
+fi
+if [[ "${VERIFY_SCENARIO:-success}" == "trap" && -s "${VERIFY_STATE_FILE}" && "${arguments}" == *"phase=after_down_schema"* ]]; then
+  echo "forced inspection failure" >&2
+  exit 42
+fi
+printf '0\n'
+FAKE_DOCKER
+
+chmod +x "${FAKE_BIN}/go" "${FAKE_BIN}/docker"
+
+ENV_FILE="${TEMP_DIR}/private.env"
+cat >"${ENV_FILE}" <<'ENV'
+MYSQL_HOST=mysql
+MYSQL_PORT=3307
+MYSQL_DATABASE=contract_builder
+MYSQL_USER=contract_user
+MYSQL_PASSWORD=contract-secret
+MYSQL_ROOT_PASSWORD=contract-root-secret
+ENV
+
+run_case() {
+  local scenario="$1"
+  local confirm="$2"
+  local output="${TEMP_DIR}/${scenario}.out"
+  local events="${TEMP_DIR}/${scenario}.events"
+  local state="${TEMP_DIR}/${scenario}.state"
+  : >"${events}"
+  : >"${state}"
+  set +e
+  PATH="${FAKE_BIN}:${PATH}" \
+    BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+    CONFIRM_BUILDER_MIGRATION_ROLLBACK="${confirm}" \
+    VERIFY_SCENARIO="${scenario}" \
+    VERIFY_EVENT_LOG="${events}" \
+    VERIFY_STATE_FILE="${state}" \
+    bash "${SCRIPT}" >"${output}" 2>&1
+  CASE_STATUS=$?
+  set -e
+  CASE_OUTPUT="${output}"
+  CASE_EVENTS="${events}"
+}
+
+run_case success 1
+[[ "${CASE_STATUS}" -eq 0 ]] || fail "success scenario exited ${CASE_STATUS}: $(cat "${CASE_OUTPUT}")"
+assert_contains "${CASE_OUTPUT}" "host=127.0.0.1:3307"
+assert_contains "${CASE_OUTPUT}" "database=contract_builder"
+assert_contains "${CASE_OUTPUT}" "container=mysql (fake-mysql-container)"
+assert_not_contains "${CASE_OUTPUT}" "contract-secret"
+assert_not_contains "${CASE_EVENTS}" "contract-secret"
+assert_not_contains "${CASE_EVENTS}" "contract-root-secret"
+assert_contains "${CASE_EVENTS}" "information_schema.tables"
+assert_contains "${CASE_EVENTS}" "phase=target_database"
+assert_contains "${CASE_EVENTS}" "port mysql 3306"
+assert_contains "${CASE_EVENTS}" "ps -q api"
+assert_contains "${CASE_EVENTS}" "phase=builder_row_counts_before"
+assert_contains "${CASE_EVENTS}" "phase=foreign_rows"
+writer_event="$(grep 'phase=writer_connections' "${CASE_EVENTS}" | head -1)"
+[[ "${writer_event}" == *'-e MYSQL_PWD'* && "${writer_event}" == *'--user=root'* ]] || fail "processlist gate did not use root with environment-only password"
+[[ "${writer_event}" != *'--user=${MYSQL_USER}'* && "${writer_event}" != *'--user="${MYSQL_USER}"'* ]] || fail "processlist gate used ordinary MYSQL_USER"
+assert_contains "${CASE_EVENTS}" "phase=001_before"
+assert_contains "${CASE_EVENTS}" "phase=001_after"
+baseline_tables=(
+  yk_users yk_roles yk_permissions yk_sessions yk_template_families
+  yk_templates yk_template_versions yk_industry_packs yk_presets yk_themes
+  yk_projects yk_generation_runs yk_preview_sessions yk_deploy_targets
+  yk_deployment_runs yk_audit_events
+)
+for table in "${baseline_tables[@]}"; do
+  assert_contains "${CASE_EVENTS}" "${table}"
+done
+assert_contains "${CASE_EVENTS}" "phase=synthetic_cleanup"
+assert_contains "${CASE_EVENTS}" "phase2_verify_"
+assert_contains "${CASE_EVENTS}" "LEFT(BINARY id,OCTET_LENGTH('phase2_verify_'))"
+assert_contains "${CASE_EVENTS}" "go confirm=002 run ./backend/cmd/migrate down --to 001"
+assert_sequence "${CASE_EVENTS}" \
+  "go confirm= run ./backend/cmd/migrate up --to 002" \
+  "go confirm= run ./backend/cmd/migrate verify --to 002" \
+  "go confirm= run ./backend/cmd/migrate status" \
+  "phase=before_schema" \
+  "phase=synthetic_integration" \
+  "phase=writer_connections_final" \
+  "phase=foreign_rows_final" \
+  "go confirm=002 run ./backend/cmd/migrate down --to 001" \
+  "phase=after_down_schema" \
+  "go confirm= run ./backend/cmd/migrate up --to 002" \
+  "go confirm= run ./backend/cmd/migrate verify --to 002" \
+  "go confirm= run ./backend/cmd/migrate status"
+
+cleanup_events="$(tr '\n' ' ' <"${CASE_EVENTS}")"
+for table in yk_builder_asset_references yk_media_assets yk_builder_template_versions yk_builder_templates yk_builder_versions yk_builder_command_receipts yk_builder_pages yk_builder_documents yk_projects; do
+  token="DELETE FROM ${table} WHERE LEFT(BINARY id,OCTET_LENGTH('phase2_verify_')) = BINARY 'phase2_verify_'"
+  [[ "${cleanup_events}" == *"${token}"* ]] || fail "cleanup is missing exact binary prefix delete for ${table}"
+  cleanup_events="${cleanup_events#*"${token}"}"
+done
+
+run_case missing_confirmation 0
+[[ "${CASE_STATUS}" -ne 0 ]] || fail "missing confirmation scenario unexpectedly succeeded"
+assert_contains "${CASE_OUTPUT}" "CONFIRM_BUILDER_MIGRATION_ROLLBACK=1"
+assert_not_contains "${CASE_EVENTS}" "down --to 001"
+
+run_case foreign 1
+[[ "${CASE_STATUS}" -ne 0 ]] || fail "foreign row scenario unexpectedly succeeded"
+assert_contains "${CASE_OUTPUT}" "non-synthetic Builder rows"
+assert_not_contains "${CASE_EVENTS}" "phase=synthetic_integration"
+assert_not_contains "${CASE_EVENTS}" "down --to 001"
+
+run_case case_variant 1
+[[ "${CASE_STATUS}" -ne 0 ]] || fail "case-variant business row scenario unexpectedly succeeded"
+assert_contains "${CASE_OUTPUT}" "non-synthetic Builder rows"
+assert_not_contains "${CASE_EVENTS}" "phase=synthetic_integration"
+assert_not_contains "${CASE_EVENTS}" "down --to 001"
+
+run_case wildcard_variant 1
+[[ "${CASE_STATUS}" -ne 0 ]] || fail "underscore-wildcard business row scenario unexpectedly succeeded"
+assert_contains "${CASE_OUTPUT}" "non-synthetic Builder rows"
+assert_not_contains "${CASE_EVENTS}" "phase=synthetic_integration"
+assert_not_contains "${CASE_EVENTS}" "down --to 001"
+
+run_case trap 1
+[[ "${CASE_STATUS}" -eq 42 ]] || fail "trap scenario status=${CASE_STATUS}, want original inspection status 42"
+assert_contains "${CASE_OUTPUT}" "attempting final migration up to 002"
+assert_contains "${CASE_OUTPUT}" "Manual recovery"
+assert_contains "${CASE_OUTPUT}" "--recover-002"
+assert_contains "${CASE_OUTPUT}" "BUILDER_MIGRATION_ENV_FILE="
+assert_contains "${CASE_OUTPUT}" "host=127.0.0.1:3307 database=contract_builder"
+assert_not_contains "${CASE_OUTPUT}" "contract-secret"
+assert_sequence "${CASE_EVENTS}" \
+  "go confirm=002 run ./backend/cmd/migrate down --to 001" \
+  "phase=after_down_schema" \
+  "go confirm= run ./backend/cmd/migrate up --to 002"
+
+run_case api_running 1
+[[ "${CASE_STATUS}" -ne 0 ]] || fail "api-running gate unexpectedly succeeded"
+assert_contains "${CASE_EVENTS}" "ps -q api"
+assert_not_contains "${CASE_EVENTS}" "go confirm="
+assert_not_contains "${CASE_EVENTS}" "down --to 001"
+
+for gate in port_mismatch database_mismatch connections root_permission root_empty root_invalid; do
+  run_case "${gate}" 1
+  [[ "${CASE_STATUS}" -ne 0 ]] || fail "${gate} gate unexpectedly succeeded"
+  assert_not_contains "${CASE_EVENTS}" "go confirm="
+  assert_not_contains "${CASE_EVENTS}" "down --to 001"
+done
+
+MALICIOUS_ENV_FILE="${TEMP_DIR}/malicious.env"
+MALICIOUS_MARKER="${TEMP_DIR}/must-not-exist"
+cat >"${MALICIOUS_ENV_FILE}" <<EOF
+MYSQL_HOST=mysql
+MYSQL_PORT=3307
+MYSQL_DATABASE=contract_builder
+MYSQL_USER=contract_user
+MYSQL_PASSWORD=\$(touch ${MALICIOUS_MARKER})
+EOF
+MALICIOUS_OUTPUT="${TEMP_DIR}/malicious.out"
+MALICIOUS_EVENTS="${TEMP_DIR}/malicious.events"
+: >"${MALICIOUS_EVENTS}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${MALICIOUS_ENV_FILE}" \
+  VERIFY_EVENT_LOG="${MALICIOUS_EVENTS}" \
+  VERIFY_STATE_FILE="${TEMP_DIR}/malicious.state" \
+  bash "${SCRIPT}" >"${MALICIOUS_OUTPUT}" 2>&1
+MALICIOUS_STATUS=$?
+set -e
+[[ "${MALICIOUS_STATUS}" -ne 0 ]] || fail "malicious env assignment unexpectedly succeeded"
+[[ ! -e "${MALICIOUS_MARKER}" ]] || fail "env parser executed command substitution"
+assert_not_contains "${MALICIOUS_EVENTS}" "docker"
+assert_not_contains "${MALICIOUS_EVENTS}" "down --to 001"
+
+MISSING_ROOT_ENV_FILE="${TEMP_DIR}/missing-root.env"
+grep -v '^MYSQL_ROOT_PASSWORD=' "${ENV_FILE}" >"${MISSING_ROOT_ENV_FILE}"
+MISSING_ROOT_OUTPUT="${TEMP_DIR}/missing-root.out"
+MISSING_ROOT_EVENTS="${TEMP_DIR}/missing-root.events"
+: >"${MISSING_ROOT_EVENTS}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${MISSING_ROOT_ENV_FILE}" \
+  VERIFY_EVENT_LOG="${MISSING_ROOT_EVENTS}" \
+  VERIFY_STATE_FILE="${TEMP_DIR}/missing-root.state" \
+  bash "${SCRIPT}" >"${MISSING_ROOT_OUTPUT}" 2>&1
+MISSING_ROOT_STATUS=$?
+set -e
+[[ "${MISSING_ROOT_STATUS}" -ne 0 ]] || fail "missing root password unexpectedly succeeded"
+assert_contains "${MISSING_ROOT_OUTPUT}" "MYSQL_ROOT_PASSWORD is required"
+assert_not_contains "${MISSING_ROOT_EVENTS}" "docker"
+assert_not_contains "${MISSING_ROOT_EVENTS}" "go confirm="
+
+RECOVERY_OUTPUT="${TEMP_DIR}/recovery.out"
+RECOVERY_EVENTS="${TEMP_DIR}/recovery.events"
+RECOVERY_STATE="${TEMP_DIR}/recovery.state"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  VERIFY_SCENARIO="recovery" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-002 >"${RECOVERY_OUTPUT}" 2>&1
+RECOVERY_STATUS=$?
+set -e
+[[ "${RECOVERY_STATUS}" -eq 0 ]] || fail "recovery mode exited ${RECOVERY_STATUS}: $(cat "${RECOVERY_OUTPUT}")"
+assert_contains "${RECOVERY_OUTPUT}" "host=127.0.0.1:3307 database=contract_builder"
+assert_not_contains "${RECOVERY_OUTPUT}" "contract-secret"
+assert_sequence "${RECOVERY_EVENTS}" \
+  "go confirm= run ./backend/cmd/migrate up --to 002" \
+  "go confirm= run ./backend/cmd/migrate verify --to 002" \
+  "go confirm= run ./backend/cmd/migrate status"
+assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
+assert_not_contains "${RECOVERY_EVENTS}" "phase=synthetic_integration"
+
+echo "verify-builder-migration contract passed"
