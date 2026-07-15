@@ -1,4 +1,9 @@
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import {
+  createRouter,
+  createWebHistory,
+  type RouteLocationNormalized,
+  type RouteRecordRaw,
+} from 'vue-router'
 import RoutedWorkspaceView from '../views/RoutedWorkspaceView.vue'
 import ThemeComponentPreviewView from '../views/ThemeComponentPreviewView.vue'
 import { appRouteMeta, routePathForView } from './routes'
@@ -14,6 +19,13 @@ const routes = [
       sectionKey: 'assetManagement',
       standalone: true,
     },
+  },
+  {
+    path: '/builder/:documentId',
+    name: 'builder-editor',
+    component: () => import('../features/builder/views/BuilderEditorView.vue'),
+    props: (route: RouteLocationNormalized) => ({ documentId: String(route.params.documentId) }),
+    meta: { standalone: true, requiresBuilderDocument: true },
   },
   ...appRouteMeta.map((item) => ({
   path: routePathForView(item.id),
