@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, ref, watch, type VNode } from 'vue'
+import { computed, h, nextTick, ref, watch, type VNode } from 'vue'
 import { NButton, NDropdown, type DropdownOption } from 'naive-ui'
 
 import type { BuilderNode, BuilderPage } from '../core/types'
@@ -17,6 +17,7 @@ const emit = defineEmits<{
 const collapsed = ref(new Set<string>())
 const focusedNodeId = ref(props.selectedNodeId ?? props.page.root.id)
 const treeRoot = ref<HTMLElement | null>(null)
+const activeMenuNodeId = ref<string | null>(null)
 const menuOptions: DropdownOption[] = [
   { label: '复制', key: 'duplicate' },
   { label: '删除', key: 'remove' },
@@ -55,10 +56,22 @@ const parentIds = computed(() => {
 })
 
 watch(
-  [() => props.selectedNodeId, () => props.page.root.id],
-  ([selectedNodeId, rootId]) => {
-    focusedNodeId.value = selectedNodeId ?? rootId
+  [visibleNodes, () => props.selectedNodeId, () => props.page.root.id],
+  ([nodes, selectedNodeId, rootId]) => {
+    const visibleIds = new Set(nodes.map((node) => node.id))
+    if (selectedNodeId !== null && visibleIds.has(selectedNodeId)) {
+      focusedNodeId.value = selectedNodeId
+    } else if (!visibleIds.has(focusedNodeId.value)) {
+      focusedNodeId.value = rootId
+    }
+    if (
+      activeMenuNodeId.value !== null &&
+      !visibleIds.has(activeMenuNodeId.value)
+    ) {
+      activeMenuNodeId.value = null
+    }
   },
+  { immediate: true },
 )
 
 function labelOf(node: BuilderNode): string {
@@ -68,6 +81,13 @@ function labelOf(node: BuilderNode): string {
 function setCollapsed(nodeId: string, value: boolean): void {
   if (value) collapsed.value.add(nodeId)
   else collapsed.value.delete(nodeId)
+  if (
+    value &&
+    !visibleNodes.value.some((node) => node.id === focusedNodeId.value)
+  ) {
+    focusedNodeId.value = nodeId
+    void nextTick(() => focusNode(nodeId))
+  }
 }
 
 function focusNode(nodeId: string): void {
@@ -79,6 +99,15 @@ function focusNode(nodeId: string): void {
 }
 
 function handleKeydown(event: KeyboardEvent, node: BuilderNode): void {
+  if (
+    activeMenuNodeId.value === node.id &&
+    ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape'].includes(
+      event.key,
+    )
+  ) {
+    // NDropdown owns these keys while its manual popup is open.
+    return
+  }
   const index = visibleNodes.value.findIndex((candidate) => candidate.id === node.id)
   const children = childrenOf(node)
   let target: string | undefined
@@ -109,6 +138,17 @@ function handleKeydown(event: KeyboardEvent, node: BuilderNode): void {
         target = parentIds.value.get(node.id)
       }
       break
+    case 'F10':
+      if (!event.shiftKey) return
+      activeMenuNodeId.value = node.id
+      break
+    case 'ContextMenu':
+      activeMenuNodeId.value = node.id
+      break
+    case 'Enter':
+    case ' ':
+      emit('select', node.id)
+      break
     default:
       return
   }
@@ -129,6 +169,7 @@ function renderNode(node: BuilderNode): VNode {
       tabindex: focusedNodeId.value === node.id ? 0 : -1,
       'aria-selected': props.selectedNodeId === node.id ? 'true' : 'false',
       'aria-expanded': children.length > 0 ? String(!isCollapsed) : undefined,
+      'aria-keyshortcuts': 'Shift+F10',
       'data-layer-node-id': node.id,
       onClick: () => {
         focusedNodeId.value = node.id
@@ -147,11 +188,13 @@ function renderNode(node: BuilderNode): VNode {
               {
                 quaternary: true,
                 size: 'tiny',
+                tabindex: -1,
                 'aria-label': `${isCollapsed ? '展开' : '折叠'} ${label}`,
                 onClick: (event: MouseEvent) => {
                   event.stopPropagation()
                   setCollapsed(node.id, !isCollapsed)
                 },
+                onKeydown: (event: KeyboardEvent) => event.stopPropagation(),
               },
               { default: () => (isCollapsed ? '›' : '⌄') },
             )
@@ -167,9 +210,19 @@ function renderNode(node: BuilderNode): VNode {
         h(
           NDropdown,
           {
-            trigger: 'click',
+            trigger: 'manual',
+            show: activeMenuNodeId.value === node.id,
             options: menuOptions,
-            onSelect: (key: string) => emit('action', node.id, key),
+            onClickoutside: () => {
+              activeMenuNodeId.value = null
+            },
+            onUpdateShow: (show: boolean) => {
+              if (!show) activeMenuNodeId.value = null
+            },
+            onSelect: (key: string) => {
+              activeMenuNodeId.value = null
+              emit('action', node.id, key)
+            },
           },
           {
             default: () =>
@@ -178,8 +231,15 @@ function renderNode(node: BuilderNode): VNode {
                 {
                   quaternary: true,
                   size: 'tiny',
+                  tabindex: -1,
                   'aria-label': `打开 ${label} 操作菜单`,
-                  onClick: (event: MouseEvent) => event.stopPropagation(),
+                  'aria-haspopup': 'menu',
+                  onClick: (event: MouseEvent) => {
+                    event.stopPropagation()
+                    activeMenuNodeId.value =
+                      activeMenuNodeId.value === node.id ? null : node.id
+                  },
+                  onKeydown: (event: KeyboardEvent) => event.stopPropagation(),
                 },
                 { default: () => '•••' },
               ),

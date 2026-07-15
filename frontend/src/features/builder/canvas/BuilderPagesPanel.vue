@@ -73,6 +73,7 @@ function movePage(page: BuilderPage, index: number): void {
 }
 
 function handlePageKeydown(event: KeyboardEvent, page: BuilderPage): void {
+  if (event.target !== event.currentTarget) return
   if (event.key === 'ArrowUp') {
     event.preventDefault()
     movePage(page, page.sortOrder - 1)

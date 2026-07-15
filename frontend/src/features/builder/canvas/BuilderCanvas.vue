@@ -26,6 +26,7 @@ const output = ref<HTMLElement | null>(null)
 const selection = reactive({ visible: false, left: 0, top: 0, width: 0, height: 0 })
 let resizeObserver: ResizeObserver | undefined
 let animationFrame: number | undefined
+let observedTarget: HTMLElement | undefined
 
 function selectedElement(): HTMLElement | undefined {
   if (props.selectedNodeId === null || output.value === null) return undefined
@@ -34,26 +35,35 @@ function selectedElement(): HTMLElement | undefined {
   )
 }
 
-function updateSelection(): void {
-  if (animationFrame !== undefined) cancelAnimationFrame(animationFrame)
+function observeSelectedTarget(target: HTMLElement | undefined): void {
+  if (target === observedTarget) return
+  if (observedTarget !== undefined) resizeObserver?.unobserve(observedTarget)
+  observedTarget = target
+  if (observedTarget !== undefined) resizeObserver?.observe(observedTarget)
+}
+
+function measureSelection(): void {
+  animationFrame = undefined
+  const host = viewport.value
+  const target = selectedElement()
+  observeSelectedTarget(target)
+  if (host === null || target === undefined) {
+    selection.visible = false
+    return
+  }
+  const hostRect = host.getBoundingClientRect()
+  const targetRect = target.getBoundingClientRect()
+  selection.left = targetRect.left - hostRect.left + host.scrollLeft
+  selection.top = targetRect.top - hostRect.top + host.scrollTop
+  selection.width = targetRect.width
+  selection.height = targetRect.height
+  selection.visible = true
+}
+
+function scheduleSelectionUpdate(): void {
+  if (animationFrame !== undefined) return
   animationFrame = requestAnimationFrame(() => {
-    animationFrame = undefined
-    const host = viewport.value
-    const target = selectedElement()
-    if (host === null || target === undefined) {
-      selection.visible = false
-      return
-    }
-    const hostRect = host.getBoundingClientRect()
-    const targetRect = target.getBoundingClientRect()
-    selection.left = targetRect.left - hostRect.left + host.scrollLeft
-    selection.top = targetRect.top - hostRect.top + host.scrollTop
-    selection.width = targetRect.width
-    selection.height = targetRect.height
-    selection.visible = true
-    resizeObserver?.disconnect()
-    resizeObserver?.observe(host)
-    resizeObserver?.observe(target)
+    measureSelection()
   })
 }
 
@@ -63,24 +73,26 @@ function handleViewportClick(event: MouseEvent): void {
 
 watch(
   () => props.selectedNodeId,
-  () => void nextTick(updateSelection),
+  () => void nextTick(scheduleSelectionUpdate),
 )
 
 onMounted(() => {
-  resizeObserver = new ResizeObserver(updateSelection)
+  resizeObserver = new ResizeObserver(scheduleSelectionUpdate)
+  if (viewport.value !== null) resizeObserver.observe(viewport.value)
   if (output.value !== null) resizeObserver.observe(output.value)
-  window.addEventListener('resize', updateSelection)
-  window.addEventListener('scroll', updateSelection, true)
-  updateSelection()
+  window.addEventListener('resize', scheduleSelectionUpdate)
+  window.addEventListener('scroll', scheduleSelectionUpdate, true)
+  scheduleSelectionUpdate()
 })
 
-onUpdated(() => updateSelection())
+onUpdated(() => scheduleSelectionUpdate())
 
 onBeforeUnmount(() => {
   if (animationFrame !== undefined) cancelAnimationFrame(animationFrame)
   resizeObserver?.disconnect()
-  window.removeEventListener('resize', updateSelection)
-  window.removeEventListener('scroll', updateSelection, true)
+  observedTarget = undefined
+  window.removeEventListener('resize', scheduleSelectionUpdate)
+  window.removeEventListener('scroll', scheduleSelectionUpdate, true)
 })
 </script>
 

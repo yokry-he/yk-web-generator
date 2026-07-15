@@ -156,15 +156,110 @@ describe('BuilderCanvas', () => {
     removeListener.mockRestore()
   })
 
-  it('contains one component failure without hiding its sibling tree', async () => {
-    const wrapper = mount(BuilderCanvas, { props: canvasFixture() })
+  it('keeps stable resize observations and coalesces observer callbacks', async () => {
+    let resizeCallback: ResizeObserverCallback | undefined
+    const observed = new Set<Element>()
+    const observe = vi.fn((element: Element) => observed.add(element))
+    const unobserve = vi.fn((element: Element) => observed.delete(element))
+    const disconnect = vi.fn(() => observed.clear())
+    class ControlledResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallback = callback
+      }
+      observe = observe
+      unobserve = unobserve
+      disconnect = disconnect
+    }
+    vi.stubGlobal('ResizeObserver', ControlledResizeObserver)
+
+    let frameId = 0
+    const frames = new Map<number, FrameRequestCallback>()
+    const requestFrame = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((callback) => {
+        frameId += 1
+        frames.set(frameId, callback)
+        return frameId
+      })
+    const cancelFrame = vi
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation((id) => {
+        frames.delete(id)
+      })
+    const flushFrames = async () => {
+      for (let cycle = 0; cycle < 10 && frames.size > 0; cycle += 1) {
+        const pending = [...frames.values()]
+        frames.clear()
+        for (const callback of pending) callback(0)
+        await nextTick()
+      }
+    }
+
+    const props = canvasFixture()
+    props.templatePackage.editorComponents.set('personal-hero', {
+      ...props.templatePackage.editorComponents.get('personal-hero')!,
+      preview: async () => slotPreview('personal-hero'),
+    })
+    props.selectedNodeId = 'hero-main'
+    const wrapper = mount(BuilderCanvas, { props })
+    await flushPromises()
+    await flushFrames()
+
+    const viewport = wrapper.element
+    const output = wrapper.get('[data-builder-output]').element
+    const target = wrapper.get('[data-builder-node-id="hero-main"]').element
+    expect(observed).toEqual(new Set([viewport, output, target]))
+    expect(disconnect).not.toHaveBeenCalled()
+
+    const requestCount = requestFrame.mock.calls.length
+    resizeCallback?.([], {} as ResizeObserver)
+    resizeCallback?.([], {} as ResizeObserver)
+    expect(requestFrame).toHaveBeenCalledTimes(requestCount + 1)
+    expect(observe).toHaveBeenCalledTimes(3)
+    expect(unobserve).not.toHaveBeenCalled()
+
+    await wrapper.setProps({ selectedNodeId: null })
+    await flushFrames()
+    expect(observed).toEqual(new Set([viewport, output]))
+    expect(unobserve).toHaveBeenCalledTimes(1)
+    expect(unobserve).toHaveBeenCalledWith(target)
+
+    wrapper.unmount()
+    expect(disconnect).toHaveBeenCalledTimes(1)
+    requestFrame.mockRestore()
+    cancelFrame.mockRestore()
+    vi.unstubAllGlobals()
+  })
+
+  it('contains one component failure while rendering its real sibling', async () => {
+    const props = canvasFixture()
+    const descriptor = props.templatePackage.editorComponents.get('personal-hero')!
+    props.templatePackage.editorComponents.set('personal-hero', {
+      ...descriptor,
+      preview: async () =>
+        defineComponent({
+          name: 'ConditionalPersonalHero',
+          props: { fail: Boolean },
+          setup: (previewProps) => () => {
+            if (previewProps.fail) throw new Error('secret stack and internal cause')
+            return h('div', { 'data-good-sibling': '' }, 'Good sibling')
+          },
+        }),
+    })
+    const container = props.page.root.children.default[0]!.children.default[0]!
+    const failing = container.children.default[0]!
+    failing.props = { ...failing.props, fail: true }
+    const good = structuredClone(failing)
+    good.id = 'good-sibling'
+    good.props = { ...good.props, fail: false }
+    container.children.default.push(good)
+    const wrapper = mount(BuilderCanvas, { props })
     await flushPromises()
 
     expect(wrapper.get('[role="alert"]').text()).toContain('personal-hero')
     expect(wrapper.get('[role="alert"]').text()).not.toContain('secret stack')
-    expect(wrapper.find('[data-builder-node-id="main-container"]').exists()).toBe(
-      true,
-    )
+    expect(wrapper.get('[data-builder-node-id="good-sibling"]')).toBeDefined()
+    expect(wrapper.get('[data-good-sibling]').text()).toBe('Good sibling')
     wrapper.unmount()
   })
 
@@ -247,6 +342,66 @@ describe('BuilderLayers', () => {
     first.unmount()
     second.unmount()
   })
+
+  it('keeps internal controls out of tab order and contains their arrow keys', async () => {
+    const page = createBuilderFixture().pages[0]!
+    const wrapper = mount(BuilderLayers, {
+      attachTo: document.body,
+      props: { page, selectedNodeId: null },
+    })
+    const root = wrapper.get('[role="treeitem"]')
+    const collapse = root.get('[aria-label="折叠 Home page"]')
+    const menu = root.get('[aria-label="打开 Home page 操作菜单"]')
+    expect(collapse.attributes('tabindex')).toBe('-1')
+    expect(menu.attributes('tabindex')).toBe('-1')
+
+    ;(collapse.element as HTMLElement).focus()
+    await collapse.trigger('keydown', { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(collapse.element)
+
+    ;(root.element as HTMLElement).focus()
+    await root.trigger('keydown', { key: 'F10', shiftKey: true })
+    expect(wrapper.findAllComponents(NDropdown)[0]!.props('show')).toBe(true)
+    await root.trigger('keydown', { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(root.element)
+    await root.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('action')?.[0]).toEqual([
+      'home-page-root',
+      'duplicate',
+    ])
+    wrapper.unmount()
+  })
+
+  it('repairs roving focus when collapsing an ancestor or replacing the page', async () => {
+    const page = createBuilderFixture().pages[0]!
+    const wrapper = mount(BuilderLayers, {
+      props: { page, selectedNodeId: 'hero-main' },
+    })
+
+    await wrapper
+      .get('[data-layer-node-id="home-page-root"]')
+      .get('[aria-label="折叠 Home page"]')
+      .trigger('click')
+    let tabbable = wrapper
+      .findAll('[role="treeitem"]')
+      .filter((item) => item.attributes('tabindex') === '0')
+    expect(tabbable).toHaveLength(1)
+    expect(tabbable[0]!.attributes('data-layer-node-id')).toBe('home-page-root')
+
+    const replacement = structuredClone(page)
+    replacement.root = {
+      ...replacement.root,
+      id: 'replacement-root',
+      editor: { locked: false, label: 'Replacement' },
+      children: {},
+    }
+    await wrapper.setProps({ page: replacement, selectedNodeId: 'missing-node' })
+    tabbable = wrapper
+      .findAll('[role="treeitem"]')
+      .filter((item) => item.attributes('tabindex') === '0')
+    expect(tabbable).toHaveLength(1)
+    expect(tabbable[0]!.attributes('data-layer-node-id')).toBe('replacement-root')
+  })
 })
 
 describe('BuilderPagesPanel', () => {
@@ -309,6 +464,25 @@ describe('BuilderPagesPanel', () => {
       { type: 'MovePage', pageId: 'work-page', index: 0 },
     ])
     expect(document.pages.map((page) => page.id)).toEqual(originalOrder)
+  })
+
+  it('does not reorder pages from arrow keys inside row controls', async () => {
+    const document = createBuilderFixture()
+    appendWorkPage(document)
+    const wrapper = mount(BuilderPagesPanel, {
+      props: {
+        document,
+        registry: createFixtureRegistry(),
+        selectedPageId: 'work-page',
+        createPage: vi.fn(),
+      },
+    })
+
+    await wrapper.get('[aria-label="页面名称 Work"]').trigger('keydown', {
+      key: 'ArrowUp',
+    })
+
+    expect(wrapper.emitted('dispatch')).toBeUndefined()
   })
 })
 
