@@ -252,6 +252,82 @@ describe('builder API client', () => {
     expect(new Headers(init.headers).has('Idempotency-Key')).toBe(false)
   })
 
+  it('accepts documented string boundaries in clone and document DTOs', async () => {
+    const cloned = clonedDocumentBody()
+    const page = cloned.document.pages[0]!
+    cloned.document = {
+      ...cloned.document,
+      globalSettings: {
+        ...cloned.document.globalSettings,
+        defaultThemeId: '',
+      },
+      pages: [
+        {
+          ...page,
+          key: '',
+          root: {
+            ...page.root,
+            bindings: {
+              ...page.root.bindings,
+              emptySource: { sourceId: '', path: 'hero.title' },
+            },
+          },
+        },
+        ...cloned.document.pages.slice(1),
+      ],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          {
+            project: {
+              id: 'project_clone',
+              name: 'Clone',
+              status: 'draft',
+              createdBy: 'builder.user@example.com',
+              createdAt: '2026-07-15T09:00:00Z',
+              updatedAt: '2026-07-15T09:00:00Z',
+            },
+            document: cloned,
+          },
+          {
+            status: 201,
+            headers: {
+              ETag: '"builder-bdoc_api-r0"',
+              'X-Request-ID': 'req_string_boundaries',
+            },
+          },
+        ),
+      ),
+    )
+
+    await expect(
+      createBuilderApiClient(() => 'token').cloneTemplate('btpl_api', {
+        versionNumber: 1,
+        projectName: 'Clone',
+      }),
+    ).resolves.toMatchObject({
+      project: { createdBy: 'builder.user@example.com' },
+      document: {
+        document: {
+          globalSettings: { defaultThemeId: '' },
+          pages: [
+            {
+              key: '',
+              root: {
+                bindings: {
+                  emptySource: { sourceId: '', path: 'hero.title' },
+                },
+              },
+            },
+          ],
+        },
+      },
+      requestId: 'req_string_boundaries',
+    })
+  })
+
   it('creates a version with If-Match and does not require a response ETag', async () => {
     const body = storedVersionBody()
     const fetchMock = vi

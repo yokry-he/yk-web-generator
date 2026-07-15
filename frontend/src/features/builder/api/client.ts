@@ -207,7 +207,7 @@ function isResponsiveValue(
 function isDataBinding(value: unknown): boolean {
   return (
     isRecord(value) &&
-    isNonEmptyString(value.sourceId) &&
+    isString(value.sourceId) &&
     isString(value.path)
   )
 }
@@ -272,7 +272,7 @@ function isBuilderPage(value: unknown): boolean {
   return (
     isRecord(value) &&
     isRepositoryId(value.id) &&
-    isNonEmptyString(value.key) &&
+    isString(value.key) &&
     isString(value.title) &&
     isString(value.routePath) &&
     isSafeRevision(value.sortOrder) &&
@@ -292,7 +292,7 @@ function isBuilderDocument(value: unknown): value is BuilderDocument {
     value.schemaVersion !== 1 ||
     !isSafeRevision(value.revision) ||
     !isRecord(value.globalSettings) ||
-    !isNonEmptyString(value.globalSettings.defaultThemeId) ||
+    !isString(value.globalSettings.defaultThemeId) ||
     !Array.isArray(value.globalSettings.breakpoints) ||
     !value.globalSettings.breakpoints.every(
       (breakpoint) =>
@@ -379,7 +379,7 @@ function isBuilderProject(value: unknown): value is BuilderProject {
     isNonEmptyString(value.name) &&
     isOptionalString(value.description) &&
     value.status === 'draft' &&
-    isRepositoryId(value.createdBy) &&
+    isNonEmptyString(value.createdBy) &&
     isTimestamp(value.createdAt) &&
     isTimestamp(value.updatedAt)
   )
