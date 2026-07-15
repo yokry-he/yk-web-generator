@@ -123,6 +123,42 @@ func validateClaimedCommandScope(batch CommandBatch, scope commandScope) error {
 	return nil
 }
 
+func mergeCommandScopes(current, next commandScope) (commandScope, error) {
+	if current.Global && next.PageID != "" || next.Global && current.PageID != "" || current.PageID != "" && next.PageID != "" && current.PageID != next.PageID {
+		return commandScope{}, fmt.Errorf("mixed or cross-page command batch: %w", ErrCommandScope)
+	}
+	current.Global = current.Global || next.Global
+	current.Restore = current.Restore || next.Restore
+	if current.PageID == "" {
+		current.PageID = next.PageID
+	}
+	return current, nil
+}
+
+func planCommandBatch(document builder.Document, registry *builder.Registry, commands []builder.Command) (builder.Document, commandScope, error) {
+	working, err := cloneBuilderDocument(document)
+	if err != nil {
+		return builder.Document{}, commandScope{}, err
+	}
+	var scope commandScope
+	for _, command := range commands {
+		commandScope, err := classifyCommandScope(working, []builder.Command{command})
+		if err != nil {
+			return builder.Document{}, commandScope, err
+		}
+		scope, err = mergeCommandScopes(scope, commandScope)
+		if err != nil {
+			return builder.Document{}, commandScope, err
+		}
+		next, _, err := builder.ApplyCommand(working, registry, command)
+		if err != nil {
+			return builder.Document{}, commandScope, fmt.Errorf("apply builder command %s: %w: %v", command.Type, ErrValidation, err)
+		}
+		working = next
+	}
+	return working, scope, nil
+}
+
 // ApplyCommandBatch executes a public batch against the latest locked
 // aggregate. Idempotency reservation and replay are intentionally Task 8.
 func (service *Service) ApplyCommandBatch(ctx context.Context, actor Actor, request CommandBatch) (CommandBatchResult, error) {
@@ -139,8 +175,28 @@ func (service *Service) ApplyCommandBatch(ctx context.Context, actor Actor, requ
 	if err != nil {
 		return CommandBatchResult{}, err
 	}
+	projection, err := service.read.GetDocumentProject(ctx, batch.DocumentID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return CommandBatchResult{}, ErrNotFound
+		}
+		return CommandBatchResult{}, err
+	}
+	if projection.DocumentID != batch.DocumentID || !ValidRepositoryID(projection.ProjectID) || projection.ProjectCreatedBy != actor.ID && !actor.HasPermission(adminPermission) {
+		return CommandBatchResult{}, ErrNotFound
+	}
 	var result CommandBatchResult
 	err = service.transactions.WithinTransaction(ctx, func(store Store) error {
+		project, err := store.GetProject(ctx, projection.ProjectID, LockUpdate)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if project.ID != projection.ProjectID || !service.actorCanAccessProject(actor, project) {
+			return ErrNotFound
+		}
 		current, err := store.GetDocument(ctx, batch.DocumentID, LockUpdate)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
@@ -148,15 +204,11 @@ func (service *Service) ApplyCommandBatch(ctx context.Context, actor Actor, requ
 			}
 			return err
 		}
-		project, err := store.GetProject(ctx, current.Document.ProjectID, LockUpdate)
-		if err != nil {
-			if errors.Is(err, ErrNotFound) {
-				return ErrNotFound
-			}
-			return err
-		}
-		if !service.actorCanAccessProject(actor, project) {
+		if current.Document.ID != projection.DocumentID || current.Document.ProjectID != projection.ProjectID {
 			return ErrNotFound
+		}
+		if current.Status != DocumentDraft {
+			return fmt.Errorf("builder document is not editable: %w", ErrValidation)
 		}
 		expectedBuilderRevision, err := BuilderRevision(current.Revision)
 		if err != nil || current.Document.Revision != expectedBuilderRevision {
@@ -167,7 +219,11 @@ func (service *Service) ApplyCommandBatch(ctx context.Context, actor Actor, requ
 				return ErrRevisionOutOfRange
 			}
 		}
-		scope, err := classifyCommandScope(current.Document, batch.Commands)
+		registry, err := service.registry.RegistryFor(current.Document.TemplatePackageID)
+		if err != nil {
+			return err
+		}
+		working, scope, err := planCommandBatch(current.Document, registry, batch.Commands)
 		if err != nil {
 			return err
 		}
@@ -192,18 +248,6 @@ func (service *Service) ApplyCommandBatch(ctx context.Context, actor Actor, requ
 		}
 		if current.Revision >= MaxJavaScriptSafeInteger {
 			return ErrRevisionOutOfRange
-		}
-		registry, err := service.registry.RegistryFor(current.Document.TemplatePackageID)
-		if err != nil {
-			return err
-		}
-		working := current.Document
-		for _, command := range batch.Commands {
-			next, _, err := builder.ApplyCommand(working, registry, command)
-			if err != nil {
-				return fmt.Errorf("apply builder command %s: %w: %v", command.Type, ErrValidation, err)
-			}
-			working = next
 		}
 		working.ID = current.Document.ID
 		working.ProjectID = current.Document.ProjectID

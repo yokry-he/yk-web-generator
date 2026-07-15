@@ -172,6 +172,110 @@ func TestGlobalAndRestoreBatchesUseMinimalSaveSets(t *testing.T) {
 	}
 }
 
+func TestApplyCommandBatchAuthorizesProjectionBeforeAggregateLock(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 1, 1)
+	fixture.transactions.read.projection.ProjectCreatedBy = "owner"
+	fixture.store.documentErr = ErrValidation
+	basePage := uint64(1)
+	_, unauthorizedErr := fixture.service.ApplyCommandBatch(t.Context(), NewActor("other", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
+	fixture.transactions.read.missing = true
+	_, missingErr := fixture.service.ApplyCommandBatch(t.Context(), NewActor("other", nil), CommandBatch{DocumentID: "bdoc_missing_commands", BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
+	if !errors.Is(unauthorizedErr, ErrNotFound) || unauthorizedErr.Error() != missingErr.Error() || fixture.transactions.withinCalls != 0 || fixture.store.documentCalls != 0 {
+		t.Fatalf("private corruption leaked: unauthorized=%v missing=%v tx=%d documentCalls=%d", unauthorizedErr, missingErr, fixture.transactions.withinCalls, fixture.store.documentCalls)
+	}
+}
+
+func TestApplyCommandBatchLocksProjectBeforeDocument(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 1, 1)
+	basePage := uint64(1)
+	if _, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(fixture.store.lockOrder) != "[project document]" {
+		t.Fatalf("lock order = %v", fixture.store.lockOrder)
+	}
+}
+
+func TestBatchPlansCommandsAgainstEvolvingTree(t *testing.T) {
+	tests := []struct {
+		name     string
+		commands func(builder.Document) []builder.Command
+		wantID   string
+	}{
+		{
+			name: "insert then update",
+			commands: func(document builder.Document) []builder.Command {
+				node := commandNodeClone(t, document, "hero-main", "hero-inserted")
+				return []builder.Command{{Type: builder.CommandInsertNode, ParentID: "home-hero-container", Slot: "default", Index: 1, Node: node}, {Type: builder.CommandUpdateProps, NodeID: "hero-inserted", Patch: map[string]any{"heading": "inserted updated"}}}
+			},
+			wantID: "hero-inserted",
+		},
+		{
+			name: "duplicate then move",
+			commands: func(builder.Document) []builder.Command {
+				return []builder.Command{{Type: builder.CommandDuplicateNode, NodeID: "hero-main", NewIDs: map[string]string{"hero-main": "hero-duplicated"}}, {Type: builder.CommandMoveNode, NodeID: "hero-duplicated", ParentID: "home-hero-container", Slot: "default", Index: 0}}
+			},
+			wantID: "hero-duplicated",
+		},
+		{
+			name: "wrap then update wrapper",
+			commands: func(document builder.Document) []builder.Command {
+				wrapper := commandNodeClone(t, document, "home-hero-container", "hero-wrapper")
+				wrapper.Kind, wrapper.ComponentType = builder.NodeStack, "layout.stack"
+				wrapper.Children["default"] = []*builder.Node{}
+				return []builder.Command{{Type: builder.CommandWrapNodes, NodeIDs: []string{"hero-main"}, ParentID: "home-hero-container", Slot: "default", Index: 0, Wrapper: wrapper}, {Type: builder.CommandUpdateProps, NodeID: "hero-wrapper", Patch: map[string]any{"planned": true}}}
+			},
+			wantID: "hero-wrapper",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newCommandServiceFixture(t, 2, 3)
+			basePage := uint64(3)
+			result, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 2, PageID: "home-page", BasePageRevision: &basePage, Commands: test.commands(fixture.store.document.Document)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if commandFindNode(result.Document, test.wantID) == nil || result.Revision != 3 || result.PageRevisions["home-page"] != 4 {
+				t.Fatalf("planned result = %+v", result)
+			}
+		})
+	}
+}
+
+func TestBatchEvolvingScopeRejectsCrossPageAndRemovedNodeReferences(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 2, 3)
+	document := twoPageCommandDocument(t)
+	document.ID, document.ProjectID, document.Revision = fixture.documentID, fixture.store.project.ID, 2
+	fixture.store.document = storedDocumentForTest(document, 2, "actor-1")
+	fixture.store.document.PageRevisions["home-page"], fixture.store.document.PageRevisions["second-page"] = 3, 0
+	basePage := uint64(3)
+	inserted := commandNodeClone(t, document, "hero-main", "hero-new-cross-page")
+	_, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 2, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandInsertNode, ParentID: "home-hero-container", Slot: "default", Index: 1, Node: inserted}, {Type: builder.CommandMoveNode, NodeID: "hero-new-cross-page", ParentID: "home-hero-container-p2", Slot: "default", Index: 0}}})
+	if !errors.Is(err, ErrCommandScope) || fixture.store.saveCalls != 0 {
+		t.Fatalf("new node cross-page error=%v saves=%d", err, fixture.store.saveCalls)
+	}
+	fixture = newCommandServiceFixture(t, 2, 3)
+	_, err = fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 2, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandRemoveNode, NodeID: "hero-main"}, {Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "removed"}}}})
+	if !errors.Is(err, ErrValidation) || fixture.store.saveCalls != 0 {
+		t.Fatalf("removed node reference error=%v saves=%d", err, fixture.store.saveCalls)
+	}
+}
+
+func TestArchivedDocumentRejectsOwnerAndAdminBatches(t *testing.T) {
+	for name, actor := range map[string]Actor{"owner": NewActor("actor-1", nil), "admin": NewActor("admin", []string{adminPermission})} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newCommandServiceFixture(t, 1, 1)
+			fixture.store.document.Status = DocumentArchived
+			basePage := uint64(1)
+			_, err := fixture.service.ApplyCommandBatch(t.Context(), actor, CommandBatch{DocumentID: fixture.documentID, BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
+			if !errors.Is(err, ErrValidation) || fixture.store.saveCalls != 0 {
+				t.Fatalf("archived batch error=%v saves=%d", err, fixture.store.saveCalls)
+			}
+		})
+	}
+}
+
 func TestSuccessfulBatchIncrementsGlobalAndAffectedPageOnce(t *testing.T) {
 	fixture := newCommandServiceFixture(t, 8, 2)
 	basePage := uint64(2)
@@ -234,9 +338,10 @@ func twoPageCommandDocument(t *testing.T) builder.Document {
 }
 
 type commandServiceFixture struct {
-	service    *Service
-	store      *commandStoreFake
-	documentID string
+	service      *Service
+	store        *commandStoreFake
+	transactions *commandTransactionsFake
+	documentID   string
 }
 
 func newCommandServiceFixture(t *testing.T, revision, pageRevision uint64) commandServiceFixture {
@@ -251,22 +356,27 @@ func newCommandServiceFixture(t *testing.T, revision, pageRevision uint64) comma
 	stored := storedDocumentForTest(document, revision, "actor-1")
 	stored.PageRevisions[document.Pages[0].ID] = pageRevision
 	store := &commandStoreFake{project: StoredProject{ID: document.ProjectID, CreatedBy: "actor-1"}, document: stored}
-	transactions := &commandTransactionsFake{store: store}
+	read := &commandReadStoreFake{projection: DocumentProjectAccess{DocumentID: document.ID, ProjectID: document.ProjectID, ProjectCreatedBy: "actor-1"}}
+	transactions := &commandTransactionsFake{store: store, read: read}
 	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
-	return commandServiceFixture{service: service, store: store, documentID: document.ID}
+	return commandServiceFixture{service: service, store: store, transactions: transactions, documentID: document.ID}
 }
 
 type commandStoreFake struct {
 	storeFake
-	project   StoredProject
-	document  StoredDocument
-	saved     StoredDocument
-	saveSet   SaveSet
-	saveCalls int
-	saveErr   error
+	project       StoredProject
+	document      StoredDocument
+	saved         StoredDocument
+	saveSet       SaveSet
+	saveCalls     int
+	saveErr       error
+	documentErr   error
+	documentCalls int
+	lockOrder     []string
 }
 
 func (store *commandStoreFake) GetProject(_ context.Context, id string, lock LockMode) (StoredProject, error) {
+	store.lockOrder = append(store.lockOrder, "project")
 	if id != store.project.ID || lock != LockUpdate {
 		return StoredProject{}, ErrNotFound
 	}
@@ -274,6 +384,11 @@ func (store *commandStoreFake) GetProject(_ context.Context, id string, lock Loc
 }
 
 func (store *commandStoreFake) GetDocument(_ context.Context, id string, lock LockMode) (StoredDocument, error) {
+	store.documentCalls++
+	store.lockOrder = append(store.lockOrder, "document")
+	if store.documentErr != nil {
+		return StoredDocument{}, store.documentErr
+	}
 	if id != store.document.Document.ID || lock != LockUpdate {
 		return StoredDocument{}, ErrNotFound
 	}
@@ -293,10 +408,62 @@ func (store *commandStoreFake) SaveDocument(_ context.Context, document StoredDo
 	return nil
 }
 
-type commandTransactionsFake struct{ store *commandStoreFake }
+type commandReadStoreFake struct {
+	readStoreFake
+	projection DocumentProjectAccess
+	missing    bool
+}
+
+func (read *commandReadStoreFake) GetDocumentProject(_ context.Context, id string) (DocumentProjectAccess, error) {
+	if read.missing || id != read.projection.DocumentID {
+		return DocumentProjectAccess{}, ErrNotFound
+	}
+	return read.projection, nil
+}
+
+type commandTransactionsFake struct {
+	store       *commandStoreFake
+	read        *commandReadStoreFake
+	withinCalls int
+}
 
 func (transactions *commandTransactionsFake) WithinTransaction(ctx context.Context, callback func(Store) error) error {
+	transactions.withinCalls++
 	return callback(transactions.store)
 }
 
-func (transactions *commandTransactionsFake) ReadStore() ReadStore { return readStoreFake{} }
+func (transactions *commandTransactionsFake) ReadStore() ReadStore { return transactions.read }
+
+func commandFindNode(document builder.Document, id string) *builder.Node {
+	for pageIndex := range document.Pages {
+		stack := []*builder.Node{document.Pages[pageIndex].Root}
+		for len(stack) != 0 {
+			node := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if node == nil {
+				continue
+			}
+			if node.ID == id {
+				return node
+			}
+			for _, children := range node.Children {
+				stack = append(stack, children...)
+			}
+		}
+	}
+	return nil
+}
+
+func commandNodeClone(t *testing.T, document builder.Document, sourceID, targetID string) *builder.Node {
+	t.Helper()
+	owned, err := cloneBuilderDocument(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := commandFindNode(owned, sourceID)
+	if node == nil {
+		t.Fatalf("source node %s missing", sourceID)
+	}
+	node.ID = targetID
+	return node
+}

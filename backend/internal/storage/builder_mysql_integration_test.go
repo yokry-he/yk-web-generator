@@ -413,6 +413,49 @@ func TestMySQLBuilderTemplateAuthorizationLockOrdering(t *testing.T) {
 	}
 }
 
+func TestMySQLBuilderCommandProjectDocumentLockOrderAvoidsDeadlock(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "command_lock_order")
+	service, err := builderapp.NewService(transactions, integrationClock{stored.UpdatedAt.Add(time.Second)}, &integrationIDGenerator{}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	projectLocked, allowDocument := make(chan struct{}), make(chan struct{})
+	lockerDone := make(chan error, 1)
+	go func() {
+		lockerDone <- transactions.WithinTransaction(context.Background(), func(store builderapp.Store) error {
+			if _, err := store.GetProject(context.Background(), stored.Document.ProjectID, builderapp.LockUpdate); err != nil {
+				return err
+			}
+			close(projectLocked)
+			<-allowDocument
+			_, err := store.GetDocument(context.Background(), stored.Document.ID, builderapp.LockUpdate)
+			return err
+		})
+	}()
+	<-projectLocked
+	basePage := uint64(0)
+	applyDone := make(chan error, 1)
+	go func() {
+		_, err := service.ApplyCommandBatch(context.Background(), builderapp.NewActor("user_test", nil), builderapp.CommandBatch{DocumentID: stored.Document.ID, BaseRevision: 0, PageID: stored.Document.Pages[0].ID, BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "lock ordered"}}}})
+		applyDone <- err
+	}()
+	select {
+	case err := <-applyDone:
+		t.Fatalf("apply bypassed held project lock: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(allowDocument)
+	if err := <-lockerDone; err != nil {
+		t.Fatalf("project-document locker: %v", err)
+	}
+	if err := <-applyDone; err != nil {
+		t.Fatalf("ordered apply: %v", err)
+	}
+}
+
 func TestMySQLBuilderRepositoryEnforcesLogicalPageJSONLimit(t *testing.T) {
 	db := builderIntegrationDB(t)
 	defaultTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
