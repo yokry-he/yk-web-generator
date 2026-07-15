@@ -119,7 +119,7 @@ BuilderDocument
 
 新增编辑命令时，应在两端命令联合类型中增加明确的 JSON 字段，保持零值、显式 `null` 和字段存在性语义；实现必须不修改输入，并提供能精确恢复原状态的紧凑 inverse。命令测试至少覆盖成功、inverse 往返、非法 ID/索引/放置关系、调用方传入对象的所有权和失败原子性。
 
-Go 侧跨层复制统一调用 `builder.CloneDocument` 与 `builder.CloneCommands`，`builderapp` 不再维护第二份 Builder 字段拷贝清单。一次 clone 会在整份文档或整批命令范围内拒绝共享 Node、共享 map、引用环和重叠 slice backing range；独立但等值的对象合法。clone 先执行资源与身份预检再分配输出，节点使用显式栈，允许 6,000 层合法节点树；当前 fail-closed 上限为 10,000 个节点、100,000 个动态值和 256 层动态容器。动态值只接受 JSON 值域（含 array、命名标量/map/slice、有效 `json.Number`），拒绝非有限浮点数、无效 `json.Number`、指针、函数、channel 和其他不支持类型。新增 `builder.Command` 字段时必须同步扩展 canonical clone，并更新字段清单漂移测试。
+Go 侧跨层复制统一调用 `builder.CloneDocument` 与 `builder.CloneCommands`，`builderapp` 不再维护第二份 Builder 字段拷贝清单。一次 clone 会在整份文档或整批命令范围内拒绝共享 Node、共享 map、引用环和重叠 slice backing range；独立但等值的对象合法。slice range 在预检完成后统一排序并以 O(n log n) 检测重叠，预检状态会持有真实输入 backing storage 到 clone 结束，避免 GC 地址复用误报。clone 先执行资源与身份预检再分配输出，节点使用不构造临时 Document 的共用显式 walker，允许 6,000 层合法节点树；当前 fail-closed 上限为 10,000 个真实输入节点、100,000 个真实动态值和 256 层动态容器。动态值只接受 JSON 值域（含 array、无自定义 marshaler 的命名标量/map/slice、有效 `json.Number`）；除精确 `json.Number` 外，实现 `json.Marshaler` 或 `encoding.TextMarshaler` 的具体类型及其指针类型会在预检中拒绝且不会执行 marshaler，同时继续拒绝非有限浮点数、无效 `json.Number`、指针、函数、channel 和其他不支持类型。新增 `builder.Command` 字段时必须同步扩展 canonical clone，并更新字段清单漂移测试。
 
 `UpdateProps` 的公共协议是 `{ patch, removeKeys? }`：`patch` 只承载可序列化的新值，删除必须放入唯一、非空且不与 `patch` 键重叠的 `removeKeys`。禁止用 `patch: { key: undefined }` 表示删除，因为 JSON 序列化会静默丢失该键，使前后端执行不同的命令。执行时先写入 `patch` 再删除 `removeKeys`；任何字段非法时整条命令原子失败。内部 `RestoreProps` inverse 保存完整的旧 props，也必须保持 JSON-compatible。
 

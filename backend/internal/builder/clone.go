@@ -1,10 +1,14 @@
 package builder
 
 import (
+	"encoding"
 	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
+	"runtime"
+	"sort"
+	"strings"
 )
 
 // Clone budgets are deliberately well above the supported 6,000-level node
@@ -25,25 +29,60 @@ type cloneMapIdentity struct {
 type cloneSliceRange struct {
 	start uintptr
 	end   uintptr
-	path  string
+	path  *clonePath
+	hold  reflect.Value
+}
+
+type clonePath struct {
+	parent  *clonePath
+	segment string
+}
+
+func rootClonePath(name string) *clonePath { return &clonePath{segment: name} }
+
+func (path *clonePath) child(segment string) *clonePath {
+	return &clonePath{parent: path, segment: segment}
+}
+
+func (path *clonePath) field(name string) *clonePath { return path.child("." + name) }
+func (path *clonePath) index(index int) *clonePath {
+	return path.child(fmt.Sprintf("[%d]", index))
+}
+func (path *clonePath) key(key string) *clonePath {
+	return path.child(fmt.Sprintf("[%q]", key))
+}
+
+func (path *clonePath) String() string {
+	if path == nil {
+		return ""
+	}
+	segments := make([]string, 0, 8)
+	for current := path; current != nil; current = current.parent {
+		segments = append(segments, current.segment)
+	}
+	var result strings.Builder
+	for index := len(segments) - 1; index >= 0; index-- {
+		result.WriteString(segments[index])
+	}
+	return result.String()
 }
 
 type clonePreflight struct {
-	nodes         map[*Node]string
-	maps          map[cloneMapIdentity]string
+	nodes         map[*Node]*clonePath
+	maps          map[cloneMapIdentity]*clonePath
 	activeMaps    map[cloneMapIdentity]bool
 	slices        []cloneSliceRange
-	activeSlices  map[[2]uintptr]bool
+	exactSlices   map[[2]uintptr]*clonePath
 	nodeCount     int
 	dynamicValues int
 }
 
 func newClonePreflight() *clonePreflight {
 	return &clonePreflight{
-		nodes:        make(map[*Node]string),
-		maps:         make(map[cloneMapIdentity]string),
-		activeMaps:   make(map[cloneMapIdentity]bool),
-		activeSlices: make(map[[2]uintptr]bool),
+		nodes:       make(map[*Node]*clonePath),
+		maps:        make(map[cloneMapIdentity]*clonePath),
+		activeMaps:  make(map[cloneMapIdentity]bool),
+		exactSlices: make(map[[2]uintptr]*clonePath),
 	}
 }
 
@@ -52,7 +91,11 @@ func newClonePreflight() *clonePreflight {
 // cycles and aliasing therefore fail closed instead of becoming shared output.
 func CloneDocument(input Document) (Document, error) {
 	state := newClonePreflight()
-	if err := state.document(input, "document"); err != nil {
+	defer func() { runtime.KeepAlive(state) }()
+	if err := state.document(input, rootClonePath("document")); err != nil {
+		return Document{}, err
+	}
+	if err := state.finalizeSlices(); err != nil {
 		return Document{}, err
 	}
 	return cloneDocumentAllocated(input)
@@ -65,16 +108,21 @@ func CloneCommands(input []Command) ([]Command, error) {
 		return nil, nil
 	}
 	state := newClonePreflight()
-	if err := state.consumeValues(len(input), "commands"); err != nil {
+	defer func() { runtime.KeepAlive(state) }()
+	path := rootClonePath("commands")
+	if err := state.consumeValues(len(input), path); err != nil {
 		return nil, err
 	}
-	if err := state.claimSlice(reflect.ValueOf(input), "commands"); err != nil {
+	if err := state.claimSlice(reflect.ValueOf(input), path); err != nil {
 		return nil, err
 	}
 	for index := range input {
-		if err := state.command(input[index], fmt.Sprintf("commands[%d]", index)); err != nil {
+		if err := state.command(input[index], path.index(index)); err != nil {
 			return nil, err
 		}
+	}
+	if err := state.finalizeSlices(); err != nil {
+		return nil, err
 	}
 	out := make([]Command, len(input))
 	for index := range input {
@@ -87,11 +135,11 @@ func CloneCommands(input []Command) ([]Command, error) {
 	return out, nil
 }
 
-func (state *clonePreflight) document(input Document, path string) error {
+func (state *clonePreflight) document(input Document, path *clonePath) error {
 	for _, item := range []struct {
 		value any
-		path  string
-	}{{input.AssetIDs, path + ".assetIds"}, {input.GlobalSettings.Breakpoints, path + ".globalSettings.breakpoints"}, {input.Pages, path + ".pages"}} {
+		path  *clonePath
+	}{{input.AssetIDs, path.field("assetIds")}, {input.GlobalSettings.Breakpoints, path.field("globalSettings").field("breakpoints")}, {input.Pages, path.field("pages")}} {
 		if err := state.consumeValues(reflect.ValueOf(item.value).Len(), item.path); err != nil {
 			return err
 		}
@@ -99,19 +147,22 @@ func (state *clonePreflight) document(input Document, path string) error {
 			return err
 		}
 	}
-	if err := state.dynamic(reflect.ValueOf(input.DataSources), path+".dataSources", 0); err != nil {
+	if err := state.dynamic(reflect.ValueOf(input.DataSources), path.field("dataSources"), 0); err != nil {
 		return err
 	}
-	stack := make([]struct {
-		node *Node
-		path string
-	}, 0, len(input.Pages))
+	stack := make([]nodePreflightVisit, 0, len(input.Pages))
 	for index := range input.Pages {
-		stack = append(stack, struct {
-			node *Node
-			path string
-		}{input.Pages[index].Root, fmt.Sprintf("%s.pages[%d].root", path, index)})
+		stack = append(stack, nodePreflightVisit{node: input.Pages[index].Root, path: path.field("pages").index(index).field("root")})
 	}
+	return state.walkNodes(stack)
+}
+
+type nodePreflightVisit struct {
+	node *Node
+	path *clonePath
+}
+
+func (state *clonePreflight) walkNodes(stack []nodePreflightVisit) error {
 	for len(stack) > 0 {
 		entry := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
@@ -123,35 +174,33 @@ func (state *clonePreflight) document(input Document, path string) error {
 		}
 		state.nodeCount++
 		if state.nodeCount > MaxCloneNodes {
-			return fmt.Errorf("clone builder document exceeds node budget %d", MaxCloneNodes)
+			return fmt.Errorf("clone builder nodes exceed node budget %d", MaxCloneNodes)
 		}
 		state.nodes[entry.node] = entry.path
 		if err := state.nodeDynamic(entry.node, entry.path); err != nil {
 			return err
 		}
-		for _, children := range entry.node.Children {
+		for slot, children := range entry.node.Children {
 			for index := len(children) - 1; index >= 0; index-- {
-				// Keep traversal paths constant-size for valid deep trees. Root-field
-				// paths still identify aggregate aliases without O(depth^2) strings.
-				stack = append(stack, struct {
-					node *Node
-					path string
-				}{children[index], entry.path})
+				stack = append(stack, nodePreflightVisit{
+					node: children[index],
+					path: entry.path.field("children").key(slot).index(index),
+				})
 			}
 		}
 	}
 	return nil
 }
 
-func (state *clonePreflight) nodeTree(node *Node, path string) error {
-	return state.document(Document{Pages: []Page{{Root: node}}}, path)
+func (state *clonePreflight) nodeTree(node *Node, path *clonePath) error {
+	return state.walkNodes([]nodePreflightVisit{{node: node, path: path}})
 }
 
-func (state *clonePreflight) nodeDynamic(node *Node, path string) error {
+func (state *clonePreflight) nodeDynamic(node *Node, path *clonePath) error {
 	for _, item := range []struct {
 		value any
-		path  string
-	}{{node.Styles, path + ".styles"}, {node.Responsive, path + ".responsive"}, {node.Bindings, path + ".bindings"}, {node.Children, path + ".children"}} {
+		path  *clonePath
+	}{{node.Styles, path.field("styles")}, {node.Responsive, path.field("responsive")}, {node.Bindings, path.field("bindings")}, {node.Children, path.field("children")}} {
 		if err := state.consumeValues(reflect.ValueOf(item.value).Len(), item.path); err != nil {
 			return err
 		}
@@ -159,50 +208,51 @@ func (state *clonePreflight) nodeDynamic(node *Node, path string) error {
 			return err
 		}
 	}
-	if err := state.consumeValues(len(node.Effects), path+".effects"); err != nil {
+	if err := state.consumeValues(len(node.Effects), path.field("effects")); err != nil {
 		return err
 	}
-	if err := state.claimSlice(reflect.ValueOf(node.Effects), path+".effects"); err != nil {
+	if err := state.claimSlice(reflect.ValueOf(node.Effects), path.field("effects")); err != nil {
 		return err
 	}
 	for slot, children := range node.Children {
-		if err := state.consumeValues(len(children), fmt.Sprintf("%s.children[%q]", path, slot)); err != nil {
+		childrenPath := path.field("children").key(slot)
+		if err := state.consumeValues(len(children), childrenPath); err != nil {
 			return err
 		}
-		if err := state.claimSlice(reflect.ValueOf(children), fmt.Sprintf("%s.children[%q]", path, slot)); err != nil {
+		if err := state.claimSlice(reflect.ValueOf(children), childrenPath); err != nil {
 			return err
 		}
 	}
 	values := []struct {
 		value any
-		path  string
+		path  *clonePath
 	}{
-		{node.Props, path + ".props"},
-		{node.Visibility.Base, path + ".visibility.base"},
+		{node.Props, path.field("props")},
+		{node.Visibility.Base, path.field("visibility").field("base")},
 	}
 	for key, responsive := range node.Styles {
-		values = appendResponsiveValues(values, responsive, fmt.Sprintf("%s.styles[%q]", path, key))
+		values = appendResponsiveValues(values, responsive, path.field("styles").key(key))
 	}
 	for key, responsive := range node.Responsive {
-		values = appendResponsiveValues(values, responsive, fmt.Sprintf("%s.responsive[%q]", path, key))
+		values = appendResponsiveValues(values, responsive, path.field("responsive").key(key))
 	}
 	if node.Visibility.HasTablet() {
 		values = append(values, struct {
 			value any
-			path  string
-		}{node.Visibility.Tablet, path + ".visibility.tablet"})
+			path  *clonePath
+		}{node.Visibility.Tablet, path.field("visibility").field("tablet")})
 	}
 	if node.Visibility.HasDesktop() {
 		values = append(values, struct {
 			value any
-			path  string
-		}{node.Visibility.Desktop, path + ".visibility.desktop"})
+			path  *clonePath
+		}{node.Visibility.Desktop, path.field("visibility").field("desktop")})
 	}
 	for index := range node.Effects {
 		values = append(values, struct {
 			value any
-			path  string
-		}{node.Effects[index].Options, fmt.Sprintf("%s.effects[%d].options", path, index)})
+			path  *clonePath
+		}{node.Effects[index].Options, path.field("effects").index(index).field("options")})
 	}
 	for _, item := range values {
 		if err := state.dynamic(reflect.ValueOf(item.value), item.path, 0); err != nil {
@@ -214,41 +264,41 @@ func (state *clonePreflight) nodeDynamic(node *Node, path string) error {
 
 func appendResponsiveValues(values []struct {
 	value any
-	path  string
-}, responsive ResponsiveValue, path string) []struct {
+	path  *clonePath
+}, responsive ResponsiveValue, path *clonePath) []struct {
 	value any
-	path  string
+	path  *clonePath
 } {
 	values = append(values, struct {
 		value any
-		path  string
-	}{responsive.Base, path + ".base"})
+		path  *clonePath
+	}{responsive.Base, path.field("base")})
 	if responsive.HasTablet() {
 		values = append(values, struct {
 			value any
-			path  string
-		}{responsive.Tablet, path + ".tablet"})
+			path  *clonePath
+		}{responsive.Tablet, path.field("tablet")})
 	}
 	if responsive.HasDesktop() {
 		values = append(values, struct {
 			value any
-			path  string
-		}{responsive.Desktop, path + ".desktop"})
+			path  *clonePath
+		}{responsive.Desktop, path.field("desktop")})
 	}
 	return values
 }
 
-func (state *clonePreflight) command(input Command, path string) error {
-	if err := state.consumeValues(len(input.NewIDs), path+".newIds"); err != nil {
+func (state *clonePreflight) command(input Command, path *clonePath) error {
+	if err := state.consumeValues(len(input.NewIDs), path.field("newIds")); err != nil {
 		return err
 	}
-	if err := state.claimMap(reflect.ValueOf(input.NewIDs), path+".newIds"); err != nil {
+	if err := state.claimMap(reflect.ValueOf(input.NewIDs), path.field("newIds")); err != nil {
 		return err
 	}
 	for _, item := range []struct {
 		value any
-		path  string
-	}{{input.NodeIDs, path + ".nodeIds"}, {input.RemoveKeys, path + ".removeKeys"}} {
+		path  *clonePath
+	}{{input.NodeIDs, path.field("nodeIds")}, {input.RemoveKeys, path.field("removeKeys")}} {
 		if err := state.consumeValues(reflect.ValueOf(item.value).Len(), item.path); err != nil {
 			return err
 		}
@@ -256,21 +306,21 @@ func (state *clonePreflight) command(input Command, path string) error {
 			return err
 		}
 	}
-	if err := state.nodeTree(input.Node, path+".node"); err != nil {
+	if err := state.nodeTree(input.Node, path.field("node")); err != nil {
 		return err
 	}
-	if err := state.nodeTree(input.Wrapper, path+".wrapper"); err != nil {
+	if err := state.nodeTree(input.Wrapper, path.field("wrapper")); err != nil {
 		return err
 	}
 	if input.Document != nil {
-		if err := state.document(*input.Document, path+".document"); err != nil {
+		if err := state.document(*input.Document, path.field("document")); err != nil {
 			return err
 		}
 	}
 	for _, item := range []struct {
 		value any
-		path  string
-	}{{input.Patch, path + ".patch"}, {input.Props, path + ".props"}, {input.Value, path + ".value"}} {
+		path  *clonePath
+	}{{input.Patch, path.field("patch")}, {input.Props, path.field("props")}, {input.Value, path.field("value")}} {
 		if err := state.dynamic(reflect.ValueOf(item.value), item.path, 0); err != nil {
 			return err
 		}
@@ -278,7 +328,7 @@ func (state *clonePreflight) command(input Command, path string) error {
 	return nil
 }
 
-func (state *clonePreflight) dynamic(value reflect.Value, path string, depth int) error {
+func (state *clonePreflight) dynamic(value reflect.Value, path *clonePath, depth int) error {
 	if !value.IsValid() {
 		return nil
 	}
@@ -290,6 +340,14 @@ func (state *clonePreflight) dynamic(value reflect.Value, path string, depth int
 			return nil
 		}
 		return state.dynamic(value.Elem(), path, depth)
+	}
+	if value.Type() != reflect.TypeOf(json.Number("")) && implementsCustomMarshaler(value.Type()) {
+		return fmt.Errorf("clone dynamic value at %s has unsupported custom marshaler type %s", path, value.Type())
+	}
+	// A typed nil map or slice without custom behavior owns no dynamic value and
+	// no backing identity. Excluding it keeps budgets tied to real input data.
+	if (value.Kind() == reflect.Map || value.Kind() == reflect.Slice) && value.IsNil() {
+		return nil
 	}
 	state.dynamicValues++
 	if state.dynamicValues > MaxCloneDynamicValues {
@@ -313,9 +371,6 @@ func (state *clonePreflight) dynamic(value reflect.Value, path string, depth int
 		}
 		return nil
 	case reflect.Map:
-		if value.IsNil() {
-			return nil
-		}
 		if value.Type().Key().Kind() != reflect.String {
 			return fmt.Errorf("clone dynamic value at %s has unsupported map key %s", path, value.Type().Key())
 		}
@@ -330,36 +385,25 @@ func (state *clonePreflight) dynamic(value reflect.Value, path string, depth int
 		defer delete(state.activeMaps, identity)
 		iterator := value.MapRange()
 		for iterator.Next() {
-			entryPath := fmt.Sprintf("%s[%q]", path, iterator.Key().String())
+			entryPath := path.key(iterator.Key().String())
 			if err := state.dynamic(iterator.Value(), entryPath, depth+1); err != nil {
 				return err
 			}
 		}
 		return nil
 	case reflect.Slice:
-		if value.IsNil() {
-			return nil
-		}
-		rangeIdentity := sliceRangeIdentity(value)
-		if state.activeSlices[rangeIdentity] {
-			return fmt.Errorf("clone dynamic value at %s contains a reference cycle", path)
-		}
 		if err := state.claimSlice(value, path); err != nil {
 			return err
 		}
-		if rangeIdentity != [2]uintptr{} {
-			state.activeSlices[rangeIdentity] = true
-			defer delete(state.activeSlices, rangeIdentity)
-		}
 		for index := 0; index < value.Len(); index++ {
-			if err := state.dynamic(value.Index(index), fmt.Sprintf("%s[%d]", path, index), depth+1); err != nil {
+			if err := state.dynamic(value.Index(index), path.index(index), depth+1); err != nil {
 				return err
 			}
 		}
 		return nil
 	case reflect.Array:
 		for index := 0; index < value.Len(); index++ {
-			if err := state.dynamic(value.Index(index), fmt.Sprintf("%s[%d]", path, index), depth+1); err != nil {
+			if err := state.dynamic(value.Index(index), path.index(index), depth+1); err != nil {
 				return err
 			}
 		}
@@ -369,7 +413,17 @@ func (state *clonePreflight) dynamic(value reflect.Value, path string, depth int
 	}
 }
 
-func (state *clonePreflight) consumeValues(count int, path string) error {
+func implementsCustomMarshaler(valueType reflect.Type) bool {
+	jsonMarshaler := reflect.TypeOf((*json.Marshaler)(nil)).Elem()
+	textMarshaler := reflect.TypeOf((*encoding.TextMarshaler)(nil)).Elem()
+	if valueType.Implements(jsonMarshaler) || valueType.Implements(textMarshaler) {
+		return true
+	}
+	return valueType.Kind() != reflect.Pointer &&
+		(reflect.PointerTo(valueType).Implements(jsonMarshaler) || reflect.PointerTo(valueType).Implements(textMarshaler))
+}
+
+func (state *clonePreflight) consumeValues(count int, path *clonePath) error {
 	if count < 0 || state.dynamicValues > MaxCloneDynamicValues-count {
 		return fmt.Errorf("clone value at %s exceeds value budget %d", path, MaxCloneDynamicValues)
 	}
@@ -377,7 +431,7 @@ func (state *clonePreflight) consumeValues(count int, path string) error {
 	return nil
 }
 
-func (state *clonePreflight) claimMap(value reflect.Value, path string) error {
+func (state *clonePreflight) claimMap(value reflect.Value, path *clonePath) error {
 	if !value.IsValid() || value.Kind() != reflect.Map || value.IsNil() {
 		return nil
 	}
@@ -389,7 +443,7 @@ func (state *clonePreflight) claimMap(value reflect.Value, path string) error {
 	return nil
 }
 
-func (state *clonePreflight) claimSlice(value reflect.Value, path string) error {
+func (state *clonePreflight) claimSlice(value reflect.Value, path *clonePath) error {
 	if !value.IsValid() || value.Kind() != reflect.Slice || value.IsNil() {
 		return nil
 	}
@@ -405,25 +459,35 @@ func (state *clonePreflight) claimSlice(value reflect.Value, path string) error 
 	if end < start {
 		return fmt.Errorf("clone dynamic slice at %s has an invalid backing range", path)
 	}
-	for _, existing := range state.slices {
-		if start < existing.end && existing.start < end {
-			return fmt.Errorf("clone dynamic slice at %s has backing range overlap with %s", path, existing.path)
-		}
+	identity := [2]uintptr{start, end}
+	if first, exists := state.exactSlices[identity]; exists {
+		return fmt.Errorf("clone dynamic slice at %s has exact backing range identity already seen at %s", path, first)
 	}
-	state.slices = append(state.slices, cloneSliceRange{start: start, end: end, path: path})
+	state.exactSlices[identity] = path
+	state.slices = append(state.slices, cloneSliceRange{start: start, end: end, path: path, hold: value})
 	return nil
 }
 
-func sliceRangeIdentity(value reflect.Value) [2]uintptr {
-	elementSize := value.Type().Elem().Size()
-	if value.Cap() == 0 || elementSize == 0 {
-		return [2]uintptr{}
+func (state *clonePreflight) finalizeSlices() error {
+	sort.Slice(state.slices, func(left, right int) bool {
+		if state.slices[left].start != state.slices[right].start {
+			return state.slices[left].start < state.slices[right].start
+		}
+		return state.slices[left].end < state.slices[right].end
+	})
+	if len(state.slices) == 0 {
+		return nil
 	}
-	start := value.Pointer()
-	if start == 0 || uintptr(value.Cap()) > ^uintptr(0)/elementSize {
-		return [2]uintptr{}
+	maximum := state.slices[0]
+	for _, current := range state.slices[1:] {
+		if current.start < maximum.end {
+			return fmt.Errorf("clone dynamic slice at %s has backing range overlap with %s", current.path, maximum.path)
+		}
+		if current.end > maximum.end {
+			maximum = current
+		}
 	}
-	return [2]uintptr{start, start + uintptr(value.Cap())*elementSize}
+	return nil
 }
 
 func cloneDocument(in Document) (Document, error) { return CloneDocument(in) }
@@ -453,7 +517,11 @@ func cloneDocumentAllocated(in Document) (Document, error) {
 
 func cloneNodeTree(root *Node) (*Node, error) {
 	state := newClonePreflight()
-	if err := state.nodeTree(root, "node"); err != nil {
+	defer func() { runtime.KeepAlive(state) }()
+	if err := state.nodeTree(root, rootClonePath("node")); err != nil {
+		return nil, err
+	}
+	if err := state.finalizeSlices(); err != nil {
 		return nil, err
 	}
 	return cloneNodeTreeAllocated(root)
@@ -584,10 +652,14 @@ func cloneResponsiveMapAllocated(in map[string]ResponsiveValue) (map[string]Resp
 
 func cloneResponsiveValue(in ResponsiveValue) (ResponsiveValue, error) {
 	state := newClonePreflight()
+	defer func() { runtime.KeepAlive(state) }()
 	for _, value := range []any{in.Base, in.Tablet, in.Desktop} {
-		if err := state.dynamic(reflect.ValueOf(value), "responsive value", 0); err != nil {
+		if err := state.dynamic(reflect.ValueOf(value), rootClonePath("responsive value"), 0); err != nil {
 			return ResponsiveValue{}, err
 		}
+	}
+	if err := state.finalizeSlices(); err != nil {
+		return ResponsiveValue{}, err
 	}
 	return cloneResponsiveValueAllocated(in)
 }
@@ -638,7 +710,11 @@ func cloneAnyMapAllocated(in map[string]any) (map[string]any, error) {
 
 func cloneJSONValue(value any) (any, error) {
 	state := newClonePreflight()
-	if err := state.dynamic(reflect.ValueOf(value), "value", 0); err != nil {
+	defer func() { runtime.KeepAlive(state) }()
+	if err := state.dynamic(reflect.ValueOf(value), rootClonePath("value"), 0); err != nil {
+		return nil, err
+	}
+	if err := state.finalizeSlices(); err != nil {
 		return nil, err
 	}
 	return cloneReflectAllocated(reflect.ValueOf(value))
