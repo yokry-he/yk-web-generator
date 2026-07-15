@@ -103,8 +103,57 @@ migrate() {
 manual_recovery() {
   echo "Manual recovery target: host=${MIGRATION_HOST}:${MYSQL_PORT} database=${MYSQL_DATABASE} container=mysql" >&2
   echo "Manual recovery (the same env file supplies the password without printing it):" >&2
-  printf '  BUILDER_MIGRATION_ENV_FILE=%q %q --recover-002\n' "${ENV_FILE}" "${ROOT_DIR}/scripts/verify-builder-migration.sh" >&2
+  printf '  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 BUILDER_MIGRATION_ENV_FILE=%q %q --recover-002\n' "${ENV_FILE}" "${ROOT_DIR}/scripts/verify-builder-migration.sh" >&2
   echo "Keep BUILDER_PERSISTENCE_ENABLED=false until recovery succeeds." >&2
+}
+
+writer_connections() {
+  local phase="$1"
+  mysql_root_query "/* phase=${phase} */ SELECT COUNT(*) FROM information_schema.processlist WHERE DB=DATABASE() AND ID <> CONNECTION_ID();"
+}
+
+# A failed multi-statement DownSQL may have committed some DROP statements
+# while leaving the 002 ledger row in place. Recovery therefore inspects each
+# still-present table independently; querying all eight unconditionally would
+# itself fail as soon as one table had already been dropped.
+recovery_foreign_row_count() {
+  local table exists count total=0
+  local tables=(
+    yk_builder_documents yk_builder_pages yk_builder_command_receipts yk_builder_versions
+    yk_builder_templates yk_builder_template_versions yk_media_assets yk_builder_asset_references
+  )
+  for table in "${tables[@]}"; do
+    exists="$(mysql_query "/* phase=recovery_table_exists_${table} */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='${table}';")" || return 1
+    [[ "${exists}" =~ ^[0-9]+$ ]] || { echo "recovery table inspection returned an invalid count for ${table}" >&2; return 1; }
+    if [[ "${exists}" == "1" ]]; then
+      count="$(mysql_query "/* phase=foreign_rows_recovery table=${table} */ SELECT COUNT(*) FROM ${table} WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}';")" || return 1
+      [[ "${count}" =~ ^[0-9]+$ ]] || { echo "recovery row inspection returned an invalid count for ${table}" >&2; return 1; }
+      total=$((total + count))
+    elif [[ "${exists}" != "0" ]]; then
+      echo "recovery found duplicate table metadata for ${table}" >&2
+      return 1
+    fi
+  done
+  count="$(mysql_query "/* phase=foreign_rows_recovery table=yk_projects */ SELECT COUNT(*) FROM yk_projects WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}' AND BINARY id <> BINARY 'phase2_verify_project';")" || return 1
+  [[ "${count}" =~ ^[0-9]+$ ]] || { echo "recovery project inspection returned an invalid count" >&2; return 1; }
+  total=$((total + count))
+  printf '%s\n' "${total}"
+}
+
+complete_002_recovery() {
+  local connections foreign_rows ledger_rows
+  connections="$(writer_connections writer_connections_recovery)" || return 1
+  [[ "${connections}" =~ ^[0-9]+$ && "${connections}" == "0" ]] || { echo "recovery requires zero other target-database connections" >&2; return 1; }
+  foreign_rows="$(recovery_foreign_row_count)" || return 1
+  [[ "${foreign_rows}" =~ ^[0-9]+$ && "${foreign_rows}" == "0" ]] || { echo "recovery found non-synthetic rows in remaining Builder tables" >&2; return 1; }
+
+  echo "Completing migration 002 down before recovery..." >&2
+  CONFIRM_DESTRUCTIVE_MIGRATION=002 migrate down --to 001 || return 1
+  ledger_rows="$(mysql_query "/* phase=recovery_ledger */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version='002';")" || return 1
+  [[ "${ledger_rows}" == "0" ]] || { echo "recovery could not confirm deletion of migration 002 ledger row" >&2; return 1; }
+  migrate up --to 002 || return 1
+  migrate verify --to 002 || return 1
+  migrate status || return 1
 }
 
 recover_after_down() {
@@ -113,16 +162,8 @@ recover_after_down() {
   if [[ "${MIGRATION_DOWN}" -eq 1 ]]; then
     echo "Verification exited after migration down; attempting final migration up to 002." >&2
     set +e
-    migrate up --to 002
+    complete_002_recovery
     local up_status=$?
-    if [[ "${up_status}" -eq 0 ]]; then
-      migrate verify --to 002
-      up_status=$?
-    fi
-    if [[ "${up_status}" -eq 0 ]]; then
-      migrate status
-      up_status=$?
-    fi
     set -e
     if [[ "${up_status}" -eq 0 ]]; then
       echo "Automatic recovery restored and verified migration 002." >&2
@@ -152,23 +193,16 @@ echo "Resolved container=mysql (${container_id})"
 container_database="$(mysql_query "/* phase=target_database */ SELECT DATABASE();")"
 [[ "${container_database}" == "${MYSQL_DATABASE}" ]] || fail "running Compose mysql database does not match MYSQL_DATABASE"
 
-if [[ "${MODE}" == "recover" ]]; then
-  echo "Restoring and verifying migration 002 without running rollback..."
-  migrate up --to 002
-  migrate verify --to 002
-  migrate status
-  echo "Migration 002 recovery completed successfully."
-  exit 0
-fi
-
 if [[ "${CONFIRM_BUILDER_MIGRATION_ROLLBACK:-}" != "1" ]]; then
   fail "destructive rollback verification requires CONFIRM_BUILDER_MIGRATION_ROLLBACK=1"
 fi
 
-writer_connections() {
-  local phase="$1"
-  mysql_root_query "/* phase=${phase} */ SELECT COUNT(*) FROM information_schema.processlist WHERE DB=DATABASE() AND ID <> CONNECTION_ID();"
-}
+if [[ "${MODE}" == "recover" ]]; then
+  echo "Completing interrupted rollback and restoring migration 002..."
+  complete_002_recovery || fail "migration 002 recovery did not complete"
+  echo "Migration 002 recovery completed successfully."
+  exit 0
+fi
 
 initial_writer_connections="$(writer_connections writer_connections)"
 [[ "${initial_writer_connections}" =~ ^[0-9]+$ ]] || fail "root processlist gate returned an invalid count"
@@ -206,7 +240,8 @@ SELECT
   (SELECT COUNT(*) FROM yk_builder_templates WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
   (SELECT COUNT(*) FROM yk_builder_template_versions WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
   (SELECT COUNT(*) FROM yk_media_assets WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
-  (SELECT COUNT(*) FROM yk_builder_asset_references WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}');"
+  (SELECT COUNT(*) FROM yk_builder_asset_references WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
+  (SELECT COUNT(*) FROM yk_projects WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}' AND BINARY id <> BINARY 'phase2_verify_project');"
 }
 
 foreign_rows="$(foreign_row_count foreign_rows)"
@@ -250,7 +285,7 @@ DELETE FROM yk_builder_versions WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_P
 DELETE FROM yk_builder_command_receipts WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
 DELETE FROM yk_builder_pages WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
 DELETE FROM yk_builder_documents WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
-DELETE FROM yk_projects WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';"
+DELETE FROM yk_projects WHERE BINARY id = BINARY 'phase2_verify_project';"
 
 echo "Running synthetic Builder integration with phase2_verify_ IDs..."
 mysql_query "/* phase=synthetic_integration */
@@ -292,7 +327,7 @@ DELETE FROM yk_builder_versions WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_P
 DELETE FROM yk_builder_command_receipts WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
 DELETE FROM yk_builder_pages WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
 DELETE FROM yk_builder_documents WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
-DELETE FROM yk_projects WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';"
+DELETE FROM yk_projects WHERE BINARY id = BINARY 'phase2_verify_project';"
 
 remaining_rows="$(mysql_query "/* phase=remaining_rows */ SELECT
   (SELECT COUNT(*) FROM yk_builder_documents) + (SELECT COUNT(*) FROM yk_builder_pages) +

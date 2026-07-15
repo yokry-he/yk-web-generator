@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -175,6 +176,39 @@ func TestBuilderPersistenceInjectedHandlerMountsAndBearerSessionBecomesActor(t *
 	}
 }
 
+func TestBuilderCORSAllowsConditionalHeadersAndExposesResponseMetadata(t *testing.T) {
+	builderHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("ETag", `"builder-bdoc_api-r1"`)
+		w.Header().Set("X-Request-ID", "req-cors")
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := newServerHTTPHandler(testLogger(), builderHandler)
+
+	preflight := httptest.NewRequest(http.MethodOptions, "/api/builder/documents/bdoc_api/commands", nil)
+	preflight.Header.Set("Origin", "http://localhost:5173")
+	preflight.Header.Set("Access-Control-Request-Headers", "authorization,content-type,if-match,idempotency-key")
+	preflightResponse := httptest.NewRecorder()
+	handler.ServeHTTP(preflightResponse, preflight)
+	if preflightResponse.Code != http.StatusNoContent {
+		t.Fatalf("preflight status=%d body=%s", preflightResponse.Code, preflightResponse.Body.String())
+	}
+	allowed := strings.ToLower(preflightResponse.Header().Get("Access-Control-Allow-Headers"))
+	for _, header := range []string{"authorization", "content-type", "if-match", "idempotency-key"} {
+		if !strings.Contains(allowed, header) {
+			t.Fatalf("preflight allow headers=%q missing %q", allowed, header)
+		}
+	}
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/builder/documents/bdoc_api", nil))
+	exposed := strings.ToLower(response.Header().Get("Access-Control-Expose-Headers"))
+	for _, header := range []string{"etag", "x-request-id"} {
+		if !strings.Contains(exposed, header) {
+			t.Fatalf("response expose headers=%q missing %q", exposed, header)
+		}
+	}
+}
+
 func TestBuilderRuntimeClosesExactlyOnceAndPreservesLifecycleErrors(t *testing.T) {
 	listenFailure := errors.New("listen failed")
 	closeFailure := errors.New("close failed")
@@ -214,6 +248,71 @@ func TestBuilderRuntimeClosesExactlyOnceAndPreservesLifecycleErrors(t *testing.T
 				t.Fatalf("unexpected lifecycle error=%v", err)
 			}
 		})
+	}
+}
+
+func TestServerCancellationShutsListenerBeforeClosingBuilderRuntime(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	listenStarted := make(chan struct{})
+	listenerRelease := make(chan struct{})
+	result := make(chan error, 1)
+	var events []string
+	var eventMu sync.Mutex
+	record := func(event string) {
+		eventMu.Lock()
+		defer eventMu.Unlock()
+		events = append(events, event)
+	}
+
+	go func() {
+		result <- runServer(ctx, testLogger(), func(key string) string {
+			if key == "BUILDER_PERSISTENCE_ENABLED" {
+				return "true"
+			}
+			return ""
+		}, serverDependencies{
+			openBuilder: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
+				return builderRuntime{handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), close: func() error {
+					record("runtime-close")
+					return nil
+				}}, nil
+			},
+			listen: func(*http.Server) error {
+				record("listen-start")
+				close(listenStarted)
+				<-listenerRelease
+				record("listener-stop")
+				return http.ErrServerClosed
+			},
+			shutdown: func(shutdownCtx context.Context, _ *http.Server) error {
+				if _, ok := shutdownCtx.Deadline(); !ok {
+					t.Error("shutdown context has no deadline")
+				}
+				record("shutdown")
+				close(listenerRelease)
+				return nil
+			},
+		})
+	}()
+
+	select {
+	case <-listenStarted:
+	case <-time.After(time.Second):
+		t.Fatal("listener did not start")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("runServer cancellation error=%v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runServer did not stop after cancellation")
+	}
+	eventMu.Lock()
+	defer eventMu.Unlock()
+	if got := strings.Join(events, ","); got != "listen-start,shutdown,listener-stop,runtime-close" {
+		t.Fatalf("lifecycle order=%s", got)
 	}
 }
 

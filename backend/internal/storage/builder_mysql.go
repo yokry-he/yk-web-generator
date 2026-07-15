@@ -62,7 +62,7 @@ func (transactions *MySQLTransactions) WithinTransaction(ctx context.Context, ca
 }
 
 func (transactions *MySQLTransactions) ReadStore() builderapp.ReadStore {
-	return &mySQLBuilderReadStore{store: mySQLBuilderStore{exec: transactions.db, registry: transactions.registry, limits: transactions.limits}}
+	return &mySQLBuilderReadStore{db: transactions.db, store: mySQLBuilderStore{exec: transactions.db, registry: transactions.registry, limits: transactions.limits}}
 }
 
 type mySQLBuilderStore struct {
@@ -72,13 +72,36 @@ type mySQLBuilderStore struct {
 	transactional bool
 }
 
-type mySQLBuilderReadStore struct{ store mySQLBuilderStore }
+type mySQLBuilderReadStore struct {
+	db    *sql.DB
+	store mySQLBuilderStore
+}
 
 func (r *mySQLBuilderReadStore) GetProject(ctx context.Context, id string) (builderapp.StoredProject, error) {
 	return r.store.GetProject(ctx, id, builderapp.LockNone)
 }
 func (r *mySQLBuilderReadStore) GetDocument(ctx context.Context, id string) (builderapp.StoredDocument, error) {
-	return r.store.GetDocument(ctx, id, builderapp.LockNone)
+	if r == nil || r.db == nil {
+		return builderapp.StoredDocument{}, fmt.Errorf("mysql builder read store is unavailable: %w", builderapp.ErrPersistenceUnavailable)
+	}
+	// The aggregate lives in one document row plus its page rows. Both queries
+	// must share a repeatable-read snapshot or a concurrent commit can combine
+	// old document metadata with new pages (or the reverse).
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return builderapp.StoredDocument{}, persistenceError("begin builder document read snapshot", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	store := r.store
+	store.exec = tx
+	document, err := store.GetDocument(ctx, id, builderapp.LockNone)
+	if err != nil {
+		return builderapp.StoredDocument{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return builderapp.StoredDocument{}, persistenceError("commit builder document read snapshot", err)
+	}
+	return document, nil
 }
 func (r *mySQLBuilderReadStore) GetDocumentProject(ctx context.Context, id string) (builderapp.DocumentProjectAccess, error) {
 	return r.store.GetDocumentProject(ctx, id)

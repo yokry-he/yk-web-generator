@@ -134,7 +134,21 @@ CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
 5. 确认 Builder 表为空后，紧邻 down 再次检查其他连接和 non-synthetic 行；两者仍为零才以 CLI 执行 `down --to 001`，随后验证 8 张表消失且 001 行数完全不变。
 6. 执行 `up 002 -> verify 002 -> status` 恢复最终状态。
 
-脚本要求 Compose `api` service 已停止，并从不对不具备精确小写 `phase2_verify_` 前缀的 ID 执行 `DELETE`。该前缀是运维验证保留命名空间，业务代码和导入数据不得使用。脚本不能阻止 Compose 之外的 writer，因此数据库必须隔离且整个验证窗口不得有其他连接写入；最终空表检查到 DDL down 之间仍按这一运维前提执行。如果 down 成功后任何检查异常，EXIT trap 会尝试最终 `up/verify/status`，同时打印复用同一安全 env 文件的 `--recover-002` 命令；恢复模式只执行 `up/verify/status`，不会再次 down，也不会打印密码。即使自动恢复成功，原始验证仍以失败退出，必须调查原因。
+脚本要求 Compose `api` service 已停止，并从不对不具备精确小写 `phase2_verify_` 前缀的 Builder/媒体 ID 执行 `DELETE`。001 project 只允许删除固定 ID `phase2_verify_project`；发现其他同前缀 project 会在任何清理前 fail closed。该前缀是运维验证保留命名空间，业务代码和导入数据不得使用。脚本不能阻止 Compose 之外的 writer，因此数据库必须隔离且整个验证窗口不得有其他连接写入；最终空表检查到 DDL down 之间仍按这一运维前提执行。
+
+### 6.1 partial-down 恢复
+
+002 DownSQL 是一个包含多条 DDL、最后才删除 ledger 的 multi-statement Exec。MySQL DDL 会隐式提交；如果中间语句失败，可能出现部分 Builder 表已删除但 002 ledger 仍为 applied 的状态。此时直接运行 `up --to 002` 会因 ledger applied 跳过 002，不能重建缺失表；不得手工删除 ledger 或直接编辑 schema。
+
+EXIT trap 和显式 `--recover-002` 使用相同的 fail-closed 恢复路径：再次确认 Compose API 已停止、目标 container/database/port 匹配且没有其他目标库连接；逐张检查仍存在的 Builder 表没有 non-synthetic 行，并确认没有其他 `phase2_verify_` project；随后以 `CONFIRM_DESTRUCTIVE_MIGRATION=002` 幂等重跑 `down --to 001`，查询确认 002 ledger 已删除，最后才执行 `up --to 002 -> verify --to 002 -> status`。显式恢复必须再次提供破坏性确认：
+
+```bash
+CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  BUILDER_MIGRATION_ENV_FILE=deployments/private.env \
+  ./scripts/verify-builder-migration.sh --recover-002
+```
+
+恢复只适用于已经通过脚本空库、连接和 foreign-row gates 的可丢弃隔离数据库。任一 gate、幂等 down、ledger 确认或最终 verify 失败时保持 `BUILDER_PERSISTENCE_ENABLED=false` 并升级处理；不要把该命令用于业务库。即使 EXIT trap 自动恢复成功，原始验证仍保留原失败状态，必须调查首次失败原因。
 
 ## 7. 精确校验查询
 
@@ -322,7 +336,7 @@ POST /api/builder/templates/{id}/clone
 | `cd backend && go vet ./...` | 通过 | 无输出 |
 | `cd frontend && npm test -- --run` | 通过 | 8 个 test file、152 个 test；npm 记录 2 条既有镜像配置 warning |
 | `cd frontend && npm run build` | 通过 | 16,364 modules；2 条 npm 镜像配置 warning、2,193 条第三方依赖 `"use client"` directive 提示、1 条大于 500 kB 的 chunk warning |
-| `cd templates/personal-site/source && npm run build` | 通过 | 57 modules；最大 JS 98.45 kB（gzip 40.07 kB），无 chunk warning；2 条既有 npm 镜像配置 warning |
+| `cd templates/personal-homepage-vue/source && npm run build` | 通过 | 57 modules；最大 JS 98.45 kB（gzip 40.07 kB），无 chunk warning；2 条既有 npm 镜像配置 warning |
 | `git diff --check` | 通过 | 无 whitespace error |
 
 这些 warning 是本次验收记录的既有构建基线，不等同于错误，也没有通过关闭检查或提高日志过滤级别规避。

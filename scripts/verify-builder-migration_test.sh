@@ -87,6 +87,14 @@ if [[ "${arguments}" == *" port mysql 3306"* ]]; then
   exit 0
 fi
 if [[ "${arguments}" == *"phase=foreign_rows"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "same_prefix_project" ]]; then
+    if [[ "${arguments}" == *"yk_projects"* && "${arguments}" == *"phase2_verify_project"* ]]; then
+      printf '1\n'
+    else
+      printf '0\n'
+    fi
+    exit 0
+  fi
   if [[ "${VERIFY_SCENARIO:-success}" == "foreign" || "${VERIFY_SCENARIO:-success}" == "case_variant" || "${VERIFY_SCENARIO:-success}" == "wildcard_variant" ]]; then
     printf '1\n'
   else
@@ -128,6 +136,14 @@ if [[ "${arguments}" == *"phase=001_after"* ]]; then
 fi
 if [[ "${arguments}" == *"phase=before_schema"* ]]; then
   printf '8\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_table_exists_yk_builder_documents"* ]]; then
+  printf '1\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_table_exists_"* ]]; then
+  printf '0\n'
   exit 0
 fi
 if [[ "${VERIFY_SCENARIO:-success}" == "trap" && -s "${VERIFY_STATE_FILE}" && "${arguments}" == *"phase=after_down_schema"* ]]; then
@@ -218,11 +234,13 @@ assert_sequence "${CASE_EVENTS}" \
   "go confirm= run ./backend/cmd/migrate status"
 
 cleanup_events="$(tr '\n' ' ' <"${CASE_EVENTS}")"
-for table in yk_builder_asset_references yk_media_assets yk_builder_template_versions yk_builder_templates yk_builder_versions yk_builder_command_receipts yk_builder_pages yk_builder_documents yk_projects; do
+for table in yk_builder_asset_references yk_media_assets yk_builder_template_versions yk_builder_templates yk_builder_versions yk_builder_command_receipts yk_builder_pages yk_builder_documents; do
   token="DELETE FROM ${table} WHERE LEFT(BINARY id,OCTET_LENGTH('phase2_verify_')) = BINARY 'phase2_verify_'"
   [[ "${cleanup_events}" == *"${token}"* ]] || fail "cleanup is missing exact binary prefix delete for ${table}"
   cleanup_events="${cleanup_events#*"${token}"}"
 done
+assert_contains "${CASE_EVENTS}" "DELETE FROM yk_projects WHERE BINARY id = BINARY 'phase2_verify_project'"
+assert_not_contains "${CASE_EVENTS}" "DELETE FROM yk_projects WHERE LEFT(BINARY id,OCTET_LENGTH('phase2_verify_')) = BINARY 'phase2_verify_'"
 
 run_case missing_confirmation 0
 [[ "${CASE_STATUS}" -ne 0 ]] || fail "missing confirmation scenario unexpectedly succeeded"
@@ -233,6 +251,14 @@ run_case foreign 1
 [[ "${CASE_STATUS}" -ne 0 ]] || fail "foreign row scenario unexpectedly succeeded"
 assert_contains "${CASE_OUTPUT}" "non-synthetic Builder rows"
 assert_not_contains "${CASE_EVENTS}" "phase=synthetic_integration"
+assert_not_contains "${CASE_EVENTS}" "down --to 001"
+
+run_case same_prefix_project 1
+[[ "${CASE_STATUS}" -ne 0 ]] || fail "same-prefix project scenario unexpectedly succeeded"
+assert_contains "${CASE_OUTPUT}" "non-synthetic Builder rows"
+assert_contains "${CASE_EVENTS}" "yk_projects"
+assert_contains "${CASE_EVENTS}" "phase2_verify_project"
+assert_not_contains "${CASE_EVENTS}" "phase=synthetic_cleanup"
 assert_not_contains "${CASE_EVENTS}" "down --to 001"
 
 run_case case_variant 1
@@ -258,6 +284,10 @@ assert_not_contains "${CASE_OUTPUT}" "contract-secret"
 assert_sequence "${CASE_EVENTS}" \
   "go confirm=002 run ./backend/cmd/migrate down --to 001" \
   "phase=after_down_schema" \
+  "phase=writer_connections_recovery" \
+  "phase=foreign_rows_recovery" \
+  "go confirm=002 run ./backend/cmd/migrate down --to 001" \
+  "phase=recovery_ledger" \
   "go confirm= run ./backend/cmd/migrate up --to 002"
 
 run_case api_running 1
@@ -330,14 +360,34 @@ PATH="${FAKE_BIN}:${PATH}" \
   bash "${SCRIPT}" --recover-002 >"${RECOVERY_OUTPUT}" 2>&1
 RECOVERY_STATUS=$?
 set -e
+[[ "${RECOVERY_STATUS}" -ne 0 ]] || fail "recovery without destructive confirmation unexpectedly succeeded"
+assert_contains "${RECOVERY_OUTPUT}" "CONFIRM_BUILDER_MIGRATION_ROLLBACK=1"
+assert_not_contains "${RECOVERY_EVENTS}" "go confirm="
+
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-002 >"${RECOVERY_OUTPUT}" 2>&1
+RECOVERY_STATUS=$?
+set -e
 [[ "${RECOVERY_STATUS}" -eq 0 ]] || fail "recovery mode exited ${RECOVERY_STATUS}: $(cat "${RECOVERY_OUTPUT}")"
 assert_contains "${RECOVERY_OUTPUT}" "host=127.0.0.1:3307 database=contract_builder"
 assert_not_contains "${RECOVERY_OUTPUT}" "contract-secret"
 assert_sequence "${RECOVERY_EVENTS}" \
+  "phase=writer_connections_recovery" \
+  "phase=foreign_rows_recovery" \
+  "go confirm=002 run ./backend/cmd/migrate down --to 001" \
+  "phase=recovery_ledger" \
   "go confirm= run ./backend/cmd/migrate up --to 002" \
   "go confirm= run ./backend/cmd/migrate verify --to 002" \
   "go confirm= run ./backend/cmd/migrate status"
-assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
 assert_not_contains "${RECOVERY_EVENTS}" "phase=synthetic_integration"
 
 echo "verify-builder-migration contract passed"

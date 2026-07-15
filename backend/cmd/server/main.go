@@ -17,10 +17,12 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"yk-web-generator/backend/internal/builder"
@@ -151,7 +153,9 @@ func defaultPrivateMigrationWorkflow(ctx context.Context) (int, error) {
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	if err := runServer(context.Background(), logger, os.Getenv, defaultServerDependencies()); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runServer(ctx, logger, os.Getenv, defaultServerDependencies()); err != nil {
 		logger.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
@@ -171,12 +175,14 @@ type builderRuntime struct {
 type serverDependencies struct {
 	openBuilder func(context.Context, storage.MySQLConfig) (builderRuntime, error)
 	listen      func(*http.Server) error
+	shutdown    func(context.Context, *http.Server) error
 }
 
 func defaultServerDependencies() serverDependencies {
 	return serverDependencies{
 		openBuilder: openBuilderPersistence,
 		listen:      func(server *http.Server) error { return server.ListenAndServe() },
+		shutdown:    func(ctx context.Context, server *http.Server) error { return server.Shutdown(ctx) },
 	}
 }
 
@@ -233,10 +239,32 @@ func runServer(ctx context.Context, logger *slog.Logger, getenv func(string) str
 	handler := newServerHTTPHandler(logger, runtime.handler)
 	server := &http.Server{Addr: ":" + config.port, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	logger.Info("api server listening", "addr", server.Addr)
-	if err := dependencies.listen(server); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+	listenResult := make(chan error, 1)
+	go func() { listenResult <- dependencies.listen(server) }()
+
+	select {
+	case err := <-listenResult:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		shutdown := dependencies.shutdown
+		if shutdown == nil {
+			shutdown = func(shutdownCtx context.Context, server *http.Server) error { return server.Shutdown(shutdownCtx) }
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownErr := shutdown(shutdownCtx, server)
+		cancel()
+		if shutdownErr != nil {
+			shutdownErr = errors.Join(shutdownErr, server.Close())
+		}
+		listenErr := <-listenResult
+		if errors.Is(listenErr, http.ErrServerClosed) {
+			listenErr = nil
+		}
+		return errors.Join(shutdownErr, listenErr)
 	}
-	return nil
 }
 
 func safeBuilderStartupError(err error) error {
@@ -1216,7 +1244,8 @@ func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "http://localhost:5173")
 		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Authorization")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Authorization,If-Match,Idempotency-Key")
+		w.Header().Set("Access-Control-Expose-Headers", "ETag,X-Request-ID")
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
