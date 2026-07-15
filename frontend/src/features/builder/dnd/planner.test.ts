@@ -2,7 +2,10 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 
-import type { BuilderCommand } from '../core/commands'
+import {
+  executeBuilderCommand,
+  type BuilderCommand,
+} from '../core/commands'
 import { createBuilderFixture } from '../core/fixtures'
 import {
   ComponentRegistry,
@@ -76,7 +79,202 @@ function expectMove(
   expect(command).toEqual(expected)
 }
 
+function expectInvalidOperation(operation: unknown, device: 'desktop' | 'tablet' = 'desktop'): void {
+  let thrown: unknown
+  try {
+    planDrop(
+      createBuilderFixture(),
+      createFixtureRegistry(),
+      device,
+      operation as BuilderDropOperation,
+    )
+  } catch (error) {
+    thrown = error
+  }
+
+  expect(thrown).toBeInstanceOf(Error)
+  expect((thrown as Error).message).toBe('builder_drop_invalid')
+  expect((thrown as Error).message).not.toContain('SECRET')
+}
+
+function executeDrop(
+  document: BuilderDocument,
+  registry: ComponentRegistry,
+  device: 'desktop' | 'tablet',
+  operation: BuilderDropOperation,
+): BuilderDocument {
+  return executeBuilderCommand(
+    document,
+    registry,
+    planDrop(document, registry, device, operation),
+  ).document
+}
+
+function createCrossSlotFixture(): {
+  document: BuilderDocument
+  registry: ComponentRegistry
+} {
+  const document = createBuilderFixture()
+  const parent = container(document)
+  parent.children = {
+    left: parent.children.default!,
+    right: [node('hero-right')],
+  }
+
+  const registry = new ComponentRegistry()
+  for (const descriptor of createFixtureRegistry().list()) {
+    if (descriptor.type === 'layout.container') {
+      descriptor.slots = {
+        left: { accepts: descriptor.slots.default!.accepts, min: 0 },
+        right: { accepts: descriptor.slots.default!.accepts, min: 0 },
+      }
+    }
+    registry.register(descriptor)
+  }
+  registry.validateConfiguration()
+  return { document, registry }
+}
+
 describe('planDrop', () => {
+  it('rejects hostile runtime operations without invoking accessors or leaking causes', () => {
+    expectInvalidOperation(null)
+    expectInvalidOperation(undefined)
+    expectInvalidOperation([])
+
+    let placementReads = 0
+    const accessorPlacement = {
+      activeNodeId: 'hero-main',
+      targetNodeId: 'home-hero-container',
+      targetSlot: 'default',
+    }
+    Object.defineProperty(accessorPlacement, 'placement', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        placementReads += 1
+        throw new Error('SECRET placement getter')
+      },
+    })
+    expectInvalidOperation(accessorPlacement)
+    expect(placementReads).toBe(0)
+
+    const traps: ProxyHandler<BuilderDropOperation>[] = [
+      { getPrototypeOf: () => { throw new Error('SECRET prototype') } },
+      { ownKeys: () => { throw new Error('SECRET keys') } },
+      {
+        getOwnPropertyDescriptor: () => {
+          throw new Error('SECRET descriptor')
+        },
+      },
+    ]
+    const valid: BuilderDropOperation = {
+      activeNodeId: 'hero-main',
+      targetNodeId: 'target-stack',
+      targetSlot: 'default',
+      placement: 'inside',
+    }
+    for (const trap of traps) {
+      expectInvalidOperation(new Proxy(valid, trap))
+    }
+  })
+
+  it('validates the exact data-property operation shape without ordinary property reads', () => {
+    const valid: BuilderDropOperation = {
+      activeNodeId: 'hero-main',
+      targetNodeId: 'target-stack',
+      targetSlot: 'default',
+      placement: 'inside',
+    }
+    let ordinaryReads = 0
+    const proxied = new Proxy(valid, {
+      get() {
+        ordinaryReads += 1
+        throw new Error('SECRET ordinary get')
+      },
+    })
+    const document = createBuilderFixture()
+    container(document).children.default!.unshift(
+      node('target-stack', 'layout.stack', 'stack'),
+    )
+    expectMove(
+      planDrop(
+        document,
+        createFixtureRegistry(),
+        'desktop',
+        proxied,
+      ),
+      {
+        type: 'MoveNode',
+        nodeId: 'hero-main',
+        parentId: 'target-stack',
+        slot: 'default',
+        index: 0,
+      },
+    )
+    expect(ordinaryReads).toBe(0)
+
+    const nullPrototype = Object.assign(Object.create(null), valid)
+    expect(() =>
+      planDrop(
+        createBuilderFixture(),
+        createFixtureRegistry(),
+        'tablet',
+        nullPrototype,
+      ),
+    ).toThrow('builder_capability_forbidden')
+
+    expectInvalidOperation({ placement: 'before' })
+    expectInvalidOperation({ ...valid, extra: true })
+    const symbolOperation = { ...valid } as Record<PropertyKey, unknown>
+    symbolOperation[Symbol('hidden')] = true
+    expectInvalidOperation(symbolOperation)
+    const dangerous = { ...valid }
+    Object.defineProperty(dangerous, '__proto__', {
+      value: 'pollution',
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+    expectInvalidOperation(dangerous)
+    const nonEnumerable = { ...valid }
+    Object.defineProperty(nonEnumerable, 'activeNodeId', {
+      value: 'hero-main',
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    })
+    expectInvalidOperation(nonEnumerable)
+  })
+
+  it('applies capability policy immediately after safe placement extraction', () => {
+    let hostileReads = 0
+    const operation = {
+      placement: 'inside',
+      targetNodeId: 'home-hero-container',
+      targetSlot: 'default',
+    }
+    Object.defineProperty(operation, 'activeNodeId', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        hostileReads += 1
+        throw new Error('SECRET active getter')
+      },
+    })
+
+    expect(() =>
+      planDrop(
+        createBuilderFixture(),
+        createFixtureRegistry(),
+        'tablet',
+        operation as unknown as BuilderDropOperation,
+      ),
+    ).toThrow('builder_capability_forbidden')
+    expect(hostileReads).toBe(0)
+    expectInvalidOperation(operation)
+    expect(hostileReads).toBe(0)
+  })
+
   it('rejects nested moves outside desktop even when called directly', () => {
     expect(() =>
       planDrop(
@@ -157,8 +355,10 @@ describe('planDrop', () => {
     for (const testCase of cases) {
       expectMove(
         planDrop(document, registry, 'desktop', {
-          ...testCase,
+          activeNodeId: testCase.activeNodeId,
+          targetNodeId: testCase.targetNodeId,
           targetSlot: null,
+          placement: testCase.placement,
         }),
         {
           type: 'MoveNode',
@@ -429,6 +629,103 @@ describe('planDrop', () => {
     expect(document).toEqual(documentSnapshot)
     expect(registry.list()).toEqual(registrySnapshot)
     expect(operation).toEqual(operationSnapshot)
+  })
+
+  it('executes planned same-slot moves in both directions', () => {
+    const registry = createFixtureRegistry()
+
+    const movingLater = createBuilderFixture()
+    container(movingLater).children.default!.push(node('hero-2'), node('hero-3'))
+    const movedLater = executeDrop(movingLater, registry, 'desktop', {
+      activeNodeId: 'hero-main',
+      targetNodeId: 'hero-2',
+      targetSlot: null,
+      placement: 'after',
+    })
+    expect(container(movedLater).children.default!.map(({ id }) => id)).toEqual([
+      'hero-2',
+      'hero-main',
+      'hero-3',
+    ])
+
+    const movingEarlier = createBuilderFixture()
+    container(movingEarlier).children.default!.push(node('hero-2'), node('hero-3'))
+    const movedEarlier = executeDrop(movingEarlier, registry, 'desktop', {
+      activeNodeId: 'hero-3',
+      targetNodeId: 'hero-2',
+      targetSlot: null,
+      placement: 'before',
+    })
+    expect(container(movedEarlier).children.default!.map(({ id }) => id)).toEqual([
+      'hero-main',
+      'hero-3',
+      'hero-2',
+    ])
+  })
+
+  it('executes planned cross-slot and inside append moves', () => {
+    const crossSlot = createCrossSlotFixture()
+    const movedAcross = executeDrop(
+      crossSlot.document,
+      crossSlot.registry,
+      'desktop',
+      {
+        activeNodeId: 'hero-main',
+        targetNodeId: 'hero-right',
+        targetSlot: 'right',
+        placement: 'after',
+      },
+    )
+    expect(container(movedAcross).children.left).toEqual([])
+    expect(container(movedAcross).children.right!.map(({ id }) => id)).toEqual([
+      'hero-right',
+      'hero-main',
+    ])
+
+    const append = createBuilderFixture()
+    container(append).children.default!.push(node('hero-2'))
+    const appended = executeDrop(append, createFixtureRegistry(), 'desktop', {
+      activeNodeId: 'hero-main',
+      targetNodeId: 'home-hero-container',
+      targetSlot: 'default',
+      placement: 'inside',
+    })
+    expect(container(appended).children.default!.map(({ id }) => id)).toEqual([
+      'hero-2',
+      'hero-main',
+    ])
+  })
+
+  it('executes desktop nested moves and tablet reorder moves end to end', () => {
+    const desktop = createBuilderFixture()
+    container(desktop).children.default!.unshift(
+      node('target-stack', 'layout.stack', 'stack'),
+    )
+    const nested = executeDrop(desktop, createFixtureRegistry(), 'desktop', {
+      activeNodeId: 'hero-main',
+      targetNodeId: 'target-stack',
+      targetSlot: 'default',
+      placement: 'inside',
+    })
+    expect(container(nested).children.default!.map(({ id }) => id)).toEqual([
+      'target-stack',
+    ])
+    expect(findNode(nested, 'target-stack').children.default!.map(({ id }) => id)).toEqual([
+      'hero-main',
+    ])
+
+    const tablet = createBuilderFixture()
+    container(tablet).children.default!.push(node('hero-2'))
+    const reordered = executeDrop(tablet, createFixtureRegistry(), 'tablet', {
+      activeNodeId: 'hero-2',
+      targetNodeId: 'hero-main',
+      targetSlot: null,
+      placement: 'before',
+    })
+    expect(container(reordered).children.default!.map(({ id }) => id)).toEqual([
+      'hero-2',
+      'hero-main',
+    ])
   })
 })
 

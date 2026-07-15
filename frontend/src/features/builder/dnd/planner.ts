@@ -29,6 +29,133 @@ function fail(code: string): never {
   throw new Error(code)
 }
 
+type DropPlacement = BuilderDropOperation['placement']
+
+interface InspectedOperation {
+  source: object
+  placement: DropPlacement
+}
+
+const OPERATION_KEYS = new Set([
+  'activeNodeId',
+  'targetNodeId',
+  'targetSlot',
+  'placement',
+])
+
+function invalidOperation(): never {
+  fail('builder_drop_invalid')
+}
+
+function safelyGetPrototype(value: object): object | null {
+  try {
+    return Reflect.getPrototypeOf(value)
+  } catch {
+    return invalidOperation()
+  }
+}
+
+function safelyGetOwnKeys(value: object): (string | symbol)[] {
+  try {
+    return Reflect.ownKeys(value)
+  } catch {
+    return invalidOperation()
+  }
+}
+
+function safelyGetDataProperty(value: object, key: string): unknown {
+  let descriptor: PropertyDescriptor | undefined
+  try {
+    descriptor = Reflect.getOwnPropertyDescriptor(value, key)
+  } catch {
+    return invalidOperation()
+  }
+
+  if (
+    descriptor === undefined ||
+    !Object.hasOwn(descriptor, 'value') ||
+    descriptor.enumerable !== true ||
+    descriptor.writable !== true ||
+    descriptor.configurable !== true
+  ) {
+    return invalidOperation()
+  }
+  return descriptor.value
+}
+
+/**
+ * Reads only the placement descriptor before applying device policy. Objects
+ * with Object.prototype or a null prototype are accepted; arrays, class
+ * instances, accessors and hostile reflection traps fail closed.
+ */
+function inspectOperationPlacement(value: unknown): InspectedOperation {
+  if (value === null || typeof value !== 'object') return invalidOperation()
+
+  let isArray: boolean
+  try {
+    isArray = Array.isArray(value)
+  } catch {
+    return invalidOperation()
+  }
+  if (isArray) return invalidOperation()
+
+  const prototype = safelyGetPrototype(value)
+  if (prototype !== Object.prototype && prototype !== null) {
+    return invalidOperation()
+  }
+
+  const placement = safelyGetDataProperty(value, 'placement')
+  if (
+    placement !== 'before' &&
+    placement !== 'inside' &&
+    placement !== 'after'
+  ) {
+    return invalidOperation()
+  }
+  return { source: value, placement }
+}
+
+function parseOperation(
+  inspected: InspectedOperation,
+): BuilderDropOperation {
+  const keys = safelyGetOwnKeys(inspected.source)
+  if (
+    keys.length !== OPERATION_KEYS.size ||
+    keys.some(
+      (key) => typeof key !== 'string' || !OPERATION_KEYS.has(key),
+    )
+  ) {
+    return invalidOperation()
+  }
+
+  const activeNodeId = safelyGetDataProperty(
+    inspected.source,
+    'activeNodeId',
+  )
+  const targetNodeId = safelyGetDataProperty(
+    inspected.source,
+    'targetNodeId',
+  )
+  const targetSlot = safelyGetDataProperty(inspected.source, 'targetSlot')
+  if (
+    typeof activeNodeId !== 'string' ||
+    activeNodeId.trim().length === 0 ||
+    typeof targetNodeId !== 'string' ||
+    targetNodeId.trim().length === 0 ||
+    (targetSlot !== null &&
+      (typeof targetSlot !== 'string' || targetSlot.trim().length === 0))
+  ) {
+    return invalidOperation()
+  }
+
+  return {
+    activeNodeId,
+    targetNodeId,
+    targetSlot,
+    placement: inspected.placement,
+  }
+}
+
 /**
  * Builds one unambiguous, document-wide node index without depending on the
  * JavaScript call stack. The preorder interval on each location represents its
@@ -154,21 +281,18 @@ export function planDrop(
   device: BreakpointId,
   operation: BuilderDropOperation,
 ): BuilderCommand {
+  const inspectedOperation = inspectOperationPlacement(operation)
   const capabilities = capabilityFor(device)
-  if (operation.placement === 'inside') {
+  if (inspectedOperation.placement === 'inside') {
     if (!capabilities.nestedMove) fail('builder_capability_forbidden')
-  } else if (
-    operation.placement === 'before' ||
-    operation.placement === 'after'
-  ) {
-    if (!capabilities.reorder) fail('builder_capability_forbidden')
   } else {
-    fail('builder_drop_invalid')
+    if (!capabilities.reorder) fail('builder_capability_forbidden')
   }
+  const parsedOperation = parseOperation(inspectedOperation)
 
   const locations = indexDocument(document)
-  const active = locations.get(operation.activeNodeId)
-  const target = locations.get(operation.targetNodeId)
+  const active = locations.get(parsedOperation.activeNodeId)
+  const target = locations.get(parsedOperation.targetNodeId)
   if (active === undefined || target === undefined || active.parentId === null) {
     fail('builder_drop_invalid')
   }
@@ -184,17 +308,16 @@ export function planDrop(
   let slot: string
   let index: number
 
-  if (operation.placement === 'inside') {
+  if (parsedOperation.placement === 'inside') {
     if (
-      typeof operation.targetSlot !== 'string' ||
-      operation.targetSlot.length === 0 ||
-      !Object.hasOwn(target.node.children, operation.targetSlot) ||
-      !Array.isArray(target.node.children[operation.targetSlot])
+      typeof parsedOperation.targetSlot !== 'string' ||
+      !Object.hasOwn(target.node.children, parsedOperation.targetSlot) ||
+      !Array.isArray(target.node.children[parsedOperation.targetSlot])
     ) {
       fail('builder_drop_invalid')
     }
     parent = target
-    slot = operation.targetSlot
+    slot = parsedOperation.targetSlot
     index = target.node.children[slot]!.length
     if (active.parentId === parent.node.id && active.slot === slot) {
       index -= 1
@@ -204,7 +327,8 @@ export function planDrop(
       target.parentId === null ||
       target.slot === null ||
       target.index === null ||
-      (operation.targetSlot !== null && operation.targetSlot !== target.slot)
+      (parsedOperation.targetSlot !== null &&
+        parsedOperation.targetSlot !== target.slot)
     ) {
       fail('builder_drop_invalid')
     }
@@ -212,7 +336,8 @@ export function planDrop(
     if (targetParent === undefined) fail('builder_drop_invalid')
     parent = targetParent
     slot = target.slot
-    index = target.index + (operation.placement === 'after' ? 1 : 0)
+    index =
+      target.index + (parsedOperation.placement === 'after' ? 1 : 0)
     if (
       active.parentId === parent.node.id &&
       active.slot === slot &&
