@@ -54,6 +54,140 @@ func TestCompletedDuplicateReturnsStoredStatusHeadersAndBody(t *testing.T) {
 	}
 }
 
+func TestCompletedPageReplayRestoresTypedResultWithoutAliases(t *testing.T) {
+	fixture := newIdempotencyFixture(t)
+	batch := fixture.batch("typed-page-replay")
+	batch.Commands[0].Patch = map[string]any{"heading": "typed", "count": json.Number("9007199254740991")}
+	first, err := fixture.apply(t, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := fixture.apply(t, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !replay.Replay || !reflect.DeepEqual(replay.Document, first.Document) || replay.Revision != first.Revision || !reflect.DeepEqual(replay.PageRevisions, first.PageRevisions) || !reflect.DeepEqual(replay.Response.JSON, first.Response.JSON) {
+		t.Fatalf("typed page replay mismatch: first=%#v replay=%#v", first, replay)
+	}
+	node := commandFindNode(replay.Document, "hero-main")
+	if number, ok := node.Props["count"].(json.Number); !ok || number.String() != "9007199254740991" {
+		t.Fatalf("replay number type/value = %T %v", node.Props["count"], node.Props["count"])
+	}
+	replay.Document.Pages[0].Title = "mutated replay"
+	replay.PageRevisions["home-page"] = 99
+	replay.Response.JSON[0] = '['
+	again, err := fixture.apply(t, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Document.Pages[0].Title == "mutated replay" || again.PageRevisions["home-page"] == 99 || again.Response.JSON[0] != '{' || first.Document.Pages[0].Title == "mutated replay" {
+		t.Fatalf("replay aliases persisted: first=%#v again=%#v", first, again)
+	}
+}
+
+func TestCompletedGlobalReplayRestoresFullPageRevisionMap(t *testing.T) {
+	fixture := newIdempotencyFixture(t)
+	batch := CommandBatch{DocumentID: fixture.documentID, BaseRevision: 1, ClientSessionID: "session-1", IdempotencyKey: "typed-global-replay", Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "personal-dark"}}}
+	first, err := fixture.apply(t, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := fixture.apply(t, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !replay.Replay || !reflect.DeepEqual(replay.Document, first.Document) || replay.Revision != first.Revision || !reflect.DeepEqual(replay.PageRevisions, first.PageRevisions) || len(replay.PageRevisions) != len(first.Document.Pages) {
+		t.Fatalf("typed global replay mismatch: first=%#v replay=%#v", first, replay)
+	}
+}
+
+func TestCompletedReplayRejectsMalformedOrMismatchedSuccessEnvelope(t *testing.T) {
+	fixture := newIdempotencyFixture(t)
+	batch := fixture.batch("malformed-replay")
+	if _, err := fixture.apply(t, batch); err != nil {
+		t.Fatal(err)
+	}
+	valid := fixture.transactions.receipt(t)
+	mutateBody := func(t *testing.T, receipt CommandReceipt, mutate func(*commandSuccessEnvelope)) CommandReceipt {
+		t.Helper()
+		var envelope commandSuccessEnvelope
+		if err := json.Unmarshal(receipt.ResponseJSON, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		mutate(&envelope)
+		body, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt.ResponseJSON = body
+		return receipt
+	}
+	cases := map[string]CommandReceipt{
+		"unknown field": func() CommandReceipt {
+			receipt := valid.Clone()
+			receipt.ResponseJSON = append(append(json.RawMessage(nil), receipt.ResponseJSON[:len(receipt.ResponseJSON)-1]...), []byte(`,"unknown":true}`)...)
+			return receipt
+		}(),
+		"second json": func() CommandReceipt {
+			receipt := valid.Clone()
+			receipt.ResponseJSON = append(receipt.ResponseJSON, []byte(` {}`)...)
+			return receipt
+		}(),
+		"receipt revision": func() CommandReceipt {
+			receipt := valid.Clone()
+			*receipt.ResultRevision++
+			return receipt
+		}(),
+		"receipt page revision": func() CommandReceipt {
+			receipt := valid.Clone()
+			*receipt.ResultPageRevision++
+			return receipt
+		}(),
+		"receipt outcome": func() CommandReceipt {
+			receipt := valid.Clone()
+			receipt.ResponseOutcome = ResponseRejected
+			return receipt
+		}(),
+		"receipt error code": func() CommandReceipt {
+			receipt := valid.Clone()
+			receipt.ResponseErrorCode = "unexpected"
+			return receipt
+		}(),
+		"body document identity": mutateBody(t, valid.Clone(), func(envelope *commandSuccessEnvelope) { envelope.Document.ID = "bdoc_other" }),
+		"body revision":          mutateBody(t, valid.Clone(), func(envelope *commandSuccessEnvelope) { envelope.Revision++ }),
+		"body page map":          mutateBody(t, valid.Clone(), func(envelope *commandSuccessEnvelope) { delete(envelope.PageRevisions, "home-page") }),
+		"body page revision range": mutateBody(t, valid.Clone(), func(envelope *commandSuccessEnvelope) {
+			envelope.PageRevisions["home-page"] = MaxJavaScriptSafeInteger + 1
+		}),
+	}
+	for name, receipt := range cases {
+		t.Run(name, func(t *testing.T) {
+			if result, err := replayCommandReceipt(receipt); err == nil || result.Replay {
+				t.Fatalf("corrupt receipt replayed: result=%#v err=%v", result, err)
+			}
+		})
+	}
+}
+
+func TestCommandResponseLimitMustFitTerminalFailure(t *testing.T) {
+	failure, err := commandFailureResponse(ErrLimitExceeded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateCommandResponseLimit(len(failure.JSON)); err != nil {
+		t.Fatalf("exact terminal failure limit rejected: %v", err)
+	}
+	if err := validateCommandResponseLimit(len(failure.JSON) - 1); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("undersized terminal failure limit accepted: %v", err)
+	}
+	limits := DefaultLimits()
+	limits.MaxSnapshotJSONBytes = len(failure.JSON) - 1
+	fixture := newIdempotencyFixtureWithLimits(t, limits)
+	if _, err := fixture.apply(t, fixture.batch("undersized-response-limit")); !errors.Is(err, ErrInvalidArgument) || fixture.transactions.projectionCalls != 0 || fixture.transactions.withinCalls != 0 {
+		t.Fatalf("undersized response configuration reached state: err=%v projections=%d tx=%d", err, fixture.transactions.projectionCalls, fixture.transactions.withinCalls)
+	}
+}
+
 func TestSameKeyDifferentFingerprintReturnsIdempotencyReuse(t *testing.T) {
 	fixture := newIdempotencyFixture(t)
 	if _, err := fixture.apply(t, fixture.batch("reused-key")); err != nil {
@@ -169,6 +303,25 @@ func TestPersistenceFailureLeavesProcessingLeaseForSafeTakeover(t *testing.T) {
 	}
 }
 
+func TestOversizedSuccessResponseCompletesFailedWithoutSavingAndReplays(t *testing.T) {
+	limits := DefaultLimits()
+	limits.MaxSnapshotJSONBytes = 512
+	fixture := newIdempotencyFixtureWithLimits(t, limits)
+	batch := fixture.batch("oversized-response")
+	first, firstErr := fixture.apply(t, batch)
+	if !errors.Is(firstErr, ErrLimitExceeded) || first.Response.Outcome != ResponseRejected || first.Response.ErrorCode != "limit_exceeded" || len(first.Response.JSON) >= limits.MaxSnapshotJSONBytes {
+		t.Fatalf("oversized response result=%#v err=%v", first, firstErr)
+	}
+	receipt := fixture.transactions.receipt(t)
+	if receipt.Status != ReceiptFailed || fixture.transactions.saveCalls != 0 || fixture.transactions.completeCalls != 1 || fixture.transactions.documentRevision() != 1 {
+		t.Fatalf("oversized response mutated or stayed processing: receipt=%#v saves=%d completes=%d revision=%d", receipt, fixture.transactions.saveCalls, fixture.transactions.completeCalls, fixture.transactions.documentRevision())
+	}
+	replay, replayErr := fixture.apply(t, batch)
+	if !errors.Is(replayErr, ErrLimitExceeded) || !replay.Replay || !reflect.DeepEqual(replay.Response.JSON, first.Response.JSON) || fixture.transactions.takeoverCalls != 0 || fixture.transactions.saveCalls != 0 {
+		t.Fatalf("oversized failed replay result=%#v err=%v takeovers=%d saves=%d", replay, replayErr, fixture.transactions.takeoverCalls, fixture.transactions.saveCalls)
+	}
+}
+
 func TestReceiptPageIDMustBelongToCommandDocument(t *testing.T) {
 	fixture := newIdempotencyFixture(t)
 	batch := fixture.batch("foreign-page-key")
@@ -216,15 +369,39 @@ func TestApplyCommandBatchRequiresStableIdempotencyKey(t *testing.T) {
 		"missing":           "",
 		"leading space":     " key",
 		"trailing space":    "key ",
+		"embedded space":    "key value",
+		"uppercase":         "Key",
+		"accented":          "café",
+		"non ascii":         "请求",
+		"control":           "key\nvalue",
+		"leading separator": ".key",
 		"longer than limit": strings.Repeat("k", 191),
 	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := newIdempotencyFixture(t)
 			_, err := fixture.apply(t, fixture.batch(key))
-			if !errors.Is(err, ErrInvalidArgument) || fixture.transactions.withinCalls != 0 || fixture.transactions.hasReceipt() {
-				t.Fatalf("invalid key entered idempotency flow: err=%v tx=%d receipt=%v", err, fixture.transactions.withinCalls, fixture.transactions.hasReceipt())
+			if !errors.Is(err, ErrInvalidArgument) || fixture.transactions.projectionCalls != 0 || fixture.transactions.withinCalls != 0 || fixture.transactions.hasReceipt() {
+				t.Fatalf("invalid key entered idempotency flow: err=%v projections=%d tx=%d receipt=%v", err, fixture.transactions.projectionCalls, fixture.transactions.withinCalls, fixture.transactions.hasReceipt())
 			}
 		})
+	}
+	for _, key := range []string{"a", "a.b_c:d-9", strings.Repeat("k", 190)} {
+		if err := validateIdempotencyKey(key); err != nil {
+			t.Fatalf("valid idempotency key %q rejected: %v", key, err)
+		}
+	}
+}
+
+func TestUnknownCommandIsRejectedBeforeProjectionOrReceiptFlow(t *testing.T) {
+	fixture := newIdempotencyFixture(t)
+	batch := fixture.batch("unknown-command")
+	batch.Commands[0].Type = builder.CommandType("UnknownCommand")
+	_, err := fixture.apply(t, batch)
+	if !errors.Is(err, ErrCommandScope) {
+		t.Fatalf("unknown command error = %v", err)
+	}
+	if fixture.transactions.projectionCalls != 0 || fixture.transactions.withinCalls != 0 || fixture.transactions.reserveCalls != 0 || fixture.transactions.documentLocks != 0 {
+		t.Fatalf("unknown command reached state: projections=%d tx=%d reserves=%d documentLocks=%d", fixture.transactions.projectionCalls, fixture.transactions.withinCalls, fixture.transactions.reserveCalls, fixture.transactions.documentLocks)
 	}
 }
 
@@ -236,6 +413,10 @@ type idempotencyFixture struct {
 }
 
 func newIdempotencyFixture(t *testing.T) *idempotencyFixture {
+	return newIdempotencyFixtureWithLimits(t, DefaultLimits())
+}
+
+func newIdempotencyFixtureWithLimits(t *testing.T, limits Limits) *idempotencyFixture {
 	t.Helper()
 	document := builder.FixtureDocument()
 	document.ID, document.ProjectID, document.Revision = "bdoc_idempotency", "project-idempotency", 1
@@ -245,7 +426,7 @@ func newIdempotencyFixture(t *testing.T) *idempotencyFixture {
 	transactions := newIdempotencyTransactionsFake(StoredProject{ID: document.ProjectID, CreatedBy: "actor-1"}, stored)
 	clock := &mutableClock{value: time.Date(2026, 7, 15, 2, 0, 0, 0, time.UTC)}
 	ids := &recordingIDGenerator{values: []string{"brec_first", "brec_token_a", "brec_takeover", "brec_token_b", "brec_more", "brec_token_c"}}
-	service, err := NewService(transactions, clock, ids, registryProviderFake{}, auditSinkFake{}, DefaultLimits())
+	service, err := NewService(transactions, clock, ids, registryProviderFake{}, auditSinkFake{}, limits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,6 +489,7 @@ type idempotencyTransactionsFake struct {
 	completeCalls     int
 	saveCalls         int
 	documentLocks     int
+	projectionCalls   int
 	saveErr           error
 	lastReservedToken string
 	lastLockOrder     []string
@@ -381,6 +563,7 @@ type idempotencyReadStoreFake struct {
 func (read *idempotencyReadStoreFake) GetDocumentProject(_ context.Context, id string) (DocumentProjectAccess, error) {
 	read.transactions.mu.Lock()
 	defer read.transactions.mu.Unlock()
+	read.transactions.projectionCalls++
 	state := read.transactions.state
 	if id != state.document.Document.ID {
 		return DocumentProjectAccess{}, ErrNotFound

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,26 @@ type receiptResponseEnvelope struct {
 }
 
 var stableReceiptErrorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// The persisted envelope base64-encodes the logical response body. Keep a
+// fixed allowance for the small outcome/error/ETag fields while independently
+// enforcing the logical JSON limit on Body.
+const receiptResponseEnvelopeOverhead = 4096
+
+func marshalReceiptResponseEnvelope(receipt builderapp.CommandReceipt, logicalLimit int) ([]byte, error) {
+	if logicalLimit <= 0 || len(receipt.ResponseJSON) > logicalLimit {
+		return nil, fmt.Errorf("receipt logical response exceeds %d bytes: %w", logicalLimit, builderapp.ErrLimitExceeded)
+	}
+	envelope, err := json.Marshal(receiptResponseEnvelope{Outcome: receipt.ResponseOutcome, ErrorCode: receipt.ResponseErrorCode, ETag: receipt.ResponseETag, Body: append([]byte(nil), receipt.ResponseJSON...)})
+	if err != nil {
+		return nil, fmt.Errorf("marshal receipt response envelope: %w", err)
+	}
+	outerLimit := base64.StdEncoding.EncodedLen(logicalLimit) + receiptResponseEnvelopeOverhead
+	if len(envelope) > outerLimit {
+		return nil, fmt.Errorf("receipt response envelope exceeds %d bytes: %w", outerLimit, builderapp.ErrLimitExceeded)
+	}
+	return envelope, nil
+}
 
 // Transaction A only validates diagnostic ownership before inserting a new
 // receipt. It must not take a page write lock: transaction B locks the receipt,
@@ -120,7 +141,7 @@ func (s *mySQLBuilderStore) LockReceipt(ctx context.Context, documentID, key str
 	if err := s.requireTransaction(); err != nil {
 		return builderapp.CommandReceipt{}, err
 	}
-	receipt, err := scanReceipt(s.exec.QueryRowContext(ctx, `SELECT id,document_id,idempotency_key,request_fingerprint,status,base_revision,result_revision,page_id,base_page_revision,result_page_revision,client_session_id,processing_token,processing_expires_at,request_json,response_json,expires_at,created_at,completed_at FROM yk_builder_command_receipts WHERE document_id=? AND idempotency_key=? FOR UPDATE`, documentID, key))
+	receipt, err := scanReceipt(s.exec.QueryRowContext(ctx, `SELECT id,document_id,idempotency_key,request_fingerprint,status,base_revision,result_revision,page_id,base_page_revision,result_page_revision,client_session_id,processing_token,processing_expires_at,request_json,response_json,expires_at,created_at,completed_at FROM yk_builder_command_receipts WHERE document_id=? AND idempotency_key=? FOR UPDATE`, documentID, key), s.limits.MaxSnapshotJSONBytes)
 	if err != nil {
 		return builderapp.CommandReceipt{}, mapQueryError("lock builder receipt", err)
 	}
@@ -134,9 +155,9 @@ func (s *mySQLBuilderStore) CompleteReceipt(ctx context.Context, receipt builder
 	if err := validateReceiptCompletionInput(receipt); err != nil {
 		return err
 	}
-	envelope, err := json.Marshal(receiptResponseEnvelope{Outcome: receipt.ResponseOutcome, ErrorCode: receipt.ResponseErrorCode, ETag: receipt.ResponseETag, Body: append([]byte(nil), receipt.ResponseJSON...)})
-	if err != nil || len(envelope) > s.limits.MaxSnapshotJSONBytes {
-		return fmt.Errorf("receipt response cannot be persisted: %w", builderapp.ErrLimitExceeded)
+	envelope, err := marshalReceiptResponseEnvelope(receipt, s.limits.MaxSnapshotJSONBytes)
+	if err != nil {
+		return err
 	}
 	result, err := s.exec.ExecContext(ctx, `UPDATE yk_builder_command_receipts SET status=?,result_revision=?,result_page_revision=?,processing_token=NULL,processing_expires_at=NULL,response_json=?,expires_at=?,completed_at=? WHERE id=? AND processing_token=? AND status='processing'`, receipt.Status, nullableUint64(receipt.ResultRevision), nullableUint64(receipt.ResultPageRevision), envelope, utcTime(receipt.ExpiresAt), utcTime(*receipt.CompletedAt), receipt.ID, receipt.ProcessingToken)
 	if err != nil {
@@ -187,7 +208,7 @@ func receiptFromReservation(request builderapp.ReceiptReservation) builderapp.Co
 	return builderapp.CommandReceipt{ID: request.ID, DocumentID: request.DocumentID, IdempotencyKey: request.IdempotencyKey, RequestFingerprint: request.RequestFingerprint, Status: builderapp.ReceiptProcessing, BaseRevision: request.BaseRevision, PageID: request.PageID, BasePageRevision: cloneUint64(request.BasePageRevision), ClientSessionID: request.ClientSessionID, ProcessingToken: request.ProcessingToken, ProcessingExpiresAt: &expires, RequestJSON: append(json.RawMessage(nil), request.RequestJSON...), ExpiresAt: request.ExpiresAt.UTC(), CreatedAt: request.CreatedAt.UTC()}
 }
 
-func scanReceipt(scanner rowScanner) (builderapp.CommandReceipt, error) {
+func scanReceipt(scanner rowScanner, logicalLimit int) (builderapp.CommandReceipt, error) {
 	var receipt builderapp.CommandReceipt
 	var resultRevision, basePageRevision, resultPageRevision sql.NullInt64
 	var pageID, sessionID, processingToken sql.NullString
@@ -208,9 +229,16 @@ func scanReceipt(scanner rowScanner) (builderapp.CommandReceipt, error) {
 	}
 	receipt.ExpiresAt, receipt.CreatedAt = receipt.ExpiresAt.UTC(), receipt.CreatedAt.UTC()
 	if len(responseJSON) != 0 {
+		outerLimit := base64.StdEncoding.EncodedLen(logicalLimit) + receiptResponseEnvelopeOverhead
+		if len(responseJSON) > outerLimit {
+			return builderapp.CommandReceipt{}, validationError("persisted receipt response envelope exceeds safe bound", builderapp.ErrLimitExceeded)
+		}
 		var envelope receiptResponseEnvelope
 		if err := decodeSingleJSON(responseJSON, &envelope); err != nil || !envelope.Outcome.Valid() || !jsonValid(envelope.Body) {
 			return builderapp.CommandReceipt{}, validationError("decode receipt response envelope", err)
+		}
+		if len(envelope.Body) > logicalLimit {
+			return builderapp.CommandReceipt{}, validationError("persisted receipt logical response exceeds limit", builderapp.ErrLimitExceeded)
 		}
 		receipt.ResponseOutcome, receipt.ResponseErrorCode, receipt.ResponseETag = envelope.Outcome, envelope.ErrorCode, envelope.ETag
 		receipt.ResponseJSON = append(json.RawMessage(nil), envelope.Body...)
@@ -225,10 +253,10 @@ func validateReceiptCompletionInput(receipt builderapp.CommandReceipt) error {
 	if receipt.Status != builderapp.ReceiptCompleted && receipt.Status != builderapp.ReceiptFailed || len(receipt.ProcessingToken) != 64 || receipt.CompletedAt == nil || !jsonValid(receipt.ResponseJSON) {
 		return validationError("completed receipt input is invalid", nil)
 	}
-	if receipt.Status == builderapp.ReceiptCompleted && (receipt.ResponseOutcome != builderapp.ResponseSucceeded || receipt.ResponseErrorCode != "" || receipt.ResultRevision == nil) {
+	if receipt.Status == builderapp.ReceiptCompleted && (receipt.ResponseOutcome != builderapp.ResponseSucceeded || receipt.ResponseErrorCode != "" || receipt.ResultRevision == nil || (receipt.PageID != "") != (receipt.BasePageRevision != nil) || (receipt.PageID != "") != (receipt.ResultPageRevision != nil)) {
 		return validationError("completed receipt requires succeeded outcome and result revision", nil)
 	}
-	if receipt.Status == builderapp.ReceiptFailed && ((receipt.ResponseOutcome != builderapp.ResponseRejected && receipt.ResponseOutcome != builderapp.ResponseFailed) || !stableReceiptErrorCode.MatchString(receipt.ResponseErrorCode)) {
+	if receipt.Status == builderapp.ReceiptFailed && ((receipt.ResponseOutcome != builderapp.ResponseRejected && receipt.ResponseOutcome != builderapp.ResponseFailed) || !stableReceiptErrorCode.MatchString(receipt.ResponseErrorCode) || receipt.ResultRevision != nil || receipt.ResultPageRevision != nil || receipt.ResponseETag != "") {
 		return validationError("failed receipt requires rejected or failed outcome", nil)
 	}
 	return nil
@@ -244,11 +272,11 @@ func validateReceiptState(receipt builderapp.CommandReceipt) error {
 			return validationError("persisted processing receipt state is invalid", nil)
 		}
 	case builderapp.ReceiptCompleted:
-		if receipt.ProcessingToken != "" || receipt.ProcessingExpiresAt != nil || receipt.CompletedAt == nil || receipt.ResultRevision == nil || receipt.ResponseOutcome != builderapp.ResponseSucceeded || receipt.ResponseErrorCode != "" || !jsonValid(receipt.ResponseJSON) {
+		if receipt.ProcessingToken != "" || receipt.ProcessingExpiresAt != nil || receipt.CompletedAt == nil || receipt.ResultRevision == nil || (receipt.PageID != "") != (receipt.BasePageRevision != nil) || (receipt.PageID != "") != (receipt.ResultPageRevision != nil) || receipt.ResponseOutcome != builderapp.ResponseSucceeded || receipt.ResponseErrorCode != "" || !jsonValid(receipt.ResponseJSON) {
 			return validationError("persisted completed receipt state is invalid", nil)
 		}
 	case builderapp.ReceiptFailed:
-		if receipt.ProcessingToken != "" || receipt.ProcessingExpiresAt != nil || receipt.CompletedAt == nil || (receipt.ResponseOutcome != builderapp.ResponseRejected && receipt.ResponseOutcome != builderapp.ResponseFailed) || !stableReceiptErrorCode.MatchString(receipt.ResponseErrorCode) || !jsonValid(receipt.ResponseJSON) {
+		if receipt.ProcessingToken != "" || receipt.ProcessingExpiresAt != nil || receipt.CompletedAt == nil || (receipt.PageID != "") != (receipt.BasePageRevision != nil) || receipt.ResultRevision != nil || receipt.ResultPageRevision != nil || receipt.ResponseETag != "" || (receipt.ResponseOutcome != builderapp.ResponseRejected && receipt.ResponseOutcome != builderapp.ResponseFailed) || !stableReceiptErrorCode.MatchString(receipt.ResponseErrorCode) || !jsonValid(receipt.ResponseJSON) {
 			return validationError("persisted failed receipt state is invalid", nil)
 		}
 	}

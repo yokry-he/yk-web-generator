@@ -1,13 +1,13 @@
 package builderapp
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
-	"unicode/utf8"
+	"io"
 
 	"yk-web-generator/backend/internal/builder"
 )
@@ -53,10 +53,20 @@ func commandBatchFingerprint(batch CommandBatch) (json.RawMessage, string, error
 }
 
 func validateIdempotencyKey(key string) error {
-	if key == "" || key != strings.TrimSpace(key) || len(key) > 190 || !utf8.ValidString(key) {
+	if len(key) < 1 || len(key) > 190 || !lowerASCIIAlphaNumeric(key[0]) {
 		return fmt.Errorf("builder idempotency key is invalid: %w", ErrInvalidArgument)
 	}
+	for index := 1; index < len(key); index++ {
+		character := key[index]
+		if !lowerASCIIAlphaNumeric(character) && character != '.' && character != '_' && character != ':' && character != '-' {
+			return fmt.Errorf("builder idempotency key is invalid: %w", ErrInvalidArgument)
+		}
+	}
 	return nil
+}
+
+func lowerASCIIAlphaNumeric(character byte) bool {
+	return character >= 'a' && character <= 'z' || character >= '0' && character <= '9'
 }
 
 func (service *Service) newReceiptReservation(batch CommandBatch, canonical json.RawMessage, fingerprint string) (ReceiptReservation, error) {
@@ -97,17 +107,78 @@ func responseFromReceipt(receipt CommandReceipt) ResponseRecord {
 }
 
 func replayCommandReceipt(receipt CommandReceipt) (CommandBatchResult, error) {
-	result := CommandBatchResult{Replay: true, Response: responseFromReceipt(receipt)}
-	if receipt.ResultRevision != nil {
-		result.Revision = *receipt.ResultRevision
-	}
-	if receipt.PageID != "" && receipt.ResultPageRevision != nil {
-		result.PageRevisions = map[string]uint64{receipt.PageID: *receipt.ResultPageRevision}
-	}
 	if receipt.Status == ReceiptFailed {
-		return result, receiptError(receipt.ResponseErrorCode)
+		return CommandBatchResult{Replay: true, Response: responseFromReceipt(receipt)}, receiptError(receipt.ResponseErrorCode)
 	}
-	return result, nil
+	var envelope commandSuccessEnvelope
+	decoder := json.NewDecoder(bytes.NewReader(receipt.ResponseJSON))
+	decoder.DisallowUnknownFields()
+	decoder.UseNumber()
+	if err := decoder.Decode(&envelope); err != nil {
+		return CommandBatchResult{}, corruptCommandReplay("decode completed response", err)
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return CommandBatchResult{}, corruptCommandReplay("completed response contains trailing JSON", err)
+	}
+	if err := validateCompletedCommandReplay(receipt, envelope); err != nil {
+		return CommandBatchResult{}, err
+	}
+	result := CommandBatchResult{Document: envelope.Document, Revision: envelope.Revision, PageRevisions: envelope.PageRevisions, Replay: true, Response: responseFromReceipt(receipt)}
+	return result.Clone()
+}
+
+func validateCompletedCommandReplay(receipt CommandReceipt, envelope commandSuccessEnvelope) error {
+	if receipt.Status != ReceiptCompleted || receipt.ResponseOutcome != ResponseSucceeded || receipt.ResponseErrorCode != "" || receipt.ResultRevision == nil || envelope.Document.ID != receipt.DocumentID || envelope.Revision != *receipt.ResultRevision {
+		return corruptCommandReplay("completed response identity or revision mismatch", nil)
+	}
+	builderRevision, err := BuilderRevision(envelope.Revision)
+	if err != nil || envelope.Document.Revision != builderRevision || receipt.ResponseETag != fmt.Sprintf("builder-%s-r%d", receipt.DocumentID, envelope.Revision) {
+		return corruptCommandReplay("completed response document revision or etag mismatch", err)
+	}
+	pageIDs := make(map[string]struct{}, len(envelope.Document.Pages))
+	for _, page := range envelope.Document.Pages {
+		if _, duplicate := pageIDs[page.ID]; duplicate {
+			return corruptCommandReplay("completed response contains duplicate page identity", nil)
+		}
+		pageIDs[page.ID] = struct{}{}
+		if _, ok := envelope.PageRevisions[page.ID]; !ok {
+			return corruptCommandReplay("completed response page revision is missing", nil)
+		}
+		if envelope.PageRevisions[page.ID] > MaxJavaScriptSafeInteger {
+			return corruptCommandReplay("completed response page revision exceeds public range", nil)
+		}
+	}
+	if len(pageIDs) != len(envelope.PageRevisions) {
+		return corruptCommandReplay("completed response page revision set mismatch", nil)
+	}
+	if (receipt.PageID != "") != (receipt.ResultPageRevision != nil) {
+		return corruptCommandReplay("completed receipt page scope mismatch", nil)
+	}
+	if receipt.PageID != "" {
+		pageRevision, ok := envelope.PageRevisions[receipt.PageID]
+		if !ok || pageRevision != *receipt.ResultPageRevision {
+			return corruptCommandReplay("completed response affected page revision mismatch", nil)
+		}
+	}
+	return nil
+}
+
+func validateCommandResponseLimit(maxBytes int) error {
+	failure, err := commandFailureResponse(ErrLimitExceeded)
+	if err != nil {
+		return err
+	}
+	if maxBytes < len(failure.JSON) {
+		return fmt.Errorf("builder snapshot response limit cannot persist terminal failures: %w", ErrInvalidArgument)
+	}
+	return nil
+}
+
+func corruptCommandReplay(message string, cause error) error {
+	if cause == nil {
+		return fmt.Errorf("%s: %w", message, ErrPersistenceUnavailable)
+	}
+	return fmt.Errorf("%s: %w: %v", message, ErrPersistenceUnavailable, cause)
 }
 
 func receiptError(code string) error {
@@ -134,10 +205,13 @@ func replayableCommandError(err error) bool {
 	return false
 }
 
-func commandSuccessResponse(result CommandBatchResult) (ResponseRecord, error) {
+func commandSuccessResponse(result CommandBatchResult, maxBytes int) (ResponseRecord, error) {
 	body, err := json.Marshal(commandSuccessEnvelope{Document: result.Document, Revision: result.Revision, PageRevisions: result.PageRevisions})
 	if err != nil {
 		return ResponseRecord{}, fmt.Errorf("marshal builder command response: %w: %v", ErrValidation, err)
+	}
+	if len(body) > maxBytes {
+		return ResponseRecord{}, fmt.Errorf("builder command response exceeds %d bytes: %w", maxBytes, ErrLimitExceeded)
 	}
 	return ResponseRecord{Outcome: ResponseSucceeded, ETag: fmt.Sprintf("builder-%s-r%d", result.Document.ID, result.Revision), JSON: body}, nil
 }

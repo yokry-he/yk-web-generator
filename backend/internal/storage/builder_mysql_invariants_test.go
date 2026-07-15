@@ -26,30 +26,45 @@ func TestReceiptStateValidationRejectsMalformedCombinations(t *testing.T) {
 	lease := now.Add(time.Minute)
 	completed := now.Add(time.Second)
 	revision := uint64(1)
+	pageRevision := uint64(2)
 	validProcessing := builderapp.CommandReceipt{Status: builderapp.ReceiptProcessing, ProcessingToken: strings.Repeat("a", 64), ProcessingExpiresAt: &lease, RequestJSON: json.RawMessage(`{}`)}
 	validCompleted := builderapp.CommandReceipt{Status: builderapp.ReceiptCompleted, ResultRevision: &revision, CompletedAt: &completed, RequestJSON: json.RawMessage(`{}`), ResponseOutcome: builderapp.ResponseSucceeded, ResponseJSON: json.RawMessage(`{"ok":true}`)}
+	validPageCompleted := cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) {
+		r.PageID, r.BasePageRevision, r.ResultPageRevision = "page_1", &revision, &pageRevision
+	})
 	validFailed := builderapp.CommandReceipt{Status: builderapp.ReceiptFailed, CompletedAt: &completed, RequestJSON: json.RawMessage(`{}`), ResponseOutcome: builderapp.ResponseRejected, ResponseErrorCode: "validation_failed", ResponseJSON: json.RawMessage(`{"error":true}`)}
 	for name, receipt := range map[string]builderapp.CommandReceipt{
-		"processing": validProcessing, "completed": validCompleted, "failed": validFailed,
+		"processing": validProcessing, "completed global": validCompleted, "completed page": validPageCompleted, "failed": validFailed,
 	} {
 		if err := validateReceiptState(receipt); err != nil {
 			t.Fatalf("valid %s receipt rejected: %v", name, err)
 		}
 	}
 	cases := map[string]builderapp.CommandReceipt{
-		"short processing token":      cloneReceiptWith(validProcessing, func(r *builderapp.CommandReceipt) { r.ProcessingToken = "short" }),
-		"processing response":         cloneReceiptWith(validProcessing, func(r *builderapp.CommandReceipt) { r.ResponseJSON = json.RawMessage(`{}`) }),
-		"processing completed at":     cloneReceiptWith(validProcessing, func(r *builderapp.CommandReceipt) { r.CompletedAt = &completed }),
-		"processing result":           cloneReceiptWith(validProcessing, func(r *builderapp.CommandReceipt) { r.ResultRevision = &revision }),
-		"terminal token":              cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ProcessingToken = strings.Repeat("a", 64) }),
-		"terminal lease":              cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ProcessingExpiresAt = &lease }),
-		"terminal missing response":   cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ResponseJSON = nil }),
-		"completed rejected outcome":  cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ResponseOutcome = builderapp.ResponseRejected }),
-		"completed missing revision":  cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ResultRevision = nil }),
-		"completed error code":        cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ResponseErrorCode = "unexpected" }),
-		"failed succeeded outcome":    cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResponseOutcome = builderapp.ResponseSucceeded }),
-		"failed empty error code":     cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResponseErrorCode = "" }),
-		"terminal malformed response": cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResponseJSON = json.RawMessage(`{} {}`) }),
+		"short processing token":     cloneReceiptWith(validProcessing, func(r *builderapp.CommandReceipt) { r.ProcessingToken = "short" }),
+		"processing response":        cloneReceiptWith(validProcessing, func(r *builderapp.CommandReceipt) { r.ResponseJSON = json.RawMessage(`{}`) }),
+		"processing completed at":    cloneReceiptWith(validProcessing, func(r *builderapp.CommandReceipt) { r.CompletedAt = &completed }),
+		"processing result":          cloneReceiptWith(validProcessing, func(r *builderapp.CommandReceipt) { r.ResultRevision = &revision }),
+		"terminal token":             cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ProcessingToken = strings.Repeat("a", 64) }),
+		"terminal lease":             cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ProcessingExpiresAt = &lease }),
+		"terminal missing response":  cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ResponseJSON = nil }),
+		"completed rejected outcome": cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ResponseOutcome = builderapp.ResponseRejected }),
+		"completed missing revision": cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ResultRevision = nil }),
+		"completed error code":       cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ResponseErrorCode = "unexpected" }),
+		"completed page missing page result": cloneReceiptWith(validPageCompleted, func(r *builderapp.CommandReceipt) {
+			r.ResultPageRevision = nil
+		}),
+		"completed global with page result": cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) {
+			r.ResultPageRevision = &pageRevision
+		}),
+		"completed page missing base page revision": cloneReceiptWith(validPageCompleted, func(r *builderapp.CommandReceipt) { r.BasePageRevision = nil }),
+		"completed global with base page revision":  cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.BasePageRevision = &pageRevision }),
+		"failed succeeded outcome":                  cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResponseOutcome = builderapp.ResponseSucceeded }),
+		"failed empty error code":                   cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResponseErrorCode = "" }),
+		"failed result revision":                    cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResultRevision = &revision }),
+		"failed page result revision":               cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResultPageRevision = &pageRevision }),
+		"failed etag":                               cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResponseETag = "builder-doc-r1" }),
+		"terminal malformed response":               cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResponseJSON = json.RawMessage(`{} {}`) }),
 	}
 	for name, receipt := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -57,6 +72,56 @@ func TestReceiptStateValidationRejectsMalformedCombinations(t *testing.T) {
 				t.Fatalf("expected validation error, got %v", err)
 			}
 		})
+	}
+}
+
+func TestReceiptCompletionInputEnforcesTerminalScopeInvariants(t *testing.T) {
+	now := time.Date(2026, 7, 15, 1, 0, 0, 0, time.UTC)
+	revision, pageRevision := uint64(1), uint64(2)
+	token := strings.Repeat("a", 64)
+	validPage := builderapp.CommandReceipt{Status: builderapp.ReceiptCompleted, ProcessingToken: token, ResultRevision: &revision, PageID: "page_1", BasePageRevision: &revision, ResultPageRevision: &pageRevision, CompletedAt: &now, ResponseOutcome: builderapp.ResponseSucceeded, ResponseJSON: json.RawMessage(`{"ok":true}`)}
+	validGlobal := cloneReceiptWith(validPage, func(r *builderapp.CommandReceipt) { r.PageID, r.BasePageRevision, r.ResultPageRevision = "", nil, nil })
+	validFailed := builderapp.CommandReceipt{Status: builderapp.ReceiptFailed, ProcessingToken: token, CompletedAt: &now, ResponseOutcome: builderapp.ResponseRejected, ResponseErrorCode: "validation_failed", ResponseJSON: json.RawMessage(`{"error":true}`)}
+	for name, receipt := range map[string]builderapp.CommandReceipt{"page": validPage, "global": validGlobal, "failed": validFailed} {
+		if err := validateReceiptCompletionInput(receipt); err != nil {
+			t.Fatalf("valid completion %s rejected: %v", name, err)
+		}
+	}
+	invalid := []builderapp.CommandReceipt{
+		cloneReceiptWith(validPage, func(r *builderapp.CommandReceipt) { r.ResultPageRevision = nil }),
+		cloneReceiptWith(validGlobal, func(r *builderapp.CommandReceipt) { r.ResultPageRevision = &pageRevision }),
+		cloneReceiptWith(validPage, func(r *builderapp.CommandReceipt) { r.BasePageRevision = nil }),
+		cloneReceiptWith(validGlobal, func(r *builderapp.CommandReceipt) { r.BasePageRevision = &pageRevision }),
+		cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResultRevision = &revision }),
+		cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResultPageRevision = &pageRevision }),
+		cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResponseETag = "unexpected" }),
+	}
+	for index, receipt := range invalid {
+		if err := validateReceiptCompletionInput(receipt); !errors.Is(err, builderapp.ErrValidation) {
+			t.Fatalf("invalid completion %d accepted: %v", index, err)
+		}
+	}
+}
+
+func TestReceiptResponseEnvelopeUsesLogicalInnerLimitAndSafeOuterBound(t *testing.T) {
+	limit := 64
+	bodyAtLimit := json.RawMessage(`"` + strings.Repeat("a", limit-2) + `"`)
+	receipt := builderapp.CommandReceipt{ResponseOutcome: builderapp.ResponseSucceeded, ResponseJSON: bodyAtLimit, ResponseETag: "builder-doc-r1"}
+	envelope, err := marshalReceiptResponseEnvelope(receipt, limit)
+	if err != nil {
+		t.Fatalf("logical body at limit rejected: %v", err)
+	}
+	if len(envelope) <= limit {
+		t.Fatalf("test did not exercise base64 expansion: inner=%d outer=%d", len(bodyAtLimit), len(envelope))
+	}
+	receipt.ResponseJSON = json.RawMessage(`"` + strings.Repeat("b", limit-1) + `"`)
+	if _, err := marshalReceiptResponseEnvelope(receipt, limit); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("oversized logical response accepted: %v", err)
+	}
+	receipt.ResponseJSON = json.RawMessage(`{"ok":true}`)
+	receipt.ResponseETag = strings.Repeat("e", receiptResponseEnvelopeOverhead+256)
+	if _, err := marshalReceiptResponseEnvelope(receipt, limit); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("malicious outer envelope accepted: %v", err)
 	}
 }
 

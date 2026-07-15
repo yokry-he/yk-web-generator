@@ -638,7 +638,7 @@ go test ./backend/internal/builderapp -run 'Idempot|Lease|Replay' -v
 
 - [ ] **Step 3: Implement canonical request fingerprints**
 
-Fingerprint a private struct containing document ID, revisions, page ID, session ID, and commands. Use strict JSON encoding with stable struct field order and SHA-256 hex. Do not fingerprint HTTP whitespace or the Idempotency-Key itself.
+Fingerprint a private struct containing document ID, revisions, page ID, session ID, and commands. Use strict JSON encoding with stable struct field order and SHA-256 hex. Do not fingerprint HTTP whitespace or the Idempotency-Key itself. Validate the key as lowercase ASCII `[a-z0-9][a-z0-9._:-]{0,189}` before reserving a receipt so case-insensitive MySQL collations cannot merge otherwise distinct client keys.
 
 - [ ] **Step 4: Implement two-transaction lease flow**
 

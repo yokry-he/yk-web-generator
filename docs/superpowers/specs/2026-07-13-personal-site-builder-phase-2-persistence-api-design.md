@@ -189,7 +189,7 @@ Infrastructure
 主要字段：
 
 - `id`、`document_id`。
-- `idempotency_key VARCHAR(190)`。
+- `idempotency_key VARCHAR(190)`：应用层只接受小写 ASCII 语法 `[a-z0-9][a-z0-9._:-]{0,189}`，避免大小写不敏感数据库排序规则把不同客户端 key 合并。
 - `request_fingerprint CHAR(64)`：规范请求体 SHA-256。
 - `status VARCHAR(32)`：`processing`、`completed`、`failed`。
 - `base_revision`、`result_revision`。
@@ -325,7 +325,7 @@ Phase 2 尚未交付个人主页组件包及其资产属性 Schema，因此只�
 }
 ```
 
-`Idempotency-Key` 使用请求头传递。服务端对规范化后的请求体计算指纹。
+`Idempotency-Key` 使用请求头传递，必须匹配 `[a-z0-9][a-z0-9._:-]{0,189}`；大写、Unicode、空白和控制字符均在预留回执前拒绝。服务端对规范化后的请求体计算指纹。
 
 ### 8.2 事务顺序
 

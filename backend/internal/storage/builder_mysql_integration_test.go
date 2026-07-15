@@ -626,6 +626,40 @@ func TestMySQLBuilderCommandIdempotencyConcurrentDuplicateIncrementsOnce(t *test
 	}
 }
 
+func TestMySQLBuilderCommandIdempotencyKeyGrammarAvoidsCollationAliases(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "command_key_grammar")
+	now := stored.UpdatedAt.Add(time.Second)
+	ids := &integrationIDGenerator{values: []string{
+		"brec_key_grammar_first", "brec_key_grammar_first_token",
+		"brec_key_grammar_second", "brec_key_grammar_second_token",
+	}}
+	service, err := builderapp.NewService(transactions, integrationClock{now}, ids, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	basePageRevision := uint64(0)
+	batch := builderapp.CommandBatch{DocumentID: stored.Document.ID, BaseRevision: 0, PageID: stored.Document.Pages[0].ID, BasePageRevision: &basePageRevision, IdempotencyKey: "key.one", Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "first"}}}}
+	uppercase := batch
+	uppercase.IdempotencyKey = "Key.one"
+	if _, err := service.ApplyCommandBatch(t.Context(), builderapp.NewActor("user_test", nil), uppercase); !errors.Is(err, builderapp.ErrInvalidArgument) {
+		t.Fatalf("uppercase collation alias was accepted: %v", err)
+	}
+	if _, err := service.ApplyCommandBatch(t.Context(), builderapp.NewActor("user_test", nil), batch); err != nil {
+		t.Fatalf("lowercase key was rejected: %v", err)
+	}
+	second := batch
+	second.IdempotencyKey = "key-two"
+	if _, err := service.ApplyCommandBatch(t.Context(), builderapp.NewActor("user_test", nil), second); !errors.Is(err, builderapp.ErrPageConflict) {
+		t.Fatalf("distinct legal key did not get an independent terminal receipt: %v", err)
+	}
+	var count int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM yk_builder_command_receipts WHERE document_id=?`, stored.Document.ID).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("legal keys collided: count=%d err=%v", count, err)
+	}
+}
+
 func TestMySQLBuilderRepositoryEnforcesLogicalPageJSONLimit(t *testing.T) {
 	db := builderIntegrationDB(t)
 	defaultTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
@@ -1146,6 +1180,7 @@ func TestMySQLBuilderRepositoryKeepsCompletedReceiptAfterPageDeletion(t *testing
 	}
 	completedAt := now.Add(time.Second)
 	resultRevision := uint64(1)
+	resultPageRevision := uint64(1)
 	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
 		receipt, err := store.LockReceipt(t.Context(), request.DocumentID, request.IdempotencyKey)
 		if err != nil {
@@ -1168,6 +1203,7 @@ func TestMySQLBuilderRepositoryKeepsCompletedReceiptAfterPageDeletion(t *testing
 		receipt.ResponseJSON = json.RawMessage(`{"ok":true}`)
 		receipt.CompletedAt = &completedAt
 		receipt.ResultRevision = &resultRevision
+		receipt.ResultPageRevision = &resultPageRevision
 		return store.CompleteReceipt(t.Context(), receipt)
 	}); err != nil {
 		t.Fatal(err)
@@ -1230,18 +1266,55 @@ func TestMySQLBuilderRepositoryRejectsMalformedTerminalReceipt(t *testing.T) {
 	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
 	stored := createIntegrationDocument(t, transactions, "receipt_malformed")
 	now := time.Date(2026, 7, 15, 7, 0, 0, 0, time.UTC)
-	request := builderapp.ReceiptReservation{ID: "receipt_malformed", DocumentID: stored.Document.ID, IdempotencyKey: "malformed", RequestFingerprint: strings.Repeat("4", 64), ProcessingToken: strings.Repeat("5", 64), ProcessingExpiresAt: now.Add(time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: now.Add(time.Hour), CreatedAt: now}
-	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { _, err := store.ReserveReceipt(t.Context(), request); return err }); err != nil {
+	successEnvelope, err := marshalReceiptResponseEnvelope(builderapp.CommandReceipt{ResponseOutcome: builderapp.ResponseSucceeded, ResponseETag: "builder-receipt-r1", ResponseJSON: json.RawMessage(`{"ok":true}`)}, builderapp.DefaultLimits().MaxSnapshotJSONBytes)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_command_receipts SET status='completed',processing_token=NULL,processing_expires_at=NULL,completed_at=?,response_json=NULL WHERE id=?`, now.Add(time.Second), request.ID); err != nil {
+	failedEnvelope, err := marshalReceiptResponseEnvelope(builderapp.CommandReceipt{ResponseOutcome: builderapp.ResponseRejected, ResponseErrorCode: "validation_failed", ResponseJSON: json.RawMessage(`{"error":true}`)}, builderapp.DefaultLimits().MaxSnapshotJSONBytes)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
-		_, err := store.LockReceipt(t.Context(), request.DocumentID, request.IdempotencyKey)
-		return err
-	}); !errors.Is(err, builderapp.ErrValidation) {
-		t.Fatalf("malformed terminal receipt was replayable: %v", err)
+	failedETagEnvelope, err := marshalReceiptResponseEnvelope(builderapp.CommandReceipt{ResponseOutcome: builderapp.ResponseRejected, ResponseErrorCode: "validation_failed", ResponseETag: "unexpected", ResponseJSON: json.RawMessage(`{"error":true}`)}, builderapp.DefaultLimits().MaxSnapshotJSONBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name       string
+		pageScoped bool
+		update     string
+		envelope   []byte
+	}{
+		{name: "completed page missing result page revision", pageScoped: true, update: "status='completed',result_revision=1,result_page_revision=NULL", envelope: successEnvelope},
+		{name: "completed global has result page revision", update: "status='completed',result_revision=1,result_page_revision=1", envelope: successEnvelope},
+		{name: "completed page missing base page revision", pageScoped: true, update: "status='completed',base_page_revision=NULL,result_revision=1,result_page_revision=1", envelope: successEnvelope},
+		{name: "completed global has base page revision", update: "status='completed',base_page_revision=0,result_revision=1,result_page_revision=NULL", envelope: successEnvelope},
+		{name: "failed has result revision", update: "status='failed',result_revision=1,result_page_revision=NULL", envelope: failedEnvelope},
+		{name: "failed has result page revision", update: "status='failed',result_revision=NULL,result_page_revision=1", envelope: failedEnvelope},
+		{name: "failed global has base page revision", update: "status='failed',base_page_revision=0,result_revision=NULL,result_page_revision=NULL", envelope: failedEnvelope},
+		{name: "failed has etag", update: "status='failed',result_revision=NULL,result_page_revision=NULL", envelope: failedETagEnvelope},
+	}
+	for index, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := builderapp.ReceiptReservation{ID: fmt.Sprintf("receipt_malformed_%d", index), DocumentID: stored.Document.ID, IdempotencyKey: fmt.Sprintf("malformed-%d", index), RequestFingerprint: strings.Repeat("4", 64), ProcessingToken: strings.Repeat("5", 64), ProcessingExpiresAt: now.Add(time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: now.Add(time.Hour), CreatedAt: now}
+			if test.pageScoped {
+				request.PageID = stored.Document.Pages[0].ID
+				basePageRevision := uint64(0)
+				request.BasePageRevision = &basePageRevision
+			}
+			if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { _, err := store.ReserveReceipt(t.Context(), request); return err }); err != nil {
+				t.Fatal(err)
+			}
+			query := `UPDATE yk_builder_command_receipts SET ` + test.update + `,processing_token=NULL,processing_expires_at=NULL,completed_at=?,response_json=? WHERE id=?`
+			if _, err := db.ExecContext(t.Context(), query, now.Add(time.Second), test.envelope, request.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+				_, err := store.LockReceipt(t.Context(), request.DocumentID, request.IdempotencyKey)
+				return err
+			}); !errors.Is(err, builderapp.ErrValidation) {
+				t.Fatalf("malformed terminal receipt was replayable: %v", err)
+			}
+		})
 	}
 }
 
