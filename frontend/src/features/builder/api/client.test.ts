@@ -328,6 +328,55 @@ describe('builder API client', () => {
     })
   })
 
+  it('accepts an empty effect ID in a complete document response', async () => {
+    const body = documentBody()
+    const page = body.document.pages[0]!
+    body.document = {
+      ...body.document,
+      pages: [
+        {
+          ...page,
+          root: {
+            ...page.root,
+            effects: [
+              ...page.root.effects,
+              { id: '', enabled: true, intensity: 'low', options: {} },
+            ],
+          },
+        },
+        ...body.document.pages.slice(1),
+      ],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(body, {
+          headers: {
+            ETag: '"builder-bdoc_api-r0"',
+            'X-Request-ID': 'req_empty_effect',
+          },
+        }),
+      ),
+    )
+
+    await expect(
+      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+    ).resolves.toMatchObject({
+      document: {
+        pages: [
+          {
+            root: {
+              effects: expect.arrayContaining([
+                { id: '', enabled: true, intensity: 'low', options: {} },
+              ]),
+            },
+          },
+        ],
+      },
+      requestId: 'req_empty_effect',
+    })
+  })
+
   it('creates a version with If-Match and does not require a response ETag', async () => {
     const body = storedVersionBody()
     const fetchMock = vi

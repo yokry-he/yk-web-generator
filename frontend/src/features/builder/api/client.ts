@@ -215,7 +215,7 @@ function isDataBinding(value: unknown): boolean {
 function isBuilderEffect(value: unknown): boolean {
   return (
     isRecord(value) &&
-    isNonEmptyString(value.id) &&
+    isString(value.id) &&
     typeof value.enabled === 'boolean' &&
     typeof value.intensity === 'string' &&
     effectIntensities.has(value.intensity) &&
