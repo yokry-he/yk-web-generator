@@ -527,6 +527,352 @@ func TestLockModeRejectsUnknownValues(t *testing.T) {
 	}
 }
 
+func TestNewServiceRequiresDependenciesAndDefaultsOnlyCompleteZeroLimits(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	dependencies := []struct {
+		name         string
+		transactions Transactions
+		clock        Clock
+		ids          IDGenerator
+		registry     RegistryProvider
+		audit        AuditSink
+	}{
+		{name: "transactions", clock: clockFake{}, ids: &recordingIDGenerator{}, registry: registryProviderFake{}, audit: auditSinkFake{}},
+		{name: "clock", transactions: transactions, ids: &recordingIDGenerator{}, registry: registryProviderFake{}, audit: auditSinkFake{}},
+		{name: "ids", transactions: transactions, clock: clockFake{}, registry: registryProviderFake{}, audit: auditSinkFake{}},
+		{name: "registry", transactions: transactions, clock: clockFake{}, ids: &recordingIDGenerator{}, audit: auditSinkFake{}},
+		{name: "audit", transactions: transactions, clock: clockFake{}, ids: &recordingIDGenerator{}, registry: registryProviderFake{}},
+	}
+	for _, dependency := range dependencies {
+		t.Run(dependency.name, func(t *testing.T) {
+			if _, err := NewService(dependency.transactions, dependency.clock, dependency.ids, dependency.registry, dependency.audit, Limits{}); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("nil %s error = %v", dependency.name, err)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name string
+		read ReadStore
+	}{
+		{name: "nil read store"},
+		{name: "typed nil read store", read: (*serviceReadStoreFake)(nil)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			transactions := readStoreTransactionsFake{read: test.read}
+			if _, err := NewService(transactions, clockFake{}, &recordingIDGenerator{}, registryProviderFake{}, auditSinkFake{}, Limits{}); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("invalid read store error = %v", err)
+			}
+		})
+	}
+
+	service, err := NewService(transactions, clockFake{}, &recordingIDGenerator{}, registryProviderFake{}, auditSinkFake{}, Limits{})
+	if err != nil || service.limits != DefaultLimits() {
+		t.Fatalf("zero limits were not defaulted: limits=%+v err=%v", service.limits, err)
+	}
+	partial := Limits{MaxPages: 1}
+	service, err = NewService(transactions, clockFake{}, &recordingIDGenerator{}, registryProviderFake{}, auditSinkFake{}, partial)
+	if err != nil || service.limits != partial {
+		t.Fatalf("partial limits were unexpectedly defaulted: limits=%+v err=%v", service.limits, err)
+	}
+}
+
+func TestServiceIDGeneratorUsesStablePrefixes(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	ids := &recordingIDGenerator{values: []string{"bdoc_one", "bver_one", "btpl_one", "brec_one"}}
+	service := mustService(t, transactions, ids, DefaultLimits())
+	for _, prefix := range []string{"bdoc_", "bver_", "btpl_", "brec_"} {
+		id, err := service.newID(prefix)
+		if err != nil || id != prefix+"one" {
+			t.Fatalf("newID(%q) = %q, %v", prefix, id, err)
+		}
+	}
+	if _, err := service.newID("invalid_"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("invalid prefix error = %v", err)
+	}
+	if diff := fmt.Sprint(ids.prefixes); diff != "[bdoc_ bver_ btpl_ brec_]" {
+		t.Fatalf("ID prefixes = %s", diff)
+	}
+}
+
+func TestCreateDocumentPersistsValidatedIndependentClone(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	transactions.store.projects["project-1"] = StoredProject{ID: "project-1", Name: "Project", CreatedBy: "actor-1"}
+	ids := &recordingIDGenerator{values: []string{"bdoc_generated"}}
+	service := mustService(t, transactions, ids, DefaultLimits())
+	document := builder.FixtureDocument()
+	document.ID, document.ProjectID, document.TemplatePackageID, document.Revision = "client-id", "other-project", "other-package", 99
+	result, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-1", TemplatePackageID: "personal-site", InitialDocument: &document})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids.prefixes) != 1 || ids.prefixes[0] != "bdoc_" {
+		t.Fatalf("document ID prefix = %v", ids.prefixes)
+	}
+	stored := transactions.store.documents["bdoc_generated"]
+	pageID := stored.Document.Pages[0].ID
+	if stored.Document.ID != "bdoc_generated" || stored.Document.ProjectID != "project-1" || stored.Document.TemplatePackageID != "personal-site" || stored.Document.Revision != 0 || stored.Revision != 0 || stored.Status != DocumentDraft || stored.CreatedBy != "actor-1" || stored.UpdatedBy != "actor-1" || len(stored.PageRevisions) != len(stored.Document.Pages) || stored.PageRevisions[pageID] != 0 {
+		t.Fatalf("stored document was not normalized: %+v", stored)
+	}
+	document.Pages[0].Title = "request mutation"
+	result.Document.Pages[0].Title = "result mutation"
+	result.PageRevisions[pageID] = 99
+	stored = transactions.store.documents["bdoc_generated"]
+	if stored.Document.Pages[0].Title == "request mutation" || stored.Document.Pages[0].Title == "result mutation" || stored.PageRevisions[pageID] != 0 {
+		t.Fatal("request or result mutation changed persisted document")
+	}
+}
+
+func TestCreateDocumentRejectsMissingProjectOrDuplicateProject(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_missing", "bdoc_duplicate"}}, DefaultLimits())
+	document := builder.FixtureDocument()
+	request := CreateDocumentRequest{ProjectID: "project-1", TemplatePackageID: "personal-site", InitialDocument: &document}
+	if _, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), request); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing project error = %v", err)
+	}
+	transactions.store.projects["project-1"] = StoredProject{ID: "project-1", CreatedBy: "actor-1"}
+	existing := builder.FixtureDocument()
+	existing.ID, existing.ProjectID = "bdoc_existing", "project-1"
+	transactions.store.documents[existing.ID] = storedDocumentForTest(existing, 0, "actor-1")
+	if _, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), request); !errors.Is(err, ErrProjectBuilderExists) {
+		t.Fatalf("duplicate project document error = %v", err)
+	}
+	if len(transactions.store.documents) != 1 {
+		t.Fatalf("duplicate create stored a second document: %d", len(transactions.store.documents))
+	}
+}
+
+func TestGetDocumentRejectsWrongOwner(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	document := builder.FixtureDocument()
+	document.ID, document.ProjectID = "bdoc_private", "project-private"
+	transactions.store.projects[document.ProjectID] = StoredProject{ID: document.ProjectID, CreatedBy: "actor-a"}
+	transactions.store.documents[document.ID] = storedDocumentForTest(document, 0, "actor-a")
+	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
+	_, wrongOwnerErr := service.GetDocument(t.Context(), NewActor("actor-b", nil), document.ID)
+	_, missingErr := service.GetDocument(t.Context(), NewActor("actor-b", nil), "bdoc_missing")
+	if !errors.Is(wrongOwnerErr, ErrNotFound) || !errors.Is(missingErr, ErrNotFound) || Code(wrongOwnerErr) != Code(missingErr) || wrongOwnerErr.Error() != missingErr.Error() {
+		t.Fatalf("ownership leaked through not-found behavior: wrong=%v missing=%v", wrongOwnerErr, missingErr)
+	}
+}
+
+func TestGetDocumentReturnsPageRevisionsAndETagData(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	document := builder.FixtureDocument()
+	document.ID, document.ProjectID, document.Revision = "bdoc_read", "project-read", 7
+	transactions.store.projects[document.ProjectID] = StoredProject{ID: document.ProjectID, CreatedBy: "actor-1"}
+	stored := storedDocumentForTest(document, 7, "actor-1")
+	stored.PageRevisions[document.Pages[0].ID] = 3
+	transactions.store.documents[document.ID] = stored
+	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
+	result, err := service.GetDocument(t.Context(), NewActor("actor-1", nil), document.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Revision != 7 || result.PageRevisions[document.Pages[0].ID] != 3 || result.ETag != "builder-bdoc_read-r7" {
+		t.Fatalf("read result = %+v", result)
+	}
+	result.Document.Pages[0].Title = "mutated"
+	result.PageRevisions[document.Pages[0].ID] = 99
+	again := transactions.store.documents[document.ID]
+	if again.Document.Pages[0].Title == "mutated" || again.PageRevisions[document.Pages[0].ID] != 3 {
+		t.Fatal("read result shares repository state")
+	}
+	if _, err := service.GetDocument(t.Context(), NewActor("admin", []string{"settings.manage"}), document.ID); err != nil {
+		t.Fatalf("admin could not read document: %v", err)
+	}
+}
+
+func TestCreateDocumentRejectsMoreThan32PagesAndOversizedPage(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	transactions.store.projects["project-limit"] = StoredProject{ID: "project-limit", CreatedBy: "actor-1"}
+	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
+	tooMany := builder.FixtureDocument()
+	tooMany.Pages = make([]builder.Page, 33)
+	request := CreateDocumentRequest{ProjectID: "project-limit", TemplatePackageID: "personal-site", InitialDocument: &tooMany}
+	if _, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), request); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("too many pages error = %v", err)
+	}
+	if transactions.withinCalls != 0 {
+		t.Fatalf("page-count limit entered transaction %d times", transactions.withinCalls)
+	}
+
+	oversized := builder.FixtureDocument()
+	oversized.Pages[0].Root.Props["oversized"] = strings.Repeat("x", DefaultLimits().MaxPageJSONBytes)
+	request.InitialDocument = &oversized
+	if _, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), request); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("oversized page error = %v", err)
+	}
+	if transactions.withinCalls != 0 {
+		t.Fatalf("page-size limit entered transaction %d times", transactions.withinCalls)
+	}
+}
+
+func TestCreateDocumentRequiresExactlyOneSourceAndNormalizesTemplateReference(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	transactions.store.projects["project-template"] = StoredProject{ID: "project-template", CreatedBy: "actor-1"}
+	document := builder.FixtureDocument()
+	document.ID, document.ProjectID, document.Revision = "template-document", "template-project", 8
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versionNumber := uint64(4)
+	transactions.read.templates[serviceTemplateKey("template-1", versionNumber)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-1", TemplatePackageID: "personal-site"}, ID: "template-version-4", TemplateID: "template-1", VersionNumber: versionNumber, SchemaVersion: 1, DocumentJSON: payload}
+	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_template"}}, DefaultLimits())
+	actor := NewActor("actor-1", nil)
+	if _, err := service.CreateDocument(t.Context(), actor, CreateDocumentRequest{ProjectID: "project-template", TemplatePackageID: "personal-site"}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("missing source error = %v", err)
+	}
+	if _, err := service.CreateDocument(t.Context(), actor, CreateDocumentRequest{ProjectID: "project-template", TemplatePackageID: "personal-site", TemplateID: "template-1", TemplateVersion: &versionNumber, InitialDocument: &document}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("multiple source error = %v", err)
+	}
+	result, err := service.CreateDocument(t.Context(), actor, CreateDocumentRequest{ProjectID: "project-template", TemplatePackageID: "personal-site", TemplateID: "template-1", TemplateVersion: &versionNumber})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := transactions.store.documents[result.Document.ID]
+	if stored.SourceTemplateID != "template-1" || stored.SourceTemplateVersionNumber == nil || *stored.SourceTemplateVersionNumber != versionNumber || stored.Document.ID != "bdoc_template" || stored.Document.ProjectID != "project-template" || stored.Document.TemplatePackageID != "personal-site" || stored.Revision != 0 || stored.Document.Revision != 0 {
+		t.Fatalf("template create was not normalized: %+v", stored)
+	}
+}
+
+func TestCreateDocumentRejectsUnsupportedSchemaBeforeTransaction(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	transactions.store.projects["project-schema"] = StoredProject{ID: "project-schema", CreatedBy: "actor-1"}
+	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_schema"}}, DefaultLimits())
+	document := builder.FixtureDocument()
+	document.SchemaVersion = builder.BuilderSchemaVersion + 1
+	_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-schema", TemplatePackageID: "personal-site", InitialDocument: &document})
+	if !errors.Is(err, ErrValidation) {
+		t.Fatalf("unsupported schema error = %v", err)
+	}
+	if transactions.withinCalls != 0 {
+		t.Fatalf("unsupported schema entered transaction %d times", transactions.withinCalls)
+	}
+}
+
+func mustService(t *testing.T, transactions Transactions, ids IDGenerator, limits Limits) *Service {
+	t.Helper()
+	service, err := NewService(transactions, clockAt{value: time.Date(2026, 7, 15, 8, 0, 0, 0, time.FixedZone("test", 8*60*60))}, ids, registryProviderFake{}, auditSinkFake{}, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
+func storedDocumentForTest(document builder.Document, revision uint64, owner string) StoredDocument {
+	pageRevisions := make(map[string]uint64, len(document.Pages))
+	for _, page := range document.Pages {
+		pageRevisions[page.ID] = 0
+	}
+	return StoredDocument{Document: document, Revision: revision, Status: DocumentDraft, PageRevisions: pageRevisions, CreatedBy: owner, UpdatedBy: owner}
+}
+
+type recordingIDGenerator struct {
+	values   []string
+	prefixes []string
+}
+
+func (generator *recordingIDGenerator) NewID(prefix string) (string, error) {
+	generator.prefixes = append(generator.prefixes, prefix)
+	if len(generator.values) == 0 {
+		return prefix + "fallback", nil
+	}
+	value := generator.values[0]
+	generator.values = generator.values[1:]
+	return value, nil
+}
+
+type clockAt struct{ value time.Time }
+
+func (clock clockAt) Now() time.Time { return clock.value }
+
+type serviceStoreFake struct {
+	storeFake
+	projects  map[string]StoredProject
+	documents map[string]StoredDocument
+}
+
+func (store *serviceStoreFake) GetProject(_ context.Context, id string, _ LockMode) (StoredProject, error) {
+	project, ok := store.projects[id]
+	if !ok {
+		return StoredProject{}, ErrNotFound
+	}
+	return project.Clone(), nil
+}
+
+func (store *serviceStoreFake) GetDocument(_ context.Context, id string, _ LockMode) (StoredDocument, error) {
+	document, ok := store.documents[id]
+	if !ok {
+		return StoredDocument{}, ErrNotFound
+	}
+	return document.Clone()
+}
+
+func (store *serviceStoreFake) CreateDocument(_ context.Context, document StoredDocument) error {
+	for _, existing := range store.documents {
+		if existing.Document.ProjectID == document.Document.ProjectID {
+			return ErrProjectBuilderExists
+		}
+	}
+	owned, err := document.Clone()
+	if err != nil {
+		return err
+	}
+	store.documents[document.Document.ID] = owned
+	return nil
+}
+
+type serviceReadStoreFake struct {
+	readStoreFake
+	store     *serviceStoreFake
+	templates map[string]StoredTemplateVersion
+}
+
+func (read *serviceReadStoreFake) GetProject(ctx context.Context, id string) (StoredProject, error) {
+	return read.store.GetProject(ctx, id, LockNone)
+}
+func (read *serviceReadStoreFake) GetDocument(ctx context.Context, id string) (StoredDocument, error) {
+	return read.store.GetDocument(ctx, id, LockNone)
+}
+func (read *serviceReadStoreFake) GetTemplateVersion(_ context.Context, id string, version *uint64) (StoredTemplateVersion, error) {
+	if version == nil {
+		return StoredTemplateVersion{}, ErrNotFound
+	}
+	template, ok := read.templates[serviceTemplateKey(id, *version)]
+	if !ok {
+		return StoredTemplateVersion{}, ErrNotFound
+	}
+	return template.Clone(), nil
+}
+
+type serviceTransactionsFake struct {
+	store       *serviceStoreFake
+	read        *serviceReadStoreFake
+	withinCalls int
+}
+
+type readStoreTransactionsFake struct{ read ReadStore }
+
+func (transactions readStoreTransactionsFake) WithinTransaction(context.Context, func(Store) error) error {
+	return errors.New("unexpected transaction")
+}
+func (transactions readStoreTransactionsFake) ReadStore() ReadStore { return transactions.read }
+
+func newServiceTransactionsFake() *serviceTransactionsFake {
+	store := &serviceStoreFake{projects: map[string]StoredProject{}, documents: map[string]StoredDocument{}}
+	return &serviceTransactionsFake{store: store, read: &serviceReadStoreFake{store: store, templates: map[string]StoredTemplateVersion{}}}
+}
+
+func (transactions *serviceTransactionsFake) WithinTransaction(ctx context.Context, callback func(Store) error) error {
+	transactions.withinCalls++
+	return callback(transactions.store)
+}
+func (transactions *serviceTransactionsFake) ReadStore() ReadStore { return transactions.read }
+
+func serviceTemplateKey(id string, version uint64) string { return fmt.Sprintf("%s:%d", id, version) }
+
 // These assignments intentionally compile every application port against a
 // minimal fake. Future signature drift therefore fails in this small package.
 var (
