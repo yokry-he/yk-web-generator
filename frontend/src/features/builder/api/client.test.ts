@@ -744,4 +744,279 @@ describe('builder API client', () => {
       requestId: 'req_malformed',
     })
   })
+
+  it('validates a JSON array above the V8 call argument limit', async () => {
+    const body = documentBody()
+    body.document = {
+      ...body.document,
+      dataSources: {
+        ...body.document.dataSources,
+        large: Array.from({ length: 125_001 }, () => null),
+      },
+    }
+    expect(JSON.stringify(body).length).toBeLessThan(2 << 20)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(body, {
+          headers: {
+            ETag: '"builder-bdoc_api-r0"',
+            'X-Request-ID': 'req_large_json',
+          },
+        }),
+      ),
+    )
+
+    await expect(
+      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+    ).resolves.toMatchObject({ requestId: 'req_large_json' })
+  })
+
+  it('rejects a document response whose path ID differs from body and ETag', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(documentBody(), {
+          headers: {
+            ETag: '"builder-bdoc_api-r0"',
+            'X-Request-ID': 'req_path_mismatch',
+          },
+        }),
+      ),
+    )
+
+    await expect(
+      createBuilderApiClient(() => 'token').getDocument('bdoc_other'),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_path_mismatch',
+    })
+  })
+
+  it('rejects an apply response whose ETag revision differs from the body', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(documentBody(1), {
+          headers: {
+            ETag: '"builder-bdoc_api-r2"',
+            'X-Request-ID': 'req_apply_mismatch',
+          },
+        }),
+      ),
+    )
+
+    await expect(
+      createBuilderApiClient(() => 'token').applyCommands(
+        'bdoc_api',
+        {
+          baseRevision: 0,
+          clientSessionId: 'session_api',
+          commands: [{ type: 'ApplyTheme', themeId: 'theme-default' }],
+        },
+        'builder-bdoc_api-r0',
+        'request-1',
+      ),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_apply_mismatch',
+    })
+  })
+
+  it('rejects a restore response for a different path document', async () => {
+    const body = documentBody(1)
+    body.document = { ...body.document, id: 'bdoc_other' }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(body, {
+          headers: {
+            ETag: '"builder-bdoc_other-r1"',
+            'X-Request-ID': 'req_restore_mismatch',
+          },
+        }),
+      ),
+    )
+
+    await expect(
+      createBuilderApiClient(() => 'token').restoreVersion(
+        'bdoc_api',
+        'bver_api',
+        { baseRevision: 0 },
+        'builder-bdoc_api-r0',
+      ),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_restore_mismatch',
+    })
+  })
+
+  it('rejects a clone response whose ETag differs from its new document', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          {
+            project: {
+              id: 'project_clone',
+              name: 'Clone',
+              status: 'draft',
+              createdBy: 'actor_api',
+              createdAt: '2026-07-15T09:00:00Z',
+              updatedAt: '2026-07-15T09:00:00Z',
+            },
+            document: clonedDocumentBody(),
+          },
+          {
+            status: 201,
+            headers: {
+              ETag: '"builder-bdoc_other-r0"',
+              'X-Request-ID': 'req_clone_mismatch',
+            },
+          },
+        ),
+      ),
+    )
+
+    await expect(
+      createBuilderApiClient(() => 'token').cloneTemplate('btpl_api', {
+        versionNumber: 1,
+        projectName: 'Clone',
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_clone_mismatch',
+    })
+  })
+
+  it('rejects created and listed versions for another path document', async () => {
+    const client = createBuilderApiClient(() => 'token')
+    const createFetch = vi.fn().mockResolvedValue(
+      jsonResponse(
+        {
+          ...storedVersionBody(),
+          documentId: 'bdoc_other',
+          document: { ...document(), id: 'bdoc_other' },
+        },
+        { status: 201, headers: { 'X-Request-ID': 'req_version_mismatch' } },
+      ),
+    )
+    vi.stubGlobal('fetch', createFetch)
+    await expect(
+      client.createVersion(
+        'bdoc_api',
+        { baseRevision: 0 },
+        'builder-bdoc_api-r0',
+      ),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_version_mismatch',
+    })
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          {
+            versions: [
+              {
+                ...storedVersionBody(),
+                document: undefined,
+                documentId: 'bdoc_other',
+              },
+            ],
+          },
+          { headers: { 'X-Request-ID': 'req_versions_mismatch' } },
+        ),
+      ),
+    )
+    await expect(client.listVersions('bdoc_api')).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_versions_mismatch',
+    })
+  })
+
+  it.each([
+    ['applyCommands', 'builder-other-r0'],
+    ['createVersion', 'builder-bdoc_api-r1'],
+    ['restoreVersion', 'builder-bdoc_api-r1'],
+  ])('rejects a mismatched %s request ETag before fetch', async (operation, etag) => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const client = createBuilderApiClient(() => 'token')
+    const request =
+      operation === 'applyCommands'
+        ? client.applyCommands(
+            'bdoc_api',
+            {
+              baseRevision: 0,
+              clientSessionId: 'session_api',
+              commands: [{ type: 'ApplyTheme', themeId: 'theme-default' }],
+            },
+            etag,
+            'request-1',
+          )
+        : operation === 'createVersion'
+          ? client.createVersion('bdoc_api', { baseRevision: 0 }, etag)
+          : client.restoreVersion(
+              'bdoc_api',
+              'bver_api',
+              { baseRevision: 0 },
+              etag,
+            )
+
+    await expect(request).rejects.toMatchObject({
+      status: 0,
+      code: 'invalid_etag',
+      requestId: '',
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('classifies request body serialization failures and preserves cause', async () => {
+    const circular: Record<string, unknown> = {}
+    circular.self = circular
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const request = createBuilderApiClient(() => 'secret-token').applyCommands(
+      'bdoc_api',
+      {
+        baseRevision: 0,
+        clientSessionId: 'session_api',
+        commands: [circular as never],
+      },
+      'builder-bdoc_api-r0',
+      'request-1',
+    )
+    const error = await request.catch((cause: unknown) => cause)
+
+    expect(error).toMatchObject({
+      status: 0,
+      code: 'invalid_request_body',
+      requestId: '',
+      cause: expect.any(TypeError),
+    })
+    expect((error as Error).message).not.toContain('secret-token')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    new TypeError('offline'),
+    new DOMException('cancelled', 'AbortError'),
+  ])('preserves fetch rejection cause %#', async (cause) => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(cause))
+
+    const error = await createBuilderApiClient(() => 'token')
+      .getDocument('bdoc_api')
+      .catch((failure: unknown) => failure)
+
+    expect(error).toMatchObject({
+      status: 0,
+      code: 'network_error',
+      requestId: '',
+      cause,
+    })
+    expect((error as Error).message).toBe('Builder API request failed.')
+  })
 })

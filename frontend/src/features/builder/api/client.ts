@@ -24,6 +24,12 @@ interface RequestOptions {
   idempotencyKey?: string
   requireEtag?: boolean
   validateBody?: (value: unknown) => boolean
+  requestEtagDocumentId?: string
+  requestEtagRevision?: number
+  responseEtagDocumentId?: string
+  responseDocument?: (
+    value: unknown,
+  ) => Omit<BuilderDocumentEnvelope, 'etag' | 'requestId'> | undefined
 }
 
 interface TransportResult<T> {
@@ -44,6 +50,12 @@ interface DecodedErrorEnvelope {
     code: string
     message: string
   }
+}
+
+interface DecodedBuilderEtag {
+  value: string
+  documentId: string
+  revision: number
 }
 
 const INVALID_ERROR_MESSAGE =
@@ -74,21 +86,32 @@ function pathId(value: string): string {
   return encodeURIComponent(value)
 }
 
-function quoteEtag(etag: string): string {
-  if (!isBuilderEtag(etag)) {
+function quoteEtag(
+  etag: string,
+  expectedDocumentId?: string,
+  expectedRevision?: number,
+): string {
+  const decoded = parseBuilderEtag(etag)
+  if (
+    decoded === undefined ||
+    (expectedDocumentId !== undefined &&
+      decoded.documentId !== expectedDocumentId) ||
+    (expectedRevision !== undefined && decoded.revision !== expectedRevision)
+  ) {
     throw new BuilderApiError(0, 'invalid_etag', INVALID_ETAG_MESSAGE, '')
   }
-  return `"${etag}"`
+  return `"${decoded.value}"`
 }
 
-function isBuilderEtag(etag: string): boolean {
+function parseBuilderEtag(etag: string): DecodedBuilderEtag | undefined {
   const match = builderEtagPattern.exec(etag)
-  if (match === null) return false
+  if (match === null) return undefined
   const revision = Number(match[2])
-  return Number.isSafeInteger(revision)
+  if (!Number.isSafeInteger(revision)) return undefined
+  return { value: etag, documentId: match[1]!, revision }
 }
 
-function decodeWireEtag(etag: string): string | undefined {
+function decodeWireEtag(etag: string): DecodedBuilderEtag | undefined {
   if (
     etag.length < 3 ||
     etag[0] !== '"' ||
@@ -97,7 +120,7 @@ function decodeWireEtag(etag: string): string | undefined {
     return undefined
   }
   const value = etag.slice(1, -1)
-  return value.includes('"') || !isBuilderEtag(value) ? undefined : value
+  return value.includes('"') ? undefined : parseBuilderEtag(value)
 }
 
 function appendPageQuery(query: URLSearchParams, page?: PageQuery): void {
@@ -179,11 +202,12 @@ function isBuilderJsonValue(value: unknown): boolean {
     }
     if (isFiniteNumber(current)) continue
     if (Array.isArray(current)) {
-      pending.push(...current)
+      for (let index = 0; index < current.length; index += 1)
+        pending.push(current[index])
       continue
     }
     if (isRecord(current)) {
-      pending.push(...Object.values(current))
+      for (const entry of Object.values(current)) pending.push(entry)
       continue
     }
     return false
@@ -262,7 +286,8 @@ function isBuilderNodeTree(root: unknown): boolean {
     }
     for (const children of Object.values(node.children)) {
       if (!Array.isArray(children)) return false
-      pending.push(...children)
+      for (let index = 0; index < children.length; index += 1)
+        pending.push(children[index])
     }
   }
   return true
@@ -283,6 +308,10 @@ function isBuilderPage(value: unknown): boolean {
   )
 }
 
+/**
+ * Validates the persisted Builder API transport shape only. Package registry
+ * semantics are checked when an editor session loads the document.
+ */
 function isBuilderDocument(value: unknown): value is BuilderDocument {
   if (
     !isRecord(value) ||
@@ -412,7 +441,9 @@ function isVersionSummary(value: unknown): value is VersionSummary {
   )
 }
 
-function isStoredVersionBody(value: unknown): boolean {
+function isStoredVersionBody(
+  value: unknown,
+): value is Omit<StoredVersion, 'requestId'> {
   if (!isRecord(value) || !isVersionSummary(value)) return false
   const document = value.document
   return (
@@ -423,12 +454,45 @@ function isStoredVersionBody(value: unknown): boolean {
   )
 }
 
-function isVersionPageBody(value: unknown): boolean {
+function isVersionPageBody(
+  value: unknown,
+): value is Omit<VersionPage, 'requestId'> {
   return (
     isRecord(value) &&
     Array.isArray(value.versions) &&
     value.versions.every(isVersionSummary) &&
     (value.nextCursor === undefined || typeof value.nextCursor === 'string')
+  )
+}
+
+function directDocumentBody(
+  value: unknown,
+): Omit<BuilderDocumentEnvelope, 'etag' | 'requestId'> | undefined {
+  return isDocumentBody(value) ? value : undefined
+}
+
+function clonedDocumentBody(
+  value: unknown,
+): Omit<BuilderDocumentEnvelope, 'etag' | 'requestId'> | undefined {
+  return isRecord(value) && isDocumentBody(value.document)
+    ? value.document
+    : undefined
+}
+
+function isStoredVersionForDocument(
+  value: unknown,
+  documentId: string,
+): boolean {
+  return isStoredVersionBody(value) && value.documentId === documentId
+}
+
+function isVersionPageForDocument(
+  value: unknown,
+  documentId: string,
+): boolean {
+  return (
+    isVersionPageBody(value) &&
+    value.versions.every((version) => version.documentId === documentId)
   )
 }
 
@@ -459,24 +523,51 @@ export function createBuilderApiClient(
     }
     if (options.body !== undefined) headers['Content-Type'] = 'application/json'
     if (options.etag !== undefined)
-      headers['If-Match'] = quoteEtag(options.etag)
+      headers['If-Match'] = quoteEtag(
+        options.etag,
+        options.requestEtagDocumentId,
+        options.requestEtagRevision,
+      )
     if (options.idempotencyKey !== undefined)
       headers['Idempotency-Key'] = options.idempotencyKey
+
+    let serializedBody: string | undefined
+    if (options.body !== undefined) {
+      try {
+        serializedBody = JSON.stringify(options.body)
+      } catch (cause) {
+        throw new BuilderApiError(
+          0,
+          'invalid_request_body',
+          'Builder API request body is invalid.',
+          '',
+          cause,
+        )
+      }
+      if (serializedBody === undefined) {
+        throw new BuilderApiError(
+          0,
+          'invalid_request_body',
+          'Builder API request body is invalid.',
+          '',
+        )
+      }
+    }
 
     let response: Response
     try {
       response = await fetch(path, {
         method: options.method ?? 'GET',
         headers,
-        body:
-          options.body === undefined ? undefined : JSON.stringify(options.body),
+        body: serializedBody,
       })
-    } catch {
+    } catch (cause) {
       throw new BuilderApiError(
         0,
         'network_error',
         'Builder API request failed.',
         '',
+        cause,
       )
     }
 
@@ -508,8 +599,20 @@ export function createBuilderApiClient(
     }
 
     const rawEtag = response.headers.get('ETag') ?? ''
-    const etag = rawEtag === '' ? '' : decodeWireEtag(rawEtag)
-    if (etag === undefined || (options.requireEtag && etag === '')) {
+    const decodedEtag = rawEtag === '' ? undefined : decodeWireEtag(rawEtag)
+    const document = options.responseDocument?.(decoded)
+    const etagMismatch =
+      decodedEtag !== undefined &&
+      ((options.responseEtagDocumentId !== undefined &&
+        decodedEtag.documentId !== options.responseEtagDocumentId) ||
+        (document !== undefined &&
+          (decodedEtag.documentId !== document.document.id ||
+            decodedEtag.revision !== document.revision)))
+    if (
+      (rawEtag !== '' && decodedEtag === undefined) ||
+      (options.requireEtag && decodedEtag === undefined) ||
+      etagMismatch
+    ) {
       throw new BuilderApiError(
         response.status,
         'invalid_success_response',
@@ -519,7 +622,7 @@ export function createBuilderApiClient(
     }
     return {
       body: decoded as T,
-      etag,
+      etag: decodedEtag?.value ?? '',
       requestId,
     }
   }
@@ -531,6 +634,8 @@ export function createBuilderApiClient(
       >(`/api/builder/documents/${pathId(documentId)}`, {
         requireEtag: true,
         validateBody: isDocumentBody,
+        responseEtagDocumentId: documentId,
+        responseDocument: directDocumentBody,
       })
       return documentEnvelope(result.body, result)
     },
@@ -542,9 +647,13 @@ export function createBuilderApiClient(
         method: 'POST',
         body: payload,
         etag,
+        requestEtagDocumentId: documentId,
+        requestEtagRevision: payload.baseRevision,
         idempotencyKey,
         requireEtag: true,
         validateBody: isDocumentBody,
+        responseEtagDocumentId: documentId,
+        responseDocument: directDocumentBody,
       })
       return documentEnvelope(result.body, result)
     },
@@ -573,6 +682,7 @@ export function createBuilderApiClient(
         body: payload,
         requireEtag: true,
         validateBody: isCloneBody,
+        responseDocument: clonedDocumentBody,
       })
       return {
         ...result.body,
@@ -588,7 +698,10 @@ export function createBuilderApiClient(
           method: 'POST',
           body: payload,
           etag,
-          validateBody: isStoredVersionBody,
+          requestEtagDocumentId: documentId,
+          requestEtagRevision: payload.baseRevision,
+          validateBody: (value) =>
+            isStoredVersionForDocument(value, documentId),
         },
       )
       return { ...result.body, requestId: result.requestId }
@@ -602,7 +715,10 @@ export function createBuilderApiClient(
           `/api/builder/documents/${pathId(documentId)}/versions`,
           query,
         ),
-        { validateBody: isVersionPageBody },
+        {
+          validateBody: (value) =>
+            isVersionPageForDocument(value, documentId),
+        },
       )
       return { ...result.body, requestId: result.requestId }
     },
@@ -616,8 +732,12 @@ export function createBuilderApiClient(
           method: 'POST',
           body: payload as RestoreVersionPayload,
           etag,
+          requestEtagDocumentId: documentId,
+          requestEtagRevision: payload.baseRevision,
           requireEtag: true,
           validateBody: isDocumentBody,
+          responseEtagDocumentId: documentId,
+          responseDocument: directDocumentBody,
         },
       )
       return documentEnvelope(result.body, result)

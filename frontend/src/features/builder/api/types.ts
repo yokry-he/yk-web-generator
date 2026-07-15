@@ -62,7 +62,7 @@ export interface BuilderProject {
   id: string
   name: string
   description?: string
-  status: string
+  status: 'draft'
   createdBy: string
   createdAt: string
   updatedAt: string
@@ -141,8 +141,9 @@ export class BuilderApiError extends Error {
     readonly code: string,
     message: string,
     readonly requestId: string,
+    cause?: unknown,
   ) {
-    super(message)
+    super(message, { cause })
     this.name = 'BuilderApiError'
   }
 }
