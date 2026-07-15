@@ -2,7 +2,10 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +55,11 @@ func createIntegrationDocument(t *testing.T, transactions *MySQLTransactions, su
 	return stored
 }
 
+func snapshotDigest(payload []byte) string {
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
 func builderIntegrationDB(t *testing.T) *sql.DB {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("BUILDER_MYSQL_TEST_DSN"))
@@ -80,13 +88,18 @@ func builderIntegrationDB(t *testing.T) *sql.DB {
 	if err := runner.Up(t.Context(), "002"); err != nil {
 		t.Fatalf("apply builder migrations: %v", err)
 	}
+	cleanupConn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatalf("acquire dedicated cleanup connection: %v", err)
+	}
+	defer cleanupConn.Close()
 	for _, statement := range []string{
 		`DELETE FROM yk_builder_asset_references`, `DELETE FROM yk_builder_command_receipts`,
 		`DELETE FROM yk_builder_template_versions`, `DELETE FROM yk_builder_templates`,
 		`DELETE FROM yk_builder_versions`, `DELETE FROM yk_builder_pages`,
 		`DELETE FROM yk_builder_documents`, `DELETE FROM yk_media_assets`, `DELETE FROM yk_projects`,
 	} {
-		if _, err := db.ExecContext(t.Context(), statement); err != nil {
+		if _, err := cleanupConn.ExecContext(t.Context(), statement); err != nil {
 			t.Fatalf("clean dedicated builder database: %v", err)
 		}
 	}
@@ -328,7 +341,7 @@ func TestMySQLBuilderRepositoryMapsRouteAndTemplateVersionDuplicates(t *testing.
 	snapshot, _ := json.Marshal(builder.FixtureDocument())
 	current := uint64(1)
 	template := builderapp.StoredTemplate{TemplateSummary: builderapp.TemplateSummary{ID: "tpl_unique", TemplatePackageID: "personal-site", OwnerID: "user_test", Kind: builderapp.TemplatePersonal, Name: "Unique", Slug: "unique", Status: builderapp.TemplateDraft, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}}
-	version := builderapp.StoredTemplateVersion{Template: template.TemplateSummary, ID: "tplver_unique", TemplateID: template.ID, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: snapshot, ContentSHA256: strings.Repeat("d", 64), CreatedAt: now}
+	version := builderapp.StoredTemplateVersion{Template: template.TemplateSummary, ID: "tplver_unique", TemplateID: template.ID, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: snapshot, ContentSHA256: snapshotDigest(snapshot), CreatedAt: now}
 	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { return store.CreateTemplateVersion(t.Context(), template, version) }); err != nil {
 		t.Fatal(err)
 	}
@@ -369,9 +382,21 @@ func TestMySQLBuilderRepositoryKeepsCompletedReceiptAfterPageDeletion(t *testing
 		t.Fatal(err)
 	}
 	completedAt := now.Add(time.Second)
+	resultRevision := uint64(1)
 	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
 		receipt, err := store.LockReceipt(t.Context(), request.DocumentID, request.IdempotencyKey)
 		if err != nil {
+			return err
+		}
+		current, err := store.GetDocument(t.Context(), stored.Document.ID, builderapp.LockUpdate)
+		if err != nil {
+			return err
+		}
+		current.Document.Pages[0].ID += "_replacement"
+		current.PageRevisions = map[string]uint64{current.Document.Pages[0].ID: 0}
+		current.Revision, current.Document.Revision = 1, 1
+		current.UpdatedAt = completedAt
+		if err := store.SaveDocument(t.Context(), current, builderapp.SaveSet{Pages: builderapp.PageWriteReplaceAll, AssetReferences: []builderapp.AssetReference{}}); err != nil {
 			return err
 		}
 		receipt.Status = builderapp.ReceiptCompleted
@@ -379,11 +404,9 @@ func TestMySQLBuilderRepositoryKeepsCompletedReceiptAfterPageDeletion(t *testing
 		receipt.ResponseETag = "builder-history-r1"
 		receipt.ResponseJSON = json.RawMessage(`{"ok":true}`)
 		receipt.CompletedAt = &completedAt
+		receipt.ResultRevision = &resultRevision
 		return store.CompleteReceipt(t.Context(), receipt)
 	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(t.Context(), `DELETE FROM yk_builder_pages WHERE id=?`, request.PageID); err != nil {
 		t.Fatal(err)
 	}
 	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
@@ -431,5 +454,308 @@ func TestMySQLBuilderRepositoryAppliesReceiptIdempotencySemantics(t *testing.T) 
 	var count int
 	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM yk_builder_command_receipts WHERE document_id=? AND idempotency_key=?`, request.DocumentID, request.IdempotencyKey).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("idempotency key left unexpected rows: count=%d err=%v", count, err)
+	}
+	primary := request
+	primary.IdempotencyKey = "different-key"
+	if _, err := reserve(primary); !errors.Is(err, builderapp.ErrRepositoryConflict) {
+		t.Fatalf("primary receipt ID duplicate was not repository conflict: %v", err)
+	}
+}
+
+func TestMySQLBuilderRepositoryRejectsMalformedTerminalReceipt(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "receipt_malformed")
+	now := time.Date(2026, 7, 15, 7, 0, 0, 0, time.UTC)
+	request := builderapp.ReceiptReservation{ID: "receipt_malformed", DocumentID: stored.Document.ID, IdempotencyKey: "malformed", RequestFingerprint: strings.Repeat("4", 64), ProcessingToken: strings.Repeat("5", 64), ProcessingExpiresAt: now.Add(time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: now.Add(time.Hour), CreatedAt: now}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { _, err := store.ReserveReceipt(t.Context(), request); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_command_receipts SET status='completed',processing_token=NULL,processing_expires_at=NULL,completed_at=?,response_json=NULL WHERE id=?`, now.Add(time.Second), request.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		_, err := store.LockReceipt(t.Context(), request.DocumentID, request.IdempotencyKey)
+		return err
+	}); !errors.Is(err, builderapp.ErrValidation) {
+		t.Fatalf("malformed terminal receipt was replayable: %v", err)
+	}
+}
+
+func TestMySQLBuilderRepositoryVersionsRoundTripAndPage(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "versions")
+	now := stored.CreatedAt.Add(time.Minute)
+	makeVersion := func(id string, number uint64, document builder.Document) builderapp.StoredVersion {
+		payload, err := json.Marshal(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return builderapp.StoredVersion{VersionSummary: builderapp.VersionSummary{ID: id, DocumentID: document.ID, VersionNumber: number, SourceRevision: uint64(document.Revision), SchemaVersion: document.SchemaVersion, ContentSHA256: snapshotDigest(payload), CreatedAt: now.Add(time.Duration(number) * time.Second)}, DocumentJSON: payload}
+	}
+	version1 := makeVersion("version_1", 1, stored.Document)
+	document2 := stored.Document
+	document2.GlobalSettings.SEODefaults.Description = "second snapshot"
+	version2 := makeVersion("version_2", 2, document2)
+	for _, version := range []builderapp.StoredVersion{version1, version2} {
+		version := version
+		if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { return store.CreateVersion(t.Context(), version) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	firstPage, err := transactions.ReadStore().ListVersions(t.Context(), stored.Document.ID, builderapp.PageRequest{Limit: 1})
+	if err != nil || len(firstPage) != 1 || firstPage[0].ID != version2.ID {
+		t.Fatalf("unexpected first version page: %#v err=%v", firstPage, err)
+	}
+	cursor := base64.RawURLEncoding.EncodeToString([]byte("2:version_2"))
+	secondPage, err := transactions.ReadStore().ListVersions(t.Context(), stored.Document.ID, builderapp.PageRequest{Limit: 1, Cursor: cursor})
+	if err != nil || len(secondPage) != 1 || secondPage[0].ID != version1.ID {
+		t.Fatalf("unexpected second version page: %#v err=%v", secondPage, err)
+	}
+	got, err := transactions.ReadStore().GetVersion(t.Context(), stored.Document.ID, version1.ID)
+	if err != nil || !reflect.DeepEqual(got, version1) {
+		t.Fatalf("version round trip mismatch: %#v err=%v", got, err)
+	}
+	got.DocumentJSON[0] = 'x'
+	again, err := transactions.ReadStore().GetVersion(t.Context(), stored.Document.ID, version1.ID)
+	if err != nil || reflect.DeepEqual(got.DocumentJSON, again.DocumentJSON) {
+		t.Fatalf("version bytes are not independently owned: err=%v", err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_versions SET content_sha256=? WHERE id=?`, strings.Repeat("0", 64), version1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transactions.ReadStore().GetVersion(t.Context(), stored.Document.ID, version1.ID); !errors.Is(err, builderapp.ErrValidation) {
+		t.Fatalf("corrupted version hash was accepted: %v", err)
+	}
+}
+
+func TestMySQLBuilderRepositoryTemplatesAppendAndProtectIdentity(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	now := time.Date(2026, 7, 15, 8, 0, 0, 123456000, time.UTC)
+	makeSnapshot := func(revision int) []byte {
+		document := builder.FixtureDocument()
+		document.Revision = revision
+		payload, err := json.Marshal(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return payload
+	}
+	current1 := uint64(1)
+	summary1 := builderapp.TemplateSummary{ID: "template_append", TemplatePackageID: "personal-site", Kind: builderapp.TemplateOfficial, Name: "Template", Slug: "stable", Status: builderapp.TemplateDraft, CurrentVersionNumber: &current1, CreatedAt: now, UpdatedAt: now}
+	snapshot1 := makeSnapshot(0)
+	version1 := builderapp.StoredTemplateVersion{Template: summary1, ID: "template_version_1", TemplateID: summary1.ID, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: snapshot1, ContentSHA256: snapshotDigest(snapshot1), CreatedAt: now}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.CreateTemplateVersion(t.Context(), builderapp.StoredTemplate{TemplateSummary: summary1}, version1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	current2 := uint64(2)
+	summary2 := summary1
+	summary2.Name, summary2.Status, summary2.CurrentVersionNumber, summary2.UpdatedAt = "Template v2", builderapp.TemplatePublished, &current2, now.Add(time.Second)
+	snapshot2 := makeSnapshot(1)
+	version2 := builderapp.StoredTemplateVersion{Template: summary2, ID: "template_version_2", TemplateID: summary2.ID, VersionNumber: 2, SchemaVersion: 1, DocumentJSON: snapshot2, ContentSHA256: snapshotDigest(snapshot2), CreatedAt: now.Add(time.Second)}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.CreateTemplateVersion(t.Context(), builderapp.StoredTemplate{TemplateSummary: summary2}, version2)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	otherCurrent := uint64(1)
+	otherSummary := summary1
+	otherSummary.ID, otherSummary.Name, otherSummary.Slug, otherSummary.Status, otherSummary.CurrentVersionNumber = "template_other", "Other", "other", builderapp.TemplatePublished, &otherCurrent
+	otherVersion := builderapp.StoredTemplateVersion{Template: otherSummary, ID: "template_other_version_1", TemplateID: otherSummary.ID, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: snapshot1, ContentSHA256: snapshotDigest(snapshot1), CreatedAt: now}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.CreateTemplateVersion(t.Context(), builderapp.StoredTemplate{TemplateSummary: otherSummary}, otherVersion)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := transactions.ReadStore().ListTemplates(t.Context(), builderapp.TemplateFilter{Kind: builderapp.TemplateOfficial, Status: builderapp.TemplatePublished, TemplatePackageID: "personal-site", Page: builderapp.PageRequest{Limit: 1}})
+	if err != nil || len(listed) != 1 || !reflect.DeepEqual(listed[0], summary2) {
+		t.Fatalf("template list mismatch: %#v err=%v", listed, err)
+	}
+	templateCursor := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%d:%s", summary2.UpdatedAt.UnixMicro(), summary2.ID)))
+	nextTemplates, err := transactions.ReadStore().ListTemplates(t.Context(), builderapp.TemplateFilter{Kind: builderapp.TemplateOfficial, Status: builderapp.TemplatePublished, TemplatePackageID: "personal-site", Page: builderapp.PageRequest{Limit: 1, Cursor: templateCursor}})
+	if err != nil || len(nextTemplates) != 1 || !reflect.DeepEqual(nextTemplates[0], otherSummary) {
+		t.Fatalf("template cursor page mismatch: %#v err=%v", nextTemplates, err)
+	}
+	current, err := transactions.ReadStore().GetTemplateVersion(t.Context(), summary1.ID, nil)
+	if err != nil || current.VersionNumber != 2 || !reflect.DeepEqual(current.Template, summary2) {
+		t.Fatalf("current template mismatch: %#v err=%v", current, err)
+	}
+	explicit, err := transactions.ReadStore().GetTemplateVersion(t.Context(), summary1.ID, &current1)
+	if err != nil || explicit.VersionNumber != 1 || !reflect.DeepEqual(explicit.Template, summary2) {
+		t.Fatalf("explicit template mismatch: %#v err=%v", explicit, err)
+	}
+	explicit.DocumentJSON[0] = 'x'
+	again, err := transactions.ReadStore().GetTemplateVersion(t.Context(), summary1.ID, &current1)
+	if err != nil || reflect.DeepEqual(explicit.DocumentJSON, again.DocumentJSON) {
+		t.Fatalf("template bytes are not independently owned: %v", err)
+	}
+	current3 := uint64(3)
+	mutated := summary2
+	mutated.Kind, mutated.OwnerID, mutated.TemplatePackageID, mutated.Slug, mutated.CurrentVersionNumber = builderapp.TemplatePersonal, "user_test", "other-package", "changed", &current3
+	snapshot3 := makeSnapshot(2)
+	// Snapshot package mirrors the requested package so the immutable identity check,
+	// not an earlier mirror check, is responsible for rejecting this mutation.
+	var document3 builder.Document
+	if err := json.Unmarshal(snapshot3, &document3); err != nil {
+		t.Fatal(err)
+	}
+	document3.TemplatePackageID = mutated.TemplatePackageID
+	snapshot3, _ = json.Marshal(document3)
+	version3 := builderapp.StoredTemplateVersion{Template: mutated, ID: "template_version_3", TemplateID: mutated.ID, VersionNumber: 3, SchemaVersion: 1, DocumentJSON: snapshot3, ContentSHA256: snapshotDigest(snapshot3), CreatedAt: now.Add(2 * time.Second)}
+	err = transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.CreateTemplateVersion(t.Context(), builderapp.StoredTemplate{TemplateSummary: mutated}, version3)
+	})
+	if !errors.Is(err, builderapp.ErrTemplateImmutable) {
+		t.Fatalf("immutable template identity mutation accepted: %v", err)
+	}
+	after, err := transactions.ReadStore().GetTemplateVersion(t.Context(), summary1.ID, nil)
+	if err != nil || !reflect.DeepEqual(after.Template, summary2) {
+		t.Fatalf("template master changed after rejected mutation: %#v err=%v", after.Template, err)
+	}
+}
+
+func TestMySQLBuilderRepositorySaveModesAndConflicts(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	original := createIntegrationDocument(t, transactions, "save_modes")
+	changed := original
+	changed.Revision, changed.Document.Revision = 1, 1
+	changed.Document.Pages[0].Title = "Changed page"
+	changed.Document.GlobalSettings.SEODefaults.Description = "must not persist"
+	changed.PageRevisions[changed.Document.Pages[0].ID] = 1
+	changed.UpdatedAt = changed.UpdatedAt.Add(time.Second)
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.SaveDocument(t.Context(), changed, builderapp.SaveSet{Pages: builderapp.PageWriteChanged, ChangedPageIDs: []string{changed.Document.Pages[0].ID}, AssetReferences: []builderapp.AssetReference{}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := transactions.ReadStore().GetDocument(t.Context(), original.Document.ID)
+	if err != nil || got.Revision != 1 || got.PageRevisions[got.Document.Pages[0].ID] != 1 || got.Document.Pages[0].Title != "Changed page" || got.Document.GlobalSettings.SEODefaults.Description != original.Document.GlobalSettings.SEODefaults.Description {
+		t.Fatalf("changed-page save mismatch: %#v err=%v", got, err)
+	}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.SaveDocument(t.Context(), changed, builderapp.SaveSet{Pages: builderapp.PageWriteNone, AssetReferences: []builderapp.AssetReference{}})
+	}); !errors.Is(err, builderapp.ErrDocumentConflict) {
+		t.Fatalf("expected document conflict, got %v", err)
+	}
+	stalePage := got
+	stalePage.Revision, stalePage.Document.Revision = 2, 2
+	stalePage.UpdatedAt = stalePage.UpdatedAt.Add(time.Second)
+	stalePage.PageRevisions[stalePage.Document.Pages[0].ID] = 1
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.SaveDocument(t.Context(), stalePage, builderapp.SaveSet{Pages: builderapp.PageWriteChanged, ChangedPageIDs: []string{stalePage.Document.Pages[0].ID}, AssetReferences: []builderapp.AssetReference{}})
+	}); !errors.Is(err, builderapp.ErrPageConflict) {
+		t.Fatalf("expected page conflict, got %v", err)
+	}
+	afterConflict, _ := transactions.ReadStore().GetDocument(t.Context(), original.Document.ID)
+	if afterConflict.Revision != 1 {
+		t.Fatalf("page conflict did not roll back global revision: %d", afterConflict.Revision)
+	}
+	global := afterConflict
+	global.Revision, global.Document.Revision = 2, 2
+	global.Document.GlobalSettings.SEODefaults.Description = "persisted global"
+	global.UpdatedAt = global.UpdatedAt.Add(time.Second)
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.SaveDocument(t.Context(), global, builderapp.SaveSet{Global: true, Pages: builderapp.PageWriteNone, AssetReferences: []builderapp.AssetReference{}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	replacement := global
+	replacement.Revision, replacement.Document.Revision = 3, 3
+	replacement.Document.Pages[0].ID = "replacement_page"
+	replacement.PageRevisions = map[string]uint64{"replacement_page": 0}
+	replacement.UpdatedAt = replacement.UpdatedAt.Add(time.Second)
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.SaveDocument(t.Context(), replacement, builderapp.SaveSet{Pages: builderapp.PageWriteReplaceAll, AssetReferences: []builderapp.AssetReference{}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	replaced, _ := transactions.ReadStore().GetDocument(t.Context(), original.Document.ID)
+	if replaced.Revision != 3 || len(replaced.Document.Pages) != 1 || replaced.Document.Pages[0].ID != "replacement_page" || replaced.Document.GlobalSettings.SEODefaults.Description != "persisted global" {
+		t.Fatalf("replace-all mismatch: %#v", replaced)
+	}
+	rollback := replaced
+	rollback.Revision, rollback.Document.Revision = 4, 4
+	rollback.Document.Pages[0].ID = "rollback_page"
+	rollback.PageRevisions = map[string]uint64{"rollback_page": 0}
+	rollback.UpdatedAt = rollback.UpdatedAt.Add(time.Second)
+	err = transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.SaveDocument(t.Context(), rollback, builderapp.SaveSet{Pages: builderapp.PageWriteReplaceAll, AssetReferences: []builderapp.AssetReference{{AssetID: "missing"}}})
+	})
+	if err == nil {
+		t.Fatal("expected replace-all rollback failure")
+	}
+	afterRollback, _ := transactions.ReadStore().GetDocument(t.Context(), original.Document.ID)
+	if afterRollback.Revision != 3 || afterRollback.Document.Pages[0].ID != "replacement_page" {
+		t.Fatalf("replace-all failure partially committed: %#v", afterRollback)
+	}
+}
+
+func TestMySQLBuilderRepositoryReceiptLeaseTakeoverTokenLossAndExpiryDelete(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "receipt_lease")
+	now := time.Date(2026, 7, 15, 9, 0, 0, 0, time.UTC)
+	request := builderapp.ReceiptReservation{ID: "receipt_lease", DocumentID: stored.Document.ID, IdempotencyKey: "lease", RequestFingerprint: strings.Repeat("6", 64), ProcessingToken: strings.Repeat("7", 64), ProcessingExpiresAt: now.Add(time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: now.Add(time.Hour), CreatedAt: now}
+	var old builderapp.CommandReceipt
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		result, err := store.ReserveReceipt(t.Context(), request)
+		old = result.Receipt
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	takeover := request
+	takeover.ProcessingToken = strings.Repeat("8", 64)
+	takeover.CreatedAt = now.Add(2 * time.Minute)
+	takeover.ProcessingExpiresAt = now.Add(3 * time.Minute)
+	takeover.ExpiresAt = now.Add(4 * time.Minute)
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		result, err := store.ReserveReceipt(t.Context(), takeover)
+		if err == nil && result.Disposition != builderapp.ReceiptReserved {
+			return fmt.Errorf("unexpected takeover %s", result.Disposition)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		result, err := store.ReserveReceipt(t.Context(), takeover)
+		if err == nil && result.Disposition != builderapp.ReceiptBusy {
+			return fmt.Errorf("unexpected active disposition %s", result.Disposition)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	completedAt := takeover.CreatedAt.Add(time.Second)
+	resultRevision := uint64(1)
+	old.Status, old.ResponseOutcome, old.ResponseJSON, old.CompletedAt, old.ResultRevision = builderapp.ReceiptCompleted, builderapp.ResponseSucceeded, json.RawMessage(`{"old":true}`), &completedAt, &resultRevision
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { return store.CompleteReceipt(t.Context(), old) }); !errors.Is(err, builderapp.ErrProcessingTokenLost) {
+		t.Fatalf("old token completion was not rejected: %v", err)
+	}
+	var current builderapp.CommandReceipt
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		var err error
+		current, err = store.LockReceipt(t.Context(), request.DocumentID, request.IdempotencyKey)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	current.Status, current.ResponseOutcome, current.ResponseJSON, current.CompletedAt, current.ResultRevision = builderapp.ReceiptCompleted, builderapp.ResponseSucceeded, json.RawMessage(`{"new":true}`), &completedAt, &resultRevision
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { return store.CompleteReceipt(t.Context(), current) }); err != nil {
+		t.Fatal(err)
+	}
+	var deleted int
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		var err error
+		deleted, err = store.DeleteExpiredReceipts(t.Context(), takeover.ExpiresAt.Add(time.Second), 10)
+		return err
+	}); err != nil || deleted != 1 {
+		t.Fatalf("expired receipt delete mismatch: deleted=%d err=%v", deleted, err)
 	}
 }

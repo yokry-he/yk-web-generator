@@ -134,7 +134,14 @@ go test ./backend/internal/storage -run MySQLBuilderRepository -v
 repository 把 Builder 聚合作为文档主行、按 `sort_order,id` 排序的页面行和独立页面修订号装配；
 持久化 JSON 会经过严格单值解码、模板包 registry、迁移与领域校验。版本游标采用不透明的
 base64url `version_number:id`，模板游标采用不透明的 base64url `updated_at_unix_micro:id`；
-调用方只能回传游标，不应解析或构造其内容。
+调用方只能回传游标，不应解析或构造其内容。repository 会限制游标编码/解码长度、稳定 ID、
+JavaScript 安全版本号和 MySQL `DATETIME(6)` 年份范围，非法游标在执行 SQL 前失败。
+
+真实 MySQL 矩阵覆盖文档与页面乐观锁、changed/replace-all 保存和回滚、复合资产外键、回执
+租约接管/忙碌/旧 token 丢失/终态重放/过期清理、页面删除后完成回执、版本 mirror 与 SHA-256、
+版本和模板分页、模板不可变身份以及损坏 JSON/终态记录拒绝。模板的 package、owner、kind、
+slug 和 `created_at` 创建后不可修改；版本/模板快照写入前必须是迁移校验后的规范 JSON，读取
+MySQL JSON 后会重新规范化字节再校验摘要，避免数据库格式化空白导致误判。
 
 ## 权限和审计原则
 

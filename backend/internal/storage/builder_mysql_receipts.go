@@ -42,13 +42,16 @@ func (s *mySQLBuilderStore) ReserveReceipt(ctx context.Context, request buildera
 		result := builderapp.ReceiptReservationResult{Disposition: builderapp.ReceiptReserved, Receipt: receiptFromReservation(request)}
 		return result.Clone(), nil
 	}
-	var mysqlError *mysql.MySQLError
-	if !errors.As(err, &mysqlError) || mysqlError.Number != 1062 {
+	if !isReceiptBusinessKeyDuplicate(err) {
 		return builderapp.ReceiptReservationResult{}, mapWriteError("reserve builder receipt", err, builderapp.ErrValidation)
 	}
 
+	duplicateErr := mapWriteError("reserve builder receipt", err, builderapp.ErrRepositoryConflict)
 	existing, err := s.LockReceipt(ctx, request.DocumentID, request.IdempotencyKey)
 	if err != nil {
+		if errors.Is(err, builderapp.ErrNotFound) {
+			return builderapp.ReceiptReservationResult{}, duplicateErr
+		}
 		return builderapp.ReceiptReservationResult{}, err
 	}
 	return s.resolveExistingReceipt(ctx, request, existing)
@@ -98,10 +101,7 @@ func (s *mySQLBuilderStore) CompleteReceipt(ctx context.Context, receipt builder
 	if err := s.requireTransaction(); err != nil {
 		return err
 	}
-	if receipt.Status != builderapp.ReceiptCompleted && receipt.Status != builderapp.ReceiptFailed || len(receipt.ProcessingToken) != 64 || receipt.CompletedAt == nil || !receipt.ResponseOutcome.Valid() || !jsonValid(receipt.ResponseJSON) {
-		return fmt.Errorf("completed receipt is invalid: %w", builderapp.ErrValidation)
-	}
-	if err := s.validateReceiptPage(ctx, receipt.DocumentID, receipt.PageID); err != nil {
+	if err := validateReceiptCompletionInput(receipt); err != nil {
 		return err
 	}
 	envelope, err := json.Marshal(receiptResponseEnvelope{Outcome: receipt.ResponseOutcome, ErrorCode: receipt.ResponseErrorCode, ETag: receipt.ResponseETag, Body: append([]byte(nil), receipt.ResponseJSON...)})
@@ -177,9 +177,6 @@ func scanReceipt(scanner rowScanner) (builderapp.CommandReceipt, error) {
 		receipt.CompletedAt = cloneTime(&completedAt.Time)
 	}
 	receipt.ExpiresAt, receipt.CreatedAt = receipt.ExpiresAt.UTC(), receipt.CreatedAt.UTC()
-	if !receipt.Status.Valid() || !jsonValid(receipt.RequestJSON) || (receipt.Status == builderapp.ReceiptProcessing && (receipt.ProcessingToken == "" || receipt.ProcessingExpiresAt == nil)) || (receipt.Status != builderapp.ReceiptProcessing && receipt.CompletedAt == nil) {
-		return builderapp.CommandReceipt{}, validationError("persisted receipt state is invalid", nil)
-	}
 	if len(responseJSON) != 0 {
 		var envelope receiptResponseEnvelope
 		if err := decodeSingleJSON(responseJSON, &envelope); err != nil || !envelope.Outcome.Valid() || !jsonValid(envelope.Body) {
@@ -188,7 +185,49 @@ func scanReceipt(scanner rowScanner) (builderapp.CommandReceipt, error) {
 		receipt.ResponseOutcome, receipt.ResponseErrorCode, receipt.ResponseETag = envelope.Outcome, envelope.ErrorCode, envelope.ETag
 		receipt.ResponseJSON = append(json.RawMessage(nil), envelope.Body...)
 	}
+	if err := validateReceiptState(receipt); err != nil {
+		return builderapp.CommandReceipt{}, err
+	}
 	return receipt, nil
+}
+
+func validateReceiptCompletionInput(receipt builderapp.CommandReceipt) error {
+	if receipt.Status != builderapp.ReceiptCompleted && receipt.Status != builderapp.ReceiptFailed || len(receipt.ProcessingToken) != 64 || receipt.CompletedAt == nil || !jsonValid(receipt.ResponseJSON) {
+		return validationError("completed receipt input is invalid", nil)
+	}
+	if receipt.Status == builderapp.ReceiptCompleted && (receipt.ResponseOutcome != builderapp.ResponseSucceeded || receipt.ResultRevision == nil) {
+		return validationError("completed receipt requires succeeded outcome and result revision", nil)
+	}
+	if receipt.Status == builderapp.ReceiptFailed && receipt.ResponseOutcome != builderapp.ResponseRejected && receipt.ResponseOutcome != builderapp.ResponseFailed {
+		return validationError("failed receipt requires rejected or failed outcome", nil)
+	}
+	return nil
+}
+
+func validateReceiptState(receipt builderapp.CommandReceipt) error {
+	if !receipt.Status.Valid() || !jsonValid(receipt.RequestJSON) {
+		return validationError("persisted receipt base state is invalid", nil)
+	}
+	switch receipt.Status {
+	case builderapp.ReceiptProcessing:
+		if len(receipt.ProcessingToken) != 64 || receipt.ProcessingExpiresAt == nil || receipt.CompletedAt != nil || receipt.ResultRevision != nil || receipt.ResultPageRevision != nil || receipt.ResponseJSON != nil || receipt.ResponseOutcome != "" || receipt.ResponseErrorCode != "" || receipt.ResponseETag != "" {
+			return validationError("persisted processing receipt state is invalid", nil)
+		}
+	case builderapp.ReceiptCompleted:
+		if receipt.ProcessingToken != "" || receipt.ProcessingExpiresAt != nil || receipt.CompletedAt == nil || receipt.ResultRevision == nil || receipt.ResponseOutcome != builderapp.ResponseSucceeded || !jsonValid(receipt.ResponseJSON) {
+			return validationError("persisted completed receipt state is invalid", nil)
+		}
+	case builderapp.ReceiptFailed:
+		if receipt.ProcessingToken != "" || receipt.ProcessingExpiresAt != nil || receipt.CompletedAt == nil || (receipt.ResponseOutcome != builderapp.ResponseRejected && receipt.ResponseOutcome != builderapp.ResponseFailed) || !jsonValid(receipt.ResponseJSON) {
+			return validationError("persisted failed receipt state is invalid", nil)
+		}
+	}
+	return nil
+}
+
+func isReceiptBusinessKeyDuplicate(err error) bool {
+	var mysqlError *mysql.MySQLError
+	return errors.As(err, &mysqlError) && mysqlError.Number == 1062 && strings.Contains(mysqlError.Message, "uq_builder_receipts_document_key")
 }
 
 func nullUint64(value sql.NullInt64) *uint64 {

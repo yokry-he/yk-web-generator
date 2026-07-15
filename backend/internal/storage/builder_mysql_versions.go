@@ -1,11 +1,18 @@
 package storage
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,14 +21,21 @@ import (
 	"yk-web-generator/backend/internal/builderapp"
 )
 
+const (
+	maxCursorEncodedBytes = 512
+	maxCursorDecodedBytes = 256
+)
+
+var stableRepositoryID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
 func (s *mySQLBuilderStore) CreateVersion(ctx context.Context, version builderapp.StoredVersion) error {
 	if err := s.requireTransaction(); err != nil {
 		return err
 	}
-	if err := s.validateSnapshot(version.DocumentJSON); err != nil {
+	if _, err := s.validateVersionSnapshot(version); err != nil {
 		return err
 	}
-	if version.ID == "" || version.DocumentID == "" || version.VersionNumber == 0 || version.SchemaVersion <= 0 || len(version.ContentSHA256) != 64 {
+	if version.ID == "" || version.VersionNumber == 0 {
 		return fmt.Errorf("builder version metadata is invalid: %w", builderapp.ErrValidation)
 	}
 	_, err := s.exec.ExecContext(ctx, `INSERT INTO yk_builder_versions (id,document_id,version_number,source_revision,schema_version,label,description,document_json,content_sha256,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, version.ID, version.DocumentID, version.VersionNumber, version.SourceRevision, version.SchemaVersion, nullableString(version.Label), nullableString(version.Description), version.DocumentJSON, version.ContentSHA256, nullableString(version.CreatedBy), utcTime(version.CreatedAt))
@@ -72,7 +86,15 @@ func (s *mySQLBuilderStore) GetVersion(ctx context.Context, documentID, id strin
 	if err != nil {
 		return builderapp.StoredVersion{}, mapQueryError("get builder version", err)
 	}
-	if err := s.validateSnapshot(version.DocumentJSON); err != nil {
+	document, err := s.validateSnapshot(version.DocumentJSON)
+	if err != nil {
+		return builderapp.StoredVersion{}, err
+	}
+	version.DocumentJSON, err = json.Marshal(document)
+	if err != nil {
+		return builderapp.StoredVersion{}, validationError("canonicalize builder version snapshot", err)
+	}
+	if _, err := s.validateVersionSnapshot(version); err != nil {
 		return builderapp.StoredVersion{}, err
 	}
 	version.CreatedAt = version.CreatedAt.UTC()
@@ -83,16 +105,35 @@ func (s *mySQLBuilderStore) CreateTemplateVersion(ctx context.Context, template 
 	if err := s.requireTransaction(); err != nil {
 		return err
 	}
-	if err := s.validateSnapshot(version.DocumentJSON); err != nil {
-		return err
-	}
 	t := template.TemplateSummary
-	if t.ID == "" || t.TemplatePackageID == "" || t.Name == "" || t.Slug == "" || !t.Kind.Valid() || !t.Status.Valid() || (t.Kind == builderapp.TemplateOfficial && t.OwnerID != "") || (t.Kind == builderapp.TemplatePersonal && t.OwnerID == "") || version.TemplateID != t.ID || !reflect.DeepEqual(version.Template, t) || version.VersionNumber == 0 || version.SchemaVersion <= 0 || len(version.ContentSHA256) != 64 || t.CurrentVersionNumber == nil || *t.CurrentVersionNumber != version.VersionNumber {
+	if t.ID == "" || t.TemplatePackageID == "" || t.Name == "" || t.Slug == "" || !t.Kind.Valid() || !t.Status.Valid() || (t.Kind == builderapp.TemplateOfficial && t.OwnerID != "") || (t.Kind == builderapp.TemplatePersonal && t.OwnerID == "") || version.TemplateID != t.ID || !reflect.DeepEqual(version.Template, t) || version.VersionNumber == 0 || t.CurrentVersionNumber == nil || *t.CurrentVersionNumber != version.VersionNumber {
 		return fmt.Errorf("builder template version metadata is inconsistent: %w", builderapp.ErrValidation)
 	}
-	_, err := s.exec.ExecContext(ctx, `INSERT INTO yk_builder_templates (id,template_package_id,owner_id,kind,name,slug,description,status,current_version_number,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE template_package_id=VALUES(template_package_id),owner_id=VALUES(owner_id),kind=VALUES(kind),name=VALUES(name),slug=VALUES(slug),description=VALUES(description),status=VALUES(status),current_version_number=VALUES(current_version_number),updated_at=VALUES(updated_at)`, t.ID, t.TemplatePackageID, nullableString(t.OwnerID), t.Kind, t.Name, t.Slug, nullableString(t.Description), t.Status, nullableUint64(t.CurrentVersionNumber), utcTime(t.CreatedAt), utcTime(t.UpdatedAt))
-	if err := mapWriteError("write builder template", err, builderapp.ErrValidation); err != nil {
-		return err
+	existing, err := scanTemplateSummary(s.exec.QueryRowContext(ctx, `SELECT id,template_package_id,owner_id,kind,name,slug,COALESCE(description,''),status,current_version_number,created_at,updated_at FROM yk_builder_templates WHERE id=? FOR UPDATE`, t.ID))
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, err := s.validateTemplateVersionSnapshot(t, version); err != nil {
+			return err
+		}
+		_, err = s.exec.ExecContext(ctx, `INSERT INTO yk_builder_templates (id,template_package_id,owner_id,kind,name,slug,description,status,current_version_number,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.TemplatePackageID, nullableString(t.OwnerID), t.Kind, t.Name, t.Slug, nullableString(t.Description), t.Status, nullableUint64(t.CurrentVersionNumber), utcTime(t.CreatedAt), utcTime(t.UpdatedAt))
+		if err := mapWriteError("create builder template", err, builderapp.ErrValidation); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return persistenceError("lock builder template", err)
+	} else {
+		if err := validateTemplateImmutableIdentity(existing, t); err != nil {
+			return err
+		}
+		if _, err := s.validateTemplateVersionSnapshot(t, version); err != nil {
+			return err
+		}
+		if existing.CurrentVersionNumber != nil && version.VersionNumber <= *existing.CurrentVersionNumber {
+			return fmt.Errorf("template version number does not advance: %w", builderapp.ErrRepositoryConflict)
+		}
+		_, err = s.exec.ExecContext(ctx, `UPDATE yk_builder_templates SET name=?,description=?,status=?,current_version_number=?,updated_at=? WHERE id=?`, t.Name, nullableString(t.Description), t.Status, nullableUint64(t.CurrentVersionNumber), utcTime(t.UpdatedAt), t.ID)
+		if err := mapWriteError("update builder template", err, builderapp.ErrValidation); err != nil {
+			return err
+		}
 	}
 	_, err = s.exec.ExecContext(ctx, `INSERT INTO yk_builder_template_versions (id,template_id,version_number,schema_version,document_json,content_sha256,release_notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)`, version.ID, version.TemplateID, version.VersionNumber, version.SchemaVersion, version.DocumentJSON, version.ContentSHA256, nullableString(version.ReleaseNotes), nullableString(version.CreatedBy), utcTime(version.CreatedAt))
 	return mapWriteError("create builder template version", err, builderapp.ErrValidation)
@@ -173,30 +214,92 @@ func (s *mySQLBuilderStore) GetTemplateVersion(ctx context.Context, templateID s
 	version.Template.OwnerID = ownerID.String
 	version.Template.CurrentVersionNumber = nullUint64(current)
 	version.Template.CreatedAt, version.Template.UpdatedAt, version.CreatedAt = version.Template.CreatedAt.UTC(), version.Template.UpdatedAt.UTC(), version.CreatedAt.UTC()
-	if err := s.validateSnapshot(version.DocumentJSON); err != nil {
+	document, err := s.validateSnapshot(version.DocumentJSON)
+	if err != nil {
+		return builderapp.StoredTemplateVersion{}, err
+	}
+	version.DocumentJSON, err = json.Marshal(document)
+	if err != nil {
+		return builderapp.StoredTemplateVersion{}, validationError("canonicalize builder template snapshot", err)
+	}
+	if _, err := s.validateTemplateVersionSnapshot(version.Template, version); err != nil {
 		return builderapp.StoredTemplateVersion{}, err
 	}
 	return version.Clone(), nil
 }
 
-func (s *mySQLBuilderStore) validateSnapshot(snapshot []byte) error {
+func (s *mySQLBuilderStore) validateSnapshot(snapshot []byte) (builder.Document, error) {
 	if s.limits.MaxSnapshotJSONBytes <= 0 || len(snapshot) > s.limits.MaxSnapshotJSONBytes {
-		return fmt.Errorf("builder snapshot exceeds limit: %w", builderapp.ErrLimitExceeded)
+		return builder.Document{}, fmt.Errorf("builder snapshot exceeds limit: %w", builderapp.ErrLimitExceeded)
 	}
 	var document builder.Document
 	if err := decodeSingleJSON(snapshot, &document); err != nil {
-		return validationError("decode builder snapshot", err)
+		return builder.Document{}, validationError("decode builder snapshot", err)
 	}
 	registry, err := registryFor(s.registry, document.TemplatePackageID)
 	if err != nil {
-		return err
+		return builder.Document{}, err
 	}
 	document, err = builder.MigrateDocument(document, registry)
 	if err != nil {
-		return validationError("migrate builder snapshot", err)
+		return builder.Document{}, validationError("migrate builder snapshot", err)
 	}
 	if problems := builder.ValidateDocument(document, registry); len(problems) != 0 {
-		return validationError("validate builder snapshot", fmt.Errorf("%s at %s", problems[0].Code, problems[0].Path))
+		return builder.Document{}, validationError("validate builder snapshot", fmt.Errorf("%s at %s", problems[0].Code, problems[0].Path))
+	}
+	return document, nil
+}
+
+func (s *mySQLBuilderStore) validateVersionSnapshot(version builderapp.StoredVersion) (builder.Document, error) {
+	document, err := s.validateSnapshot(version.DocumentJSON)
+	if err != nil {
+		return builder.Document{}, err
+	}
+	revision, err := builderapp.StorageRevision(document.Revision)
+	if err != nil {
+		return builder.Document{}, err
+	}
+	canonical, err := json.Marshal(document)
+	if err != nil {
+		return builder.Document{}, validationError("canonicalize builder version snapshot", err)
+	}
+	if !bytes.Equal(version.DocumentJSON, canonical) || version.DocumentID != document.ID || version.SchemaVersion != document.SchemaVersion || version.SourceRevision != revision || !validSnapshotDigest(version.ContentSHA256, canonical) {
+		return builder.Document{}, validationError("builder version snapshot mirrors are inconsistent", nil)
+	}
+	return document, nil
+}
+
+func (s *mySQLBuilderStore) validateTemplateVersionSnapshot(template builderapp.TemplateSummary, version builderapp.StoredTemplateVersion) (builder.Document, error) {
+	document, err := s.validateSnapshot(version.DocumentJSON)
+	if err != nil {
+		return builder.Document{}, err
+	}
+	canonical, err := json.Marshal(document)
+	if err != nil {
+		return builder.Document{}, validationError("canonicalize builder template snapshot", err)
+	}
+	if !bytes.Equal(version.DocumentJSON, canonical) || version.TemplateID != template.ID || !reflect.DeepEqual(version.Template, template) || version.SchemaVersion != document.SchemaVersion || document.TemplatePackageID != template.TemplatePackageID || !validSnapshotDigest(version.ContentSHA256, canonical) {
+		return builder.Document{}, validationError("builder template version snapshot mirrors are inconsistent", nil)
+	}
+	return document, nil
+}
+
+func validSnapshotDigest(digest string, payload []byte) bool {
+	if len(digest) != 64 || strings.ToLower(digest) != digest {
+		return false
+	}
+	decoded, err := hex.DecodeString(digest)
+	if err != nil || len(decoded) != sha256.Size {
+		return false
+	}
+	sum := sha256.Sum256(payload)
+	return subtle.ConstantTimeCompare(decoded, sum[:]) == 1
+}
+
+func validateTemplateImmutableIdentity(existing, requested builderapp.TemplateSummary) error {
+	createdEqual := existing.CreatedAt.UTC().Truncate(time.Microsecond).Equal(requested.CreatedAt.UTC().Truncate(time.Microsecond))
+	if existing.ID != requested.ID || existing.TemplatePackageID != requested.TemplatePackageID || existing.OwnerID != requested.OwnerID || existing.Kind != requested.Kind || existing.Slug != requested.Slug || !createdEqual {
+		return fmt.Errorf("builder template immutable identity changed: %w", builderapp.ErrTemplateImmutable)
 	}
 	return nil
 }
@@ -222,33 +325,43 @@ func scanTemplateSummary(scanner rowScanner) (builderapp.TemplateSummary, error)
 }
 
 func decodeVersionCursor(cursor string) (uint64, string, error) {
-	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
-	if err != nil {
+	if len(cursor) == 0 || len(cursor) > maxCursorEncodedBytes {
 		return 0, "", fmt.Errorf("version cursor is invalid: %w", builderapp.ErrInvalidArgument)
 	}
-	parts := strings.SplitN(string(decoded), ":", 2)
-	if len(parts) != 2 || parts[1] == "" {
+	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil || len(decoded) == 0 || len(decoded) > maxCursorDecodedBytes {
+		return 0, "", fmt.Errorf("version cursor is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	parts := strings.Split(string(decoded), ":")
+	if len(parts) != 2 || !stableRepositoryID.MatchString(parts[1]) {
 		return 0, "", fmt.Errorf("version cursor is invalid: %w", builderapp.ErrInvalidArgument)
 	}
 	number, err := strconv.ParseUint(parts[0], 10, 64)
-	if err != nil {
+	if err != nil || number == 0 || number > builderapp.MaxJavaScriptSafeInteger {
 		return 0, "", fmt.Errorf("version cursor is invalid: %w", builderapp.ErrInvalidArgument)
 	}
 	return number, parts[1], nil
 }
 
 func decodeTemplateCursor(cursor string) (time.Time, string, error) {
-	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
-	if err != nil {
+	if len(cursor) == 0 || len(cursor) > maxCursorEncodedBytes {
 		return time.Time{}, "", fmt.Errorf("template cursor is invalid: %w", builderapp.ErrInvalidArgument)
 	}
-	parts := strings.SplitN(string(decoded), ":", 2)
-	if len(parts) != 2 || parts[1] == "" {
+	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil || len(decoded) == 0 || len(decoded) > maxCursorDecodedBytes {
+		return time.Time{}, "", fmt.Errorf("template cursor is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	parts := strings.Split(string(decoded), ":")
+	if len(parts) != 2 || !stableRepositoryID.MatchString(parts[1]) {
 		return time.Time{}, "", fmt.Errorf("template cursor is invalid: %w", builderapp.ErrInvalidArgument)
 	}
 	micros, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil {
 		return time.Time{}, "", fmt.Errorf("template cursor is invalid: %w", builderapp.ErrInvalidArgument)
 	}
-	return time.UnixMicro(micros).UTC(), parts[1], nil
+	value := time.UnixMicro(micros).UTC()
+	if value.Year() < 1000 || value.Year() > 9999 || value.Nanosecond()%1000 != 0 {
+		return time.Time{}, "", fmt.Errorf("template cursor is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	return value, parts[1], nil
 }
