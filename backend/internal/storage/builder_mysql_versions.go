@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -25,8 +24,6 @@ const (
 	maxCursorEncodedBytes = 512
 	maxCursorDecodedBytes = 256
 )
-
-var stableRepositoryID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
 func (s *mySQLBuilderStore) CreateVersion(ctx context.Context, version builderapp.StoredVersion) error {
 	if err := s.requireTransaction(); err != nil {
@@ -85,7 +82,7 @@ func (s *mySQLBuilderStore) ListVersions(ctx context.Context, documentID string,
 }
 
 func (s *mySQLBuilderStore) GetVersion(ctx context.Context, documentID, id string) (builderapp.StoredVersion, error) {
-	if !stableRepositoryID.MatchString(documentID) || !stableRepositoryID.MatchString(id) {
+	if !builderapp.ValidRepositoryID(documentID) || !builderapp.ValidRepositoryID(id) {
 		return builderapp.StoredVersion{}, fmt.Errorf("builder version identity is invalid: %w", builderapp.ErrInvalidArgument)
 	}
 	var version builderapp.StoredVersion
@@ -210,7 +207,7 @@ func (s *mySQLBuilderStore) ListTemplates(ctx context.Context, filter builderapp
 }
 
 func (s *mySQLBuilderStore) GetTemplateVersion(ctx context.Context, templateID string, number *uint64) (builderapp.StoredTemplateVersion, error) {
-	if !stableRepositoryID.MatchString(templateID) || number != nil && (*number == 0 || *number > builderapp.MaxJavaScriptSafeInteger) {
+	if !builderapp.ValidRepositoryID(templateID) || number != nil && (*number == 0 || *number > builderapp.MaxJavaScriptSafeInteger) {
 		return builderapp.StoredTemplateVersion{}, fmt.Errorf("template version number is invalid: %w", builderapp.ErrInvalidArgument)
 	}
 	query := `SELECT t.id,t.template_package_id,t.owner_id,t.kind,t.name,t.slug,COALESCE(t.description,''),t.status,t.current_version_number,t.created_at,t.updated_at,v.id,v.template_id,v.version_number,v.schema_version,v.document_json,v.content_sha256,COALESCE(v.release_notes,''),COALESCE(v.created_by,''),v.created_at FROM yk_builder_templates t JOIN yk_builder_template_versions v ON v.template_id=t.id WHERE t.id=?`
@@ -332,7 +329,7 @@ func validateTemplateImmutableIdentity(existing, requested builderapp.TemplateSu
 }
 
 func validatePersistentVersionIdentity(masterID, versionID string, versionNumber uint64) error {
-	if !stableRepositoryID.MatchString(masterID) || !stableRepositoryID.MatchString(versionID) || versionNumber == 0 || versionNumber > builderapp.MaxJavaScriptSafeInteger {
+	if !builderapp.ValidRepositoryID(masterID) || !builderapp.ValidRepositoryID(versionID) || versionNumber == 0 || versionNumber > builderapp.MaxJavaScriptSafeInteger {
 		return validationError("persistent builder record identity or version is invalid", nil)
 	}
 	return nil
@@ -367,7 +364,7 @@ func decodeVersionCursor(cursor string) (uint64, string, error) {
 		return 0, "", fmt.Errorf("version cursor is invalid: %w", builderapp.ErrInvalidArgument)
 	}
 	parts := strings.Split(string(decoded), ":")
-	if len(parts) != 2 || !stableRepositoryID.MatchString(parts[1]) {
+	if len(parts) != 2 || !builderapp.ValidRepositoryID(parts[1]) {
 		return 0, "", fmt.Errorf("version cursor is invalid: %w", builderapp.ErrInvalidArgument)
 	}
 	number, err := strconv.ParseUint(parts[0], 10, 64)
@@ -386,7 +383,7 @@ func decodeTemplateCursor(cursor string) (time.Time, string, error) {
 		return time.Time{}, "", fmt.Errorf("template cursor is invalid: %w", builderapp.ErrInvalidArgument)
 	}
 	parts := strings.Split(string(decoded), ":")
-	if len(parts) != 2 || !stableRepositoryID.MatchString(parts[1]) {
+	if len(parts) != 2 || !builderapp.ValidRepositoryID(parts[1]) {
 		return time.Time{}, "", fmt.Errorf("template cursor is invalid: %w", builderapp.ErrInvalidArgument)
 	}
 	micros, err := strconv.ParseInt(parts[0], 10, 64)

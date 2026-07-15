@@ -2,11 +2,13 @@ package builderapp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"strings"
+	"unicode/utf8"
 
 	"yk-web-generator/backend/internal/builder"
 )
@@ -98,14 +100,11 @@ func (service *Service) CreateDocument(ctx context.Context, actor Actor, request
 		return DocumentResult{}, fmt.Errorf("create builder document requires exactly one complete source: %w", ErrInvalidArgument)
 	}
 
-	document, sourceTemplateID, sourceTemplateVersion, err := service.loadDocumentSource(ctx, request)
+	document, sourceTemplateID, sourceTemplateVersion, err := service.loadDocumentSource(ctx, actor, request)
 	if err != nil {
 		return DocumentResult{}, err
 	}
 	if err := validateCreateDocumentLimits(document, service.limits); err != nil {
-		return DocumentResult{}, err
-	}
-	if err := validateCreateDocumentSortOrders(document); err != nil {
 		return DocumentResult{}, err
 	}
 	registry, err := service.registry.RegistryFor(request.TemplatePackageID)
@@ -124,6 +123,14 @@ func (service *Service) CreateDocument(ctx context.Context, actor Actor, request
 	document.ProjectID = request.ProjectID
 	document.TemplatePackageID = request.TemplatePackageID
 	document.Revision = 0
+	if sourceTemplateID != "" {
+		if err := remapTemplatePageIDs(&document, documentID); err != nil {
+			return DocumentResult{}, err
+		}
+	}
+	if err := validatePersistentDocumentPages(document); err != nil {
+		return DocumentResult{}, err
+	}
 	document, err = builder.MigrateDocument(document, registry)
 	if err != nil {
 		return DocumentResult{}, fmt.Errorf("normalize builder document: %w: %v", ErrValidation, err)
@@ -162,17 +169,20 @@ func (service *Service) CreateDocument(ctx context.Context, actor Actor, request
 	return documentResult(stored)
 }
 
-func (service *Service) loadDocumentSource(ctx context.Context, request CreateDocumentRequest) (builder.Document, string, *uint64, error) {
+func (service *Service) loadDocumentSource(ctx context.Context, actor Actor, request CreateDocumentRequest) (builder.Document, string, *uint64, error) {
 	if request.InitialDocument != nil {
 		document, err := cloneBuilderDocument(*request.InitialDocument)
 		return document, "", nil, err
 	}
 	version, err := service.read.GetTemplateVersion(ctx, request.TemplateID, request.TemplateVersion)
 	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrValidation) || errors.Is(err, ErrLimitExceeded) || errors.Is(err, ErrTemplatePackageUnsupported) {
+			return builder.Document{}, "", nil, ErrNotFound
+		}
 		return builder.Document{}, "", nil, err
 	}
-	if version.TemplateID != request.TemplateID || version.VersionNumber != *request.TemplateVersion || version.Template.ID != request.TemplateID || version.Template.TemplatePackageID != request.TemplatePackageID || version.SchemaVersion != builder.BuilderSchemaVersion {
-		return builder.Document{}, "", nil, fmt.Errorf("template version metadata is inconsistent: %w", ErrValidation)
+	if !templateVersionVisibleToActor(version, actor, request) {
+		return builder.Document{}, "", nil, ErrNotFound
 	}
 	var document builder.Document
 	if err := json.Unmarshal(version.DocumentJSON, &document); err != nil {
@@ -180,6 +190,43 @@ func (service *Service) loadDocumentSource(ctx context.Context, request CreateDo
 	}
 	versionNumber := version.VersionNumber
 	return document, version.TemplateID, &versionNumber, nil
+}
+
+func templateVersionVisibleToActor(version StoredTemplateVersion, actor Actor, request CreateDocumentRequest) bool {
+	template := version.Template
+	metadataValid := version.TemplateID == request.TemplateID && version.VersionNumber == *request.TemplateVersion &&
+		template.ID == request.TemplateID && template.TemplatePackageID == request.TemplatePackageID &&
+		version.SchemaVersion == builder.BuilderSchemaVersion && template.Kind.Valid() && template.Status.Valid() &&
+		(template.Kind == TemplateOfficial && template.OwnerID == "" || template.Kind == TemplatePersonal && strings.TrimSpace(template.OwnerID) != "")
+	if !metadataValid {
+		return false
+	}
+	if actor.HasPermission(adminPermission) {
+		return true
+	}
+	if template.Kind == TemplateOfficial {
+		return template.Status == TemplatePublished
+	}
+	return template.OwnerID == actor.ID && (template.Status == TemplateDraft || template.Status == TemplatePublished)
+}
+
+func remapTemplatePageIDs(document *builder.Document, documentID string) error {
+	seen := make(map[string]struct{}, len(document.Pages))
+	for index := range document.Pages {
+		// Task 6 owns only page-row identity. Node IDs and typed node references
+		// remain untouched until the explicit deep-remap work in Task 10.
+		sum := sha256.Sum256([]byte(documentID + "\x00" + document.Pages[index].ID))
+		pageID := fmt.Sprintf("bpage_%x", sum[:29])
+		if !ValidRepositoryID(pageID) {
+			return fmt.Errorf("derived builder page ID is invalid: %w", ErrValidation)
+		}
+		if _, duplicate := seen[pageID]; duplicate {
+			return fmt.Errorf("derived builder page ID collides: %w", ErrValidation)
+		}
+		seen[pageID] = struct{}{}
+		document.Pages[index].ID = pageID
+	}
+	return nil
 }
 
 func validateCreateDocumentLimits(document builder.Document, limits Limits) error {
@@ -201,9 +248,24 @@ func validateCreateDocumentLimits(document builder.Document, limits Limits) erro
 	return nil
 }
 
-func validateCreateDocumentSortOrders(document builder.Document) error {
+func validatePersistentDocumentPages(document builder.Document) error {
 	seen := make(map[int]struct{}, len(document.Pages))
 	for _, page := range document.Pages {
+		if !ValidRepositoryID(page.ID) {
+			return fmt.Errorf("builder page ID is invalid: %w", ErrValidation)
+		}
+		if strings.TrimSpace(page.Key) == "" || utf8.RuneCountInString(page.Key) > 190 {
+			return fmt.Errorf("builder page key is invalid: %w", ErrValidation)
+		}
+		if strings.TrimSpace(page.Title) == "" || utf8.RuneCountInString(page.Title) > 190 {
+			return fmt.Errorf("builder page title is invalid: %w", ErrValidation)
+		}
+		if strings.TrimSpace(page.RoutePath) == "" || utf8.RuneCountInString(page.RoutePath) > 512 {
+			return fmt.Errorf("builder page route is invalid: %w", ErrValidation)
+		}
+		if page.SortOrder < -1<<31 || page.SortOrder > 1<<31-1 {
+			return fmt.Errorf("builder page sort order is outside int32: %w", ErrValidation)
+		}
 		if _, duplicate := seen[page.SortOrder]; duplicate {
 			return fmt.Errorf("builder page sort order %d is duplicated: %w", page.SortOrder, ErrValidation)
 		}
@@ -213,8 +275,21 @@ func validateCreateDocumentSortOrders(document builder.Document) error {
 }
 
 func (service *Service) GetDocument(ctx context.Context, actor Actor, documentID string) (DocumentResult, error) {
-	if service == nil || strings.TrimSpace(actor.ID) == "" || strings.TrimSpace(documentID) == "" {
+	if service == nil || strings.TrimSpace(actor.ID) == "" {
 		return DocumentResult{}, fmt.Errorf("get builder document arguments: %w", ErrInvalidArgument)
+	}
+	if !ValidRepositoryID(documentID) {
+		return DocumentResult{}, ErrNotFound
+	}
+	projection, err := service.read.GetDocumentProject(ctx, documentID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return DocumentResult{}, ErrNotFound
+		}
+		return DocumentResult{}, err
+	}
+	if projection.DocumentID != documentID || !ValidRepositoryID(projection.ProjectID) || projection.ProjectCreatedBy != actor.ID && !actor.HasPermission(adminPermission) {
+		return DocumentResult{}, ErrNotFound
 	}
 	stored, err := service.read.GetDocument(ctx, documentID)
 	if err != nil {
@@ -223,14 +298,7 @@ func (service *Service) GetDocument(ctx context.Context, actor Actor, documentID
 		}
 		return DocumentResult{}, err
 	}
-	project, err := service.read.GetProject(ctx, stored.Document.ProjectID)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return DocumentResult{}, ErrNotFound
-		}
-		return DocumentResult{}, err
-	}
-	if !service.actorCanAccessProject(actor, project) {
+	if stored.Document.ID != projection.DocumentID || stored.Document.ProjectID != projection.ProjectID {
 		return DocumentResult{}, ErrNotFound
 	}
 	return documentResult(stored)
@@ -250,7 +318,7 @@ func (service *Service) newID(prefix string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("generate builder ID: %w", err)
 	}
-	if !strings.HasPrefix(id, prefix) || len(id) == len(prefix) {
+	if !strings.HasPrefix(id, prefix) || len(id) == len(prefix) || !ValidRepositoryID(id) {
 		return "", fmt.Errorf("generated builder ID has invalid prefix: %w", ErrInvalidArgument)
 	}
 	return id, nil

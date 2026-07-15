@@ -108,6 +108,25 @@ func cleanBuilderIntegrationRows(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
+type integrationClock struct{ value time.Time }
+
+func (clock integrationClock) Now() time.Time { return clock.value }
+
+type integrationIDGenerator struct{ values []string }
+
+func (generator *integrationIDGenerator) NewID(prefix string) (string, error) {
+	if len(generator.values) == 0 {
+		return prefix + "integration", nil
+	}
+	value := generator.values[0]
+	generator.values = generator.values[1:]
+	return value, nil
+}
+
+type integrationAuditSink struct{}
+
+func (integrationAuditSink) Record(context.Context, builderapp.AuditEvent) error { return nil }
+
 func builderIntegrationDB(t *testing.T) *sql.DB {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("BUILDER_MYSQL_TEST_DSN"))
@@ -236,6 +255,67 @@ func TestMySQLBuilderRepositoryClassifiesDocumentCreationConflicts(t *testing.T)
 	})
 	if !errors.Is(err, builderapp.ErrRepositoryConflict) || errors.Is(err, builderapp.ErrProjectBuilderExists) {
 		t.Fatalf("document primary conflict = %v", err)
+	}
+}
+
+func TestMySQLBuilderServiceClonesTemplatePagesForTwoProjects(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	now := time.Date(2026, 7, 15, 5, 0, 0, 0, time.UTC)
+	document := builder.FixtureDocument()
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := uint64(1)
+	template := builderapp.StoredTemplate{TemplateSummary: builderapp.TemplateSummary{ID: "template_clone_service", TemplatePackageID: "personal-site", Kind: builderapp.TemplateOfficial, Name: "Clone", Slug: "clone-service", Status: builderapp.TemplatePublished, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}}
+	version := builderapp.StoredTemplateVersion{Template: template.TemplateSummary, ID: "template_clone_service_v1", TemplateID: template.ID, VersionNumber: current, SchemaVersion: document.SchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotDigest(payload), CreatedBy: "admin", CreatedAt: now}
+	projects := []builderapp.StoredProject{
+		{ID: "project_template_clone_1", Name: "Clone one", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), Status: "draft", CreatedBy: "actor-1", CreatedAt: now, UpdatedAt: now},
+		{ID: "project_template_clone_2", Name: "Clone two", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), Status: "draft", CreatedBy: "actor-1", CreatedAt: now, UpdatedAt: now},
+	}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		for _, project := range projects {
+			if err := store.CreateProject(t.Context(), project); err != nil {
+				return err
+			}
+		}
+		return store.CreateTemplateVersion(t.Context(), template, version)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service, err := builderapp.NewService(transactions, integrationClock{now}, &integrationIDGenerator{values: []string{"bdoc_template_clone_1", "bdoc_template_clone_2"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := service.CreateDocument(t.Context(), builderapp.NewActor("actor-1", nil), builderapp.CreateDocumentRequest{ProjectID: projects[0].ID, TemplatePackageID: "personal-site", TemplateID: template.ID, TemplateVersion: &current})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := service.CreateDocument(t.Context(), builderapp.NewActor("actor-1", nil), builderapp.CreateDocumentRequest{ProjectID: projects[1].ID, TemplatePackageID: "personal-site", TemplateID: template.ID, TemplateVersion: &current})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Document.Pages[0].ID == document.Pages[0].ID || second.Document.Pages[0].ID == document.Pages[0].ID || first.Document.Pages[0].ID == second.Document.Pages[0].ID {
+		t.Fatalf("template page IDs not isolated: template=%q first=%q second=%q", document.Pages[0].ID, first.Document.Pages[0].ID, second.Document.Pages[0].ID)
+	}
+}
+
+func TestMySQLBuilderServiceAuthorizesBeforeCorruptAggregateDecode(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "projection_nonleak")
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_pages SET page_json=JSON_OBJECT() WHERE document_id=?`, stored.Document.ID); err != nil {
+		t.Fatal(err)
+	}
+	service, err := builderapp.NewService(transactions, integrationClock{stored.UpdatedAt}, &integrationIDGenerator{}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unauthorizedErr := service.GetDocument(t.Context(), builderapp.NewActor("other-user", nil), stored.Document.ID)
+	_, missingErr := service.GetDocument(t.Context(), builderapp.NewActor("other-user", nil), "bdoc_missing_projection")
+	if !errors.Is(unauthorizedErr, builderapp.ErrNotFound) || unauthorizedErr.Error() != missingErr.Error() {
+		t.Fatalf("corrupt private aggregate leaked: unauthorized=%v missing=%v", unauthorizedErr, missingErr)
 	}
 }
 

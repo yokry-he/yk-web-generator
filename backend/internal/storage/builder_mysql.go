@@ -75,6 +75,9 @@ func (r *mySQLBuilderReadStore) GetProject(ctx context.Context, id string) (buil
 func (r *mySQLBuilderReadStore) GetDocument(ctx context.Context, id string) (builderapp.StoredDocument, error) {
 	return r.store.GetDocument(ctx, id, builderapp.LockNone)
 }
+func (r *mySQLBuilderReadStore) GetDocumentProject(ctx context.Context, id string) (builderapp.DocumentProjectAccess, error) {
+	return r.store.GetDocumentProject(ctx, id)
+}
 func (r *mySQLBuilderReadStore) ListVersions(ctx context.Context, id string, page builderapp.PageRequest) ([]builderapp.VersionSummary, error) {
 	return r.store.ListVersions(ctx, id, page)
 }
@@ -122,6 +125,19 @@ func (s *mySQLBuilderStore) CreateProject(ctx context.Context, project builderap
 	}
 	_, err := s.exec.ExecContext(ctx, `INSERT INTO yk_projects (id,name,description,template_id,industry_pack_id,stack_json,features_json,variables_json,status,created_by,created_at,updated_at) VALUES (?,?,?,NULL,NULL,?,?,?,?,?,?,?)`, project.ID, project.Name, nullableString(project.Description), project.StackJSON, project.FeaturesJSON, project.VariablesJSON, project.Status, nullableString(project.CreatedBy), utcTime(project.CreatedAt), utcTime(project.UpdatedAt))
 	return mapWriteError("create builder project", err, builderapp.ErrRepositoryConflict)
+}
+func (s *mySQLBuilderStore) GetDocumentProject(ctx context.Context, id string) (builderapp.DocumentProjectAccess, error) {
+	if !builderapp.ValidRepositoryID(id) {
+		return builderapp.DocumentProjectAccess{}, builderapp.ErrNotFound
+	}
+	var projection builderapp.DocumentProjectAccess
+	var createdBy sql.NullString
+	err := s.exec.QueryRowContext(ctx, `SELECT d.id,d.project_id,p.created_by FROM yk_builder_documents d JOIN yk_projects p ON p.id=d.project_id WHERE d.id=?`, id).Scan(&projection.DocumentID, &projection.ProjectID, &createdBy)
+	if err != nil {
+		return builderapp.DocumentProjectAccess{}, mapQueryError("get builder document project", err)
+	}
+	projection.ProjectCreatedBy = createdBy.String
+	return projection, nil
 }
 func (s *mySQLBuilderStore) GetDocument(ctx context.Context, id string, lock builderapp.LockMode) (builderapp.StoredDocument, error) {
 	if err := s.checkLock(lock); err != nil {

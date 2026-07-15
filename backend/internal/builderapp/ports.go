@@ -44,6 +44,7 @@ type Store interface {
 // write lock or persist data through a read-only dependency by mistake.
 type ReadStore interface {
 	GetProject(context.Context, string) (StoredProject, error)
+	GetDocumentProject(context.Context, string) (DocumentProjectAccess, error)
 	GetDocument(context.Context, string) (StoredDocument, error)
 	ListVersions(context.Context, string, PageRequest) ([]VersionSummary, error)
 	GetVersion(context.Context, string, string) (StoredVersion, error)

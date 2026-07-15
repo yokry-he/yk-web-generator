@@ -29,6 +29,9 @@ func (readStoreFake) GetProject(context.Context, string) (StoredProject, error) 
 func (readStoreFake) GetDocument(context.Context, string) (StoredDocument, error) {
 	return StoredDocument{}, nil
 }
+func (readStoreFake) GetDocumentProject(context.Context, string) (DocumentProjectAccess, error) {
+	return DocumentProjectAccess{}, nil
+}
 func (readStoreFake) ListVersions(context.Context, string, PageRequest) ([]VersionSummary, error) {
 	return nil, nil
 }
@@ -46,7 +49,7 @@ var _ ReadStore = readStoreFake{}
 
 func TestReadStoreMethodSetContainsOnlyPureReads(t *testing.T) {
 	typeOfReadStore := reflect.TypeOf((*ReadStore)(nil)).Elem()
-	want := []string{"GetDocument", "GetProject", "GetTemplateVersion", "GetVersion", "ListTemplates", "ListVersions"}
+	want := []string{"GetDocument", "GetDocumentProject", "GetProject", "GetTemplateVersion", "GetVersion", "ListTemplates", "ListVersions"}
 	got := make([]string, typeOfReadStore.NumMethod())
 	for index := range got {
 		got[index] = typeOfReadStore.Method(index).Name

@@ -594,6 +594,23 @@ func TestServiceIDGeneratorUsesStablePrefixes(t *testing.T) {
 	}
 }
 
+func TestServiceIDGeneratorRejectsNonRepositoryIDs(t *testing.T) {
+	for name, value := range map[string]string{
+		"too long":     "bdoc_" + strings.Repeat("a", 60),
+		"space":        "bdoc_bad value",
+		"newline":      "bdoc_bad\r\nvalue",
+		"wrong prefix": "bver_value",
+		"empty suffix": "bdoc_",
+	} {
+		t.Run(name, func(t *testing.T) {
+			service := mustService(t, newServiceTransactionsFake(), &recordingIDGenerator{values: []string{value}}, DefaultLimits())
+			if _, err := service.newID(documentIDPrefix); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("generated ID %q error = %v", value, err)
+			}
+		})
+	}
+}
+
 func TestCreateDocumentPersistsValidatedIndependentClone(t *testing.T) {
 	transactions := newServiceTransactionsFake()
 	transactions.store.projects["project-1"] = StoredProject{ID: "project-1", Name: "Project", CreatedBy: "actor-1"}
@@ -683,6 +700,32 @@ func TestGetDocumentReturnsPageRevisionsAndETagData(t *testing.T) {
 	}
 }
 
+func TestGetDocumentAuthorizesProjectionBeforeAggregateDecode(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	transactions.read.documentProjects["bdoc_corrupt_private"] = DocumentProjectAccess{DocumentID: "bdoc_corrupt_private", ProjectID: "project-private", ProjectCreatedBy: "owner"}
+	transactions.read.documentErrors["bdoc_corrupt_private"] = ErrValidation
+	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
+
+	_, unauthorizedErr := service.GetDocument(t.Context(), NewActor("other", nil), "bdoc_corrupt_private")
+	_, missingErr := service.GetDocument(t.Context(), NewActor("other", nil), "bdoc_missing")
+	if !errors.Is(unauthorizedErr, ErrNotFound) || unauthorizedErr.Error() != missingErr.Error() {
+		t.Fatalf("private aggregate corruption leaked: unauthorized=%v missing=%v", unauthorizedErr, missingErr)
+	}
+	if transactions.read.getDocumentCalls != 0 {
+		t.Fatalf("unauthorized read decoded aggregate %d times", transactions.read.getDocumentCalls)
+	}
+}
+
+func TestGetDocumentFailsClosedWhenDocumentDisappearsAfterProjection(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	transactions.read.documentProjects["bdoc_deleted"] = DocumentProjectAccess{DocumentID: "bdoc_deleted", ProjectID: "project-deleted", ProjectCreatedBy: "owner"}
+	transactions.read.documentErrors["bdoc_deleted"] = ErrNotFound
+	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
+	if _, err := service.GetDocument(t.Context(), NewActor("owner", nil), "bdoc_deleted"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete race error = %v", err)
+	}
+}
+
 func TestCreateDocumentRejectsMoreThan32PagesAndOversizedPage(t *testing.T) {
 	transactions := newServiceTransactionsFake()
 	transactions.store.projects["project-limit"] = StoredProject{ID: "project-limit", CreatedBy: "actor-1"}
@@ -764,7 +807,7 @@ func TestCreateDocumentRequiresExactlyOneSourceAndNormalizesTemplateReference(t 
 		t.Fatal(err)
 	}
 	versionNumber := uint64(4)
-	transactions.read.templates[serviceTemplateKey("template-1", versionNumber)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-1", TemplatePackageID: "personal-site"}, ID: "template-version-4", TemplateID: "template-1", VersionNumber: versionNumber, SchemaVersion: 1, DocumentJSON: payload}
+	transactions.read.templates[serviceTemplateKey("template-1", versionNumber)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-1", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-version-4", TemplateID: "template-1", VersionNumber: versionNumber, SchemaVersion: 1, DocumentJSON: payload}
 	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_template"}}, DefaultLimits())
 	actor := NewActor("actor-1", nil)
 	if _, err := service.CreateDocument(t.Context(), actor, CreateDocumentRequest{ProjectID: "project-template", TemplatePackageID: "personal-site"}); !errors.Is(err, ErrInvalidArgument) {
@@ -780,6 +823,152 @@ func TestCreateDocumentRequiresExactlyOneSourceAndNormalizesTemplateReference(t 
 	stored := transactions.store.documents[result.Document.ID]
 	if stored.SourceTemplateID != "template-1" || stored.SourceTemplateVersionNumber == nil || *stored.SourceTemplateVersionNumber != versionNumber || stored.Document.ID != "bdoc_template" || stored.Document.ProjectID != "project-template" || stored.Document.TemplatePackageID != "personal-site" || stored.Revision != 0 || stored.Document.Revision != 0 {
 		t.Fatalf("template create was not normalized: %+v", stored)
+	}
+}
+
+func TestCreateDocumentTemplateAuthorizationIsFailClosed(t *testing.T) {
+	tests := []struct {
+		name    string
+		actor   Actor
+		kind    TemplateKind
+		status  TemplateStatus
+		owner   string
+		allowed bool
+	}{
+		{name: "official published", actor: NewActor("reader", nil), kind: TemplateOfficial, status: TemplatePublished, allowed: true},
+		{name: "official draft", actor: NewActor("reader", nil), kind: TemplateOfficial, status: TemplateDraft},
+		{name: "official archived", actor: NewActor("reader", nil), kind: TemplateOfficial, status: TemplateArchived},
+		{name: "personal owner draft", actor: NewActor("owner", nil), kind: TemplatePersonal, status: TemplateDraft, owner: "owner", allowed: true},
+		{name: "personal owner published", actor: NewActor("owner", nil), kind: TemplatePersonal, status: TemplatePublished, owner: "owner", allowed: true},
+		{name: "personal nonowner", actor: NewActor("reader", nil), kind: TemplatePersonal, status: TemplatePublished, owner: "owner"},
+		{name: "personal owner archived", actor: NewActor("owner", nil), kind: TemplatePersonal, status: TemplateArchived, owner: "owner"},
+		{name: "admin official draft", actor: NewActor("admin", []string{adminPermission}), kind: TemplateOfficial, status: TemplateDraft, allowed: true},
+		{name: "admin personal archived", actor: NewActor("admin", []string{adminPermission}), kind: TemplatePersonal, status: TemplateArchived, owner: "owner", allowed: true},
+		{name: "invalid official owner", actor: NewActor("admin", []string{adminPermission}), kind: TemplateOfficial, status: TemplatePublished, owner: "owner"},
+		{name: "invalid personal owner", actor: NewActor("admin", []string{adminPermission}), kind: TemplatePersonal, status: TemplatePublished},
+		{name: "invalid kind", actor: NewActor("admin", []string{adminPermission}), kind: TemplateKind("invalid"), status: TemplatePublished},
+		{name: "invalid status", actor: NewActor("admin", []string{adminPermission}), kind: TemplateOfficial, status: TemplateStatus("invalid")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			transactions := newServiceTransactionsFake()
+			transactions.store.projects["project-auth"] = StoredProject{ID: "project-auth", CreatedBy: test.actor.ID}
+			document := builder.FixtureDocument()
+			payload, err := json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			version := uint64(1)
+			transactions.read.templates[serviceTemplateKey("template-auth", version)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-auth", TemplatePackageID: "personal-site", OwnerID: test.owner, Kind: test.kind, Status: test.status}, ID: "template-version-auth", TemplateID: "template-auth", VersionNumber: version, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload}
+			service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_auth"}}, DefaultLimits())
+			_, err = service.CreateDocument(t.Context(), test.actor, CreateDocumentRequest{ProjectID: "project-auth", TemplatePackageID: "personal-site", TemplateID: "template-auth", TemplateVersion: &version})
+			if test.allowed && err != nil {
+				t.Fatalf("allowed template rejected: %v", err)
+			}
+			if !test.allowed && !errors.Is(err, ErrNotFound) {
+				t.Fatalf("hidden template error = %v", err)
+			}
+		})
+	}
+}
+
+func TestCreateDocumentHidesInvalidTemplateRepositoryMetadata(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	transactions.store.projects["project-hidden-template"] = StoredProject{ID: "project-hidden-template", CreatedBy: "actor-1"}
+	version := uint64(1)
+	transactions.read.templateErrors[serviceTemplateKey("template-hidden", version)] = ErrValidation
+	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
+	_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-hidden-template", TemplatePackageID: "personal-site", TemplateID: "template-hidden", TemplateVersion: &version})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("invalid private template metadata leaked: %v", err)
+	}
+	if transactions.withinCalls != 0 {
+		t.Fatalf("invalid template metadata entered transaction %d times", transactions.withinCalls)
+	}
+}
+
+func TestCreateDocumentRemapsTemplatePageIDsPerDocument(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	transactions.store.projects["project-clone-1"] = StoredProject{ID: "project-clone-1", CreatedBy: "actor-1"}
+	transactions.store.projects["project-clone-2"] = StoredProject{ID: "project-clone-2", CreatedBy: "actor-1"}
+	document := builder.FixtureDocument()
+	originalPageID := document.Pages[0].ID
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := uint64(1)
+	transactions.read.templates[serviceTemplateKey("template-clone", version)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-clone", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-version-clone", TemplateID: "template-clone", VersionNumber: version, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload}
+	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_clone_1", "bdoc_clone_2"}}, DefaultLimits())
+	first, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-clone-1", TemplatePackageID: "personal-site", TemplateID: "template-clone", TemplateVersion: &version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-clone-2", TemplatePackageID: "personal-site", TemplateID: "template-clone", TemplateVersion: &version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstID, secondID := first.Document.Pages[0].ID, second.Document.Pages[0].ID
+	if firstID == originalPageID || secondID == originalPageID || firstID == secondID || !ValidRepositoryID(firstID) || !ValidRepositoryID(secondID) {
+		t.Fatalf("template page IDs were not independently remapped: original=%q first=%q second=%q", originalPageID, firstID, secondID)
+	}
+	if first.PageRevisions[firstID] != 0 || second.PageRevisions[secondID] != 0 {
+		t.Fatalf("remapped page revisions = first:%v second:%v", first.PageRevisions, second.PageRevisions)
+	}
+}
+
+func TestCreateDocumentRejectsPersistentPageBoundsBeforeTransaction(t *testing.T) {
+	maxInt32 := int(^uint32(0) >> 1)
+	minInt32 := -maxInt32 - 1
+	tests := []struct {
+		name   string
+		mutate func(*builder.Page)
+		valid  bool
+	}{
+		{name: "maximum boundaries", valid: true, mutate: func(page *builder.Page) {
+			page.ID = "p" + strings.Repeat("a", 63)
+			page.Key = strings.Repeat("界", 190)
+			page.Title = strings.Repeat("题", 190)
+			page.SortOrder = maxInt32
+		}},
+		{name: "minimum sort", valid: true, mutate: func(page *builder.Page) { page.SortOrder = minInt32 }},
+		{name: "empty id", mutate: func(page *builder.Page) { page.ID = "" }},
+		{name: "unstable id", mutate: func(page *builder.Page) { page.ID = "bad/id" }},
+		{name: "long id", mutate: func(page *builder.Page) { page.ID = strings.Repeat("a", 65) }},
+		{name: "empty key", mutate: func(page *builder.Page) { page.Key = " " }},
+		{name: "long key", mutate: func(page *builder.Page) { page.Key = strings.Repeat("k", 191) }},
+		{name: "empty title", mutate: func(page *builder.Page) { page.Title = " " }},
+		{name: "long title", mutate: func(page *builder.Page) { page.Title = strings.Repeat("t", 191) }},
+		{name: "empty route", mutate: func(page *builder.Page) { page.RoutePath = "" }},
+		{name: "long route", mutate: func(page *builder.Page) { page.RoutePath = "/" + strings.Repeat("r", 512) }},
+		{name: "sort above int32", mutate: func(page *builder.Page) { page.SortOrder = maxInt32 + 1 }},
+		{name: "sort below int32", mutate: func(page *builder.Page) { page.SortOrder = minInt32 - 1 }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			transactions := newServiceTransactionsFake()
+			transactions.store.projects["project-bounds"] = StoredProject{ID: "project-bounds", CreatedBy: "actor-1"}
+			document := builder.FixtureDocument()
+			test.mutate(&document.Pages[0])
+			service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_bounds"}}, DefaultLimits())
+			_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-bounds", TemplatePackageID: "personal-site", InitialDocument: &document})
+			if test.valid && err != nil {
+				t.Fatalf("valid boundary rejected: %v", err)
+			}
+			if !test.valid && !errors.Is(err, ErrValidation) {
+				t.Fatalf("invalid page boundary error = %v", err)
+			}
+			if !test.valid && transactions.withinCalls != 0 {
+				t.Fatalf("invalid page boundary entered transaction %d times", transactions.withinCalls)
+			}
+		})
+	}
+}
+
+func TestValidatePersistentDocumentPagesAcceptsMaximumRouteLength(t *testing.T) {
+	document := builder.Document{Pages: []builder.Page{{ID: "page_route_max", Key: "route-max", Title: "Route max", RoutePath: "/" + strings.Repeat("r", 511)}}}
+	if err := validatePersistentDocumentPages(document); err != nil {
+		t.Fatalf("512-character route rejected: %v", err)
 	}
 }
 
@@ -876,19 +1065,44 @@ func (store *serviceStoreFake) CreateDocument(_ context.Context, document Stored
 
 type serviceReadStoreFake struct {
 	readStoreFake
-	store     *serviceStoreFake
-	templates map[string]StoredTemplateVersion
+	store            *serviceStoreFake
+	templates        map[string]StoredTemplateVersion
+	templateErrors   map[string]error
+	documentProjects map[string]DocumentProjectAccess
+	documentErrors   map[string]error
+	getDocumentCalls int
 }
 
 func (read *serviceReadStoreFake) GetProject(ctx context.Context, id string) (StoredProject, error) {
 	return read.store.GetProject(ctx, id, LockNone)
 }
 func (read *serviceReadStoreFake) GetDocument(ctx context.Context, id string) (StoredDocument, error) {
+	read.getDocumentCalls++
+	if err := read.documentErrors[id]; err != nil {
+		return StoredDocument{}, err
+	}
 	return read.store.GetDocument(ctx, id, LockNone)
+}
+func (read *serviceReadStoreFake) GetDocumentProject(_ context.Context, id string) (DocumentProjectAccess, error) {
+	if projection, ok := read.documentProjects[id]; ok {
+		return projection, nil
+	}
+	document, ok := read.store.documents[id]
+	if !ok {
+		return DocumentProjectAccess{}, ErrNotFound
+	}
+	project, ok := read.store.projects[document.Document.ProjectID]
+	if !ok {
+		return DocumentProjectAccess{}, ErrNotFound
+	}
+	return DocumentProjectAccess{DocumentID: id, ProjectID: project.ID, ProjectCreatedBy: project.CreatedBy}, nil
 }
 func (read *serviceReadStoreFake) GetTemplateVersion(_ context.Context, id string, version *uint64) (StoredTemplateVersion, error) {
 	if version == nil {
 		return StoredTemplateVersion{}, ErrNotFound
+	}
+	if err := read.templateErrors[serviceTemplateKey(id, *version)]; err != nil {
+		return StoredTemplateVersion{}, err
 	}
 	template, ok := read.templates[serviceTemplateKey(id, *version)]
 	if !ok {
@@ -912,7 +1126,7 @@ func (transactions readStoreTransactionsFake) ReadStore() ReadStore { return tra
 
 func newServiceTransactionsFake() *serviceTransactionsFake {
 	store := &serviceStoreFake{projects: map[string]StoredProject{}, documents: map[string]StoredDocument{}}
-	return &serviceTransactionsFake{store: store, read: &serviceReadStoreFake{store: store, templates: map[string]StoredTemplateVersion{}}}
+	return &serviceTransactionsFake{store: store, read: &serviceReadStoreFake{store: store, templates: map[string]StoredTemplateVersion{}, templateErrors: map[string]error{}, documentProjects: map[string]DocumentProjectAccess{}, documentErrors: map[string]error{}}}
 }
 
 func (transactions *serviceTransactionsFake) WithinTransaction(ctx context.Context, callback func(Store) error) error {

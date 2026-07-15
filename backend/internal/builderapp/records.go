@@ -94,6 +94,15 @@ type StoredDocument struct {
 	UpdatedAt                   time.Time
 }
 
+// DocumentProjectAccess is the lightweight authorization projection read
+// before decoding the Builder aggregate JSON. It intentionally carries no
+// document or project payload fields that could fail domain validation.
+type DocumentProjectAccess struct {
+	DocumentID       string
+	ProjectID        string
+	ProjectCreatedBy string
+}
+
 func (d StoredDocument) Clone() (StoredDocument, error) {
 	document, err := cloneBuilderDocument(d.Document)
 	if err != nil {
