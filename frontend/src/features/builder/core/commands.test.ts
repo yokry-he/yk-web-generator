@@ -255,6 +255,27 @@ describe('executeBuilderCommand', () => {
     const restored = executeBuilderCommand(effectsResult.document, registry, effectsResult.inverse).document
     expect(findBuilderNode(restored, 'hero-main')!.effects[0]!.options.delay).toBe(10)
   })
+
+  it('clones repeated effects and options into independent output entries', () => {
+    const before = createBuilderFixture()
+    const oldOptions = { delay: 5 }
+    const oldEffect = { id: 'old-shared', enabled: true, intensity: 'low' as const, options: oldOptions }
+    findBuilderNode(before, 'hero-main')!.effects = [oldEffect, oldEffect]
+    const options = { delay: 10 }
+    const effect = { id: 'shared', enabled: true, intensity: 'low' as const, options }
+    const effects = [effect, effect]
+    const result = executeBuilderCommand(before, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects })
+    const output = findBuilderNode(result.document, 'hero-main')!.effects
+    output[0]!.options.delay = 99
+    expect(output[1]!.options.delay).toBe(10)
+    expect(options.delay).toBe(10)
+    expect(output[0]).not.toBe(output[1])
+    expect(output[0]!.options).not.toBe(output[1]!.options)
+    if (result.inverse.type !== 'UpdateEffects') throw new Error(`unexpected inverse ${result.inverse.type}`)
+    result.inverse.effects[0]!.options.delay = 77
+    expect(result.inverse.effects[1]!.options.delay).toBe(5)
+    expect(oldOptions.delay).toBe(5)
+  })
   it('updates props with shallow merge and explicit removeKeys without mutating input', () => {
     const before = createBuilderFixture()
     const originalRoot = before.pages[0]!.root

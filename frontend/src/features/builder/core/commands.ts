@@ -197,6 +197,10 @@ export function cloneBuilderValue<T>(value: T): T {
   return root as T
 }
 
+function cloneEffectsIndependently(effects: BuilderEffectConfig[]): BuilderEffectConfig[] {
+  return effects.map((effect) => cloneBuilderValue(effect))
+}
+
 function copyOwnRecord<T extends object>(source: T): T {
   const target = Object.create(
     Object.getPrototypeOf(source) === null ? null : Object.prototype,
@@ -691,8 +695,8 @@ export function executeBuilderCommand(
     case 'UpdateEffects': {
       assertEffects(command.effects)
       const location = requireLocation(document, command.nodeId)
-      inverse = { type: 'UpdateEffects', nodeId: command.nodeId, effects: cloneBuilderValue(location.node.effects) }
-      next = replaceAtLocation(document, location, { ...location.node, effects: cloneBuilderValue(command.effects) })
+      inverse = { type: 'UpdateEffects', nodeId: command.nodeId, effects: cloneEffectsIndependently(location.node.effects) }
+      next = replaceAtLocation(document, location, { ...location.node, effects: cloneEffectsIndependently(command.effects) })
       break
     }
     case 'InsertNode': {

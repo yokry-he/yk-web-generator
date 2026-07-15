@@ -2,12 +2,18 @@ package builderapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
 	"yk-web-generator/backend/internal/builder"
 )
+
+// maxPlanningWorkBytes bounds the document-sized work performed across a
+// command batch. It permits 100 commands for ordinary sub-megabyte documents
+// while still allowing a few commands against snapshot-sized documents.
+const maxPlanningWorkBytes = 64 << 20
 
 type commandScope struct {
 	Global          bool
@@ -71,6 +77,14 @@ func classifyCommandScope(document builder.Document, commands []builder.Command)
 		case builder.CommandUpdatePage:
 			if err := pageExists(command.PageID); err != nil {
 				return commandScope{}, err
+			}
+			// UpdatePage normalizes every page's sortOrder. If the locked input is
+			// noncanonical, persistence necessarily changes the whole page set.
+			for pageIndex := range document.Pages {
+				if document.Pages[pageIndex].SortOrder != pageIndex {
+					result.Global, result.PageSetChanged = true, true
+					break
+				}
 			}
 			commandPage = command.PageID
 			contentChanged = true
@@ -474,6 +488,9 @@ func (service *Service) planCommandBatchInStore(ctx context.Context, actor Actor
 	if current.Status != DocumentDraft {
 		return commandBatchPlan{}, fmt.Errorf("builder document is not editable: %w", ErrValidation)
 	}
+	if err := validatePlanningWorkBudget(current.Document, len(batch.Commands)); err != nil {
+		return commandBatchPlan{}, err
+	}
 	if batch.PageID != "" {
 		belongs := false
 		for _, page := range current.Document.Pages {
@@ -595,4 +612,22 @@ func (service *Service) planCommandBatchInStore(ctx context.Context, actor Actor
 		Document: next,
 		Save:     save,
 	}, nil
+}
+
+func validatePlanningWorkBudget(document builder.Document, commandCount int) error {
+	if commandCount < 0 {
+		return fmt.Errorf("builder command count is negative: %w", ErrLimitExceeded)
+	}
+	if commandCount == 0 {
+		return nil
+	}
+	payload, err := json.Marshal(document)
+	if err != nil {
+		return fmt.Errorf("marshal builder planning budget: %v: %w", err, ErrValidation)
+	}
+	// Division avoids overflowing len(payload) * commandCount.
+	if len(payload) > maxPlanningWorkBytes/commandCount {
+		return fmt.Errorf("builder command planning work exceeds %d bytes: %w", maxPlanningWorkBytes, ErrLimitExceeded)
+	}
+	return nil
 }

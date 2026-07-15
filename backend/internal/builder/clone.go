@@ -661,12 +661,14 @@ func cloneCommandAllocated(in Command) (Command, error) {
 		}
 		out.Visibility = &visibility
 	}
-	out.Effects = make([]EffectConfig, len(in.Effects))
-	for index := range in.Effects {
-		out.Effects[index] = in.Effects[index]
-		out.Effects[index].Options, err = cloneAnyMapAllocated(in.Effects[index].Options)
-		if err != nil {
-			return Command{}, err
+	if in.Effects != nil {
+		out.Effects = make([]EffectConfig, len(in.Effects))
+		for index := range in.Effects {
+			out.Effects[index] = in.Effects[index]
+			out.Effects[index].Options, err = cloneAnyMapAllocated(in.Effects[index].Options)
+			if err != nil {
+				return Command{}, err
+			}
 		}
 	}
 	if in.Document != nil {

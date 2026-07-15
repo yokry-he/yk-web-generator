@@ -348,3 +348,20 @@ func TestCloneCommandsOwnsNewEditorCommandPayloads(t *testing.T) {
 		t.Fatalf("new command payload shares caller state: %+v", cloned)
 	}
 }
+
+func TestCloneCommandsPreservesUpdateEffectsNilAndEmptyPresence(t *testing.T) {
+	input := []Command{
+		{Type: CommandUpdateEffects, NodeID: "nil", Effects: nil},
+		{Type: CommandUpdateEffects, NodeID: "empty", Effects: []EffectConfig{}},
+	}
+	cloned, err := CloneCommands(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cloned[0].Effects != nil {
+		t.Fatalf("nil effects became %#v", cloned[0].Effects)
+	}
+	if cloned[1].Effects == nil || len(cloned[1].Effects) != 0 {
+		t.Fatalf("empty effects lost presence: %#v", cloned[1].Effects)
+	}
+}

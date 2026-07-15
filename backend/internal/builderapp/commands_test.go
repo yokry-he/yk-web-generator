@@ -1,7 +1,9 @@
 package builderapp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -271,6 +273,114 @@ func TestNewPageContentCommandsUsePageScopedRevisionAndSave(t *testing.T) {
 				t.Fatalf("result=%v stored=%v save=%+v", result.PageRevisions, fixture.store.saved.PageRevisions, fixture.store.saveSet)
 			}
 		})
+	}
+}
+
+func TestNonCanonicalUpdatePageUsesGlobalReplaceAll(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 4, 6)
+	document := configureTwoPageCommandFixture(t, &fixture, 6, 3)
+	fixture.store.document.Document.Pages[0].SortOrder = 9
+	fixture.store.document.Document.Pages[1].SortOrder = 7
+	result, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, Commands: []builder.Command{{Type: builder.CommandUpdatePage, PageID: "second-page", PagePatch: &builder.PagePatch{Title: commandStringPointer("Normalized")}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRevisions := map[string]uint64{"home-page": 6, "second-page": 4}
+	if !reflect.DeepEqual(result.PageRevisions, wantRevisions) || !reflect.DeepEqual(fixture.store.saved.PageRevisions, wantRevisions) || !reflect.DeepEqual(result.Document, fixture.store.saved.Document) {
+		t.Fatalf("result=%+v saved=%+v", result, fixture.store.saved)
+	}
+	if got := []int{fixture.store.saved.Document.Pages[0].SortOrder, fixture.store.saved.Document.Pages[1].SortOrder}; !reflect.DeepEqual(got, []int{0, 1}) {
+		t.Fatalf("saved sort orders = %v from %+v", got, document.Pages)
+	}
+	if !fixture.store.saveSet.Global || fixture.store.saveSet.Pages != PageWriteReplaceAll || len(fixture.store.saveSet.ChangedPageIDs) != 0 {
+		t.Fatalf("save set = %+v", fixture.store.saveSet)
+	}
+
+	claimed := newCommandServiceFixture(t, 4, 6)
+	configureTwoPageCommandFixture(t, &claimed, 6, 3)
+	claimed.store.document.Document.Pages[0].SortOrder, claimed.store.document.Document.Pages[1].SortOrder = 9, 7
+	basePage := uint64(3)
+	_, err = claimed.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: claimed.documentID, BaseRevision: 4, PageID: "second-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdatePage, PageID: "second-page", PagePatch: &builder.PagePatch{Title: commandStringPointer("wrong claim")}}}})
+	if !errors.Is(err, ErrCommandScope) || claimed.store.saveCalls != 0 {
+		t.Fatalf("page claim error=%v saves=%d", err, claimed.store.saveCalls)
+	}
+
+	stale := newCommandServiceFixture(t, 4, 6)
+	configureTwoPageCommandFixture(t, &stale, 6, 3)
+	stale.store.document.Document.Pages[0].SortOrder, stale.store.document.Document.Pages[1].SortOrder = 9, 7
+	_, err = stale.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: stale.documentID, BaseRevision: 3, Commands: []builder.Command{{Type: builder.CommandUpdatePage, PageID: "second-page", PagePatch: &builder.PagePatch{Title: commandStringPointer("stale")}}}})
+	if !errors.Is(err, ErrDocumentConflict) || stale.store.saveCalls != 0 {
+		t.Fatalf("global conflict=%v saves=%d", err, stale.store.saveCalls)
+	}
+}
+
+func TestUpdateEffectsNilPresenceSurvivesRequestCloneAndFingerprint(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 4, 6)
+	basePage := uint64(6)
+	_, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateEffects, NodeID: "hero-main", Effects: nil}}})
+	if !errors.Is(err, ErrValidation) || fixture.store.saveCalls != 0 {
+		t.Fatalf("nil effects error=%v saves=%d", err, fixture.store.saveCalls)
+	}
+
+	base := CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, PageID: "home-page", BasePageRevision: &basePage}
+	nilBatch, emptyBatch := base, base
+	nilBatch.Commands = []builder.Command{{Type: builder.CommandUpdateEffects, NodeID: "hero-main", Effects: nil}}
+	emptyBatch.Commands = []builder.Command{{Type: builder.CommandUpdateEffects, NodeID: "hero-main", Effects: []builder.EffectConfig{}}}
+	nilCanonical, nilFingerprint, err := commandBatchFingerprint(nilBatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyCanonical, emptyFingerprint, err := commandBatchFingerprint(emptyBatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(nilCanonical, emptyCanonical) || nilFingerprint == emptyFingerprint || !bytes.Contains(nilCanonical, []byte(`"effects":null`)) || !bytes.Contains(emptyCanonical, []byte(`"effects":[]`)) {
+		t.Fatalf("presence collapsed: nil=%s empty=%s", nilCanonical, emptyCanonical)
+	}
+}
+
+func TestPlanningWorkBudgetBoundariesAndEarlyRejection(t *testing.T) {
+	document := builder.FixtureDocument()
+	document.Pages[0].Root.Props["budget"] = strings.Repeat("x", 1<<20)
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atLimit := maxPlanningWorkBytes / len(payload)
+	if atLimit < 1 {
+		t.Fatalf("fixture unexpectedly exceeds budget: %d", len(payload))
+	}
+	if err := validatePlanningWorkBudget(document, 0); err != nil {
+		t.Fatalf("zero commands: %v", err)
+	}
+	if err := validatePlanningWorkBudget(document, atLimit); err != nil {
+		t.Fatalf("at limit: %v", err)
+	}
+	if err := validatePlanningWorkBudget(document, atLimit+1); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("over limit: %v", err)
+	}
+	if err := validatePlanningWorkBudget(document, int(^uint(0)>>1)); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("overflow count: %v", err)
+	}
+	largeDocument := builder.FixtureDocument()
+	largeDocument.Pages[0].Root.Props["budget"] = strings.Repeat("x", 9<<20)
+	if err := validatePlanningWorkBudget(largeDocument, 6); err != nil {
+		t.Fatalf("few commands for snapshot-sized document: %v", err)
+	}
+
+	fixture := newCommandServiceFixture(t, 4, 6)
+	fixture.store.document.Document.Pages[0].Root.Props["budget"] = strings.Repeat("x", 700<<10)
+	commands := make([]builder.Command, 100)
+	for index := range commands {
+		commands[index] = builder.Command{Type: builder.CommandApplyTheme, ThemeID: fmt.Sprintf("theme-%d", index)}
+	}
+	before, err := fixture.store.document.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, Commands: commands})
+	if !errors.Is(err, ErrLimitExceeded) || fixture.store.saveCalls != 0 || !reflect.DeepEqual(fixture.store.document.Document, before.Document) {
+		t.Fatalf("budget rejection error=%v saves=%d", err, fixture.store.saveCalls)
 	}
 }
 
