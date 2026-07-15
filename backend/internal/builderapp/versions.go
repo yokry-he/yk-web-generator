@@ -1,0 +1,415 @@
+package builderapp
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"yk-web-generator/backend/internal/builder"
+)
+
+const (
+	maxVersionLabelRunes       = 190
+	maxVersionDescriptionBytes = 65535
+)
+
+type CreateVersionRequest struct {
+	Label        string
+	Description  string
+	BaseRevision uint64
+}
+
+type RestoreVersionRequest struct {
+	BaseRevision uint64
+}
+
+type VersionPage struct {
+	Versions   []VersionSummary
+	NextCursor string
+}
+
+func (service *Service) CreateVersion(ctx context.Context, actor Actor, documentID string, request CreateVersionRequest) (StoredVersion, error) {
+	projection, err := service.authorizeVersionDocument(ctx, actor, documentID)
+	if err != nil {
+		return StoredVersion{}, err
+	}
+	if request.BaseRevision > MaxJavaScriptSafeInteger || !validVersionText(request.Label, request.Description) {
+		return StoredVersion{}, ErrInvalidArgument
+	}
+	var result StoredVersion
+	err = service.transactions.WithinTransaction(ctx, func(store Store) error {
+		current, err := service.lockVersionDocument(ctx, store, actor, projection)
+		if err != nil {
+			return err
+		}
+		if current.Status != DocumentDraft {
+			return fmt.Errorf("archived builder document cannot be versioned: %w", ErrValidation)
+		}
+		if current.Revision != request.BaseRevision {
+			return ErrDocumentConflict
+		}
+		snapshot, checksum, err := service.canonicalCurrentVersionSnapshot(current)
+		if err != nil {
+			return err
+		}
+		latest, duplicate, err := findVersionState(ctx, store, documentID, checksum)
+		if err != nil {
+			return err
+		}
+		if duplicate != nil {
+			result = duplicate.Clone()
+			return nil
+		}
+		if latest >= MaxJavaScriptSafeInteger {
+			return ErrRevisionOutOfRange
+		}
+		id, err := service.newID(versionIDPrefix)
+		if err != nil {
+			return err
+		}
+		result = StoredVersion{VersionSummary: VersionSummary{ID: id, DocumentID: documentID, VersionNumber: latest + 1, SourceRevision: current.Revision, SchemaVersion: current.Document.SchemaVersion, Label: request.Label, Description: request.Description, ContentSHA256: checksum, CreatedBy: actor.ID, CreatedAt: service.clock.Now().UTC()}, DocumentJSON: snapshot}
+		return store.CreateVersion(ctx, result)
+	})
+	if err != nil {
+		return StoredVersion{}, err
+	}
+	return result.Clone(), nil
+}
+
+func (service *Service) ListVersions(ctx context.Context, actor Actor, documentID string, page PageRequest) (VersionPage, error) {
+	if _, err := service.authorizeVersionDocument(ctx, actor, documentID); err != nil {
+		return VersionPage{}, err
+	}
+	normalized, err := service.normalizeVersionPage(page)
+	if err != nil {
+		return VersionPage{}, err
+	}
+	versions, err := service.read.ListVersions(ctx, documentID, normalized)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return VersionPage{}, ErrNotFound
+		}
+		return VersionPage{}, err
+	}
+	result := VersionPage{Versions: append([]VersionSummary(nil), versions...)}
+	if len(result.Versions) == normalized.Limit {
+		last := result.Versions[len(result.Versions)-1]
+		result.NextCursor = encodeVersionCursor(last.VersionNumber, last.ID)
+	}
+	return result, nil
+}
+
+func (service *Service) GetVersion(ctx context.Context, actor Actor, documentID, versionID string) (StoredVersion, error) {
+	if _, err := service.authorizeVersionDocument(ctx, actor, documentID); err != nil {
+		return StoredVersion{}, err
+	}
+	if !ValidRepositoryID(versionID) {
+		return StoredVersion{}, ErrInvalidArgument
+	}
+	version, err := service.read.GetVersion(ctx, documentID, versionID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return StoredVersion{}, ErrNotFound
+		}
+		return StoredVersion{}, err
+	}
+	if _, err := decodeAndVerifyStoredVersion(version, documentID); err != nil {
+		return StoredVersion{}, err
+	}
+	return version.Clone(), nil
+}
+
+func (service *Service) RestoreVersion(ctx context.Context, actor Actor, documentID, versionID string, request RestoreVersionRequest) (DocumentResult, error) {
+	projection, err := service.authorizeVersionDocument(ctx, actor, documentID)
+	if err != nil {
+		return DocumentResult{}, err
+	}
+	if !ValidRepositoryID(versionID) || request.BaseRevision > MaxJavaScriptSafeInteger {
+		return DocumentResult{}, ErrInvalidArgument
+	}
+	var restored StoredDocument
+	err = service.transactions.WithinTransaction(ctx, func(store Store) error {
+		current, err := service.lockVersionDocument(ctx, store, actor, projection)
+		if err != nil {
+			return err
+		}
+		if current.Status != DocumentDraft {
+			return fmt.Errorf("archived builder document cannot be restored: %w", ErrValidation)
+		}
+		if current.Revision != request.BaseRevision {
+			return ErrDocumentConflict
+		}
+		if current.Revision >= MaxJavaScriptSafeInteger {
+			return ErrRevisionOutOfRange
+		}
+		target, err := store.GetVersion(ctx, documentID, versionID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		targetDocument, err := decodeAndVerifyStoredVersion(target, documentID)
+		if err != nil {
+			return err
+		}
+		if targetDocument.ProjectID != current.Document.ProjectID || targetDocument.TemplatePackageID != current.Document.TemplatePackageID {
+			return fmt.Errorf("builder version ownership differs from current document: %w", ErrValidation)
+		}
+		if _, _, err := service.ensureProtectionVersion(ctx, store, actor, current); err != nil {
+			return err
+		}
+		registry, err := service.registry.RegistryFor(current.Document.TemplatePackageID)
+		if err != nil {
+			return err
+		}
+		targetDocument, err = builder.MigrateDocument(targetDocument, registry)
+		if err != nil {
+			return fmt.Errorf("migrate builder version for restore: %w: %v", ErrValidation, err)
+		}
+		targetDocument.ID = current.Document.ID
+		targetDocument.ProjectID = current.Document.ProjectID
+		targetDocument.TemplatePackageID = current.Document.TemplatePackageID
+		targetDocument.Revision = int(current.Revision + 1)
+		if problems := builder.ValidateDocument(targetDocument, registry); len(problems) != 0 {
+			return fmt.Errorf("validate restored builder version %s at %s: %w", problems[0].Code, problems[0].Path, ErrValidation)
+		}
+		if err := validateCreateDocumentPageCount(targetDocument, service.limits); err != nil {
+			return err
+		}
+		if err := validatePersistentDocumentPages(targetDocument); err != nil {
+			return err
+		}
+		if err := validateCanonicalPageSizes(targetDocument, service.limits); err != nil {
+			return err
+		}
+		pageRevisions := make(map[string]uint64, len(targetDocument.Pages))
+		for _, page := range targetDocument.Pages {
+			if prior, ok := current.PageRevisions[page.ID]; ok {
+				if prior >= MaxJavaScriptSafeInteger {
+					return ErrRevisionOutOfRange
+				}
+				pageRevisions[page.ID] = prior + 1
+			} else {
+				pageRevisions[page.ID] = 0
+			}
+		}
+		restored = current
+		restored.Document, restored.Revision, restored.PageRevisions = targetDocument, current.Revision+1, pageRevisions
+		restored.UpdatedBy, restored.UpdatedAt = actor.ID, service.clock.Now().UTC()
+		return store.SaveDocument(ctx, restored, SaveSet{Global: true, Pages: PageWriteReplaceAll})
+	})
+	if err != nil {
+		return DocumentResult{}, err
+	}
+	return documentResult(restored)
+}
+
+func (service *Service) authorizeVersionDocument(ctx context.Context, actor Actor, documentID string) (DocumentProjectAccess, error) {
+	if service == nil || strings.TrimSpace(actor.ID) == "" || !ValidRepositoryID(documentID) {
+		return DocumentProjectAccess{}, ErrInvalidArgument
+	}
+	projection, err := service.read.GetDocumentProject(ctx, documentID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return DocumentProjectAccess{}, ErrNotFound
+		}
+		return DocumentProjectAccess{}, err
+	}
+	if projection.DocumentID != documentID || !ValidRepositoryID(projection.ProjectID) || projection.ProjectCreatedBy != actor.ID && !actor.HasPermission(adminPermission) {
+		return DocumentProjectAccess{}, ErrNotFound
+	}
+	return projection, nil
+}
+
+func (service *Service) lockVersionDocument(ctx context.Context, store Store, actor Actor, projection DocumentProjectAccess) (StoredDocument, error) {
+	project, err := store.GetProject(ctx, projection.ProjectID, LockUpdate)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return StoredDocument{}, ErrNotFound
+		}
+		return StoredDocument{}, err
+	}
+	if project.ID != projection.ProjectID || !service.actorCanAccessProject(actor, project) {
+		return StoredDocument{}, ErrNotFound
+	}
+	current, err := store.GetDocument(ctx, projection.DocumentID, LockUpdate)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return StoredDocument{}, ErrNotFound
+		}
+		return StoredDocument{}, err
+	}
+	if current.Document.ID != projection.DocumentID || current.Document.ProjectID != projection.ProjectID {
+		return StoredDocument{}, ErrNotFound
+	}
+	return current, nil
+}
+
+func (service *Service) canonicalCurrentVersionSnapshot(current StoredDocument) (json.RawMessage, string, error) {
+	if current.Revision > MaxJavaScriptSafeInteger {
+		return nil, "", ErrRevisionOutOfRange
+	}
+	registry, err := service.registry.RegistryFor(current.Document.TemplatePackageID)
+	if err != nil {
+		return nil, "", err
+	}
+	document, err := builder.MigrateDocument(current.Document, registry)
+	if err != nil {
+		return nil, "", fmt.Errorf("normalize builder version snapshot: %w: %v", ErrValidation, err)
+	}
+	revision, err := BuilderRevision(current.Revision)
+	if err != nil {
+		return nil, "", err
+	}
+	document.Revision = revision
+	if problems := builder.ValidateDocument(document, registry); len(problems) != 0 {
+		return nil, "", fmt.Errorf("validate builder version snapshot %s at %s: %w", problems[0].Code, problems[0].Path, ErrValidation)
+	}
+	payload, err := json.Marshal(document)
+	if err != nil {
+		return nil, "", fmt.Errorf("marshal builder version snapshot: %w: %v", ErrValidation, err)
+	}
+	if service.limits.MaxSnapshotJSONBytes <= 0 || len(payload) > service.limits.MaxSnapshotJSONBytes {
+		return nil, "", ErrLimitExceeded
+	}
+	digest := sha256.Sum256(payload)
+	return payload, hex.EncodeToString(digest[:]), nil
+}
+
+func (service *Service) ensureProtectionVersion(ctx context.Context, store Store, actor Actor, current StoredDocument) (StoredVersion, bool, error) {
+	payload, checksum, err := service.canonicalCurrentVersionSnapshot(current)
+	if err != nil {
+		return StoredVersion{}, false, err
+	}
+	latest, duplicate, err := findVersionState(ctx, store, current.Document.ID, checksum)
+	if err != nil {
+		return StoredVersion{}, false, err
+	}
+	if duplicate != nil {
+		return duplicate.Clone(), false, nil
+	}
+	if latest >= MaxJavaScriptSafeInteger {
+		return StoredVersion{}, false, ErrRevisionOutOfRange
+	}
+	id, err := service.newID(versionIDPrefix)
+	if err != nil {
+		return StoredVersion{}, false, err
+	}
+	version := StoredVersion{VersionSummary: VersionSummary{ID: id, DocumentID: current.Document.ID, VersionNumber: latest + 1, SourceRevision: current.Revision, SchemaVersion: current.Document.SchemaVersion, Label: "Before restore", Description: "Automatic protection snapshot", ContentSHA256: checksum, CreatedBy: actor.ID, CreatedAt: service.clock.Now().UTC()}, DocumentJSON: payload}
+	if err := store.CreateVersion(ctx, version); err != nil {
+		return StoredVersion{}, false, err
+	}
+	return version.Clone(), true, nil
+}
+
+func findVersionState(ctx context.Context, store Store, documentID, checksum string) (uint64, *StoredVersion, error) {
+	page := PageRequest{Limit: 100}
+	var latest uint64
+	for {
+		versions, err := store.ListVersions(ctx, documentID, page)
+		if err != nil {
+			return 0, nil, err
+		}
+		if latest == 0 && len(versions) != 0 {
+			latest = versions[0].VersionNumber
+		}
+		for _, summary := range versions {
+			if summary.ContentSHA256 == checksum {
+				version, err := store.GetVersion(ctx, documentID, summary.ID)
+				if err != nil {
+					return 0, nil, err
+				}
+				if _, err := decodeAndVerifyStoredVersion(version, documentID); err != nil || version.ContentSHA256 != checksum {
+					if err != nil {
+						return 0, nil, err
+					}
+					return 0, nil, fmt.Errorf("builder duplicate version checksum changed: %w", ErrValidation)
+				}
+				owned := version.Clone()
+				return latest, &owned, nil
+			}
+		}
+		if len(versions) < page.Limit {
+			return latest, nil, nil
+		}
+		last := versions[len(versions)-1]
+		page.Cursor = encodeVersionCursor(last.VersionNumber, last.ID)
+	}
+}
+
+func decodeAndVerifyStoredVersion(version StoredVersion, documentID string) (builder.Document, error) {
+	if version.DocumentID != documentID || !ValidRepositoryID(version.ID) || version.VersionNumber == 0 || version.VersionNumber > MaxJavaScriptSafeInteger || version.SourceRevision > MaxJavaScriptSafeInteger || len(version.DocumentJSON) == 0 {
+		return builder.Document{}, fmt.Errorf("builder version metadata is invalid: %w", ErrValidation)
+	}
+	digest := sha256.Sum256(version.DocumentJSON)
+	if version.ContentSHA256 != hex.EncodeToString(digest[:]) {
+		return builder.Document{}, fmt.Errorf("builder version checksum mismatch: %w", ErrValidation)
+	}
+	var document builder.Document
+	decoder := json.NewDecoder(bytes.NewReader(version.DocumentJSON))
+	decoder.DisallowUnknownFields()
+	decoder.UseNumber()
+	if err := decoder.Decode(&document); err != nil {
+		return builder.Document{}, fmt.Errorf("decode builder version: %w: %v", ErrValidation, err)
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return builder.Document{}, fmt.Errorf("builder version contains trailing JSON: %w", ErrValidation)
+	}
+	revision, err := StorageRevision(document.Revision)
+	if err != nil || document.ID != documentID || document.SchemaVersion != version.SchemaVersion || revision != version.SourceRevision {
+		return builder.Document{}, fmt.Errorf("builder version identity mirrors mismatch: %w", ErrValidation)
+	}
+	return document, nil
+}
+
+func (service *Service) normalizeVersionPage(page PageRequest) (PageRequest, error) {
+	if page.Limit == 0 {
+		page.Limit = service.limits.DefaultPageSize
+	}
+	if page.Limit <= 0 || page.Limit > service.limits.MaxPageSize || page.Limit > 100 {
+		return PageRequest{}, ErrInvalidArgument
+	}
+	if page.Cursor != "" {
+		if _, _, err := decodeVersionCursor(page.Cursor); err != nil {
+			return PageRequest{}, err
+		}
+	}
+	return page, nil
+}
+
+func validVersionText(label, description string) bool {
+	return utf8.ValidString(label) && utf8.ValidString(description) && utf8.RuneCountInString(label) <= maxVersionLabelRunes && len(description) <= maxVersionDescriptionBytes
+}
+
+func encodeVersionCursor(number uint64, id string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%d:%s", number, id)))
+}
+
+func decodeVersionCursor(cursor string) (uint64, string, error) {
+	if len(cursor) == 0 || len(cursor) > 512 {
+		return 0, "", ErrInvalidArgument
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil || len(decoded) == 0 || len(decoded) > 256 {
+		return 0, "", ErrInvalidArgument
+	}
+	parts := strings.Split(string(decoded), ":")
+	if len(parts) != 2 || !ValidRepositoryID(parts[1]) {
+		return 0, "", ErrInvalidArgument
+	}
+	number, err := strconv.ParseUint(parts[0], 10, 64)
+	if err != nil || number == 0 || number > MaxJavaScriptSafeInteger {
+		return 0, "", ErrInvalidArgument
+	}
+	return number, parts[1], nil
+}

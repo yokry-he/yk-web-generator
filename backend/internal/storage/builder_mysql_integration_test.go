@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -1376,6 +1377,166 @@ func TestMySQLBuilderRepositoryVersionsRoundTripAndPage(t *testing.T) {
 	}
 	if _, err := transactions.ReadStore().GetVersion(t.Context(), stored.Document.ID, version1.ID); !errors.Is(err, builderapp.ErrValidation) {
 		t.Fatalf("corrupted version hash was accepted: %v", err)
+	}
+}
+
+func TestMySQLBuilderServiceConcurrentVersionCreationAllocatesOncePerSnapshot(t *testing.T) {
+	db := builderIntegrationDB(t)
+	db.SetMaxOpenConns(2)
+	firstTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, firstTransactions, "service_version_concurrent")
+	secondDB, err := sql.Open("mysql", strings.TrimSpace(os.Getenv("BUILDER_MYSQL_TEST_DSN")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondDB.SetMaxOpenConns(2)
+	t.Cleanup(func() { _ = secondDB.Close() })
+	if err := secondDB.PingContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	secondTransactions := NewMySQLTransactions(secondDB, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	now := stored.UpdatedAt.Add(time.Second)
+	firstService, err := builderapp.NewService(firstTransactions, integrationClock{now}, &integrationIDGenerator{values: []string{"bver_concurrent_a1", "bver_concurrent_a2"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondService, err := builderapp.NewService(secondTransactions, integrationClock{now}, &integrationIDGenerator{values: []string{"bver_concurrent_b1", "bver_concurrent_b2"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := builderapp.NewActor("user_test", nil)
+	type outcome struct {
+		version builderapp.StoredVersion
+		err     error
+	}
+	createPair := func(base uint64) (outcome, outcome) {
+		results := make(chan outcome, 2)
+		for _, service := range []*builderapp.Service{firstService, secondService} {
+			service := service
+			go func() {
+				version, err := service.CreateVersion(t.Context(), actor, stored.Document.ID, builderapp.CreateVersionRequest{BaseRevision: base})
+				results <- outcome{version: version, err: err}
+			}()
+		}
+		return <-results, <-results
+	}
+	first, duplicate := createPair(0)
+	if first.err != nil || duplicate.err != nil || first.version.ID != duplicate.version.ID || first.version.VersionNumber != 1 || duplicate.version.VersionNumber != 1 {
+		t.Fatalf("concurrent first snapshot: first=%#v duplicate=%#v", first, duplicate)
+	}
+	current, err := firstTransactions.ReadStore().GetDocument(t.Context(), stored.Document.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Revision, current.Document.Revision = 1, 1
+	current.PageRevisions[current.Document.Pages[0].ID] = 1
+	current.Document.Pages[0].Root.Props["versionMarker"] = "second"
+	current.UpdatedAt = now.Add(time.Second)
+	if err := firstTransactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.SaveDocument(t.Context(), current, builderapp.SaveSet{Pages: builderapp.PageWriteChanged, ChangedPageIDs: []string{current.Document.Pages[0].ID}, AssetReferences: []builderapp.AssetReference{}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	second, secondDuplicate := createPair(1)
+	if second.err != nil || secondDuplicate.err != nil || second.version.ID != secondDuplicate.version.ID || second.version.VersionNumber != 2 || secondDuplicate.version.VersionNumber != 2 {
+		t.Fatalf("concurrent second snapshot: first=%#v duplicate=%#v", second, secondDuplicate)
+	}
+	var count int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM yk_builder_versions WHERE document_id=?`, stored.Document.ID).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("concurrent snapshots left rows=%d err=%v", count, err)
+	}
+}
+
+func TestMySQLBuilderServiceFindsDuplicateChecksumBeyondFirstHundredVersions(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "service_version_old_duplicate")
+	now := stored.CreatedAt.Add(time.Second)
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		for number := uint64(1); number <= 121; number++ {
+			document := stored.Document
+			if number != 1 {
+				document.DataSources = map[string]any{"marker": number}
+			}
+			payload, err := json.Marshal(document)
+			if err != nil {
+				return err
+			}
+			version := builderapp.StoredVersion{VersionSummary: builderapp.VersionSummary{ID: fmt.Sprintf("bver_old_%03d", number), DocumentID: stored.Document.ID, VersionNumber: number, SourceRevision: 0, SchemaVersion: document.SchemaVersion, ContentSHA256: snapshotDigest(payload), CreatedBy: "user_test", CreatedAt: now.Add(time.Duration(number) * time.Second)}, DocumentJSON: payload}
+			if err := store.CreateVersion(t.Context(), version); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service, err := builderapp.NewService(transactions, integrationClock{now.Add(time.Hour)}, &integrationIDGenerator{}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.CreateVersion(t.Context(), builderapp.NewActor("user_test", nil), stored.Document.ID, builderapp.CreateVersionRequest{BaseRevision: 0})
+	if err != nil || result.ID != "bver_old_001" || result.VersionNumber != 1 {
+		t.Fatalf("old duplicate result=%#v err=%v", result, err)
+	}
+	var count int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM yk_builder_versions WHERE document_id=?`, stored.Document.ID).Scan(&count); err != nil || count != 121 {
+		t.Fatalf("old duplicate inserted another row: count=%d err=%v", count, err)
+	}
+}
+
+func TestMySQLBuilderServiceRestoreRollsBackProtectionAndKeepsHistoryImmutable(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "service_restore_rollback")
+	targetDocument := stored.Document
+	targetDocument.AssetIDs = []string{"missing_restore_asset"}
+	targetPayload, err := json.Marshal(targetDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := builderapp.StoredVersion{VersionSummary: builderapp.VersionSummary{ID: "bver_restore_target", DocumentID: stored.Document.ID, VersionNumber: 1, SourceRevision: 0, SchemaVersion: targetDocument.SchemaVersion, ContentSHA256: snapshotDigest(targetPayload), CreatedBy: "user_test", CreatedAt: stored.CreatedAt.Add(time.Second)}, DocumentJSON: targetPayload}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { return store.CreateVersion(t.Context(), target) }); err != nil {
+		t.Fatal(err)
+	}
+	current, err := transactions.ReadStore().GetDocument(t.Context(), stored.Document.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Revision, current.Document.Revision = 1, 1
+	current.PageRevisions[current.Document.Pages[0].ID] = 1
+	current.Document.Pages[0].Root.Props["heading"] = "protect this current draft"
+	current.UpdatedAt = stored.UpdatedAt.Add(2 * time.Second)
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.SaveDocument(t.Context(), current, builderapp.SaveSet{Pages: builderapp.PageWriteChanged, ChangedPageIDs: []string{current.Document.Pages[0].ID}, AssetReferences: []builderapp.AssetReference{}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var beforeJSON []byte
+	var beforeHash string
+	if err := db.QueryRowContext(t.Context(), `SELECT document_json,content_sha256 FROM yk_builder_versions WHERE id=?`, target.ID).Scan(&beforeJSON, &beforeHash); err != nil {
+		t.Fatal(err)
+	}
+	service, err := builderapp.NewService(transactions, integrationClock{current.UpdatedAt.Add(time.Second)}, &integrationIDGenerator{values: []string{"bver_restore_protection"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, restoreErr := service.RestoreVersion(t.Context(), builderapp.NewActor("user_test", nil), stored.Document.ID, target.ID, builderapp.RestoreVersionRequest{BaseRevision: 1})
+	if !errors.Is(restoreErr, builderapp.ErrValidation) {
+		t.Fatalf("restore missing asset error = %v", restoreErr)
+	}
+	after, err := transactions.ReadStore().GetDocument(t.Context(), stored.Document.ID)
+	if err != nil || after.Revision != 1 || after.Document.Revision != 1 {
+		t.Fatalf("failed restore changed draft: revision=%d builder=%d err=%v", after.Revision, after.Document.Revision, err)
+	}
+	var afterJSON []byte
+	var afterHash string
+	var count int
+	if err := db.QueryRowContext(t.Context(), `SELECT document_json,content_sha256 FROM yk_builder_versions WHERE id=?`, target.ID).Scan(&afterJSON, &afterHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM yk_builder_versions WHERE document_id=?`, stored.Document.ID).Scan(&count); err != nil || count != 1 || !bytes.Equal(beforeJSON, afterJSON) || beforeHash != afterHash {
+		t.Fatalf("failed restore changed history: count=%d bytesEqual=%v hash=%s/%s err=%v", count, bytes.Equal(beforeJSON, afterJSON), beforeHash, afterHash, err)
 	}
 }
 

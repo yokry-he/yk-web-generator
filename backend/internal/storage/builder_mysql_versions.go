@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"yk-web-generator/backend/internal/builder"
 	"yk-web-generator/backend/internal/builderapp"
@@ -30,6 +31,9 @@ func (s *mySQLBuilderStore) CreateVersion(ctx context.Context, version builderap
 		return err
 	}
 	if err := validatePersistentVersionIdentity(version.DocumentID, version.ID, version.VersionNumber); err != nil {
+		return err
+	}
+	if err := validatePersistentVersionText(version.Label, version.Description); err != nil {
 		return err
 	}
 	if _, err := s.validateVersionSnapshot(version); err != nil {
@@ -347,6 +351,13 @@ func validateTemplateImmutableIdentity(existing, requested builderapp.TemplateSu
 func validatePersistentVersionIdentity(masterID, versionID string, versionNumber uint64) error {
 	if !builderapp.ValidRepositoryID(masterID) || !builderapp.ValidRepositoryID(versionID) || versionNumber == 0 || versionNumber > builderapp.MaxJavaScriptSafeInteger {
 		return validationError("persistent builder record identity or version is invalid", nil)
+	}
+	return nil
+}
+
+func validatePersistentVersionText(label, description string) error {
+	if !utf8.ValidString(label) || !utf8.ValidString(description) || utf8.RuneCountInString(label) > 190 || len(description) > 65535 {
+		return validationError("builder version label or description is invalid", nil)
 	}
 	return nil
 }

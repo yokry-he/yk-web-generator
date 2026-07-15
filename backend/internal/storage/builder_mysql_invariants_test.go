@@ -210,6 +210,24 @@ func TestVersionWritesRejectIdentityBoundsBeforeSQL(t *testing.T) {
 	}
 }
 
+func TestVersionTextPersistenceBounds(t *testing.T) {
+	for name, test := range map[string]struct {
+		label       string
+		description string
+	}{
+		"label too long":       {label: strings.Repeat("界", 191)},
+		"description too long": {description: strings.Repeat("d", 65536)},
+		"invalid label utf8":   {label: string([]byte{0xff})},
+	} {
+		if err := validatePersistentVersionText(test.label, test.description); !errors.Is(err, builderapp.ErrValidation) {
+			t.Fatalf("invalid version text %s accepted: %v", name, err)
+		}
+	}
+	if err := validatePersistentVersionText(strings.Repeat("界", 190), strings.Repeat("d", 65535)); err != nil {
+		t.Fatalf("maximum version text rejected: %v", err)
+	}
+}
+
 func TestTemplateSnapshotLimitIsRejectedBeforeSQL(t *testing.T) {
 	document := builder.FixtureDocument()
 	payload, err := json.Marshal(document)
