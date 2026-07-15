@@ -147,7 +147,7 @@ type StoredDocument struct {
 }
 
 func (d StoredDocument) Clone() (StoredDocument, error) {
-	document, err := cloneDocument(d.Document)
+	document, err := cloneDocumentWithState(d.Document, newCloneState(), "document")
 	if err != nil {
 		return StoredDocument{}, err
 	}
@@ -173,9 +173,14 @@ type CommandBatch struct {
 func (b CommandBatch) Clone() (CommandBatch, error) {
 	b.BasePageRevision = cloneUint64Pointer(b.BasePageRevision)
 	originalCommands := b.Commands
+	if originalCommands == nil {
+		b.Commands = nil
+		return b, nil
+	}
 	b.Commands = make([]builder.Command, len(originalCommands))
+	state := newCloneState()
 	for index := range originalCommands {
-		command, err := cloneCommand(originalCommands[index])
+		command, err := cloneCommand(originalCommands[index], state, fmt.Sprintf("commands[%d]", index))
 		if err != nil {
 			return CommandBatch{}, err
 		}
@@ -219,7 +224,7 @@ type CommandBatchResult struct {
 }
 
 func (r CommandBatchResult) Clone() (CommandBatchResult, error) {
-	document, err := cloneDocument(r.Document)
+	document, err := cloneDocumentWithState(r.Document, newCloneState(), "document")
 	if err != nil {
 		return CommandBatchResult{}, err
 	}
@@ -297,9 +302,11 @@ func (t StoredTemplate) Clone() StoredTemplate {
 	return t
 }
 
-// StoredTemplateVersion 是模板的不可变规范快照；DocumentJSON 与 checksum 创建后
-// 不得更新，Clone 确保调用方不能修改仓储缓存字节。
+// StoredTemplateVersion 是模板的不可变规范快照。Template 是读取版本时与模板目录
+// 同一查询连接得到的完整元数据快照，必须与该版本所属模板保持一致；DocumentJSON
+// 与 checksum 创建后不得更新，Clone 确保调用方不能修改仓储缓存内容。
 type StoredTemplateVersion struct {
+	Template      TemplateSummary
 	ID            string
 	TemplateID    string
 	VersionNumber uint64
@@ -312,6 +319,7 @@ type StoredTemplateVersion struct {
 }
 
 func (v StoredTemplateVersion) Clone() StoredTemplateVersion {
+	v.Template.CurrentVersionNumber = cloneUint64Pointer(v.Template.CurrentVersionNumber)
 	v.DocumentJSON = cloneBytes(v.DocumentJSON)
 	return v
 }
@@ -510,10 +518,26 @@ func cloneRevisionMap(in map[string]uint64) map[string]uint64 {
 // cloneDocument 是应用边界专用的结构化深拷贝。builder 当前只暴露内部 clone，
 // 因此这里显式复制领域字段，不使用 JSON round-trip，以保留具体动态值类型与可空语义。
 func cloneDocument(in builder.Document) (builder.Document, error) {
+	return cloneDocumentWithState(in, newCloneState(), "document")
+}
+
+type cloneState struct {
+	nodes   map[*builder.Node]string
+	dynamic map[cloneVisit]string
+}
+
+func newCloneState() *cloneState {
+	return &cloneState{
+		nodes:   make(map[*builder.Node]string),
+		dynamic: make(map[cloneVisit]string),
+	}
+}
+
+func cloneDocumentWithState(in builder.Document, state *cloneState, path string) (builder.Document, error) {
 	out := in
 	out.AssetIDs = cloneSlice(in.AssetIDs)
 	out.GlobalSettings.Breakpoints = cloneSlice(in.GlobalSettings.Breakpoints)
-	dataSources, err := cloneJSONValue(in.DataSources)
+	dataSources, err := cloneJSONValueWithState(in.DataSources, state, path+".dataSources")
 	if err != nil {
 		return builder.Document{}, err
 	}
@@ -524,7 +548,7 @@ func cloneDocument(in builder.Document) (builder.Document, error) {
 	}
 	out.Pages = cloneSlice(in.Pages)
 	for index := range out.Pages {
-		out.Pages[index].Root, err = cloneNode(in.Pages[index].Root, map[*builder.Node]bool{})
+		out.Pages[index].Root, err = cloneNode(in.Pages[index].Root, state, fmt.Sprintf("%s.pages[%d].root", path, index))
 		if err != nil {
 			return builder.Document{}, err
 		}
@@ -532,40 +556,40 @@ func cloneDocument(in builder.Document) (builder.Document, error) {
 	return out, nil
 }
 
-func cloneNode(in *builder.Node, active map[*builder.Node]bool) (*builder.Node, error) {
+func cloneNode(in *builder.Node, state *cloneState, path string) (*builder.Node, error) {
 	if in == nil {
 		return nil, nil
 	}
-	if active[in] {
-		return nil, fmt.Errorf("clone builder node %s: cycle or shared node: %w", in.ID, ErrInvalidArgument)
+	if firstPath, exists := state.nodes[in]; exists {
+		return nil, fmt.Errorf("clone builder node at %s: identity already seen at %s: %w", path, firstPath, ErrInvalidArgument)
 	}
-	// 同一页面树中的指针只能出现一次；不在递归返回时删除标记，才能同时拒绝
-	// 环和多个父节点共享同一 Node 的非法图结构，与 builder Core 的 clone 语义一致。
-	active[in] = true
+	// 整个应用层聚合中的 Node 指针只能出现一次。不删除标记，因而同一状态同时
+	// 拒绝递归环、跨 slot、跨页面以及跨命令字段共享节点。
+	state.nodes[in] = path
 	out := *in
 	var err error
-	if value, cloneErr := cloneJSONValue(in.Props); cloneErr != nil {
+	if value, cloneErr := cloneJSONValueWithState(in.Props, state, path+".props"); cloneErr != nil {
 		return nil, cloneErr
 	} else if value != nil {
 		out.Props = value.(map[string]any)
 	} else {
 		out.Props = nil
 	}
-	out.Styles, err = cloneResponsiveMap(in.Styles)
+	out.Styles, err = cloneResponsiveMap(in.Styles, state, path+".styles")
 	if err != nil {
 		return nil, err
 	}
-	out.Responsive, err = cloneResponsiveMap(in.Responsive)
+	out.Responsive, err = cloneResponsiveMap(in.Responsive, state, path+".responsive")
 	if err != nil {
 		return nil, err
 	}
-	out.Visibility, err = cloneResponsiveValue(in.Visibility)
+	out.Visibility, err = cloneResponsiveValue(in.Visibility, state, path+".visibility")
 	if err != nil {
 		return nil, err
 	}
 	out.Effects = cloneSlice(in.Effects)
 	for index := range out.Effects {
-		value, cloneErr := cloneJSONValue(in.Effects[index].Options)
+		value, cloneErr := cloneJSONValueWithState(in.Effects[index].Options, state, fmt.Sprintf("%s.effects[%d].options", path, index))
 		if cloneErr != nil {
 			return nil, cloneErr
 		}
@@ -588,9 +612,9 @@ func cloneNode(in *builder.Node, active map[*builder.Node]bool) (*builder.Node, 
 	} else {
 		out.Children = make(map[string][]*builder.Node, len(in.Children))
 		for slot, children := range in.Children {
-			copies := make([]*builder.Node, len(children))
+			copies := cloneSlice(children)
 			for index, child := range children {
-				copies[index], err = cloneNode(child, active)
+				copies[index], err = cloneNode(child, state, fmt.Sprintf("%s.children[%q][%d]", path, slot, index))
 				if err != nil {
 					return nil, err
 				}
@@ -601,13 +625,13 @@ func cloneNode(in *builder.Node, active map[*builder.Node]bool) (*builder.Node, 
 	return &out, nil
 }
 
-func cloneResponsiveMap(in map[string]builder.ResponsiveValue) (map[string]builder.ResponsiveValue, error) {
+func cloneResponsiveMap(in map[string]builder.ResponsiveValue, state *cloneState, path string) (map[string]builder.ResponsiveValue, error) {
 	if in == nil {
 		return nil, nil
 	}
 	out := make(map[string]builder.ResponsiveValue, len(in))
 	for key, value := range in {
-		copy, err := cloneResponsiveValue(value)
+		copy, err := cloneResponsiveValue(value, state, fmt.Sprintf("%s[%q]", path, key))
 		if err != nil {
 			return nil, err
 		}
@@ -616,21 +640,21 @@ func cloneResponsiveMap(in map[string]builder.ResponsiveValue) (map[string]build
 	return out, nil
 }
 
-func cloneResponsiveValue(in builder.ResponsiveValue) (builder.ResponsiveValue, error) {
+func cloneResponsiveValue(in builder.ResponsiveValue, state *cloneState, path string) (builder.ResponsiveValue, error) {
 	out := in
 	var err error
-	out.Base, err = cloneJSONValue(in.Base)
+	out.Base, err = cloneJSONValueWithState(in.Base, state, path+".base")
 	if err != nil {
 		return builder.ResponsiveValue{}, err
 	}
 	if in.HasTablet() {
-		out.Tablet, err = cloneJSONValue(in.Tablet)
+		out.Tablet, err = cloneJSONValueWithState(in.Tablet, state, path+".tablet")
 		if err != nil {
 			return builder.ResponsiveValue{}, err
 		}
 	}
 	if in.HasDesktop() {
-		out.Desktop, err = cloneJSONValue(in.Desktop)
+		out.Desktop, err = cloneJSONValueWithState(in.Desktop, state, path+".desktop")
 		if err != nil {
 			return builder.ResponsiveValue{}, err
 		}
@@ -638,19 +662,19 @@ func cloneResponsiveValue(in builder.ResponsiveValue) (builder.ResponsiveValue, 
 	return out, nil
 }
 
-func cloneCommand(in builder.Command) (builder.Command, error) {
+func cloneCommand(in builder.Command, state *cloneState, path string) (builder.Command, error) {
 	out := in
 	var err error
-	out.Node, err = cloneNode(in.Node, map[*builder.Node]bool{})
+	out.Node, err = cloneNode(in.Node, state, path+".node")
 	if err != nil {
 		return builder.Command{}, err
 	}
-	out.Wrapper, err = cloneNode(in.Wrapper, map[*builder.Node]bool{})
+	out.Wrapper, err = cloneNode(in.Wrapper, state, path+".wrapper")
 	if err != nil {
 		return builder.Command{}, err
 	}
 	if in.Document != nil {
-		document, cloneErr := cloneDocument(*in.Document)
+		document, cloneErr := cloneDocumentWithState(*in.Document, state, path+".document")
 		if cloneErr != nil {
 			return builder.Command{}, cloneErr
 		}
@@ -669,18 +693,25 @@ func cloneCommand(in builder.Command) (builder.Command, error) {
 	}
 	out.NodeIDs = cloneSlice(in.NodeIDs)
 	out.RemoveKeys = cloneSlice(in.RemoveKeys)
-	for source, target := range map[*map[string]any]*map[string]any{&in.Patch: &out.Patch, &in.Props: &out.Props} {
-		value, cloneErr := cloneJSONValue(*source)
+	for _, field := range []struct {
+		name   string
+		source map[string]any
+		target *map[string]any
+	}{
+		{name: "patch", source: in.Patch, target: &out.Patch},
+		{name: "props", source: in.Props, target: &out.Props},
+	} {
+		value, cloneErr := cloneJSONValueWithState(field.source, state, path+"."+field.name)
 		if cloneErr != nil {
 			return builder.Command{}, cloneErr
 		}
 		if value == nil {
-			*target = nil
+			*field.target = nil
 		} else {
-			*target = value.(map[string]any)
+			*field.target = value.(map[string]any)
 		}
 	}
-	out.Value, err = cloneJSONValue(in.Value)
+	out.Value, err = cloneJSONValueWithState(in.Value, state, path+".value")
 	if err != nil {
 		return builder.Command{}, err
 	}
@@ -689,15 +720,19 @@ func cloneCommand(in builder.Command) (builder.Command, error) {
 
 // cloneJSONValue 复制 Builder 允许的动态 JSON 值，同时保留命名 map/slice 和整数类型。
 func cloneJSONValue(value any) (any, error) {
-	return cloneReflect(reflect.ValueOf(value), map[cloneVisit]bool{})
+	return cloneJSONValueWithState(value, newCloneState(), "value")
 }
 
 type cloneVisit struct {
-	typ     reflect.Type
+	kind    reflect.Kind
 	pointer uintptr
 }
 
-func cloneReflect(value reflect.Value, active map[cloneVisit]bool) (any, error) {
+func cloneJSONValueWithState(value any, state *cloneState, path string) (any, error) {
+	return cloneReflect(reflect.ValueOf(value), state, path)
+}
+
+func cloneReflect(value reflect.Value, state *cloneState, path string) (any, error) {
 	if !value.IsValid() {
 		return nil, nil
 	}
@@ -705,7 +740,7 @@ func cloneReflect(value reflect.Value, active map[cloneVisit]bool) (any, error) 
 		if value.IsNil() {
 			return nil, nil
 		}
-		return cloneReflect(value.Elem(), active)
+		return cloneReflect(value.Elem(), state, path)
 	}
 	switch value.Kind() {
 	case reflect.String, reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
@@ -718,16 +753,18 @@ func cloneReflect(value reflect.Value, active map[cloneVisit]bool) (any, error) 
 		if value.Type().Key().Kind() != reflect.String {
 			return nil, fmt.Errorf("clone dynamic value: unsupported map key %s: %w", value.Type().Key(), ErrInvalidArgument)
 		}
-		visit := cloneVisit{value.Type(), value.Pointer()}
-		if active[visit] {
-			return nil, fmt.Errorf("clone dynamic value: cycle: %w", ErrInvalidArgument)
+		visit := cloneVisit{value.Kind(), value.Pointer()}
+		if value.Len() > 0 {
+			if firstPath, exists := state.dynamic[visit]; exists {
+				return nil, fmt.Errorf("clone dynamic value at %s: identity already seen at %s: %w", path, firstPath, ErrInvalidArgument)
+			}
+			state.dynamic[visit] = path
 		}
-		active[visit] = true
-		defer delete(active, visit)
 		out := reflect.MakeMapWithSize(value.Type(), value.Len())
 		iterator := value.MapRange()
 		for iterator.Next() {
-			copy, err := cloneReflect(iterator.Value(), active)
+			entryPath := fmt.Sprintf("%s[%q]", path, iterator.Key().String())
+			copy, err := cloneReflect(iterator.Value(), state, entryPath)
 			if err != nil {
 				return nil, err
 			}
@@ -742,15 +779,16 @@ func cloneReflect(value reflect.Value, active map[cloneVisit]bool) (any, error) 
 		if value.IsNil() {
 			return reflect.Zero(value.Type()).Interface(), nil
 		}
-		visit := cloneVisit{value.Type(), value.Pointer()}
-		if active[visit] {
-			return nil, fmt.Errorf("clone dynamic value: cycle: %w", ErrInvalidArgument)
+		visit := cloneVisit{value.Kind(), value.Pointer()}
+		if value.Len() > 0 {
+			if firstPath, exists := state.dynamic[visit]; exists {
+				return nil, fmt.Errorf("clone dynamic value at %s: identity already seen at %s: %w", path, firstPath, ErrInvalidArgument)
+			}
+			state.dynamic[visit] = path
 		}
-		active[visit] = true
-		defer delete(active, visit)
 		out := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
 		for index := 0; index < value.Len(); index++ {
-			copy, err := cloneReflect(value.Index(index), active)
+			copy, err := cloneReflect(value.Index(index), state, fmt.Sprintf("%s[%d]", path, index))
 			if err != nil {
 				return nil, err
 			}

@@ -18,8 +18,9 @@ const (
 func (mode LockMode) Valid() bool { return mode == LockNone || mode == LockUpdate }
 
 // Store 是一个读取视图或单个事务内部的 Builder 仓储。所有返回记录必须由调用方
-// 独立拥有。由 Transactions 回调获得的 Store 仅在回调期间有效，不得保存、异步使用
-// 或从回调中逃逸；LockUpdate 只允许用于事务 Store。
+// 独立拥有。GetTemplateVersion 返回的 StoredTemplateVersion.Template 必须是与版本
+// 同一一致性快照连接读取的完整模板元数据。由 Transactions 回调获得的 Store 仅在
+// 回调期间有效，不得保存、异步使用或从回调中逃逸；LockUpdate 只允许用于事务 Store。
 type Store interface {
 	GetProject(context.Context, string, LockMode) (StoredProject, error)
 	CreateProject(context.Context, StoredProject) error

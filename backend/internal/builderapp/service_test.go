@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +35,11 @@ func TestStableErrorCodesSurviveWrapping(t *testing.T) {
 	}{
 		{ErrDocumentConflict, "document_revision_conflict"},
 		{ErrPageConflict, "page_revision_conflict"},
+		{ErrValidation, "validation_failed"},
+		{fmt.Errorf("validation context: %w", ErrValidation), "validation_failed"},
+		{ErrPersistenceUnavailable, "persistence_unavailable"},
+		{fmt.Errorf("persistence context: %w", ErrPersistenceUnavailable), "persistence_unavailable"},
+		{ErrCommandScope, "command_scope_invalid"},
 		{fmt.Errorf("repository context: %w", ErrPageConflict), "page_revision_conflict"},
 		{errors.New("unclassified dependency failure"), "internal_error"},
 		{nil, ""},
@@ -45,6 +51,9 @@ func TestStableErrorCodesSurviveWrapping(t *testing.T) {
 	}
 	if !errors.Is(fmt.Errorf("write: %w", ErrDocumentConflict), ErrDocumentConflict) {
 		t.Fatal("coded sentinel must support errors.Is through wrapping")
+	}
+	if ErrCommandScope != ErrCommandScopeInvalid || !errors.Is(fmt.Errorf("scope: %w", ErrCommandScope), ErrCommandScopeInvalid) {
+		t.Fatal("command scope aliases must be the same sentinel and survive wrapping")
 	}
 }
 
@@ -174,6 +183,262 @@ func TestCommandBatchClonePreservesAndOwnsCommands(t *testing.T) {
 	}
 }
 
+func TestCommandBatchClonePreservesNilAndEmptyCommands(t *testing.T) {
+	tests := []struct {
+		name     string
+		commands []builder.Command
+		wantNil  bool
+	}{
+		{name: "nil", commands: nil, wantNil: true},
+		{name: "empty", commands: []builder.Command{}, wantNil: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			clone, err := (CommandBatch{Commands: test.commands}).Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (clone.Commands == nil) != test.wantNil || len(clone.Commands) != 0 {
+				t.Fatalf("Commands = %#v, want nil=%v", clone.Commands, test.wantNil)
+			}
+		})
+	}
+}
+
+func TestStoredDocumentCloneRejectsAggregateWideNodeAliases(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func(*builder.Document)
+	}{
+		{
+			name: "across pages",
+			edit: func(document *builder.Document) {
+				page := document.Pages[0]
+				page.ID = "page-shared-root"
+				page.Key = "shared-root"
+				page.RoutePath = "/shared-root"
+				document.Pages = append(document.Pages, page)
+			},
+		},
+		{
+			name: "across child slots",
+			edit: func(document *builder.Document) {
+				child := document.Pages[0].Root.Children["default"][0]
+				document.Pages[0].Root.Children["secondary"] = []*builder.Node{child}
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			document := builder.FixtureDocument()
+			test.edit(&document)
+			_, err := (StoredDocument{Document: document}).Clone()
+			if !errors.Is(err, ErrInvalidArgument) || !containsAll(err.Error(), "pages") {
+				t.Fatalf("aggregate node alias error = %v", err)
+			}
+		})
+	}
+}
+
+func TestStoredDocumentCloneRejectsAggregateWideDynamicAliases(t *testing.T) {
+	shared := map[string]any{"value": "shared"}
+	document := builder.FixtureDocument()
+	document.DataSources["shared"] = shared
+	document.Pages[0].Root.Props["shared"] = shared
+	_, err := (StoredDocument{Document: document}).Clone()
+	if !errors.Is(err, ErrInvalidArgument) || !containsAll(err.Error(), "dataSources", "pages") {
+		t.Fatalf("aggregate dynamic alias error = %v", err)
+	}
+}
+
+func TestStoredDocumentCloneAllowsIndependentEqualValuesAndPreservesEmptyContainers(t *testing.T) {
+	document := builder.FixtureDocument()
+	document.DataSources["first"] = map[string]any{"items": []any{"equal"}}
+	document.Pages[0].Root.Props["second"] = map[string]any{"items": []any{"equal"}}
+	document.Pages[0].Root.Children["nil"] = nil
+	document.Pages[0].Root.Children["empty"] = []*builder.Node{}
+	clone, err := (StoredDocument{Document: document}).Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clone.Document.Pages[0].Root.Children["nil"] != nil || clone.Document.Pages[0].Root.Children["empty"] == nil {
+		t.Fatalf("children nil/empty semantics changed: %#v", clone.Document.Pages[0].Root.Children)
+	}
+}
+
+func TestCommandBatchCloneRejectsAggregateWideAliasesAndCycles(t *testing.T) {
+	type namedMap map[string]any
+	type namedSlice []any
+	newNode := func(id string) *builder.Node {
+		return &builder.Node{ID: id, Props: map[string]any{}, Styles: map[string]builder.ResponsiveValue{}, Responsive: map[string]builder.ResponsiveValue{}, Effects: []builder.EffectConfig{}, Bindings: map[string]builder.DataBinding{}, Children: map[string][]*builder.Node{}}
+	}
+	tests := []struct {
+		name  string
+		batch func() CommandBatch
+		paths []string
+	}{
+		{
+			name: "node and wrapper share node",
+			batch: func() CommandBatch {
+				node := newNode("shared-node")
+				return CommandBatch{Commands: []builder.Command{{Node: node, Wrapper: node}}}
+			},
+			paths: []string{"commands[0].node", "commands[0].wrapper"},
+		},
+		{
+			name: "node and document share node",
+			batch: func() CommandBatch {
+				document := builder.FixtureDocument()
+				node := document.Pages[0].Root
+				return CommandBatch{Commands: []builder.Command{{Node: node, Document: &document}}}
+			},
+			paths: []string{"commands[0].node", "commands[0].document.pages"},
+		},
+		{
+			name: "map across commands",
+			batch: func() CommandBatch {
+				shared := map[string]any{"value": true}
+				return CommandBatch{Commands: []builder.Command{{Patch: shared}, {Props: shared}}}
+			},
+			paths: []string{"commands[0].patch", "commands[1].props"},
+		},
+		{
+			name: "slice across command fields",
+			batch: func() CommandBatch {
+				shared := []any{"value"}
+				return CommandBatch{Commands: []builder.Command{{Patch: map[string]any{"shared": shared}, Props: map[string]any{"shared": shared}}}}
+			},
+			paths: []string{"commands[0].patch", "commands[0].props"},
+		},
+		{
+			name: "dynamic cycle",
+			batch: func() CommandBatch {
+				cycle := map[string]any{}
+				cycle["self"] = cycle
+				return CommandBatch{Commands: []builder.Command{{Patch: cycle}}}
+			},
+			paths: []string{"commands[0].patch", "self"},
+		},
+		{
+			name: "named and unnamed map views share identity",
+			batch: func() CommandBatch {
+				shared := namedMap{"value": true}
+				return CommandBatch{Commands: []builder.Command{{Patch: map[string]any(shared), Value: shared}}}
+			},
+			paths: []string{"commands[0].patch", "commands[0].value"},
+		},
+		{
+			name: "named and unnamed slice views share identity",
+			batch: func() CommandBatch {
+				shared := namedSlice{"value"}
+				return CommandBatch{Commands: []builder.Command{{Patch: map[string]any{"shared": []any(shared)}, Value: shared}}}
+			},
+			paths: []string{"commands[0].patch", "commands[0].value"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := test.batch().Clone()
+			if !errors.Is(err, ErrInvalidArgument) || !containsAll(err.Error(), test.paths...) {
+				t.Fatalf("aggregate alias/cycle error = %v", err)
+			}
+		})
+	}
+}
+
+func TestCommandBatchCloneAllowsIndependentEqualDynamicValues(t *testing.T) {
+	batch := CommandBatch{Commands: []builder.Command{
+		{Patch: map[string]any{"items": []any{"equal"}}},
+		{Props: map[string]any{"items": []any{"equal"}}},
+	}}
+	if _, err := batch.Clone(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCommandBatchCloneDoesNotTreatSharedEmptyDynamicContainersAsAliases(t *testing.T) {
+	sharedMap := map[string]any{}
+	sharedSlice := []any{}
+	batch := CommandBatch{Commands: []builder.Command{{
+		Patch: map[string]any{"map": sharedMap, "slice": sharedSlice},
+		Props: map[string]any{"map": sharedMap, "slice": sharedSlice},
+	}}}
+	if _, err := batch.Clone(); err != nil {
+		t.Fatalf("shared empty containers must not be rejected: %v", err)
+	}
+}
+
+func TestClonePreservesNilAndEmptySlices(t *testing.T) {
+	tests := []struct {
+		name    string
+		clone   func() (nilSlice bool, length int, err error)
+		wantNil bool
+	}{
+		{
+			name: "document asset ids nil",
+			clone: func() (bool, int, error) {
+				document := builder.FixtureDocument()
+				document.AssetIDs = nil
+				clone, err := (StoredDocument{Document: document}).Clone()
+				return clone.Document.AssetIDs == nil, len(clone.Document.AssetIDs), err
+			},
+			wantNil: true,
+		},
+		{
+			name: "document asset ids empty",
+			clone: func() (bool, int, error) {
+				document := builder.FixtureDocument()
+				document.AssetIDs = []string{}
+				clone, err := (StoredDocument{Document: document}).Clone()
+				return clone.Document.AssetIDs == nil, len(clone.Document.AssetIDs), err
+			},
+		},
+		{
+			name: "node effects nil",
+			clone: func() (bool, int, error) {
+				node := &builder.Node{Effects: nil}
+				clone, err := (CommandBatch{Commands: []builder.Command{{Node: node}}}).Clone()
+				return clone.Commands[0].Node.Effects == nil, len(clone.Commands[0].Node.Effects), err
+			},
+			wantNil: true,
+		},
+		{
+			name: "node effects empty",
+			clone: func() (bool, int, error) {
+				node := &builder.Node{Effects: []builder.EffectConfig{}}
+				clone, err := (CommandBatch{Commands: []builder.Command{{Node: node}}}).Clone()
+				return clone.Commands[0].Node.Effects == nil, len(clone.Commands[0].Node.Effects), err
+			},
+		},
+		{
+			name: "command node ids nil",
+			clone: func() (bool, int, error) {
+				clone, err := (CommandBatch{Commands: []builder.Command{{NodeIDs: nil}}}).Clone()
+				return clone.Commands[0].NodeIDs == nil, len(clone.Commands[0].NodeIDs), err
+			},
+			wantNil: true,
+		},
+		{
+			name: "command node ids empty",
+			clone: func() (bool, int, error) {
+				clone, err := (CommandBatch{Commands: []builder.Command{{NodeIDs: []string{}}}}).Clone()
+				return clone.Commands[0].NodeIDs == nil, len(clone.Commands[0].NodeIDs), err
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			nilSlice, length, err := test.clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if nilSlice != test.wantNil || length != 0 {
+				t.Fatalf("clone nil=%v len=%d, want nil=%v len=0", nilSlice, length, test.wantNil)
+			}
+		})
+	}
+}
+
 func TestStoredDocumentCloneRejectsSharedNodeGraphs(t *testing.T) {
 	document := builder.FixtureDocument()
 	children := document.Pages[0].Root.Children["default"]
@@ -181,6 +446,37 @@ func TestStoredDocumentCloneRejectsSharedNodeGraphs(t *testing.T) {
 	if _, err := (StoredDocument{Document: document}).Clone(); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("shared node graph error = %v", err)
 	}
+}
+
+func TestStoredTemplateVersionCloneIncludesJoinedTemplateSnapshot(t *testing.T) {
+	currentVersion := uint64(7)
+	version := StoredTemplateVersion{
+		Template: TemplateSummary{
+			ID: "template-1", TemplatePackageID: "personal-site", OwnerID: "actor-1",
+			Kind: TemplatePersonal, Status: TemplatePublished, Name: "Portfolio", Slug: "portfolio",
+			CurrentVersionNumber: &currentVersion,
+		},
+		ID: "template-version-7", TemplateID: "template-1", VersionNumber: 7,
+		DocumentJSON: json.RawMessage(`{"schemaVersion":1}`),
+	}
+	clone := version.Clone()
+	if clone.Template.ID != version.TemplateID || clone.Template.TemplatePackageID != "personal-site" || clone.Template.OwnerID != "actor-1" || clone.Template.Kind != TemplatePersonal || clone.Template.Status != TemplatePublished || clone.Template.Name != "Portfolio" || clone.Template.Slug != "portfolio" || clone.Template.CurrentVersionNumber == nil || *clone.Template.CurrentVersionNumber != 7 {
+		t.Fatalf("joined template snapshot lost fields: %+v", clone.Template)
+	}
+	*clone.Template.CurrentVersionNumber = 8
+	clone.DocumentJSON[2] = 'X'
+	if *version.Template.CurrentVersionNumber != 7 || string(version.DocumentJSON) != `{"schemaVersion":1}` {
+		t.Fatal("StoredTemplateVersion clone shares joined metadata or snapshot bytes")
+	}
+}
+
+func containsAll(value string, parts ...string) bool {
+	for _, part := range parts {
+		if !strings.Contains(value, part) {
+			return false
+		}
+	}
+	return true
 }
 
 func TestAuditEventCloneOwnsMetadata(t *testing.T) {
