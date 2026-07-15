@@ -1,15 +1,37 @@
 // @vitest-environment happy-dom
 import { readdirSync, readFileSync } from 'node:fs'
-import { relative, resolve, sep } from 'node:path'
+import { extname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
+import ts from 'typescript'
 
 import BuilderDragProvider from '../dnd/BuilderDragProvider.vue'
 import { capabilityFor, EDITOR_CAPABILITIES } from './capabilities'
 
 const dndDependency = ['@dnd-kit', 'vue'].join('/')
+const productionExtensions = new Set(['.ts', '.tsx', '.js', '.jsx', '.vue'])
+const testDirectories = new Set([
+  '__tests__',
+  '__specs__',
+  'test',
+  'tests',
+  'spec',
+  'specs',
+])
+
+function normalizedPath(path: string): string {
+  return path.split(/[\\/]+/).join('/')
+}
+
+function filesystemPath(url: URL): string {
+  if (url.protocol === 'file:') return fileURLToPath(url)
+
+  const pathname = decodeURIComponent(url.pathname)
+  if (pathname.startsWith('/@fs/')) return pathname.slice('/@fs'.length)
+  return resolve(process.cwd(), pathname.replace(/^\/+/, ''))
+}
 
 function productionFiles(directory: string): string[] {
   const files: string[] = []
@@ -19,16 +41,102 @@ function productionFiles(directory: string): string[] {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const path = resolve(current, entry.name)
       if (entry.isDirectory()) {
-        pending.push(path)
+        if (!testDirectories.has(entry.name.toLowerCase())) pending.push(path)
       } else if (
-        (entry.name.endsWith('.ts') || entry.name.endsWith('.vue')) &&
-        !entry.name.includes('.test.')
+        productionExtensions.has(extname(entry.name).toLowerCase()) &&
+        !/\.(?:test|spec)\.[^.]+$/i.test(entry.name)
       ) {
         files.push(path)
       }
     }
   }
   return files
+}
+
+function scriptKind(fileName: string): ts.ScriptKind {
+  const extension = extname(fileName).toLowerCase()
+  if (extension === '.tsx') return ts.ScriptKind.TSX
+  if (extension === '.jsx') return ts.ScriptKind.JSX
+  if (extension === '.js') return ts.ScriptKind.JS
+  return ts.ScriptKind.TS
+}
+
+function stringLiteralText(node: ts.Node | undefined): string | undefined {
+  return node !== undefined && ts.isStringLiteralLike(node)
+    ? node.text
+    : undefined
+}
+
+function moduleSpecifiersFromSource(
+  fileName: string,
+  source: string,
+): string[] {
+  const sourceFile = ts.createSourceFile(
+    fileName,
+    source,
+    ts.ScriptTarget.Latest,
+    false,
+    scriptKind(fileName),
+  )
+  const specifiers: string[] = []
+  const add = (node: ts.Node | undefined) => {
+    const value = stringLiteralText(node)
+    if (value !== undefined) specifiers.push(value)
+  }
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      add(node.moduleSpecifier)
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference)
+    ) {
+      add(node.moduleReference.expression)
+    } else if (ts.isImportTypeNode(node)) {
+      if (ts.isLiteralTypeNode(node.argument)) add(node.argument.literal)
+    } else if (ts.isCallExpression(node)) {
+      const isDynamicImport =
+        node.expression.kind === ts.SyntaxKind.ImportKeyword
+      const isCommonJsRequire =
+        ts.isIdentifier(node.expression) && node.expression.text === 'require'
+      if (isDynamicImport || isCommonJsRequire) add(node.arguments[0])
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sourceFile)
+  return specifiers
+}
+
+function moduleSpecifiersFromFile(fileName: string, source: string): string[] {
+  if (extname(fileName).toLowerCase() !== '.vue') {
+    return moduleSpecifiersFromSource(fileName, source)
+  }
+
+  const specifiers: string[] = []
+  const scriptPattern = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi
+  let match: RegExpExecArray | null
+  let index = 0
+  while ((match = scriptPattern.exec(source)) !== null) {
+    const attributes = match[1] ?? ''
+    const content = match[2] ?? ''
+    const languageMatch =
+      /\blang\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(attributes)
+    const language = (
+      languageMatch?.[1] ??
+      languageMatch?.[2] ??
+      languageMatch?.[3] ??
+      'ts'
+    ).toLowerCase()
+    const extension = language === 'tsx' || language === 'jsx' ? language : 'ts'
+    specifiers.push(
+      ...moduleSpecifiersFromSource(
+        `${fileName}.script-${index}.${extension}`,
+        content,
+      ),
+    )
+    index += 1
+  }
+  return specifiers
 }
 
 describe('builder editor capabilities', () => {
@@ -92,18 +200,68 @@ describe('builder editor capabilities', () => {
 })
 
 describe('builder DnD dependency boundary', () => {
+  it('parses only real TypeScript module specifiers', () => {
+    const source = `
+      import value from 'static-module'
+      export { value } from 'exported-module'
+      import type { Value } from 'type-only-module'
+      type Imported = import('import-type-module').Value
+      const lazy = import('dynamic-module')
+      import equal = require('equals-module')
+      const common = require('required-module')
+      const ordinary = '${dndDependency}'
+      // import ignored from '${dndDependency}'
+      /* export { ignored } from '${dndDependency}' */
+      const dynamicName = import(ordinary)
+      require(ordinary)
+    `
+
+    expect(moduleSpecifiersFromSource('fixture.tsx', source)).toEqual([
+      'static-module',
+      'exported-module',
+      'type-only-module',
+      'import-type-module',
+      'dynamic-module',
+      'equals-module',
+      'required-module',
+    ])
+  })
+
+  it('parses every Vue script block but ignores template text', () => {
+    const source = `
+      <template><div>${dndDependency}</div></template>
+      <!-- import ignored from '${dndDependency}' -->
+      <script setup
+        lang="tsx">
+        import value from 'setup-module'
+        const text = '${dndDependency}'
+      </script>
+      <script lang='ts'>
+        export { value } from 'second-module'
+      </script>
+    `
+
+    expect(moduleSpecifiersFromFile('fixture.vue', source)).toEqual([
+      'setup-module',
+      'second-module',
+    ])
+  })
+
   it('keeps the third-party import in the production provider only', () => {
-    const builderUrl = new URL('../', import.meta.url)
-    const builderRoot =
-      builderUrl.protocol === 'file:'
-        ? fileURLToPath(builderUrl)
-        : resolve(process.cwd(), builderUrl.pathname.replace(/^\/+/, ''))
-    const matches = productionFiles(builderRoot)
-      .filter((file) => readFileSync(file, 'utf8').includes(dndDependency))
-      .map((file) => relative(builderRoot, file).split(sep).join('/'))
+    const sourceUrl = new URL('../../../', import.meta.url)
+    const sourceRoot = filesystemPath(sourceUrl)
+    const matches = productionFiles(sourceRoot)
+      .filter((file) =>
+        moduleSpecifiersFromFile(file, readFileSync(file, 'utf8')).includes(
+          dndDependency,
+        ),
+      )
+      .map((file) => normalizedPath(relative(sourceRoot, file)))
       .sort()
 
-    expect(matches).toEqual(['dnd/BuilderDragProvider.vue'])
+    expect(matches).toEqual([
+      'features/builder/dnd/BuilderDragProvider.vue',
+    ])
   })
 
   it('integrates the real provider without leaking events or outer attrs', async () => {
