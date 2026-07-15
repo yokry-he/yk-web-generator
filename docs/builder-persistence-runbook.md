@@ -308,3 +308,48 @@ POST /api/builder/templates/{id}/clone
 - [ ] 8 张 Builder 表存在，业务行数符合预期。
 - [ ] API 启动不含 DSN/密码，Builder route 不再返回 disabled 503。
 - [ ] 将命令、时间、目标、备份位置和验证结果写入受控运维日志。
+
+## 14. Phase 2 最终验收检查点（2026-07-15）
+
+本检查点记录 `codex/personal-site-builder-phase-2` 的最终验收事实，不包含密码、token、DSN 或临时环境文件内容。开始真实数据库验证前，只读运行 `docker ps` 检查已有容器；对现有 `deployments-mysql-1` 仅查询 `information_schema`，确认 `yk_schema_migrations` 不存在后，没有运行可能创建 ledger 的 `migrate status`，也没有对已有 Docker 数据库执行 DDL 或 DML。所有真实迁移 roundtrip 和集成测试均使用唯一 Compose project、随机 loopback 端口、独立 `yk_test_builder_*` database 及 `/var/lib/mysql` tmpfs；容器有 0 个 volume mount，验收结束后执行 `down -v --remove-orphans`。
+
+### 14.1 快速测试与构建基线
+
+| 检查 | 结果 | 计数与基线警告 |
+| --- | --- | --- |
+| `cd backend && go test -count=1 ./...` | 通过 | 9 个 package |
+| `cd backend && go test -race -count=1 ./internal/builder ./internal/builderapp ./internal/builderapi ./internal/storage` | 通过 | 4 个 package |
+| `cd backend && go vet ./...` | 通过 | 无输出 |
+| `cd frontend && npm test -- --run` | 通过 | 8 个 test file、152 个 test；npm 记录 2 条既有镜像配置 warning |
+| `cd frontend && npm run build` | 通过 | 16,364 modules；2 条 npm 镜像配置 warning、2,193 条第三方依赖 `"use client"` directive 提示、1 条大于 500 kB 的 chunk warning |
+| `cd templates/personal-site/source && npm run build` | 通过 | 57 modules；最大 JS 98.45 kB（gzip 40.07 kB），无 chunk warning；2 条既有 npm 镜像配置 warning |
+| `git diff --check` | 通过 | 无 whitespace error |
+
+这些 warning 是本次验收记录的既有构建基线，不等同于错误，也没有通过关闭检查或提高日志过滤级别规避。
+
+### 14.2 隔离 MySQL 迁移与真实仓储测试
+
+规范证据复跑使用 MySQL 8.4、唯一 tmpfs Compose project 和独立测试库，总用时 11 秒，其中破坏性迁移脚本 roundtrip 用时 2 秒。`scripts/verify-builder-migration.sh` 完整执行 `up 002 -> verify/status -> synthetic insert/cleanup -> down 001 -> up 002 -> verify/status` 并成功结束：
+
+- 001 的 16 张表在 down 前后逐表均为 0 行且完全一致；8 张 Builder 表在 roundtrip 前后存在，最终均为 0 行。
+- ledger 最终为 2 行。001 `private_asset_model` 的 up checksum 为 `a97433fc6eff75b0761f4d5e21e0be84d22b1df1f8bd3506112970410e9fb1f6`、down checksum 为 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`；002 `builder_persistence` 的 up checksum 为 `d362174afe34bf4fae21a131180f71aa2648f86d6e0d6d5338a6f8dacdf1e8e8`、down checksum 为 `7611dcdaab9513a62b4b9ae984eb9f899f8fef693978168ded10dce8ee9f385d`。
+- `page_scope` 为 VIRTUAL GENERATED，`node_scope` 与 `property_scope` 为 STORED GENERATED。资产外键为 RESTRICT，文档外键和 `(document_id,page_id)` 复合页面外键均为 CASCADE。
+- 跨文档 page reference 被复合外键拒绝；`page_id IS NULL` 的文档级引用成功。
+- `go test -count=1 ./internal/storage -run MySQLBuilder -v` 在真实 MySQL 上 35 个 test 通过、0 SKIP。
+- `go test -race -count=1 ./internal/storage -run 'Concurrent|Idempotency' -v` 在真实 MySQL 上 6 个 test 通过、0 SKIP。
+
+### 14.3 HTTP API、幂等重放与浏览器 smoke
+
+API smoke 在另一套唯一 tmpfs MySQL 上先应用并只读验证 002，再以临时 bootstrap admin 登录；token 和密码只存在于权限为 `0600` 的临时环境/进程内，未写入本检查点或普通日志。脱敏摘要时间为 `2026-07-15T11:31:11Z`，覆盖全部 10 个 Builder method/path，共 11 次 Builder 请求（命令路由因精确重放调用两次），并额外确认无认证读取返回 401、admin 具备 `builder.read`、`builder.edit` 和 `builder.templates.manage`：
+
+| 对象 | 脱敏验收 ID / 结果 |
+| --- | --- |
+| 初始 project | `phase2_verify_project_c` |
+| document / page | `bdoc_bdd76e91bbe01b6fcc3876927109e108c100c6d20eabb504` / `home-page` |
+| version | `bver_685709eba27759125f53179783370cdcaaa809a712e3013f`；list count 为 1 |
+| personal template | `btpl_5654f7fe8cfecc77c0e0a746ed7d74f36247bf9f340d412a`；status 为 `draft`、version 为 1、list count 为 1 |
+| clone project / document | `project_7092f3a454659a883e4ff24daae9ebdb622a8d4913220103` / `bdoc_6d51903d12ce7cd8077a752d0e2ef90d443055e9bbd91c7b` |
+
+创建返回 revision 0 与 `builder-...-r0` ETag；页面 `UpdateProps` 使用同一 idempotency key 和完全相同 payload 调用两次，两次响应 JSON 字节完全一致，ETag 均为 `builder-...-r1`，再次读取确认 revision 只增加一次到 1。创建版本后恢复到该版本把 revision 推进到 2 并返回 `builder-...-r2`；从个人模板克隆的新文档从 revision 0 开始且返回匹配的新文档 ETag。
+
+同一驻留环境随后通过 in-app browser 检查桌面视口和 390 px 移动视口；两种视口均完成页面加载与响应式 smoke。浏览器 console 仅记录 2 条既有 `n-config-provider` warning，没有新增 Builder API error。浏览器验收完成后停止后端与前端进程，删除隔离 Compose project、tmpfs 数据与临时环境目录。
