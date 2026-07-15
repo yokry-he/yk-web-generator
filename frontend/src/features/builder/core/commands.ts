@@ -61,7 +61,7 @@ export type BuilderCommand =
       nodeId: string
       property: string
       breakpoint: BreakpointId
-      value: BuilderJsonValue
+      value: unknown
     }
   | {
       type: 'BindDataSource'

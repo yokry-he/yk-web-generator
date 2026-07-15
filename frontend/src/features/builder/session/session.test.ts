@@ -171,6 +171,29 @@ function baseRecovery(overrides: Partial<BuilderRecoveryPayload> = {}): BuilderR
   }
 }
 
+async function createFrozenRemoveNodeCrash(storage: RecoveryStorage, later?: BuilderCommand) {
+  const api = new FakeBuilderApi(createBuilderFixture())
+  const lostResponse = deferred<BuilderDocumentEnvelope>()
+  api.deferredResponses.push(lostResponse)
+  const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+  session.dispatch({ type: 'RemoveNode', nodeId: 'hero-main' })
+  void session.flush()
+  await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
+  if (later !== undefined) session.dispatch(later)
+  const request = cloneBuilderValue(api.commandCalls[0]!)
+  const document = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), request.commands[0]!).document
+  document.revision = 1
+  const receipt: BuilderDocumentEnvelope = {
+    document,
+    revision: 1,
+    pageRevisions: { 'home-page': 1 },
+    etag: 'builder-builder-fixture-v1-r1',
+    requestId: 'req_old_receipt',
+  }
+  session.dispose()
+  return { api, request, receipt }
+}
+
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -637,6 +660,107 @@ describe('builder session', () => {
     expect(replayCalls[1]).toMatchObject({ baseRevision: 1, etag: 'builder-builder-fixture-v1-r1', commands: [{ type: 'ApplyTheme', themeId: 'mint' }] })
     expect(refreshed.state.value).toMatchObject({ status: 'saved', acknowledgedRevision: 2, rebaseBlocked: false })
     expect(storage.entries.size).toBe(0)
+  })
+
+  it('does not roll current canonical back when an exact replay returns an older receipt', async () => {
+    const storage = memoryRecoveryStorage()
+    const laterCommand = { type: 'UpdatePage', pageId: 'home-page', patch: { title: 'Local later title' } } as const
+    const crashed = await createFrozenRemoveNodeCrash(storage, laterCommand)
+    const currentDocument = executeBuilderCommand(crashed.receipt.document, createFixtureRegistry(), {
+      type: 'UpdatePage', pageId: 'home-page', patch: { title: 'Server current title' },
+    }).document
+    currentDocument.revision = 2
+    const current: BuilderDocumentEnvelope = {
+      document: currentDocument,
+      revision: 2,
+      pageRevisions: { 'home-page': 2 },
+      etag: 'builder-builder-fixture-v1-r2',
+      requestId: 'req_current_r2',
+    }
+    const laterResponse = deferred<BuilderDocumentEnvelope>()
+    const calls: CommandCall[] = []
+    const api: BuilderSessionApi = {
+      actorId: crashed.api.actorId,
+      initial: cloneBuilderValue(current),
+      async applyCommands(documentId, payload, etag, idempotencyKey) {
+        calls.push(cloneBuilderValue({ documentId, ...payload, etag, idempotencyKey }))
+        if (calls.length === 1) return cloneBuilderValue(crashed.receipt)
+        return cloneBuilderValue(await laterResponse.promise)
+      },
+      async getDocument() { return cloneBuilderValue(current) },
+    }
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    const retrying = session.retry()
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+
+    expect(calls[0]).toEqual(crashed.request)
+    expect(calls[1]).toMatchObject({
+      baseRevision: 2,
+      basePageRevision: 2,
+      etag: 'builder-builder-fixture-v1-r2',
+      commands: [laterCommand],
+    })
+    expect(session.state.value).toMatchObject({
+      acknowledgedRevision: 2,
+      etag: 'builder-builder-fixture-v1-r2',
+      pageRevisions: { 'home-page': 2 },
+    })
+    expect(session.state.value.acknowledged.pages[0]!.title).toBe('Server current title')
+    expect(session.state.value.optimistic.pages[0]!.title).toBe('Local later title')
+
+    const savedDocument = executeBuilderCommand(current.document, createFixtureRegistry(), laterCommand).document
+    savedDocument.revision = 3
+    laterResponse.resolve({ document: savedDocument, revision: 3, pageRevisions: { 'home-page': 3 }, etag: 'builder-builder-fixture-v1-r3', requestId: 'req_later_r3' })
+    await retrying
+    expect(session.state.value).toMatchObject({ status: 'saved', acknowledgedRevision: 3, etag: 'builder-builder-fixture-v1-r3' })
+  })
+
+  it('ignores an equal-revision exact replay receipt without replacing the current document', async () => {
+    const storage = memoryRecoveryStorage()
+    const crashed = await createFrozenRemoveNodeCrash(storage)
+    const current = cloneBuilderValue(crashed.receipt)
+    current.document.globalSettings.defaultThemeId = 'rose'
+    current.requestId = 'req_current_equal'
+    crashed.receipt.document.globalSettings.defaultThemeId = 'mint'
+    const calls: CommandCall[] = []
+    const api: BuilderSessionApi = {
+      actorId: crashed.api.actorId,
+      initial: current,
+      async applyCommands(documentId, payload, etag, idempotencyKey) {
+        calls.push(cloneBuilderValue({ documentId, ...payload, etag, idempotencyKey }))
+        return cloneBuilderValue(crashed.receipt)
+      },
+      async getDocument() { return cloneBuilderValue(current) },
+    }
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    await session.retry()
+    expect(calls[0]).toEqual(crashed.request)
+    expect(session.state.value).toMatchObject({ status: 'saved', acknowledgedRevision: 1, etag: 'builder-builder-fixture-v1-r1' })
+    expect(session.state.value.acknowledged.globalSettings.defaultThemeId).toBe('rose')
+    expect(session.state.value.optimistic.globalSettings.defaultThemeId).toBe('rose')
+  })
+
+  it('normally adopts a recovered exact replay receipt newer than current canonical', async () => {
+    const storage = memoryRecoveryStorage()
+    const crashed = await createFrozenRemoveNodeCrash(storage)
+    const current = cloneBuilderValue(crashed.receipt)
+    const newer = cloneBuilderValue(crashed.receipt)
+    newer.document.globalSettings.defaultThemeId = 'mint'
+    newer.document.revision = 2
+    newer.revision = 2
+    newer.pageRevisions['home-page'] = 2
+    newer.etag = 'builder-builder-fixture-v1-r2'
+    newer.requestId = 'req_newer_r2'
+    const api: BuilderSessionApi = {
+      actorId: crashed.api.actorId,
+      initial: current,
+      async applyCommands() { return cloneBuilderValue(newer) },
+      async getDocument() { return cloneBuilderValue(newer) },
+    }
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    await session.retry()
+    expect(session.state.value).toMatchObject({ status: 'saved', acknowledgedRevision: 2, etag: 'builder-builder-fixture-v1-r2' })
+    expect(session.state.value.acknowledged.globalSettings.defaultThemeId).toBe('mint')
   })
 
   it('rejects recovery whose declared scope does not match its commands', () => {

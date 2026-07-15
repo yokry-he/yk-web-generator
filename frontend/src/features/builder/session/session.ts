@@ -215,6 +215,7 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
   const cryptoSource = options.crypto ?? globalThis.crypto
   if (cryptoSource === undefined) throw new Error('Secure crypto is required for builder sessions')
   const usedIds = new Set<string>()
+  const recoveredExactBatches = new WeakSet<BuilderLogicalBatch>()
   let sessionId = createSessionId(cryptoSource, usedIds)
   let batches: BuilderLogicalBatch[] = []
   let recoveredHistory: BuilderHistory | undefined
@@ -225,6 +226,7 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
     usedIds.clear()
     usedIds.add(sessionId)
     batches = recoveryBatches(recovered)
+    if (batches[0]?.frozen) recoveredExactBatches.add(batches[0])
     for (const batch of batches) usedIds.add(batch.idempotencyKey)
     try {
       recoveredHistory = new BuilderHistory(initial.document, options.registry)
@@ -461,6 +463,9 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
           throw new Error('Acknowledgement did not advance the target page revision')
         }
       }
+      if (!recoveredExactBatches.has(batch) && canonical.revision <= internalState.value.acknowledgedRevision) {
+        throw new Error('Acknowledgement did not advance the current canonical revision')
+      }
     } catch {
       const error = new BuilderSessionError('builder_session_invalid_response')
       terminalError = error
@@ -468,12 +473,16 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
       throw error
     }
     const later = batches.slice(1)
-    const acknowledged = cloneBuilderValue(canonical.document)
+    const keepCurrentCanonical = recoveredExactBatches.has(batch)
+      && canonical.revision <= internalState.value.acknowledgedRevision
+    const acknowledged = keepCurrentCanonical
+      ? cloneBuilderValue(internalState.value.acknowledged)
+      : cloneBuilderValue(canonical.document)
     const acknowledgedPatch: Partial<BuilderSessionState> = {
       acknowledged,
-      acknowledgedRevision: canonical.revision,
-      pageRevisions: cloneBuilderValue(canonical.pageRevisions),
-      etag: canonical.etag,
+      acknowledgedRevision: keepCurrentCanonical ? internalState.value.acknowledgedRevision : canonical.revision,
+      pageRevisions: keepCurrentCanonical ? cloneBuilderValue(internalState.value.pageRevisions) : cloneBuilderValue(canonical.pageRevisions),
+      etag: keepCurrentCanonical ? internalState.value.etag : canonical.etag,
       conflict: null,
       selectedPageId: acknowledged.pages.some((page) => page.id === internalState.value.selectedPageId)
         ? internalState.value.selectedPageId

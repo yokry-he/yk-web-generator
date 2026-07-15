@@ -80,6 +80,20 @@ describe('assertPublicBuilderCommandShape', () => {
     const proxy = new Proxy({ type: 'RemoveNode', nodeId: 'hero-main' }, { ownKeys() { throw new Error('SHAPE SECRET') } })
     expect(() => assertPublicBuilderCommandShape(proxy)).toThrow()
   })
+
+  it('keeps responsive command values typed as unknown while rejecting non-JSON values at runtime', () => {
+    const unknownValue: unknown = Symbol('runtime-only')
+    const command: BuilderCommand = {
+      type: 'UpdateResponsiveValue',
+      nodeId: 'hero-main',
+      property: 'layout',
+      breakpoint: 'mobile',
+      value: unknownValue,
+    }
+    expect(() => assertPublicBuilderCommandShape(command)).toThrow()
+    expect(() => executeBuilderCommand(createBuilderFixture(), registry, command)).toThrow()
+    expect(() => assertPublicBuilderCommandShape({ ...command, value: { columns: 1 } })).not.toThrow()
+  })
 })
 
 function cloneForAssertion<T>(value: T): T {
