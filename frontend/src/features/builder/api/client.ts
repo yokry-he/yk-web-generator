@@ -1,5 +1,6 @@
 import type {
   BuilderApiClient,
+  BuilderProject,
   BuilderDocumentEnvelope,
   CloneTemplatePayload,
   CloneTemplateResult,
@@ -11,8 +12,10 @@ import type {
   TemplateFilter,
   TemplatePage,
   VersionPage,
+  VersionSummary,
 } from './types'
 import { BuilderApiError } from './types'
+import type { BuilderDocument } from '../core/types'
 
 interface RequestOptions {
   method?: 'GET' | 'POST'
@@ -47,22 +50,54 @@ const INVALID_ERROR_MESSAGE =
   'Builder API returned an invalid error response.'
 const INVALID_SUCCESS_MESSAGE =
   'Builder API returned an invalid success response.'
-const MISSING_ETAG_MESSAGE = 'Builder API response is missing its ETag.'
+const INVALID_ETAG_MESSAGE = 'Builder API request ETag is invalid.'
+
+const repositoryIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+const builderEtagPattern =
+  /^builder-([A-Za-z0-9][A-Za-z0-9_-]{0,63})-r(0|[1-9][0-9]*)$/
+const checksumPattern = /^[a-f0-9]{64}$/
+const builderNodeKinds = new Set([
+  'page-root',
+  'section',
+  'container',
+  'grid',
+  'stack',
+  'slot',
+  'component',
+])
+const breakpointIds = new Set(['mobile', 'tablet', 'desktop'])
+const effectIntensities = new Set(['low', 'medium', 'high'])
+const templateKinds = new Set(['official', 'personal'])
+const templateStatuses = new Set(['draft', 'published', 'archived'])
 
 function pathId(value: string): string {
   return encodeURIComponent(value)
 }
 
-/** Accepts either the public unquoted ETag or an already quoted wire value. */
 function quoteEtag(etag: string): string {
-  const unquoted = stripEtagQuotes(etag)
-  return `"${unquoted}"`
+  if (!isBuilderEtag(etag)) {
+    throw new BuilderApiError(0, 'invalid_etag', INVALID_ETAG_MESSAGE, '')
+  }
+  return `"${etag}"`
 }
 
-function stripEtagQuotes(etag: string): string {
-  return etag.length >= 2 && etag.startsWith('"') && etag.endsWith('"')
-    ? etag.slice(1, -1)
-    : etag
+function isBuilderEtag(etag: string): boolean {
+  const match = builderEtagPattern.exec(etag)
+  if (match === null) return false
+  const revision = Number(match[2])
+  return Number.isSafeInteger(revision)
+}
+
+function decodeWireEtag(etag: string): string | undefined {
+  if (
+    etag.length < 3 ||
+    etag[0] !== '"' ||
+    etag[etag.length - 1] !== '"'
+  ) {
+    return undefined
+  }
+  const value = etag.slice(1, -1)
+  return value.includes('"') || !isBuilderEtag(value) ? undefined : value
 }
 
 function appendPageQuery(query: URLSearchParams, page?: PageQuery): void {
@@ -96,40 +131,295 @@ function isSafeRevision(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0
 }
 
-function isDocumentBody(value: unknown): boolean {
-  if (!isRecord(value) || !isRecord(value.document)) return false
-  if (!isSafeRevision(value.revision) || !isRecord(value.pageRevisions))
+function isPositiveSafeInteger(value: unknown): value is number {
+  return isSafeRevision(value) && value > 0
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string'
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === 'string'
+}
+
+function isTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && !Number.isNaN(Date.parse(value))
+}
+
+function isRepositoryId(value: unknown): value is string {
+  return typeof value === 'string' && repositoryIdPattern.test(value)
+}
+
+function isRecordOf(
+  value: unknown,
+  validator: (entry: unknown) => boolean,
+): value is Record<string, unknown> {
+  return isRecord(value) && Object.values(value).every(validator)
+}
+
+function isBuilderJsonValue(value: unknown): boolean {
+  const pending: unknown[] = [value]
+  while (pending.length > 0) {
+    const current = pending.pop()
+    if (
+      current === null ||
+      typeof current === 'string' ||
+      typeof current === 'boolean'
+    ) {
+      continue
+    }
+    if (isFiniteNumber(current)) continue
+    if (Array.isArray(current)) {
+      pending.push(...current)
+      continue
+    }
+    if (isRecord(current)) {
+      pending.push(...Object.values(current))
+      continue
+    }
     return false
+  }
+  return true
+}
+
+function isResponsiveValue(
+  value: unknown,
+  validator: (entry: unknown) => boolean,
+): boolean {
   return (
-    typeof value.document.id === 'string' &&
-    Object.values(value.pageRevisions).every(isSafeRevision)
+    isRecord(value) &&
+    Object.hasOwn(value, 'base') &&
+    validator(value.base) &&
+    (value.tablet === undefined || validator(value.tablet)) &&
+    (value.desktop === undefined || validator(value.desktop))
   )
+}
+
+function isDataBinding(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.sourceId) &&
+    isString(value.path)
+  )
+}
+
+function isBuilderEffect(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    typeof value.enabled === 'boolean' &&
+    typeof value.intensity === 'string' &&
+    effectIntensities.has(value.intensity) &&
+    isRecordOf(
+      value.options,
+      (option) =>
+        typeof option === 'string' ||
+        typeof option === 'boolean' ||
+        isFiniteNumber(option),
+    )
+  )
+}
+
+function isBuilderNodeTree(root: unknown): boolean {
+  const pending = [root]
+  while (pending.length > 0) {
+    const node = pending.pop()
+    if (
+      !isRecord(node) ||
+      !isNonEmptyString(node.id) ||
+      typeof node.kind !== 'string' ||
+      !builderNodeKinds.has(node.kind) ||
+      !isNonEmptyString(node.componentType) ||
+      !isPositiveSafeInteger(node.componentVersion) ||
+      !isRecordOf(node.props, isBuilderJsonValue) ||
+      !isRecordOf(node.styles, (entry) =>
+        isResponsiveValue(entry, isBuilderJsonValue),
+      ) ||
+      !isRecordOf(node.responsive, (entry) =>
+        isResponsiveValue(entry, isBuilderJsonValue),
+      ) ||
+      !Array.isArray(node.effects) ||
+      !node.effects.every(isBuilderEffect) ||
+      !isRecordOf(node.bindings, isDataBinding) ||
+      !isResponsiveValue(node.visibility, (entry) =>
+        typeof entry === 'boolean',
+      ) ||
+      !isRecord(node.editor) ||
+      typeof node.editor.locked !== 'boolean' ||
+      !isOptionalString(node.editor.label) ||
+      !isRecord(node.children)
+    ) {
+      return false
+    }
+    for (const children of Object.values(node.children)) {
+      if (!Array.isArray(children)) return false
+      pending.push(...children)
+    }
+  }
+  return true
+}
+
+function isBuilderPage(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isRepositoryId(value.id) &&
+    isNonEmptyString(value.key) &&
+    isString(value.title) &&
+    isString(value.routePath) &&
+    isSafeRevision(value.sortOrder) &&
+    isRecord(value.seo) &&
+    isString(value.seo.title) &&
+    isString(value.seo.description) &&
+    isBuilderNodeTree(value.root)
+  )
+}
+
+function isBuilderDocument(value: unknown): value is BuilderDocument {
+  if (
+    !isRecord(value) ||
+    !isRepositoryId(value.id) ||
+    !isRepositoryId(value.projectId) ||
+    !isNonEmptyString(value.templatePackageId) ||
+    value.schemaVersion !== 1 ||
+    !isSafeRevision(value.revision) ||
+    !isRecord(value.globalSettings) ||
+    !isNonEmptyString(value.globalSettings.defaultThemeId) ||
+    !Array.isArray(value.globalSettings.breakpoints) ||
+    !value.globalSettings.breakpoints.every(
+      (breakpoint) =>
+        isRecord(breakpoint) &&
+        typeof breakpoint.id === 'string' &&
+        breakpointIds.has(breakpoint.id) &&
+        isFiniteNumber(breakpoint.minWidth) &&
+        breakpoint.minWidth >= 0,
+    ) ||
+    !isRecord(value.globalSettings.typography) ||
+    !isString(value.globalSettings.typography.display) ||
+    !isString(value.globalSettings.typography.body) ||
+    !isString(value.globalSettings.typography.mono) ||
+    !isRecord(value.globalSettings.seoDefaults) ||
+    !isString(value.globalSettings.seoDefaults.titleSuffix) ||
+    !isString(value.globalSettings.seoDefaults.description) ||
+    !isRecordOf(value.dataSources, isBuilderJsonValue) ||
+    !Array.isArray(value.assetIds) ||
+    !value.assetIds.every(isString) ||
+    !Array.isArray(value.pages) ||
+    !value.pages.every(isBuilderPage)
+  ) {
+    return false
+  }
+  return true
+}
+
+function isDocumentBody(
+  value: unknown,
+): value is Omit<BuilderDocumentEnvelope, 'etag' | 'requestId'> {
+  if (
+    !isRecord(value) ||
+    !isBuilderDocument(value.document) ||
+    !isSafeRevision(value.revision) ||
+    value.document.revision !== value.revision ||
+    !isRecordOf(value.pageRevisions, isSafeRevision) ||
+    Object.keys(value.pageRevisions).length !== value.document.pages.length
+  ) {
+    return false
+  }
+  const pageRevisions = value.pageRevisions
+  return value.document.pages.every((page) =>
+    Object.hasOwn(pageRevisions, page.id),
+  )
+}
+
+function isTemplateSummary(value: unknown): boolean {
+  if (
+    !isRecord(value) ||
+    !isRepositoryId(value.id) ||
+    !isRepositoryId(value.templatePackageId) ||
+    typeof value.kind !== 'string' ||
+    !templateKinds.has(value.kind) ||
+    typeof value.status !== 'string' ||
+    !templateStatuses.has(value.status) ||
+    !isNonEmptyString(value.name) ||
+    !isNonEmptyString(value.slug) ||
+    !isOptionalString(value.description) ||
+    (value.currentVersionNumber !== undefined &&
+      !isPositiveSafeInteger(value.currentVersionNumber)) ||
+    !isTimestamp(value.createdAt) ||
+    !isTimestamp(value.updatedAt)
+  ) {
+    return false
+  }
+  return value.kind === 'official'
+    ? value.ownerId === undefined
+    : isRepositoryId(value.ownerId)
 }
 
 function isTemplatePageBody(value: unknown): boolean {
   return (
     isRecord(value) &&
     Array.isArray(value.templates) &&
+    value.templates.every(isTemplateSummary) &&
     (value.nextCursor === undefined || typeof value.nextCursor === 'string')
+  )
+}
+
+function isBuilderProject(value: unknown): value is BuilderProject {
+  return (
+    isRecord(value) &&
+    isRepositoryId(value.id) &&
+    isNonEmptyString(value.name) &&
+    isOptionalString(value.description) &&
+    value.status === 'draft' &&
+    isRepositoryId(value.createdBy) &&
+    isTimestamp(value.createdAt) &&
+    isTimestamp(value.updatedAt)
   )
 }
 
 function isCloneBody(value: unknown): boolean {
   return (
     isRecord(value) &&
-    isRecord(value.project) &&
-    typeof value.project.id === 'string' &&
-    isDocumentBody(value.document)
+    isBuilderProject(value.project) &&
+    isDocumentBody(value.document) &&
+    value.document.document.projectId === value.project.id &&
+    value.document.revision === 0
+  )
+}
+
+function isVersionSummary(value: unknown): value is VersionSummary {
+  return (
+    isRecord(value) &&
+    isRepositoryId(value.id) &&
+    isRepositoryId(value.documentId) &&
+    isPositiveSafeInteger(value.versionNumber) &&
+    isSafeRevision(value.sourceRevision) &&
+    isPositiveSafeInteger(value.schemaVersion) &&
+    isOptionalString(value.label) &&
+    isOptionalString(value.description) &&
+    typeof value.contentSha256 === 'string' &&
+    checksumPattern.test(value.contentSha256) &&
+    isOptionalString(value.createdBy) &&
+    isTimestamp(value.createdAt)
   )
 }
 
 function isStoredVersionBody(value: unknown): boolean {
+  if (!isRecord(value) || !isVersionSummary(value)) return false
+  const document = value.document
   return (
-    isRecord(value) &&
-    typeof value.id === 'string' &&
-    typeof value.documentId === 'string' &&
-    isSafeRevision(value.sourceRevision) &&
-    isRecord(value.document)
+    isBuilderDocument(document) &&
+    document.id === value.documentId &&
+    document.revision === value.sourceRevision &&
+    document.schemaVersion === value.schemaVersion
   )
 }
 
@@ -137,6 +427,7 @@ function isVersionPageBody(value: unknown): boolean {
   return (
     isRecord(value) &&
     Array.isArray(value.versions) &&
+    value.versions.every(isVersionSummary) &&
     (value.nextCursor === undefined || typeof value.nextCursor === 'string')
   )
 }
@@ -217,17 +508,18 @@ export function createBuilderApiClient(
     }
 
     const rawEtag = response.headers.get('ETag') ?? ''
-    if (options.requireEtag && rawEtag === '') {
+    const etag = rawEtag === '' ? '' : decodeWireEtag(rawEtag)
+    if (etag === undefined || (options.requireEtag && etag === '')) {
       throw new BuilderApiError(
         response.status,
-        'missing_etag',
-        MISSING_ETAG_MESSAGE,
+        'invalid_success_response',
+        INVALID_SUCCESS_MESSAGE,
         requestId,
       )
     }
     return {
       body: decoded as T,
-      etag: stripEtagQuotes(rawEtag),
+      etag,
       requestId,
     }
   }

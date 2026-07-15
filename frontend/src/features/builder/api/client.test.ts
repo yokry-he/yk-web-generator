@@ -8,32 +8,48 @@ import type {
   RestoreVersionPayload,
 } from './types'
 import type { BuilderDocument } from '../core/types'
+import { createBuilderFixture } from '../core/fixtures'
 
 function document(): BuilderDocument {
   return {
+    ...createBuilderFixture(),
     id: 'bdoc_api',
     projectId: 'project_api',
-    templatePackageId: 'personal-site',
-    schemaVersion: 1,
     revision: 0,
-    globalSettings: {
-      defaultThemeId: 'theme-default',
-      breakpoints: [
-        { id: 'mobile', minWidth: 0 },
-        { id: 'tablet', minWidth: 768 },
-        { id: 'desktop', minWidth: 1200 },
-      ],
-      typography: { display: 'Inter', body: 'Inter', mono: 'monospace' },
-      seoDefaults: { titleSuffix: '', description: '' },
-    },
-    dataSources: {},
-    assetIds: [],
-    pages: [],
   }
 }
 
-function documentBody(): Omit<BuilderDocumentEnvelope, 'etag' | 'requestId'> {
-  return { document: document(), revision: 0, pageRevisions: {} }
+function documentBody(
+  revision = 0,
+): Omit<BuilderDocumentEnvelope, 'etag' | 'requestId'> {
+  return {
+    document: { ...document(), revision },
+    revision,
+    pageRevisions: Object.fromEntries(
+      document().pages.map((page) => [page.id, revision]),
+    ),
+  }
+}
+
+function storedVersionBody() {
+  return {
+    id: 'bver_api',
+    documentId: 'bdoc_api',
+    versionNumber: 1,
+    sourceRevision: 0,
+    schemaVersion: 1,
+    contentSha256: 'a'.repeat(64),
+    createdAt: '2026-07-15T09:00:00Z',
+    document: document(),
+  }
+}
+
+function clonedDocumentBody() {
+  const body = documentBody()
+  return {
+    ...body,
+    document: { ...body.document, projectId: 'project_clone' },
+  }
 }
 
 function jsonResponse(
@@ -101,7 +117,7 @@ describe('builder API client', () => {
   it('posts commands with the exact precondition and idempotency headers', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse(
-        { ...documentBody(), revision: 1 },
+        documentBody(1),
         {
           headers: {
             ETag: '"builder-bdoc_api-r1"',
@@ -200,7 +216,7 @@ describe('builder API client', () => {
             createdAt: '2026-07-15T09:00:00Z',
             updatedAt: '2026-07-15T09:00:00Z',
           },
-          document: documentBody(),
+          document: clonedDocumentBody(),
         },
         {
           status: 201,
@@ -237,16 +253,7 @@ describe('builder API client', () => {
   })
 
   it('creates a version with If-Match and does not require a response ETag', async () => {
-    const body = {
-      id: 'bver_api',
-      documentId: 'bdoc_api',
-      versionNumber: 1,
-      sourceRevision: 0,
-      schemaVersion: 1,
-      contentSha256: 'a'.repeat(64),
-      createdAt: '2026-07-15T09:00:00Z',
-      document: document(),
-    }
+    const body = storedVersionBody()
     const fetchMock = vi
       .fn()
       .mockResolvedValue(
@@ -266,7 +273,7 @@ describe('builder API client', () => {
       createBuilderApiClient(() => 'token').createVersion(
         'bdoc_api',
         payload,
-        '"builder-bdoc_api-r0"',
+        'builder-bdoc_api-r0',
       ),
     ).resolves.toEqual({ ...body, requestId: 'req_version' })
     expect(fetchMock).toHaveBeenCalledWith(
@@ -305,7 +312,7 @@ describe('builder API client', () => {
   it('restores a version with If-Match and returns the next ETag', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse(
-        { ...documentBody(), revision: 2 },
+        documentBody(2),
         {
           headers: {
             ETag: '"builder-bdoc_api-r2"',
@@ -360,7 +367,7 @@ describe('builder API client', () => {
                   createdAt: '2026-07-15T09:00:00Z',
                   updatedAt: '2026-07-15T09:00:00Z',
                 },
-                document: documentBody(),
+                document: clonedDocumentBody(),
               }
             : documentBody(),
           { headers: { 'X-Request-ID': `req_${requestId}` } },
@@ -394,8 +401,183 @@ describe('builder API client', () => {
 
     await expect(call).rejects.toMatchObject({
       status: 200,
-      code: 'missing_etag',
+      code: 'invalid_success_response',
       requestId: `req_${requestId}`,
+    })
+  })
+
+  it.each([
+    '',
+    '"builder-bdoc_api-r0"',
+    '""builder-bdoc_api-r0""',
+    'builder-bdoc_api-r0"',
+    'not-a-builder-etag',
+  ])('rejects an invalid public request ETag %j before fetch', async (etag) => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(storedVersionBody(), {
+        status: 201,
+        headers: { 'X-Request-ID': 'req_should_not_run' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(
+      createBuilderApiClient(() => 'token').createVersion(
+        'bdoc_api',
+        { baseRevision: 0 },
+        etag,
+      ),
+    ).rejects.toMatchObject({
+      status: 0,
+      code: 'invalid_etag',
+      requestId: '',
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['builder-bdoc_api-r0', 'unquoted'],
+    ['""builder-bdoc_api-r0""', 'double quoted'],
+    ['"not-a-builder-etag"', 'invalid syntax'],
+    ['', 'missing'],
+  ])('rejects a %s response ETag', async (etag) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(documentBody(), {
+          headers: { ETag: etag, 'X-Request-ID': 'req_invalid_etag' },
+        }),
+      ),
+    )
+
+    await expect(
+      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+    ).rejects.toMatchObject({
+      status: 200,
+      code: 'invalid_success_response',
+      requestId: 'req_invalid_etag',
+    })
+  })
+
+  it('rejects a partial Builder document envelope', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          { document: { id: 'bdoc_api' }, revision: 0, pageRevisions: {} },
+          {
+            headers: {
+              ETag: '"builder-bdoc_api-r0"',
+              'X-Request-ID': 'req_partial_document',
+            },
+          },
+        ),
+      ),
+    )
+
+    await expect(
+      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_partial_document',
+    })
+  })
+
+  it('rejects a template page containing a malformed item', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          { templates: [null] },
+          { headers: { 'X-Request-ID': 'req_partial_template' } },
+        ),
+      ),
+    )
+
+    await expect(
+      createBuilderApiClient(() => 'token').listTemplates(),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_partial_template',
+    })
+  })
+
+  it('rejects a stored version missing required metadata', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          {
+            id: 'bver_api',
+            documentId: 'bdoc_api',
+            sourceRevision: 0,
+            document: document(),
+          },
+          { status: 201, headers: { 'X-Request-ID': 'req_partial_version' } },
+        ),
+      ),
+    )
+
+    await expect(
+      createBuilderApiClient(() => 'token').createVersion(
+        'bdoc_api',
+        { baseRevision: 0 },
+        'builder-bdoc_api-r0',
+      ),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_partial_version',
+    })
+  })
+
+  it('rejects a version page containing a malformed item', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          { versions: [null] },
+          { headers: { 'X-Request-ID': 'req_partial_versions' } },
+        ),
+      ),
+    )
+
+    await expect(
+      createBuilderApiClient(() => 'token').listVersions('bdoc_api'),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_partial_versions',
+    })
+  })
+
+  it('rejects a Builder document with malformed nested settings', async () => {
+    const validDocument = document()
+    const malformed = {
+      ...validDocument,
+      globalSettings: {
+        ...validDocument.globalSettings,
+        typography: { display: 'Inter', body: 'Inter' },
+      },
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          { ...documentBody(), document: malformed },
+          {
+            headers: {
+              ETag: '"builder-bdoc_api-r0"',
+              'X-Request-ID': 'req_nested_document',
+            },
+          },
+        ),
+      ),
+    )
+
+    await expect(
+      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_nested_document',
     })
   })
 
