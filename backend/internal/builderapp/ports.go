@@ -80,6 +80,13 @@ type RegistryProvider interface {
 	RegistryFor(templatePackageID string) (*builder.Registry, error)
 }
 
+// MigrationRegistryProvider is an optional capability for template packages
+// that own historical raw-schema migrations. Each successful call must return
+// an independently owned registry. Current-schema snapshots do not require it.
+type MigrationRegistryProvider interface {
+	MigrationRegistryFor(templatePackageID string) (*builder.MigrationRegistry, error)
+}
+
 // AuditEvent 是不含请求、令牌或传输头的应用审计事实。Metadata 仅保存非敏感、
 // 可稳定序列化的诊断标签，并在跨层传递时复制。
 type AuditEvent struct {

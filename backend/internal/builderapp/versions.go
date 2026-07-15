@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -164,23 +163,38 @@ func (service *Service) RestoreVersion(ctx context.Context, actor Actor, documen
 			}
 			return err
 		}
-		targetDocument, err := decodeAndVerifyStoredVersion(target, documentID)
+		targetMetadata, err := decodeAndVerifyStoredVersion(target, documentID)
 		if err != nil {
 			return err
 		}
-		if targetDocument.ProjectID != current.Document.ProjectID || targetDocument.TemplatePackageID != current.Document.TemplatePackageID {
+		if targetMetadata.TemplatePackageID != current.Document.TemplatePackageID {
 			return fmt.Errorf("builder version ownership differs from current document: %w", ErrValidation)
-		}
-		if _, _, err := service.ensureProtectionVersion(ctx, store, actor, current); err != nil {
-			return err
 		}
 		registry, err := service.registry.RegistryFor(current.Document.TemplatePackageID)
 		if err != nil {
 			return err
 		}
-		targetDocument, err = builder.MigrateDocument(targetDocument, registry)
+		var migrations *builder.MigrationRegistry
+		if targetMetadata.SchemaVersion < builder.CurrentSchemaVersion {
+			provider, ok := service.registry.(MigrationRegistryProvider)
+			if !ok {
+				return fmt.Errorf("builder template package has no migration registry: %w", ErrTemplatePackageUnsupported)
+			}
+			migrations, err = provider.MigrationRegistryFor(targetMetadata.TemplatePackageID)
+			if err != nil {
+				return err
+			}
+		}
+		targetDocument, err := builder.MigrateRawDocumentJSON(target.DocumentJSON, migrations, registry)
 		if err != nil {
-			return fmt.Errorf("migrate builder version for restore: %w: %v", ErrValidation, err)
+			return fmt.Errorf("migrate builder version from raw JSON: %w: %v", ErrValidation, err)
+		}
+		targetRevision, revisionErr := StorageRevision(targetDocument.Revision)
+		if revisionErr != nil || targetDocument.ID != documentID || targetDocument.SchemaVersion != builder.CurrentSchemaVersion || targetRevision != target.SourceRevision || targetDocument.ProjectID != current.Document.ProjectID || targetDocument.TemplatePackageID != current.Document.TemplatePackageID {
+			return fmt.Errorf("migrated builder version mirrors or ownership differ from current document: %w", ErrValidation)
+		}
+		if _, _, err := service.ensureProtectionVersion(ctx, store, actor, current); err != nil {
+			return err
 		}
 		targetDocument.ID = current.Document.ID
 		targetDocument.ProjectID = current.Document.ProjectID
@@ -365,29 +379,26 @@ func validVersionChecksum(checksum string) bool {
 	return err == nil && len(decoded) == sha256.Size
 }
 
-func decodeAndVerifyStoredVersion(version StoredVersion, documentID string) (builder.Document, error) {
+func decodeAndVerifyStoredVersion(version StoredVersion, documentID string) (builder.RawDocumentMetadata, error) {
 	if err := validateVersionSummary(version.VersionSummary, documentID); err != nil || len(version.DocumentJSON) == 0 {
-		return builder.Document{}, fmt.Errorf("builder version metadata is invalid: %w", ErrValidation)
+		return builder.RawDocumentMetadata{}, fmt.Errorf("builder version metadata is invalid: %w", ErrValidation)
 	}
 	digest := sha256.Sum256(version.DocumentJSON)
 	if version.ContentSHA256 != hex.EncodeToString(digest[:]) {
-		return builder.Document{}, fmt.Errorf("builder version checksum mismatch: %w", ErrValidation)
+		return builder.RawDocumentMetadata{}, fmt.Errorf("builder version checksum mismatch: %w", ErrValidation)
 	}
-	var document builder.Document
-	decoder := json.NewDecoder(bytes.NewReader(version.DocumentJSON))
-	decoder.DisallowUnknownFields()
-	decoder.UseNumber()
-	if err := decoder.Decode(&document); err != nil {
-		return builder.Document{}, fmt.Errorf("decode builder version: %w: %v", ErrValidation, err)
+	metadata, canonical, err := builder.InspectRawDocumentJSON(version.DocumentJSON)
+	if err != nil {
+		return builder.RawDocumentMetadata{}, fmt.Errorf("decode raw builder version: %w: %v", ErrValidation, err)
 	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return builder.Document{}, fmt.Errorf("builder version contains trailing JSON: %w", ErrValidation)
+	if !bytes.Equal(version.DocumentJSON, canonical) {
+		return builder.RawDocumentMetadata{}, fmt.Errorf("builder version JSON is not canonical: %w", ErrValidation)
 	}
-	revision, err := StorageRevision(document.Revision)
-	if err != nil || document.ID != documentID || document.SchemaVersion != version.SchemaVersion || revision != version.SourceRevision {
-		return builder.Document{}, fmt.Errorf("builder version identity mirrors mismatch: %w", ErrValidation)
+	revision, err := StorageRevision(metadata.Revision)
+	if err != nil || metadata.ID != documentID || metadata.SchemaVersion != version.SchemaVersion || revision != version.SourceRevision {
+		return builder.RawDocumentMetadata{}, fmt.Errorf("builder version identity mirrors mismatch: %w", ErrValidation)
 	}
-	return document, nil
+	return metadata, nil
 }
 
 func (service *Service) normalizeVersionPage(page PageRequest) (PageRequest, error) {

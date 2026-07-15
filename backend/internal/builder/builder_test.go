@@ -735,6 +735,55 @@ func TestMigrationContinuityOwnershipAndValidation(t *testing.T) {
 	}
 }
 
+func TestRawJSONMigrationRunsBeforeTypedDocumentDecode(t *testing.T) {
+	metadata, canonical, err := InspectRawDocumentJSON([]byte(`{"id":"legacy-doc","templatePackageId":"personal-site","schemaVersion":1,"revision":0,"legacy":{"kept":true}}`))
+	if err != nil || metadata.ID != "legacy-doc" || metadata.TemplatePackageID != "personal-site" || metadata.SchemaVersion != 1 || metadata.Revision != 0 || string(canonical) != `{"id":"legacy-doc","templatePackageId":"personal-site","schemaVersion":1,"revision":0,"legacy":{"kept":true}}` {
+		t.Fatalf("raw inspection metadata=%#v canonical=%s err=%v", metadata, canonical, err)
+	}
+	migrations := NewMigrationRegistry()
+	if err := migrations.Register(1, 2, func(value map[string]any) (map[string]any, error) {
+		value["schemaVersion"] = json.Number("2")
+		value["name"] = value["legacyName"]
+		delete(value, "legacyName")
+		return value, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := MigrateRawJSON([]byte(`{"legacyName":"renamed","schemaVersion":1}`), 2, migrations)
+	if err != nil || string(migrated) != `{"name":"renamed","schemaVersion":2}` {
+		t.Fatalf("raw migration result=%s err=%v", migrated, err)
+	}
+	if _, err := RunMigrations(map[string]any{"schemaVersion": json.Number("1")}, 2, migrations); err != nil {
+		t.Fatalf("json.Number schema version was rejected: %v", err)
+	}
+	if _, err := RunMigrations(map[string]any{"schemaVersion": json.Number("1.0")}, 2, migrations); err == nil {
+		t.Fatal("fractional lexical schema version was accepted")
+	}
+
+	current, err := json.Marshal(FixtureDocument())
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := MigrateRawDocumentJSON(current, nil, FixtureRegistry())
+	if err != nil || document.ID != FixtureDocument().ID {
+		t.Fatalf("current raw document result=%#v err=%v", document, err)
+	}
+	var currentMap map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(current))
+	decoder.UseNumber()
+	if err := decoder.Decode(&currentMap); err != nil {
+		t.Fatal(err)
+	}
+	currentMap["legacyUnknown"] = true
+	unknown, err := json.Marshal(currentMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MigrateRawDocumentJSON(unknown, nil, FixtureRegistry()); err == nil || !strings.Contains(err.Error(), "decode migrated builder document") || !strings.Contains(err.Error(), "legacyUnknown") {
+		t.Fatalf("unknown field reached typed document: %v", err)
+	}
+}
+
 func TestUpdatePropsRoundTrip(t *testing.T) {
 	before := FixtureDocument()
 	after, inverse, err := ApplyCommand(before, FixtureRegistry(), Command{

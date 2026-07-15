@@ -143,7 +143,7 @@ func (s *mySQLBuilderStore) scanRawVersion(scanner rowScanner, documentID string
 	if err := scanner.Scan(&version.ID, &version.DocumentID, &version.VersionNumber, &version.SourceRevision, &version.SchemaVersion, &version.Label, &version.Description, &version.ContentSHA256, &version.CreatedBy, &version.CreatedAt, &version.DocumentJSON); err != nil {
 		return builderapp.StoredVersion{}, err
 	}
-	logical, document, err := s.decodeRawSnapshot(version.DocumentJSON)
+	logical, metadata, err := s.decodeRawSnapshot(version.DocumentJSON)
 	if err != nil {
 		return builderapp.StoredVersion{}, err
 	}
@@ -152,8 +152,8 @@ func (s *mySQLBuilderStore) scanRawVersion(scanner rowScanner, documentID string
 	if err := validatePersistentVersionSummary(version.VersionSummary, documentID); err != nil {
 		return builderapp.StoredVersion{}, err
 	}
-	revision, err := builderapp.StorageRevision(document.Revision)
-	if err != nil || document.ID != version.DocumentID || document.SchemaVersion != version.SchemaVersion || revision != version.SourceRevision || !validSnapshotDigest(version.ContentSHA256, logical) {
+	revision, err := builderapp.StorageRevision(metadata.Revision)
+	if err != nil || metadata.ID != version.DocumentID || metadata.SchemaVersion != version.SchemaVersion || revision != version.SourceRevision || !validSnapshotDigest(version.ContentSHA256, logical) {
 		return builderapp.StoredVersion{}, validationError("builder version snapshot mirrors are inconsistent", nil)
 	}
 	return version, nil
@@ -298,12 +298,12 @@ func (s *mySQLBuilderStore) getTemplateVersion(ctx context.Context, templateID s
 	version.Template.OwnerID = ownerID.String
 	version.Template.CurrentVersionNumber = nullUint64(current)
 	version.Template.CreatedAt, version.Template.UpdatedAt, version.CreatedAt = version.Template.CreatedAt.UTC(), version.Template.UpdatedAt.UTC(), version.CreatedAt.UTC()
-	logical, document, err := s.decodeRawSnapshot(version.DocumentJSON)
+	logical, metadata, err := s.decodeRawSnapshot(version.DocumentJSON)
 	if err != nil {
 		return builderapp.StoredTemplateVersion{}, err
 	}
 	version.DocumentJSON = logical
-	if err := validateRawTemplateVersionSnapshot(version.Template, version, document); err != nil {
+	if err := validateRawTemplateVersionSnapshot(version.Template, version, metadata); err != nil {
 		return builderapp.StoredTemplateVersion{}, err
 	}
 	return version.Clone(), nil
@@ -313,23 +313,19 @@ func (s *mySQLBuilderStore) getTemplateVersion(ctx context.Context, templateID s
 // schema migration. Historical rows must remain byte-for-byte addressable; the
 // application layer migrates an independently decoded document only when it is
 // restored into the mutable draft.
-func (s *mySQLBuilderStore) decodeRawSnapshot(snapshot []byte) (json.RawMessage, builder.Document, error) {
+func (s *mySQLBuilderStore) decodeRawSnapshot(snapshot []byte) (json.RawMessage, builder.RawDocumentMetadata, error) {
 	logical, err := decodeLosslessJSONWithinLimit(snapshot, s.limits.MaxSnapshotJSONBytes)
 	if err != nil {
-		return nil, builder.Document{}, fmt.Errorf("decode builder snapshot storage envelope: %w", err)
+		return nil, builder.RawDocumentMetadata{}, fmt.Errorf("decode builder snapshot storage envelope: %w", err)
 	}
-	var document builder.Document
-	if err := decodeSingleJSON(logical, &document); err != nil {
-		return nil, builder.Document{}, validationError("decode raw builder snapshot", err)
-	}
-	canonical, err := json.Marshal(document)
+	metadata, canonical, err := builder.InspectRawDocumentJSON(logical)
 	if err != nil {
-		return nil, builder.Document{}, validationError("canonicalize raw builder snapshot", err)
+		return nil, builder.RawDocumentMetadata{}, validationError("decode raw builder snapshot", err)
 	}
 	if !bytes.Equal(logical, canonical) {
-		return nil, builder.Document{}, validationError("builder snapshot logical bytes are not canonical", nil)
+		return nil, builder.RawDocumentMetadata{}, validationError("builder snapshot logical bytes are not canonical", nil)
 	}
-	return append(json.RawMessage(nil), logical...), document, nil
+	return append(json.RawMessage(nil), logical...), metadata, nil
 }
 
 func mapVersionReadError(operation string, err error) error {
@@ -435,11 +431,11 @@ func validatePersistentVersionSummary(version builderapp.VersionSummary, documen
 	return validatePersistentVersionText(version.Label, version.Description)
 }
 
-func validateRawTemplateVersionSnapshot(template builderapp.TemplateSummary, version builderapp.StoredTemplateVersion, document builder.Document) error {
+func validateRawTemplateVersionSnapshot(template builderapp.TemplateSummary, version builderapp.StoredTemplateVersion, metadata builder.RawDocumentMetadata) error {
 	if err := validatePersistentVersionIdentity(template.ID, version.ID, version.VersionNumber); err != nil {
 		return err
 	}
-	if template.CurrentVersionNumber == nil || *template.CurrentVersionNumber == 0 || *template.CurrentVersionNumber > builderapp.MaxJavaScriptSafeInteger || version.TemplateID != template.ID || !reflect.DeepEqual(version.Template, template) || version.SchemaVersion <= 0 || version.SchemaVersion != document.SchemaVersion || document.TemplatePackageID != template.TemplatePackageID || !validSnapshotDigest(version.ContentSHA256, version.DocumentJSON) {
+	if template.CurrentVersionNumber == nil || *template.CurrentVersionNumber == 0 || *template.CurrentVersionNumber > builderapp.MaxJavaScriptSafeInteger || version.TemplateID != template.ID || !reflect.DeepEqual(version.Template, template) || version.SchemaVersion <= 0 || version.SchemaVersion != metadata.SchemaVersion || metadata.TemplatePackageID != template.TemplatePackageID || !validSnapshotDigest(version.ContentSHA256, version.DocumentJSON) {
 		return validationError("builder template version snapshot mirrors are inconsistent", nil)
 	}
 	return nil

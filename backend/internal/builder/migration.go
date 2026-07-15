@@ -1,7 +1,11 @@
 package builder
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 )
 
@@ -57,8 +61,129 @@ func schemaVersion(v map[string]any) (int, error) {
 		if n > 0 && n <= maxSafeInteger && math.Trunc(n) == n {
 			return int(n), nil
 		}
+	case json.Number:
+		value, err := n.Int64()
+		if err == nil && value > 0 && value <= maxSafeInteger {
+			return int(value), nil
+		}
 	}
 	return 0, fmt.Errorf("invalid builder schemaVersion: expected a positive integer")
+}
+
+// RawDocumentMetadata contains only stable envelope fields needed before a
+// historical document is migrated into the current strong model.
+type RawDocumentMetadata struct {
+	ID                string
+	TemplatePackageID string
+	SchemaVersion     int
+	Revision          int
+}
+
+// InspectRawDocumentJSON performs a strict single-value generic decode with
+// json.Number, preserves unknown historical structure, and returns canonical
+// bytes plus the stable mirror fields understood across schema generations.
+func InspectRawDocumentJSON(input []byte) (RawDocumentMetadata, json.RawMessage, error) {
+	value, canonical, err := decodeRawJSONObject(input)
+	if err != nil {
+		return RawDocumentMetadata{}, nil, err
+	}
+	id, ok := value["id"].(string)
+	if !ok || id == "" {
+		return RawDocumentMetadata{}, nil, fmt.Errorf("raw builder document id must be a non-empty string")
+	}
+	templatePackageID, ok := value["templatePackageId"].(string)
+	if !ok || templatePackageID == "" {
+		return RawDocumentMetadata{}, nil, fmt.Errorf("raw builder document templatePackageId must be a non-empty string")
+	}
+	version, err := schemaVersion(value)
+	if err != nil {
+		return RawDocumentMetadata{}, nil, err
+	}
+	revision, err := nonNegativeSafeInteger(value["revision"])
+	if err != nil {
+		return RawDocumentMetadata{}, nil, fmt.Errorf("invalid builder revision: %w", err)
+	}
+	return RawDocumentMetadata{ID: id, TemplatePackageID: templatePackageID, SchemaVersion: version, Revision: revision}, canonical, nil
+}
+
+// MigrateRawJSON applies an instance-scoped migration chain to a generically
+// decoded object before any current-schema typed decoder sees the payload.
+func MigrateRawJSON(input []byte, target int, migrations *MigrationRegistry) (json.RawMessage, error) {
+	value, _, err := decodeRawJSONObject(input)
+	if err != nil {
+		return nil, err
+	}
+	migrated, err := RunMigrations(value, target, migrations)
+	if err != nil {
+		return nil, err
+	}
+	canonical, err := json.Marshal(migrated)
+	if err != nil {
+		return nil, fmt.Errorf("canonicalize migrated builder JSON: %w", err)
+	}
+	return canonical, nil
+}
+
+// MigrateRawDocumentJSON migrates raw historical JSON first, then strictly
+// decodes and validates the resulting current-schema Document.
+func MigrateRawDocumentJSON(input []byte, migrations *MigrationRegistry, components *Registry) (Document, error) {
+	migrated, err := MigrateRawJSON(input, CurrentSchemaVersion, migrations)
+	if err != nil {
+		return Document{}, err
+	}
+	var document Document
+	if err := unmarshalJSONUseNumber(migrated, &document); err != nil {
+		return Document{}, fmt.Errorf("decode migrated builder document: %w", err)
+	}
+	if problems := ValidateDocument(document, components); len(problems) != 0 {
+		return Document{}, fmt.Errorf("validate migrated builder document: %s at %s", problems[0].Code, problems[0].Path)
+	}
+	return document, nil
+}
+
+func decodeRawJSONObject(input []byte) (map[string]any, json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(input))
+	decoder.UseNumber()
+	var value map[string]any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, nil, fmt.Errorf("decode raw builder JSON: %w", err)
+	}
+	if value == nil {
+		return nil, nil, fmt.Errorf("raw builder JSON must be an object")
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if err == nil {
+			err = fmt.Errorf("JSON contains a trailing value")
+		}
+		return nil, nil, fmt.Errorf("decode raw builder JSON: %w", err)
+	}
+	var canonical bytes.Buffer
+	if err := json.Compact(&canonical, input); err != nil {
+		return nil, nil, fmt.Errorf("canonicalize raw builder JSON: %w", err)
+	}
+	return value, append(json.RawMessage(nil), canonical.Bytes()...), nil
+}
+
+func nonNegativeSafeInteger(raw any) (int, error) {
+	var value float64
+	switch number := raw.(type) {
+	case int:
+		value = float64(number)
+	case float64:
+		value = number
+	case json.Number:
+		parsed, err := number.Int64()
+		if err != nil || parsed < 0 || parsed > maxSafeInteger {
+			return 0, fmt.Errorf("expected a non-negative safe integer")
+		}
+		return int(parsed), nil
+	default:
+		return 0, fmt.Errorf("expected a non-negative safe integer")
+	}
+	if value < 0 || value > maxSafeInteger || math.Trunc(value) != value {
+		return 0, fmt.Errorf("expected a non-negative safe integer")
+	}
+	return int(value), nil
 }
 
 // RunMigrations clones both sides of each transition. A failed or malformed
@@ -107,8 +232,9 @@ func RunMigrations(input map[string]any, target int, r *MigrationRegistry) (map[
 	return cloneAnyMap(value)
 }
 
-// MigrateDocument returns a validated clone for v1. Future versions will first
-// use RunMigrations on persisted raw JSON and only then decode the strong model.
+// MigrateDocument returns a validated clone of an already strongly decoded
+// current-schema document. Historical persistence paths must instead use
+// MigrateRawDocumentJSON so migrations run before current typed decoding.
 func MigrateDocument(input Document, components *Registry) (Document, error) {
 	if input.SchemaVersion > CurrentSchemaVersion {
 		return Document{}, fmt.Errorf("unsupported builder schema version %d; current version is %d", input.SchemaVersion, CurrentSchemaVersion)

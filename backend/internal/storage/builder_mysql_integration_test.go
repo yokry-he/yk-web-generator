@@ -1437,6 +1437,61 @@ func TestMySQLBuilderRepositoryVersionsRoundTripAndPage(t *testing.T) {
 	}
 }
 
+func TestMySQLBuilderRepositoryReadsLegacyRawBeforeServiceMigration(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "version_legacy_raw")
+	payload, err := json.Marshal(stored.Document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := builderapp.StoredVersion{VersionSummary: builderapp.VersionSummary{ID: "bver_legacy_raw", DocumentID: stored.Document.ID, VersionNumber: 1, SourceRevision: 0, SchemaVersion: stored.Document.SchemaVersion, ContentSHA256: snapshotDigest(payload), CreatedBy: "user_test", CreatedAt: stored.CreatedAt.Add(time.Second)}, DocumentJSON: payload}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { return store.CreateVersion(t.Context(), version) }); err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.UseNumber()
+	if err := decoder.Decode(&raw); err != nil {
+		t.Fatal(err)
+	}
+	raw["legacyUnknown"] = map[string]any{"heading": "kept raw"}
+	legacy, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyHash := snapshotDigest(legacy)
+	legacyEnvelope, err := encodeLosslessJSONWithinLimit(legacy, builderapp.DefaultLimits().MaxSnapshotJSONBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_versions SET document_json=?,content_sha256=? WHERE id=?`, legacyEnvelope, legacyHash, version.ID); err != nil {
+		t.Fatal(err)
+	}
+	rawTransactions := NewMySQLTransactions(db, rejectingRegistryProvider{}, builderapp.DefaultLimits())
+	read, err := rawTransactions.ReadStore().GetVersion(t.Context(), stored.Document.ID, version.ID)
+	if err != nil || !bytes.Equal(read.DocumentJSON, legacy) || read.ContentSHA256 != legacyHash {
+		t.Fatalf("legacy raw storage read=%#v err=%v", read, err)
+	}
+	service, err := builderapp.NewService(transactions, integrationClock{stored.UpdatedAt.Add(time.Minute)}, &integrationIDGenerator{values: []string{"bver_unused_protection"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.RestoreVersion(t.Context(), builderapp.NewActor("user_test", nil), stored.Document.ID, version.ID, builderapp.RestoreVersionRequest{BaseRevision: 0})
+	if !errors.Is(err, builderapp.ErrValidation) || !strings.Contains(err.Error(), "migrate builder version from raw JSON") {
+		t.Fatalf("legacy raw did not reach service migration boundary: %v", err)
+	}
+	var afterJSON []byte
+	var afterHash string
+	var versionCount int
+	if err := db.QueryRowContext(t.Context(), `SELECT document_json,content_sha256 FROM yk_builder_versions WHERE id=?`, version.ID).Scan(&afterJSON, &afterHash); err != nil || !bytes.Equal(afterJSON, legacyEnvelope) || afterHash != legacyHash {
+		t.Fatalf("rejected migration mutated raw history: bytesEqual=%v hash=%s err=%v", bytes.Equal(afterJSON, legacyEnvelope), afterHash, err)
+	}
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM yk_builder_versions WHERE document_id=?`, stored.Document.ID).Scan(&versionCount); err != nil || versionCount != 1 {
+		t.Fatalf("rejected migration persisted protection version: count=%d err=%v", versionCount, err)
+	}
+}
+
 func TestMySQLBuilderServiceConcurrentVersionCreationAllocatesOncePerSnapshot(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
