@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { extname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { parse as parseSfc } from '@vue/compiler-sfc'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import ts from 'typescript'
@@ -23,6 +24,13 @@ const testDirectories = new Set([
 
 function normalizedPath(path: string): string {
   return path.split(/[\\/]+/).join('/')
+}
+
+function isDndModuleSpecifier(specifier: string): boolean {
+  return (
+    specifier === dndDependency ||
+    specifier.startsWith(`${dndDependency}/`)
+  )
 }
 
 function filesystemPath(url: URL): string {
@@ -112,29 +120,34 @@ function moduleSpecifiersFromFile(fileName: string, source: string): string[] {
     return moduleSpecifiersFromSource(fileName, source)
   }
 
+  const invalidSfc = (): never => {
+    throw new Error(`Invalid Vue SFC: ${normalizedPath(fileName)}`)
+  }
+  let parsed: ReturnType<typeof parseSfc>
+  try {
+    parsed = parseSfc(source, { filename: fileName })
+  } catch {
+    return invalidSfc()
+  }
+  if (parsed.errors.length > 0) return invalidSfc()
+
   const specifiers: string[] = []
-  const scriptPattern = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi
-  let match: RegExpExecArray | null
-  let index = 0
-  while ((match = scriptPattern.exec(source)) !== null) {
-    const attributes = match[1] ?? ''
-    const content = match[2] ?? ''
-    const languageMatch =
-      /\blang\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(attributes)
-    const language = (
-      languageMatch?.[1] ??
-      languageMatch?.[2] ??
-      languageMatch?.[3] ??
-      'ts'
-    ).toLowerCase()
+  const blocks = [parsed.descriptor.script, parsed.descriptor.scriptSetup]
+    .filter((block) => block !== null)
+    .sort((left, right) => left.loc.start.offset - right.loc.start.offset)
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index]!
+    if (block.src !== undefined) specifiers.push(block.src)
+    if (block.content.length === 0) continue
+
+    const language = block.lang?.toLowerCase()
     const extension = language === 'tsx' || language === 'jsx' ? language : 'ts'
     specifiers.push(
       ...moduleSpecifiersFromSource(
         `${fileName}.script-${index}.${extension}`,
-        content,
+        block.content,
       ),
     )
-    index += 1
   }
   return specifiers
 }
@@ -200,6 +213,36 @@ describe('builder editor capabilities', () => {
 })
 
 describe('builder DnD dependency boundary', () => {
+  it('matches only the package root and its subpaths', () => {
+    expect(isDndModuleSpecifier(dndDependency)).toBe(true)
+    expect(isDndModuleSpecifier(`${dndDependency}/sortable`)).toBe(true)
+    expect(isDndModuleSpecifier(`${dndDependency}/composables`)).toBe(true)
+    expect(isDndModuleSpecifier(`${dndDependency}/utilities`)).toBe(true)
+    expect(isDndModuleSpecifier(`./${dndDependency}`)).toBe(false)
+    expect(isDndModuleSpecifier(`${dndDependency}-lookalike`)).toBe(false)
+  })
+
+  it('detects root and subpath module syntax through the TypeScript AST', () => {
+    const source = `
+      import root from '${dndDependency}'
+      export { sortable } from '${dndDependency}/sortable'
+      type Composable = import('${dndDependency}/composables').Composable
+      const utilities = import('${dndDependency}/utilities')
+      import relative from './${dndDependency}'
+    `
+
+    expect(
+      moduleSpecifiersFromSource('fixture.ts', source).filter(
+        isDndModuleSpecifier,
+      ),
+    ).toEqual([
+      dndDependency,
+      `${dndDependency}/sortable`,
+      `${dndDependency}/composables`,
+      `${dndDependency}/utilities`,
+    ])
+  })
+
   it('parses only real TypeScript module specifiers', () => {
     const source = `
       import value from 'static-module'
@@ -247,13 +290,59 @@ describe('builder DnD dependency boundary', () => {
     ])
   })
 
+  it('parses SFC script src and inline script blocks with the official contract', () => {
+    expect(
+      moduleSpecifiersFromFile(
+        'external-root.vue',
+        `<script src="${dndDependency}"></script>`,
+      ),
+    ).toEqual([dndDependency])
+    expect(
+      moduleSpecifiersFromFile(
+        'external-subpath.vue',
+        `<script src="${dndDependency}/sortable"></script>`,
+      ),
+    ).toEqual([`${dndDependency}/sortable`])
+
+    const inline = `
+      <template><div>${dndDependency}/template-only</div></template>
+      <script lang="ts">
+        export { value } from '${dndDependency}/composables'
+      </script>
+      <script setup lang="ts">
+        const utility = import('${dndDependency}/utilities')
+      </script>
+    `
+    expect(moduleSpecifiersFromFile('inline.vue', inline)).toEqual([
+      `${dndDependency}/composables`,
+      `${dndDependency}/utilities`,
+    ])
+  })
+
+  it('fails malformed SFCs with the file path but without source disclosure', () => {
+    const malformed = `
+      <script>const secret = 'SECRET_SOURCE'</script>
+      <script>export default {}</script>
+    `
+    let thrown: unknown
+    try {
+      moduleSpecifiersFromFile('/virtual/broken.vue', malformed)
+    } catch (error) {
+      thrown = error
+    }
+
+    expect(thrown).toBeInstanceOf(Error)
+    expect((thrown as Error).message).toContain('/virtual/broken.vue')
+    expect((thrown as Error).message).not.toContain('SECRET_SOURCE')
+  })
+
   it('keeps the third-party import in the production provider only', () => {
     const sourceUrl = new URL('../../../', import.meta.url)
     const sourceRoot = filesystemPath(sourceUrl)
     const matches = productionFiles(sourceRoot)
       .filter((file) =>
-        moduleSpecifiersFromFile(file, readFileSync(file, 'utf8')).includes(
-          dndDependency,
+        moduleSpecifiersFromFile(file, readFileSync(file, 'utf8')).some(
+          isDndModuleSpecifier,
         ),
       )
       .map((file) => normalizedPath(relative(sourceRoot, file)))
