@@ -36,6 +36,11 @@ type commandErrorBody struct {
 	Message string `json:"message"`
 }
 
+var replayableCommandErrors = []error{
+	ErrValidation, ErrDocumentConflict, ErrPageConflict, ErrCommandScope,
+	ErrRevisionOutOfRange, ErrLimitExceeded, ErrTemplatePackageUnsupported,
+}
+
 func commandBatchFingerprint(batch CommandBatch) (json.RawMessage, string, error) {
 	canonical, err := json.Marshal(commandFingerprintInput{
 		DocumentID:       batch.DocumentID,
@@ -164,14 +169,26 @@ func validateCompletedCommandReplay(receipt CommandReceipt, envelope commandSucc
 }
 
 func validateCommandResponseLimit(maxBytes int) error {
-	failure, err := commandFailureResponse(ErrLimitExceeded)
-	if err != nil {
-		return err
-	}
-	if maxBytes < len(failure.JSON) {
+	minimum, _ := maxReplayableCommandFailureBytes()
+	if maxBytes < minimum {
 		return fmt.Errorf("builder snapshot response limit cannot persist terminal failures: %w", ErrInvalidArgument)
 	}
 	return nil
+}
+
+func maxReplayableCommandFailureBytes() (int, error) {
+	maximum := 0
+	var longest error
+	for _, candidate := range replayableCommandErrors {
+		response, err := commandFailureResponse(candidate)
+		if err != nil {
+			continue
+		}
+		if len(response.JSON) > maximum {
+			maximum, longest = len(response.JSON), candidate
+		}
+	}
+	return maximum, longest
 }
 
 func corruptCommandReplay(message string, cause error) error {
@@ -182,10 +199,8 @@ func corruptCommandReplay(message string, cause error) error {
 }
 
 func receiptError(code string) error {
-	for _, candidate := range []error{
-		ErrInvalidArgument, ErrNotFound, ErrValidation, ErrDocumentConflict, ErrPageConflict,
-		ErrCommandScope, ErrRevisionOutOfRange, ErrLimitExceeded, ErrTemplatePackageUnsupported,
-	} {
+	candidates := append([]error{ErrInvalidArgument, ErrNotFound}, replayableCommandErrors...)
+	for _, candidate := range candidates {
 		if Code(candidate) == code {
 			return candidate
 		}
@@ -194,10 +209,7 @@ func receiptError(code string) error {
 }
 
 func replayableCommandError(err error) bool {
-	for _, candidate := range []error{
-		ErrValidation, ErrDocumentConflict, ErrPageConflict, ErrCommandScope,
-		ErrRevisionOutOfRange, ErrLimitExceeded, ErrTemplatePackageUnsupported,
-	} {
+	for _, candidate := range replayableCommandErrors {
 		if errors.Is(err, candidate) {
 			return true
 		}

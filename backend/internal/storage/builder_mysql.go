@@ -22,19 +22,24 @@ type builderSQLExecutor interface {
 // MySQLTransactions owns the database boundary; callback stores are always
 // bound to the one sql.Tx created for that callback.
 type MySQLTransactions struct {
-	db       *sql.DB
-	registry builderapp.RegistryProvider
-	limits   builderapp.Limits
+	db               *sql.DB
+	registry         builderapp.RegistryProvider
+	limits           builderapp.Limits
+	configurationErr error
 }
 
 func NewMySQLTransactions(db *sql.DB, registry builderapp.RegistryProvider, limits builderapp.Limits) *MySQLTransactions {
 	if limits == (builderapp.Limits{}) {
 		limits = builderapp.DefaultLimits()
 	}
-	return &MySQLTransactions{db: db, registry: registry, limits: limits}
+	_, configurationErr := receiptResponseEnvelopeLimit(limits.MaxSnapshotJSONBytes)
+	return &MySQLTransactions{db: db, registry: registry, limits: limits, configurationErr: configurationErr}
 }
 
 func (transactions *MySQLTransactions) WithinTransaction(ctx context.Context, callback func(builderapp.Store) error) error {
+	if transactions != nil && transactions.configurationErr != nil {
+		return transactions.configurationErr
+	}
 	if transactions == nil || transactions.db == nil || callback == nil {
 		return fmt.Errorf("mysql builder transaction arguments: %w", builderapp.ErrInvalidArgument)
 	}

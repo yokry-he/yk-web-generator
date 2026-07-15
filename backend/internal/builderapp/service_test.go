@@ -571,8 +571,8 @@ func TestNewServiceRequiresDependenciesAndDefaultsOnlyCompleteZeroLimits(t *test
 	}
 	partial := Limits{MaxPages: 1}
 	service, err = NewService(transactions, clockFake{}, &recordingIDGenerator{}, registryProviderFake{}, auditSinkFake{}, partial)
-	if err != nil || service.limits != partial {
-		t.Fatalf("partial limits were unexpectedly defaulted: limits=%+v err=%v", service.limits, err)
+	if !errors.Is(err, ErrInvalidArgument) || service != nil {
+		t.Fatalf("partial limits without a terminal response budget were accepted: service=%v err=%v", service, err)
 	}
 }
 

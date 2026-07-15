@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +29,10 @@ var stableReceiptErrorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 const receiptResponseEnvelopeOverhead = 4096
 
 func marshalReceiptResponseEnvelope(receipt builderapp.CommandReceipt, logicalLimit int) ([]byte, error) {
+	outerLimit, err := receiptResponseEnvelopeLimit(logicalLimit)
+	if err != nil {
+		return nil, err
+	}
 	if logicalLimit <= 0 || len(receipt.ResponseJSON) > logicalLimit {
 		return nil, fmt.Errorf("receipt logical response exceeds %d bytes: %w", logicalLimit, builderapp.ErrLimitExceeded)
 	}
@@ -37,11 +40,25 @@ func marshalReceiptResponseEnvelope(receipt builderapp.CommandReceipt, logicalLi
 	if err != nil {
 		return nil, fmt.Errorf("marshal receipt response envelope: %w", err)
 	}
-	outerLimit := base64.StdEncoding.EncodedLen(logicalLimit) + receiptResponseEnvelopeOverhead
 	if len(envelope) > outerLimit {
 		return nil, fmt.Errorf("receipt response envelope exceeds %d bytes: %w", outerLimit, builderapp.ErrLimitExceeded)
 	}
 	return envelope, nil
+}
+
+func receiptResponseEnvelopeLimit(logicalLimit int) (int, error) {
+	if logicalLimit <= 0 {
+		return 0, fmt.Errorf("receipt logical response limit is invalid: %w", builderapp.ErrLimitExceeded)
+	}
+	maxInt := int(^uint(0) >> 1)
+	groups := logicalLimit / 3
+	if logicalLimit%3 != 0 {
+		groups++
+	}
+	if groups > (maxInt-receiptResponseEnvelopeOverhead)/4 {
+		return 0, fmt.Errorf("receipt response envelope limit overflows int: %w", builderapp.ErrLimitExceeded)
+	}
+	return groups*4 + receiptResponseEnvelopeOverhead, nil
 }
 
 // Transaction A only validates diagnostic ownership before inserting a new
@@ -229,7 +246,10 @@ func scanReceipt(scanner rowScanner, logicalLimit int) (builderapp.CommandReceip
 	}
 	receipt.ExpiresAt, receipt.CreatedAt = receipt.ExpiresAt.UTC(), receipt.CreatedAt.UTC()
 	if len(responseJSON) != 0 {
-		outerLimit := base64.StdEncoding.EncodedLen(logicalLimit) + receiptResponseEnvelopeOverhead
+		outerLimit, err := receiptResponseEnvelopeLimit(logicalLimit)
+		if err != nil {
+			return builderapp.CommandReceipt{}, validationError("persisted receipt response limit is invalid", err)
+		}
 		if len(responseJSON) > outerLimit {
 			return builderapp.CommandReceipt{}, validationError("persisted receipt response envelope exceeds safe bound", builderapp.ErrLimitExceeded)
 		}
@@ -276,7 +296,7 @@ func validateReceiptState(receipt builderapp.CommandReceipt) error {
 			return validationError("persisted completed receipt state is invalid", nil)
 		}
 	case builderapp.ReceiptFailed:
-		if receipt.ProcessingToken != "" || receipt.ProcessingExpiresAt != nil || receipt.CompletedAt == nil || (receipt.PageID != "") != (receipt.BasePageRevision != nil) || receipt.ResultRevision != nil || receipt.ResultPageRevision != nil || receipt.ResponseETag != "" || (receipt.ResponseOutcome != builderapp.ResponseRejected && receipt.ResponseOutcome != builderapp.ResponseFailed) || !stableReceiptErrorCode.MatchString(receipt.ResponseErrorCode) || !jsonValid(receipt.ResponseJSON) {
+		if receipt.ProcessingToken != "" || receipt.ProcessingExpiresAt != nil || receipt.CompletedAt == nil || receipt.ResultRevision != nil || receipt.ResultPageRevision != nil || receipt.ResponseETag != "" || (receipt.ResponseOutcome != builderapp.ResponseRejected && receipt.ResponseOutcome != builderapp.ResponseFailed) || !stableReceiptErrorCode.MatchString(receipt.ResponseErrorCode) || !jsonValid(receipt.ResponseJSON) {
 			return validationError("persisted failed receipt state is invalid", nil)
 		}
 	}

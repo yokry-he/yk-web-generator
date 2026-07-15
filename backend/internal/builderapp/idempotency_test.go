@@ -169,22 +169,60 @@ func TestCompletedReplayRejectsMalformedOrMismatchedSuccessEnvelope(t *testing.T
 	}
 }
 
-func TestCommandResponseLimitMustFitTerminalFailure(t *testing.T) {
-	failure, err := commandFailureResponse(ErrLimitExceeded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := validateCommandResponseLimit(len(failure.JSON)); err != nil {
-		t.Fatalf("exact terminal failure limit rejected: %v", err)
-	}
-	if err := validateCommandResponseLimit(len(failure.JSON) - 1); !errors.Is(err, ErrInvalidArgument) {
-		t.Fatalf("undersized terminal failure limit accepted: %v", err)
+func TestServiceCommandResponseLimitFitsEveryReplayableFailure(t *testing.T) {
+	minimum, longest := maxReplayableCommandFailureBytes()
+	if errors.Is(longest, ErrLimitExceeded) {
+		t.Fatal("test requires the longest replayable failure to be a non-limit domain error")
 	}
 	limits := DefaultLimits()
-	limits.MaxSnapshotJSONBytes = len(failure.JSON) - 1
+	limits.MaxSnapshotJSONBytes = minimum
 	fixture := newIdempotencyFixtureWithLimits(t, limits)
-	if _, err := fixture.apply(t, fixture.batch("undersized-response-limit")); !errors.Is(err, ErrInvalidArgument) || fixture.transactions.projectionCalls != 0 || fixture.transactions.withinCalls != 0 {
-		t.Fatalf("undersized response configuration reached state: err=%v projections=%d tx=%d", err, fixture.transactions.projectionCalls, fixture.transactions.withinCalls)
+	failure, err := commandFailureResponse(longest)
+	if err != nil || len(failure.JSON) != minimum {
+		t.Fatalf("longest failure response: bytes=%d minimum=%d err=%v", len(failure.JSON), minimum, err)
+	}
+	if err := fixture.transactions.WithinTransaction(t.Context(), func(store Store) error {
+		reserved, err := store.ReserveReceipt(t.Context(), ReceiptReservation{ID: "brec_longest", DocumentID: fixture.documentID, IdempotencyKey: "longest", RequestFingerprint: strings.Repeat("a", 64), ProcessingToken: strings.Repeat("b", 64), ProcessingExpiresAt: fixture.clock.Now().Add(time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: fixture.clock.Now().Add(time.Hour), CreatedAt: fixture.clock.Now()})
+		if err != nil {
+			return err
+		}
+		receipt := reserved.Receipt
+		completedAt := fixture.clock.Now()
+		receipt.Status, receipt.CompletedAt = ReceiptFailed, &completedAt
+		receipt.ResponseOutcome, receipt.ResponseErrorCode, receipt.ResponseJSON = failure.Outcome, failure.ErrorCode, failure.JSON
+		return store.CompleteReceipt(t.Context(), receipt)
+	}); err != nil {
+		t.Fatalf("longest failure did not persist at exact minimum: %v", err)
+	}
+
+	tooSmall := DefaultLimits()
+	tooSmall.MaxSnapshotJSONBytes = minimum - 1
+	if _, err := NewService(fixture.transactions, fixture.clock, &recordingIDGenerator{}, fixture.service.registry, fixture.service.audit, tooSmall); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("constructor accepted response limit below terminal minimum: %v", err)
+	}
+	if _, err := NewService(fixture.transactions, fixture.clock, &recordingIDGenerator{}, fixture.service.registry, fixture.service.audit, DefaultLimits()); err != nil {
+		t.Fatalf("constructor rejected default limits: %v", err)
+	}
+}
+
+func TestFailedReceiptReplaysOriginalInvalidClaimShapes(t *testing.T) {
+	for name, mutate := range map[string]func(*CommandBatch){
+		"page without base page revision": func(batch *CommandBatch) { batch.BasePageRevision = nil },
+		"global with base page revision":  func(batch *CommandBatch) { batch.PageID = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newIdempotencyFixture(t)
+			batch := fixture.batch("invalid-claim")
+			mutate(&batch)
+			first, firstErr := fixture.apply(t, batch)
+			second, secondErr := fixture.apply(t, batch)
+			if !errors.Is(firstErr, ErrCommandScope) || !errors.Is(secondErr, ErrCommandScope) || !second.Replay || !reflect.DeepEqual(first.Response, second.Response) {
+				t.Fatalf("invalid claim replay mismatch: first=%#v err=%v second=%#v err=%v", first, firstErr, second, secondErr)
+			}
+			if fixture.transactions.saveCalls != 0 || fixture.transactions.completeCalls != 1 {
+				t.Fatalf("invalid claim side effects: saves=%d completions=%d", fixture.transactions.saveCalls, fixture.transactions.completeCalls)
+			}
+		})
 	}
 }
 
@@ -424,6 +462,7 @@ func newIdempotencyFixtureWithLimits(t *testing.T, limits Limits) *idempotencyFi
 	stored := storedDocumentForTest(document, 1, "actor-1")
 	stored.PageRevisions = map[string]uint64{"home-page": 1}
 	transactions := newIdempotencyTransactionsFake(StoredProject{ID: document.ProjectID, CreatedBy: "actor-1"}, stored)
+	transactions.maxReceiptBytes = limits.MaxSnapshotJSONBytes
 	clock := &mutableClock{value: time.Date(2026, 7, 15, 2, 0, 0, 0, time.UTC)}
 	ids := &recordingIDGenerator{values: []string{"brec_first", "brec_token_a", "brec_takeover", "brec_token_b", "brec_more", "brec_token_c"}}
 	service, err := NewService(transactions, clock, ids, registryProviderFake{}, auditSinkFake{}, limits)
@@ -490,6 +529,7 @@ type idempotencyTransactionsFake struct {
 	saveCalls         int
 	documentLocks     int
 	projectionCalls   int
+	maxReceiptBytes   int
 	saveErr           error
 	lastReservedToken string
 	lastLockOrder     []string
@@ -656,6 +696,9 @@ func (store *idempotencyStoreFake) SaveDocument(_ context.Context, document Stor
 func (store *idempotencyStoreFake) CompleteReceipt(_ context.Context, receipt CommandReceipt) error {
 	if store.state.receipt == nil || store.state.receipt.ID != receipt.ID || store.state.receipt.Status != ReceiptProcessing || store.state.receipt.ProcessingToken != receipt.ProcessingToken {
 		return ErrProcessingTokenLost
+	}
+	if len(receipt.ResponseJSON) > store.transactions.maxReceiptBytes {
+		return ErrLimitExceeded
 	}
 	store.transactions.completeCalls++
 	completed := receipt.Clone()

@@ -1171,7 +1171,8 @@ func TestMySQLBuilderRepositoryKeepsCompletedReceiptAfterPageDeletion(t *testing
 	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
 	stored := createIntegrationDocument(t, transactions, "receipt_history")
 	now := time.Date(2026, 7, 15, 5, 0, 0, 0, time.UTC)
-	request := builderapp.ReceiptReservation{ID: "receipt_history", DocumentID: stored.Document.ID, IdempotencyKey: "history", RequestFingerprint: strings.Repeat("e", 64), PageID: stored.Document.Pages[0].ID, ProcessingToken: strings.Repeat("f", 64), ProcessingExpiresAt: now.Add(time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: now.Add(time.Hour), CreatedAt: now}
+	basePageRevision := uint64(0)
+	request := builderapp.ReceiptReservation{ID: "receipt_history", DocumentID: stored.Document.ID, IdempotencyKey: "history", RequestFingerprint: strings.Repeat("e", 64), PageID: stored.Document.Pages[0].ID, BasePageRevision: &basePageRevision, ProcessingToken: strings.Repeat("f", 64), ProcessingExpiresAt: now.Add(time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: now.Add(time.Hour), CreatedAt: now}
 	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
 		_, err := store.ReserveReceipt(t.Context(), request)
 		return err
@@ -1290,7 +1291,6 @@ func TestMySQLBuilderRepositoryRejectsMalformedTerminalReceipt(t *testing.T) {
 		{name: "completed global has base page revision", update: "status='completed',base_page_revision=0,result_revision=1,result_page_revision=NULL", envelope: successEnvelope},
 		{name: "failed has result revision", update: "status='failed',result_revision=1,result_page_revision=NULL", envelope: failedEnvelope},
 		{name: "failed has result page revision", update: "status='failed',result_revision=NULL,result_page_revision=1", envelope: failedEnvelope},
-		{name: "failed global has base page revision", update: "status='failed',base_page_revision=0,result_revision=NULL,result_page_revision=NULL", envelope: failedEnvelope},
 		{name: "failed has etag", update: "status='failed',result_revision=NULL,result_page_revision=NULL", envelope: failedETagEnvelope},
 	}
 	for index, test := range tests {
@@ -1648,36 +1648,38 @@ func TestMySQLBuilderRepositoryFailedReceiptRoundTripsStableErrorCode(t *testing
 	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
 	stored := createIntegrationDocument(t, transactions, "receipt_failed")
 	now := time.Date(2026, 7, 15, 10, 0, 0, 0, time.UTC)
-	request := builderapp.ReceiptReservation{ID: "receipt_failed", DocumentID: stored.Document.ID, IdempotencyKey: "failed", RequestFingerprint: strings.Repeat("9", 64), ProcessingToken: strings.Repeat("a", 64), ProcessingExpiresAt: now.Add(time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: now.Add(time.Hour), CreatedAt: now}
-	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { _, err := store.ReserveReceipt(t.Context(), request); return err }); err != nil {
-		t.Fatal(err)
-	}
-	completedAt := now.Add(time.Second)
-	wantBody := json.RawMessage(`{"error": "invalid command"}`)
-	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
-		receipt, err := store.LockReceipt(t.Context(), request.DocumentID, request.IdempotencyKey)
-		if err != nil {
-			return err
+	basePageRevision := uint64(0)
+	for index, request := range []builderapp.ReceiptReservation{
+		{ID: "receipt_failed_page", DocumentID: stored.Document.ID, IdempotencyKey: "failed-page", RequestFingerprint: strings.Repeat("9", 64), PageID: stored.Document.Pages[0].ID, ProcessingToken: strings.Repeat("a", 64), ProcessingExpiresAt: now.Add(time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: now.Add(time.Hour), CreatedAt: now},
+		{ID: "receipt_failed_global", DocumentID: stored.Document.ID, IdempotencyKey: "failed-global", RequestFingerprint: strings.Repeat("8", 64), BasePageRevision: &basePageRevision, ProcessingToken: strings.Repeat("b", 64), ProcessingExpiresAt: now.Add(time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: now.Add(time.Hour), CreatedAt: now},
+	} {
+		completedAt := now.Add(time.Duration(index+1) * time.Second)
+		wantBody := json.RawMessage(`{"error":"invalid command"}`)
+		if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { _, err := store.ReserveReceipt(t.Context(), request); return err }); err != nil {
+			t.Fatal(err)
 		}
-		receipt.Status = builderapp.ReceiptFailed
-		receipt.ResponseOutcome = builderapp.ResponseRejected
-		receipt.ResponseErrorCode = "validation_failed"
-		receipt.ResponseJSON = wantBody
-		receipt.CompletedAt = &completedAt
-		return store.CompleteReceipt(t.Context(), receipt)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
-		result, err := store.ReserveReceipt(t.Context(), request)
-		if err != nil {
-			return err
+		if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+			receipt, err := store.LockReceipt(t.Context(), request.DocumentID, request.IdempotencyKey)
+			if err != nil {
+				return err
+			}
+			receipt.Status, receipt.ResponseOutcome, receipt.ResponseErrorCode = builderapp.ReceiptFailed, builderapp.ResponseRejected, "command_scope_invalid"
+			receipt.ResponseJSON, receipt.CompletedAt = wantBody, &completedAt
+			return store.CompleteReceipt(t.Context(), receipt)
+		}); err != nil {
+			t.Fatal(err)
 		}
-		if result.Disposition != builderapp.ReceiptReplay || result.Receipt.ResponseOutcome != builderapp.ResponseRejected || result.Receipt.ResponseErrorCode != "validation_failed" || !reflect.DeepEqual(result.Receipt.ResponseJSON, wantBody) {
-			return fmt.Errorf("failed receipt replay mismatch: %#v", result)
+		if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+			result, err := store.ReserveReceipt(t.Context(), request)
+			if err != nil {
+				return err
+			}
+			if result.Disposition != builderapp.ReceiptReplay || result.Receipt.PageID != request.PageID || !reflect.DeepEqual(result.Receipt.BasePageRevision, request.BasePageRevision) || result.Receipt.ResponseErrorCode != "command_scope_invalid" || !reflect.DeepEqual(result.Receipt.ResponseJSON, wantBody) {
+				return fmt.Errorf("failed receipt replay mismatch: %#v", result)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
 }

@@ -74,6 +74,9 @@ func NewService(transactions Transactions, clock Clock, ids IDGenerator, registr
 	if limits == (Limits{}) {
 		limits = DefaultLimits()
 	}
+	if err := validateCommandResponseLimit(limits.MaxSnapshotJSONBytes); err != nil {
+		return nil, err
+	}
 	return &Service{transactions: transactions, read: read, clock: clock, ids: ids, registry: registry, audit: audit, limits: limits}, nil
 }
 

@@ -35,6 +35,8 @@ func TestReceiptStateValidationRejectsMalformedCombinations(t *testing.T) {
 	validFailed := builderapp.CommandReceipt{Status: builderapp.ReceiptFailed, CompletedAt: &completed, RequestJSON: json.RawMessage(`{}`), ResponseOutcome: builderapp.ResponseRejected, ResponseErrorCode: "validation_failed", ResponseJSON: json.RawMessage(`{"error":true}`)}
 	for name, receipt := range map[string]builderapp.CommandReceipt{
 		"processing": validProcessing, "completed global": validCompleted, "completed page": validPageCompleted, "failed": validFailed,
+		"failed page without base": cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.PageID = "page_1" }),
+		"failed global with base":  cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.BasePageRevision = &revision }),
 	} {
 		if err := validateReceiptState(receipt); err != nil {
 			t.Fatalf("valid %s receipt rejected: %v", name, err)
@@ -87,6 +89,14 @@ func TestReceiptCompletionInputEnforcesTerminalScopeInvariants(t *testing.T) {
 			t.Fatalf("valid completion %s rejected: %v", name, err)
 		}
 	}
+	for name, receipt := range map[string]builderapp.CommandReceipt{
+		"failed page without base": cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.PageID = "page_1" }),
+		"failed global with base":  cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.BasePageRevision = &revision }),
+	} {
+		if err := validateReceiptCompletionInput(receipt); err != nil {
+			t.Fatalf("valid invalid-claim completion %s rejected: %v", name, err)
+		}
+	}
 	invalid := []builderapp.CommandReceipt{
 		cloneReceiptWith(validPage, func(r *builderapp.CommandReceipt) { r.ResultPageRevision = nil }),
 		cloneReceiptWith(validGlobal, func(r *builderapp.CommandReceipt) { r.ResultPageRevision = &pageRevision }),
@@ -122,6 +132,38 @@ func TestReceiptResponseEnvelopeUsesLogicalInnerLimitAndSafeOuterBound(t *testin
 	receipt.ResponseETag = strings.Repeat("e", receiptResponseEnvelopeOverhead+256)
 	if _, err := marshalReceiptResponseEnvelope(receipt, limit); !errors.Is(err, builderapp.ErrLimitExceeded) {
 		t.Fatalf("malicious outer envelope accepted: %v", err)
+	}
+}
+
+func TestReceiptResponseEnvelopeLimitRejectsIntegerOverflow(t *testing.T) {
+	maxInt := int(^uint(0) >> 1)
+	maxLogical := ((maxInt - receiptResponseEnvelopeOverhead) / 4) * 3
+	limit, err := receiptResponseEnvelopeLimit(maxLogical)
+	if err != nil || limit < maxLogical || limit > maxInt {
+		t.Fatalf("largest safe logical limit rejected: logical=%d outer=%d err=%v", maxLogical, limit, err)
+	}
+	for _, logical := range []int{maxLogical + 1, maxInt} {
+		if _, err := receiptResponseEnvelopeLimit(logical); !errors.Is(err, builderapp.ErrLimitExceeded) {
+			t.Fatalf("overflowing logical limit %d accepted: %v", logical, err)
+		}
+		receipt := builderapp.CommandReceipt{ResponseOutcome: builderapp.ResponseSucceeded, ResponseJSON: json.RawMessage(`{}`)}
+		if _, err := marshalReceiptResponseEnvelope(receipt, logical); !errors.Is(err, builderapp.ErrLimitExceeded) {
+			t.Fatalf("marshal accepted overflowing logical limit %d: %v", logical, err)
+		}
+	}
+}
+
+func TestMySQLTransactionsRejectReceiptLimitOverflowBeforeCallbackOrSQL(t *testing.T) {
+	limits := builderapp.DefaultLimits()
+	limits.MaxSnapshotJSONBytes = int(^uint(0) >> 1)
+	transactions := NewMySQLTransactions(nil, fixtureRegistryProvider{}, limits)
+	called := false
+	err := transactions.WithinTransaction(t.Context(), func(builderapp.Store) error {
+		called = true
+		return nil
+	})
+	if !errors.Is(err, builderapp.ErrLimitExceeded) || called {
+		t.Fatalf("overflowing receipt limit reached transaction callback: called=%v err=%v", called, err)
 	}
 }
 
