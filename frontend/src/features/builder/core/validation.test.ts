@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { createBuilderFixture } from './fixtures'
 import { ComponentRegistry, createFixtureRegistry } from './registry'
 import type { BuilderDocument, BuilderNode } from './types'
-import { validateBuilderDocument } from './validation'
+import { assertPersistedBuilderShape, validateBuilderDocument } from './validation'
 
 const registry = createFixtureRegistry()
 
@@ -36,6 +36,30 @@ function cloneNode(node: BuilderNode, id: string): BuilderNode {
 }
 
 describe('validateBuilderDocument', () => {
+  it('exports iterative persisted node/json/effect shape validation', () => {
+    const document = createBuilderFixture()
+    const root = document.pages[0]!.root
+    const template = structuredClone(root)
+    template.children = { default: [] }
+    let parent = root
+    for (let index = 0; index < 5000; index += 1) {
+      const child = structuredClone(template)
+      child.id = `shape-deep-${index}`
+      child.children = { default: [] }
+      parent.children.default = [child]
+      parent = child
+    }
+    expect(() => assertPersistedBuilderShape(root, 'node')).not.toThrow()
+    expect(() => assertPersistedBuilderShape({ nested: [1, true, null] }, 'json')).not.toThrow()
+    expect(() => assertPersistedBuilderShape({ id: '', enabled: true, intensity: 'low', options: {} }, 'effect')).not.toThrow()
+
+    let getterCalls = 0
+    const hostile = { id: 'x' }
+    Object.defineProperty(hostile, 'kind', { enumerable: true, get() { getterCalls += 1; return 'component' } })
+    expect(() => assertPersistedBuilderShape(hostile, 'node')).toThrow()
+    expect(getterCalls).toBe(0)
+  })
+
   it.each(['id', 'kind', 'componentType', 'componentVersion'] as const)(
     'rejects a node %s accessor without invoking its getter',
     (field) => {

@@ -3,6 +3,7 @@ import { computed, shallowRef, type ComputedRef } from 'vue'
 import { BuilderApiError } from '../api/types'
 import type { BuilderDocumentEnvelope } from '../api/types'
 import {
+  assertPublicBuilderCommandShape,
   cloneBuilderValue,
   type BuilderCommand,
 } from '../core/commands'
@@ -32,12 +33,6 @@ import type {
 
 export type { BuilderSessionApi } from './types'
 
-const publicCommandTypes = new Set<BuilderCommand['type']>([
-  'AddPage', 'UpdatePage', 'MovePage', 'RemovePage', 'UpdateVisibility',
-  'UpdateEffects', 'InsertNode', 'MoveNode', 'RemoveNode', 'DuplicateNode',
-  'WrapNodes', 'UpdateProps', 'UpdateResponsiveValue', 'BindDataSource',
-  'ApplyTheme',
-])
 const repositoryIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const builderEtagPattern = /^builder-([A-Za-z0-9][A-Za-z0-9_-]{0,63})-r(0|[1-9][0-9]*)$/
 const uuidV4Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -177,8 +172,8 @@ function transportError(error: unknown): BuilderSessionTransportError {
 }
 
 function asPublicCommand(command: BuilderCommand): PublicBuilderCommand {
-  if (!publicCommandTypes.has(command.type)) throw new Error(`${command.type} is not a public builder command`)
-  return cloneBuilderValue(command) as PublicBuilderCommand
+  assertPublicBuilderCommandShape(command)
+  return cloneBuilderValue(command)
 }
 
 function createSessionId(source: CryptoSource, used: Set<string>): string {
@@ -399,7 +394,20 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
   }
 
   function freeze(batch: BuilderLogicalBatch): void {
-    if (batch.frozen) return
+    if (batch.frozen) {
+      try {
+        if (batch.payload === undefined) throw new Error('missing frozen payload')
+        for (const command of batch.payload.commands) assertPublicBuilderCommandShape(command)
+      } catch {
+        try {
+          clearRecovery(options.storage, actorId, initial.document.id)
+        } catch (cleanupError) {
+          throw cleanupError
+        }
+        throw new BuilderRecoveryError('recovery_invalid_stored_payload')
+      }
+      return
+    }
     const payload: NonNullable<BuilderLogicalBatch['payload']> = {
       baseRevision: internalState.value.acknowledgedRevision,
       clientSessionId: sessionId,

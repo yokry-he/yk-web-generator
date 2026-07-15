@@ -9,13 +9,78 @@ import type {
   BuilderPage,
 } from './types'
 import {
+  assertPublicBuilderCommandShape,
   executeBuilderCommand,
   findBuilderNode,
   type BuilderCommand,
+  type PublicBuilderCommand,
 } from './commands'
 import { validateBuilderDocument } from './validation'
 
 const registry = createFixtureRegistry()
+
+describe('assertPublicBuilderCommandShape', () => {
+  it.each([
+    [{ type: 'RemoveNode', nodeId: 'hero-main', extra: true }, 'unknown top-level field'],
+    [{ type: 'RestoreSnapshot', document: createBuilderFixture() }, 'inverse-only command'],
+    [{ type: 'UpdatePage', pageId: 'home-page', patch: { title: 'x', unknown: true } }, 'unknown page patch field'],
+    [{ type: 'UpdatePage', pageId: 'home-page', patch: { seo: { title: 'x' } } }, 'incomplete SEO'],
+    [{ type: 'MovePage', pageId: 'home-page', index: -1 }, 'negative page index'],
+    [{ type: 'UpdateVisibility', nodeId: 'hero-main', visibility: { base: true, mobile: false } }, 'unknown visibility field'],
+    [{ type: 'UpdateEffects', nodeId: 'hero-main', effects: [{ id: '', enabled: true, intensity: 'low', options: { nested: {} } }] }, 'nested effect option'],
+    [{ type: 'UpdateProps', nodeId: 'hero-main', patch: { title: 'x' }, removeKeys: ['title'] }, 'overlapping prop removal'],
+    [{ type: 'UpdateResponsiveValue', nodeId: 'hero-main', property: 'layout', breakpoint: 'wide', value: 1 }, 'invalid breakpoint'],
+    [{ type: 'BindDataSource', nodeId: 'hero-main', property: 'title', binding: { sourceId: 'x', path: 'x', extra: true } }, 'unknown binding field'],
+    [{ type: 'DuplicateNode', nodeId: 'hero-main', newIds: { a: 'same', b: 'same' } }, 'duplicate target ID'],
+    [{ type: 'WrapNodes', nodeIds: ['a', 'a'], parentId: 'p', slot: 'default', index: 0, wrapper: node('wrapper') }, 'duplicate wrap ID'],
+    [{ type: 'AddPage', page: { id: 'broken' } }, 'malformed page'],
+    [{ type: 'InsertNode', parentId: 'p', slot: 'default', index: 0, node: { id: 'broken' } }, 'malformed inserted node'],
+  ] as Array<[unknown, string]>)('rejects %s (%s)', (command) => {
+    expect(() => assertPublicBuilderCommandShape(command)).toThrow()
+  })
+
+  it('accepts every public command family without document-relative checks', () => {
+    const commands: PublicBuilderCommand[] = [
+      { type: 'AddPage', page: notesPageFixture() },
+      { type: 'UpdatePage', pageId: 'page', patch: { title: '', seo: { title: '', description: '' } } },
+      { type: 'MovePage', pageId: 'page', index: 0 },
+      { type: 'RemovePage', pageId: 'page' },
+      { type: 'UpdateVisibility', nodeId: 'node', visibility: { base: true, tablet: false } },
+      { type: 'UpdateEffects', nodeId: 'node', effects: [{ id: '', enabled: true, intensity: 'low', options: { delay: 1 } }] },
+      { type: 'InsertNode', parentId: 'parent', slot: 'default', index: 0, node: node('inserted') },
+      { type: 'MoveNode', nodeId: 'node', parentId: 'parent', slot: 'default', index: 0 },
+      { type: 'RemoveNode', nodeId: 'node' },
+      { type: 'DuplicateNode', nodeId: 'node', newIds: { node: 'copy' } },
+      { type: 'WrapNodes', nodeIds: ['node'], parentId: 'parent', slot: 'default', index: 0, wrapper: node('wrapper', 'layout.container', 'container') },
+      { type: 'UpdateProps', nodeId: 'node', patch: { nested: { ok: true } }, removeKeys: ['old'] },
+      { type: 'UpdateResponsiveValue', nodeId: 'node', property: 'layout', breakpoint: 'mobile', value: { columns: 1 } },
+      { type: 'BindDataSource', nodeId: 'node', property: 'title', binding: { sourceId: 'source', path: 'title' } },
+      { type: 'ApplyTheme', themeId: 'theme' },
+    ]
+    for (const command of commands) expect(() => assertPublicBuilderCommandShape(command)).not.toThrow()
+  })
+
+  it('validates a 5000-node inserted subtree iteratively', () => {
+    const root = node('deep-root', 'layout.container', 'container')
+    let parent = root
+    for (let index = 0; index < 5000; index += 1) {
+      const child = node(`deep-command-${index}`, 'layout.container', 'container')
+      parent.children.default = [child]
+      parent = child
+    }
+    expect(() => assertPublicBuilderCommandShape({ type: 'InsertNode', parentId: 'parent', slot: 'default', index: 0, node: root })).not.toThrow()
+  })
+
+  it('rejects hostile command accessors and proxies without invoking getters', () => {
+    let getterCalls = 0
+    const accessor = { type: 'RemoveNode' }
+    Object.defineProperty(accessor, 'nodeId', { enumerable: true, get() { getterCalls += 1; return 'hero-main' } })
+    expect(() => assertPublicBuilderCommandShape(accessor)).toThrow()
+    expect(getterCalls).toBe(0)
+    const proxy = new Proxy({ type: 'RemoveNode', nodeId: 'hero-main' }, { ownKeys() { throw new Error('SHAPE SECRET') } })
+    expect(() => assertPublicBuilderCommandShape(proxy)).toThrow()
+  })
+})
 
 function cloneForAssertion<T>(value: T): T {
   return structuredClone(value)

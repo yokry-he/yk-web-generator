@@ -77,6 +77,7 @@ type ShapeKind =
   | 'seo'
   | 'node'
   | 'effect'
+  | 'effects'
   | 'binding'
   | 'editor'
   | 'responsiveJson'
@@ -93,7 +94,7 @@ interface ShapeTask {
 const SHAPE_FIELDS: Record<
   Exclude<
     ShapeKind,
-    'responsiveJson' | 'responsiveBoolean' | 'json' | 'jsonExit' | 'nodeExit'
+    'responsiveJson' | 'responsiveBoolean' | 'json' | 'jsonExit' | 'nodeExit' | 'effects'
   >,
   readonly string[]
 > = {
@@ -138,11 +139,15 @@ const SHAPE_FIELDS: Record<
   editor: ['locked', 'label'],
 }
 
-function validatePersistedShape(input: unknown): BuilderValidationError[] {
+function validatePersistedShape(
+  input: unknown,
+  rootKind: ShapeKind = 'document',
+  strictIdentifiers = false,
+): BuilderValidationError[] {
   const errors: BuilderValidationError[] = []
   const rootPath: ValidationPath = { segment: '' }
   const tasks: ShapeTask[] = [
-    { kind: 'document', value: input, path: rootPath },
+    { kind: rootKind, value: input, path: rootPath },
   ]
   const activeJson = new WeakSet<object>()
   const activeNodes = new WeakSet<object>()
@@ -181,7 +186,16 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
       return undefined
     }
     const allowed = SHAPE_FIELDS[task.kind as keyof typeof SHAPE_FIELDS]
-    for (const key of Object.keys(task.value)) {
+    for (const key of Reflect.ownKeys(task.value)) {
+      if (typeof key !== 'string') {
+        invalid(task.path, 'Persisted objects cannot contain symbol keys.')
+        continue
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(task.value, key)
+      if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true) {
+        invalid(childPath(task.path, task.path.segment === '' ? key : `.${key}`), `Persisted field ${key} must be an enumerable data property.`)
+        continue
+      }
       if (!allowed.includes(key))
         invalid(
           childPath(task.path, task.path.segment === '' ? key : `.${key}`),
@@ -211,11 +225,15 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
       invalid(path, 'Persisted value must be a plain object.')
       return
     }
-    for (const key of Object.keys(value)) {
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== 'string') {
+        invalid(path, 'Persisted records cannot contain symbol keys.')
+        continue
+      }
       const descriptor = Object.getOwnPropertyDescriptor(value, key)
       const entryPath = childPath(path, `.${key}`)
-      if (descriptor === undefined || !Object.hasOwn(descriptor, 'value'))
-        invalid(entryPath, 'Persisted value must be a data property.')
+      if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true)
+        invalid(entryPath, 'Persisted value must be an enumerable data property.')
       else tasks.push({ kind, value: descriptor.value, path: entryPath })
     }
   }
@@ -224,10 +242,11 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
     path: ValidationPath,
   ): Array<{ value: unknown; path: ValidationPath }> => {
     const entries: Array<{ value: unknown; path: ValidationPath }> = []
-    for (const key of Object.keys(value)) {
-      if (!/^(0|[1-9]\d*)$/.test(key) || Number(key) >= value.length)
+    for (const key of Reflect.ownKeys(value)) {
+      if (key === 'length') continue
+      if (typeof key !== 'string' || !/^(0|[1-9]\d*)$/.test(key) || Number(key) >= value.length)
         invalid(
-          childPath(path, `.${key}`),
+          childPath(path, `.${String(key)}`),
           'Persisted arrays cannot have named properties.',
         )
     }
@@ -295,11 +314,15 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
         for (let index = entries.length - 1; index >= 0; index -= 1)
           tasks.push({ kind: 'json', ...entries[index]! })
       } else
-        for (const key of Object.keys(value)) {
+        for (const key of Reflect.ownKeys(value)) {
+          if (typeof key !== 'string') {
+            invalid(task.path, 'Persisted JSON objects cannot contain symbol keys.')
+            continue
+          }
           const descriptor = Object.getOwnPropertyDescriptor(value, key)
           const entryPath = childPath(task.path, `.${key}`)
-          if (descriptor === undefined || !Object.hasOwn(descriptor, 'value'))
-            invalid(entryPath, 'Persisted JSON values must be data properties.')
+          if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true)
+            invalid(entryPath, 'Persisted JSON values must be enumerable data properties.')
           else
             tasks.push({
               kind: 'json',
@@ -309,17 +332,37 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
         }
       continue
     }
+    if (task.kind === 'effects') {
+      if (!Array.isArray(task.value)) {
+        invalid(task.path, 'effects must be an array.')
+        continue
+      }
+      const entries = arrayEntries(task.value, task.path)
+      for (let index = entries.length - 1; index >= 0; index -= 1)
+        tasks.push({ kind: 'effect', ...entries[index]! })
+      continue
+    }
     if (task.kind === 'responsiveJson' || task.kind === 'responsiveBoolean') {
       if (!isPlainRecord(task.value)) {
         invalid(task.path, 'Responsive value must be a plain object.')
         continue
       }
-      for (const key of Object.keys(task.value))
+      for (const key of Reflect.ownKeys(task.value)) {
+        if (typeof key !== 'string') {
+          invalid(task.path, 'Responsive values cannot contain symbol keys.')
+          continue
+        }
+        const descriptor = Object.getOwnPropertyDescriptor(task.value, key)
+        if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true) {
+          invalid(childPath(task.path, `.${key}`), 'Responsive fields must be enumerable data properties.')
+          continue
+        }
         if (!['base', 'tablet', 'desktop'].includes(key))
           invalid(
             childPath(task.path, `.${key}`),
             `Unknown responsive field ${key}.`,
           )
+      }
       const basePath = childPath(task.path, '.base')
       const base = ownValue(task.value, 'base', basePath)
       const valueKind = task.kind === 'responsiveJson' ? 'json' : undefined
@@ -429,8 +472,13 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
         break
       }
       case 'page':
-        string(value('id'), at('id'))
-        string(value('key'), at('key'))
+        if (strictIdentifiers) {
+          if (!isNonEmptyString(value('id'))) invalid(at('id'), 'Page id must be a non-empty string.')
+          if (!isNonEmptyString(value('key'))) invalid(at('key'), 'Page key must be a non-empty string.')
+        } else {
+          string(value('id'), at('id'))
+          string(value('key'), at('key'))
+        }
         string(value('title'), at('title'))
         string(value('routePath'), at('routePath'))
         integer(value('sortOrder'), at('sortOrder'), 0)
@@ -443,10 +491,17 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
         // The semantic validator owns value-domain diagnostics for these four
         // fields, but the persistence boundary must still prove that reading
         // them cannot invoke accessors or disappear during JSON serialization.
-        value('id')
-        value('kind')
-        value('componentType')
-        value('componentVersion')
+        if (strictIdentifiers) {
+          if (!isNonEmptyString(value('id'))) invalid(at('id'), 'Node id must be a non-empty string.')
+          if (!BUILDER_NODE_KINDS.has(value('kind'))) invalid(at('kind'), 'Node kind is invalid.')
+          if (!isNonEmptyString(value('componentType'))) invalid(at('componentType'), 'Component type must be a non-empty string.')
+          if (!isPositiveSafeInteger(value('componentVersion'))) invalid(at('componentVersion'), 'Component version must be a positive safe integer.')
+        } else {
+          value('id')
+          value('kind')
+          value('componentType')
+          value('componentVersion')
+        }
         enqueueRecordValues(value('props'), at('props'), 'json')
         enqueueRecordValues(value('styles'), at('styles'), 'responsiveJson')
         enqueueRecordValues(
@@ -454,15 +509,7 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
           at('responsive'),
           'responsiveJson',
         )
-        const effectsPath = at('effects')
-        const effects = value('effects')
-        if (!Array.isArray(effects))
-          invalid(effectsPath, 'effects must be an array.')
-        else {
-          const entries = arrayEntries(effects, effectsPath)
-          for (let i = entries.length - 1; i >= 0; i--)
-            tasks.push({ kind: 'effect', ...entries[i]! })
-        }
+        tasks.push({ kind: 'effects', value: value('effects'), path: at('effects') })
         enqueueRecordValues(value('bindings'), at('bindings'), 'binding')
         tasks.push(
           {
@@ -477,7 +524,11 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
         if (!isPlainRecord(children))
           invalid(childrenPath, 'children must be a plain object.')
         else
-          for (const slot of Object.keys(children)) {
+          for (const slot of Reflect.ownKeys(children)) {
+            if (typeof slot !== 'string') {
+              invalid(childrenPath, 'Children cannot contain symbol slot keys.')
+              continue
+            }
             const slotPath = childPath(childrenPath, `.${slot}`)
             const list = ownValue(children, slot, slotPath)
             if (!Array.isArray(list))
@@ -500,7 +551,11 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
         if (!isPlainRecord(options))
           invalid(optionsPath, 'Effect options must be a plain object.')
         else
-          for (const key of Object.keys(options)) {
+          for (const key of Reflect.ownKeys(options)) {
+            if (typeof key !== 'string') {
+              invalid(optionsPath, 'Effect options cannot contain symbol keys.')
+              continue
+            }
             const optionPath = childPath(optionsPath, `.${key}`)
             const option = ownValue(options, key, optionPath)
             if (
@@ -515,8 +570,13 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
         break
       }
       case 'binding':
-        string(value('sourceId'), at('sourceId'))
-        string(value('path'), at('path'))
+        if (strictIdentifiers) {
+          if (!isNonEmptyString(value('sourceId'))) invalid(at('sourceId'), 'Binding sourceId must be a non-empty string.')
+          if (!isNonEmptyString(value('path'))) invalid(at('path'), 'Binding path must be a non-empty string.')
+        } else {
+          string(value('sourceId'), at('sourceId'))
+          string(value('path'), at('path'))
+        }
         break
       case 'editor':
         boolean(value('locked'), at('locked'))
@@ -525,6 +585,27 @@ function validatePersistedShape(input: unknown): BuilderValidationError[] {
     }
   }
   return errors
+}
+
+export type PersistedBuilderShapeKind =
+  | 'page'
+  | 'node'
+  | 'json'
+  | 'effect'
+  | 'effects'
+  | 'binding'
+  | 'responsiveBoolean'
+
+/** Validates a document-independent persisted builder value using the shared iterative shape engine. */
+export function assertPersistedBuilderShape(
+  value: unknown,
+  kind: PersistedBuilderShapeKind,
+): void {
+  const errors = validatePersistedShape(value, kind, true)
+  if (errors.length > 0) {
+    const first = errors[0]!
+    throw new Error(`Persisted builder ${kind} shape is invalid at ${first.path}: ${first.message}`)
+  }
 }
 
 /**

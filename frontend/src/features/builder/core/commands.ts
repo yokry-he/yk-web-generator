@@ -9,7 +9,7 @@ import type {
   DataBinding,
   ResponsiveValue,
 } from './types'
-import { validateBuilderDocument } from './validation'
+import { assertPersistedBuilderShape, validateBuilderDocument } from './validation'
 
 export type BuilderCommand =
   | { type: 'AddPage'; page: BuilderPage }
@@ -61,7 +61,7 @@ export type BuilderCommand =
       nodeId: string
       property: string
       breakpoint: BreakpointId
-      value: unknown
+      value: BuilderJsonValue
     }
   | {
       type: 'BindDataSource'
@@ -102,6 +102,15 @@ export type BuilderCommand =
       wrapperComponentType: string
       wrapperComponentVersion: number
     }
+
+export type PublicBuilderCommand = Exclude<
+  BuilderCommand,
+  | { type: 'RestoreSnapshot' }
+  | { type: 'RestoreProps' }
+  | { type: 'RestoreResponsiveProperty' }
+  | { type: 'RestoreBindingProperty' }
+  | { type: 'UnwrapNodes' }
+>
 
 export interface BuilderCommandResult {
   document: BuilderDocument
@@ -514,10 +523,16 @@ function assertUpdatePropsCommand(
   ) {
     throw new Error('UpdateProps patch must be a plain JSON object')
   }
+  assertPersistedBuilderShape(command.patch, 'json')
   const patchKeys = Object.keys(command.patch)
   const removeKeysInput = command.removeKeys ?? []
   if (!Array.isArray(removeKeysInput))
     throw new Error('UpdateProps removeKeys must be a string array')
+  for (const key of Reflect.ownKeys(removeKeysInput)) {
+    if (key === 'length') continue
+    if (typeof key !== 'string' || !/^(0|[1-9]\d*)$/.test(key) || Number(key) >= removeKeysInput.length)
+      throw new Error('UpdateProps removeKeys cannot have named properties')
+  }
   const removeKeys: string[] = []
   for (let index = 0; index < removeKeysInput.length; index += 1) {
     const descriptor = Object.getOwnPropertyDescriptor(
@@ -614,6 +629,165 @@ function assertUpdatePropsCommand(
         )
       stack.push({ value: descriptor.value, path: `${item.path}.${key}` })
     }
+  }
+}
+
+const PUBLIC_COMMAND_FIELDS: Record<PublicBuilderCommand['type'], readonly string[]> = {
+  AddPage: ['type', 'page'],
+  UpdatePage: ['type', 'pageId', 'patch'],
+  MovePage: ['type', 'pageId', 'index'],
+  RemovePage: ['type', 'pageId'],
+  UpdateVisibility: ['type', 'nodeId', 'visibility'],
+  UpdateEffects: ['type', 'nodeId', 'effects'],
+  InsertNode: ['type', 'parentId', 'slot', 'index', 'node'],
+  MoveNode: ['type', 'nodeId', 'parentId', 'slot', 'index'],
+  RemoveNode: ['type', 'nodeId'],
+  DuplicateNode: ['type', 'nodeId', 'newIds'],
+  WrapNodes: ['type', 'nodeIds', 'parentId', 'slot', 'index', 'wrapper'],
+  UpdateProps: ['type', 'nodeId', 'patch', 'removeKeys'],
+  UpdateResponsiveValue: ['type', 'nodeId', 'property', 'breakpoint', 'value'],
+  BindDataSource: ['type', 'nodeId', 'property', 'binding'],
+  ApplyTheme: ['type', 'themeId'],
+}
+
+function ownCommandValue(record: Record<string, unknown>, key: string, label: string): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(record, key)
+  if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true)
+    throw new Error(`${label}.${key} must be an own enumerable data property`)
+  return descriptor.value
+}
+
+function assertNonEmptyCommandString(record: Record<string, unknown>, key: string, label: string): string {
+  const value = ownCommandValue(record, key, label)
+  if (typeof value !== 'string' || value.trim() === '') throw new Error(`${label}.${key} must be a non-empty string`)
+  return value
+}
+
+function assertCommandIndex(record: Record<string, unknown>, key: string, label: string): number {
+  const value = ownCommandValue(record, key, label)
+  if (!Number.isSafeInteger(value) || (value as number) < 0) throw new Error(`${label}.${key} must be a non-negative safe integer`)
+  return value as number
+}
+
+function assertDenseUniqueStrings(value: unknown, label: string, allowEmpty = false): asserts value is string[] {
+  if (!Array.isArray(value)) throw new Error(`${label} must be an array`)
+  for (const key of Reflect.ownKeys(value)) {
+    if (key === 'length') continue
+    if (typeof key !== 'string' || !/^(0|[1-9]\d*)$/.test(key) || Number(key) >= value.length)
+      throw new Error(`${label} cannot have named properties`)
+  }
+  const strings: string[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
+    if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true)
+      throw new Error(`${label}[${index}] must be an own enumerable data property`)
+    if (typeof descriptor.value !== 'string' || (!allowEmpty && descriptor.value.trim() === ''))
+      throw new Error(`${label}[${index}] must be a non-empty string`)
+    strings.push(descriptor.value)
+  }
+  if (new Set(strings).size !== strings.length) throw new Error(`${label} must contain unique strings`)
+}
+
+/** Validates the complete document-independent wire shape of one public command. */
+export function assertPublicBuilderCommandShape(value: unknown): asserts value is PublicBuilderCommand {
+  assertPlainDataObject(value, 'Builder command')
+  const type = ownCommandValue(value, 'type', 'Builder command')
+  let observedType: unknown
+  try {
+    observedType = value.type
+  } catch {
+    throw new Error('Builder command type cannot be read safely')
+  }
+  if (observedType !== type) throw new Error('Builder command type is unstable')
+  if (typeof type !== 'string' || !Object.hasOwn(PUBLIC_COMMAND_FIELDS, type))
+    throw new Error('Builder command type is not public')
+  const commandType = type as PublicBuilderCommand['type']
+  assertPlainDataObject(value, `${commandType} command`, PUBLIC_COMMAND_FIELDS[commandType])
+  const command = value as Record<string, unknown>
+  switch (commandType) {
+    case 'AddPage':
+      assertPersistedBuilderShape(ownCommandValue(command, 'page', commandType), 'page')
+      break
+    case 'UpdatePage':
+      assertNonEmptyCommandString(command, 'pageId', commandType)
+      assertPagePatch(ownCommandValue(command, 'patch', commandType) as Extract<PublicBuilderCommand, { type: 'UpdatePage' }>['patch'])
+      break
+    case 'MovePage':
+      assertNonEmptyCommandString(command, 'pageId', commandType)
+      assertCommandIndex(command, 'index', commandType)
+      break
+    case 'RemovePage':
+      assertNonEmptyCommandString(command, 'pageId', commandType)
+      break
+    case 'UpdateVisibility':
+      assertNonEmptyCommandString(command, 'nodeId', commandType)
+      assertPersistedBuilderShape(ownCommandValue(command, 'visibility', commandType), 'responsiveBoolean')
+      break
+    case 'UpdateEffects':
+      assertNonEmptyCommandString(command, 'nodeId', commandType)
+      assertPersistedBuilderShape(ownCommandValue(command, 'effects', commandType), 'effects')
+      break
+    case 'InsertNode':
+      assertNonEmptyCommandString(command, 'parentId', commandType)
+      assertNonEmptyCommandString(command, 'slot', commandType)
+      assertCommandIndex(command, 'index', commandType)
+      assertPersistedBuilderShape(ownCommandValue(command, 'node', commandType), 'node')
+      break
+    case 'MoveNode':
+      assertNonEmptyCommandString(command, 'nodeId', commandType)
+      assertNonEmptyCommandString(command, 'parentId', commandType)
+      assertNonEmptyCommandString(command, 'slot', commandType)
+      assertCommandIndex(command, 'index', commandType)
+      break
+    case 'RemoveNode':
+      assertNonEmptyCommandString(command, 'nodeId', commandType)
+      break
+    case 'DuplicateNode': {
+      assertNonEmptyCommandString(command, 'nodeId', commandType)
+      const newIds = ownCommandValue(command, 'newIds', commandType)
+      assertPlainDataObject(newIds, `${commandType}.newIds`)
+      const targets: string[] = []
+      for (const key of Object.keys(newIds)) {
+        if (key.trim() === '') throw new Error(`${commandType}.newIds keys must be non-empty strings`)
+        const target = ownCommandValue(newIds, key, `${commandType}.newIds`)
+        if (typeof target !== 'string' || target.trim() === '') throw new Error(`${commandType}.newIds.${key} must be a non-empty string`)
+        targets.push(target)
+      }
+      if (targets.length === 0 || new Set(targets).size !== targets.length) throw new Error(`${commandType}.newIds targets must be non-empty and unique`)
+      break
+    }
+    case 'WrapNodes': {
+      const nodeIds = ownCommandValue(command, 'nodeIds', commandType)
+      assertDenseUniqueStrings(nodeIds, `${commandType}.nodeIds`)
+      if (nodeIds.length === 0) throw new Error(`${commandType}.nodeIds must not be empty`)
+      assertNonEmptyCommandString(command, 'parentId', commandType)
+      assertNonEmptyCommandString(command, 'slot', commandType)
+      assertCommandIndex(command, 'index', commandType)
+      assertPersistedBuilderShape(ownCommandValue(command, 'wrapper', commandType), 'node')
+      break
+    }
+    case 'UpdateProps':
+      assertNonEmptyCommandString(command, 'nodeId', commandType)
+      assertUpdatePropsCommand(value as Extract<PublicBuilderCommand, { type: 'UpdateProps' }>)
+      break
+    case 'UpdateResponsiveValue': {
+      assertNonEmptyCommandString(command, 'nodeId', commandType)
+      assertNonEmptyCommandString(command, 'property', commandType)
+      const breakpoint = ownCommandValue(command, 'breakpoint', commandType)
+      if (!['mobile', 'tablet', 'desktop'].includes(breakpoint as string)) throw new Error(`${commandType}.breakpoint is invalid`)
+      assertPersistedBuilderShape(ownCommandValue(command, 'value', commandType), 'json')
+      break
+    }
+    case 'BindDataSource': {
+      assertNonEmptyCommandString(command, 'nodeId', commandType)
+      assertNonEmptyCommandString(command, 'property', commandType)
+      const binding = ownCommandValue(command, 'binding', commandType)
+      if (binding !== null) assertPersistedBuilderShape(binding, 'binding')
+      break
+    }
+    case 'ApplyTheme':
+      assertNonEmptyCommandString(command, 'themeId', commandType)
+      break
   }
 }
 

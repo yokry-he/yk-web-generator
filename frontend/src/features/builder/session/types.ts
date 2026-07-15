@@ -1,5 +1,5 @@
 import type { BuilderDocumentEnvelope, CommandBatchPayload } from '../api/types'
-import type { BuilderCommand } from '../core/commands'
+import type { PublicBuilderCommand } from '../core/commands'
 import type { BuilderDocument } from '../core/types'
 
 export type SaveStatus = 'saved' | 'saving' | 'retrying' | 'conflict' | 'error'
@@ -64,13 +64,7 @@ export interface BuilderSessionState {
   rebaseBlocked: boolean
 }
 
-export type PublicBuilderCommand = Exclude<BuilderCommand,
-  | { type: 'RestoreSnapshot'; document: BuilderDocument }
-  | { type: 'RestoreProps' }
-  | { type: 'RestoreResponsiveProperty' }
-  | { type: 'RestoreBindingProperty' }
-  | { type: 'UnwrapNodes' }
->
+export type { PublicBuilderCommand } from '../core/commands'
 
 export type BuilderBatchScope =
   | { kind: 'page'; pageId: string }

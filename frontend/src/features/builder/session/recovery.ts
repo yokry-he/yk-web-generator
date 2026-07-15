@@ -1,8 +1,11 @@
-import { cloneBuilderValue, type BuilderCommand } from '../core/commands'
+import {
+  assertPublicBuilderCommandShape,
+  cloneBuilderValue,
+  type PublicBuilderCommand,
+} from '../core/commands'
 import type {
   BuilderBatchScope,
   BuilderLogicalBatch,
-  PublicBuilderCommand,
 } from './types'
 
 export const MAX_RECOVERY_BYTES = 256 * 1024
@@ -38,29 +41,6 @@ export class BuilderRecoveryError extends Error {
 const repositoryIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const sessionIdPattern = /^bses_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const magicKeys = new Set(['__proto__', 'prototype', 'constructor'])
-const publicCommandTypes = new Set([
-  'AddPage', 'UpdatePage', 'MovePage', 'RemovePage', 'UpdateVisibility',
-  'UpdateEffects', 'InsertNode', 'MoveNode', 'RemoveNode', 'DuplicateNode',
-  'WrapNodes', 'UpdateProps', 'UpdateResponsiveValue', 'BindDataSource',
-  'ApplyTheme',
-])
-const publicCommandKeys: Record<string, readonly string[]> = {
-  AddPage: ['type', 'page'],
-  UpdatePage: ['type', 'pageId', 'patch'],
-  MovePage: ['type', 'pageId', 'index'],
-  RemovePage: ['type', 'pageId'],
-  UpdateVisibility: ['type', 'nodeId', 'visibility'],
-  UpdateEffects: ['type', 'nodeId', 'effects'],
-  InsertNode: ['type', 'parentId', 'slot', 'index', 'node'],
-  MoveNode: ['type', 'nodeId', 'parentId', 'slot', 'index'],
-  RemoveNode: ['type', 'nodeId'],
-  DuplicateNode: ['type', 'nodeId', 'newIds'],
-  WrapNodes: ['type', 'nodeIds', 'parentId', 'slot', 'index', 'wrapper'],
-  UpdateProps: ['type', 'nodeId', 'patch', 'removeKeys'],
-  UpdateResponsiveValue: ['type', 'nodeId', 'property', 'breakpoint', 'value'],
-  BindDataSource: ['type', 'nodeId', 'property', 'binding'],
-  ApplyTheme: ['type', 'themeId'],
-}
 
 export interface RecoveryStorage {
   getItem(key: string): string | null
@@ -130,26 +110,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return true
 }
 
-function assertJsonTree(value: unknown, label: string): void {
-  const pending = [value]
-  const visited = new Set<object>()
-  while (pending.length > 0) {
-    const current = pending.pop()
-    if (current === null || typeof current === 'string' || typeof current === 'boolean') continue
-    if (typeof current === 'number' && Number.isFinite(current)) continue
-    if (typeof current !== 'object') throw new Error(`${label} must contain JSON values only`)
-    if (visited.has(current)) throw new Error(`${label} must not be cyclic`)
-    visited.add(current)
-    if (Array.isArray(current)) {
-      if (Object.keys(current).length !== current.length) throw new Error(`${label} arrays must be dense`)
-      pending.push(...current)
-      continue
-    }
-    if (!isPlainRecord(current)) throw new Error(`${label} must contain safe plain objects`)
-    pending.push(...Object.values(current))
-  }
-}
-
 function assertKeys(value: Record<string, unknown>, allowed: readonly string[], label: string): void {
   for (const key of Object.keys(value)) {
     if (!allowed.includes(key)) throw new Error(`${label} has unknown field ${key}`)
@@ -162,32 +122,6 @@ function assertString(value: unknown, label: string): asserts value is string {
 
 function assertRevision(value: unknown, label: string): asserts value is number {
   if (!Number.isSafeInteger(value) || (value as number) < 0) throw new Error(`${label} must be a non-negative safe integer`)
-}
-
-function assertPublicCommand(value: unknown, label: string): asserts value is PublicBuilderCommand {
-  if (!isPlainRecord(value)) throw new Error(`${label} must be a plain object`)
-  assertString(value.type, `${label}.type`)
-  if (!publicCommandTypes.has(value.type)) throw new Error(`${label} must be a public builder command`)
-  assertKeys(value, publicCommandKeys[value.type]!, label)
-  assertJsonTree(value, label)
-  const requireString = (key: string) => assertString(value[key], `${label}.${key}`)
-  switch (value.type) {
-    case 'AddPage': if (!isPlainRecord(value.page)) throw new Error(`${label}.page must be an object`); break
-    case 'UpdatePage': requireString('pageId'); if (!isPlainRecord(value.patch) || Object.keys(value.patch).length === 0) throw new Error(`${label}.patch must be a non-empty object`); break
-    case 'MovePage': requireString('pageId'); assertRevision(value.index, `${label}.index`); break
-    case 'RemovePage': requireString('pageId'); break
-    case 'UpdateVisibility': requireString('nodeId'); if (!isPlainRecord(value.visibility)) throw new Error(`${label}.visibility must be an object`); break
-    case 'UpdateEffects': requireString('nodeId'); if (!Array.isArray(value.effects)) throw new Error(`${label}.effects must be an array`); break
-    case 'InsertNode': requireString('parentId'); requireString('slot'); assertRevision(value.index, `${label}.index`); if (!isPlainRecord(value.node)) throw new Error(`${label}.node must be an object`); break
-    case 'MoveNode': requireString('nodeId'); requireString('parentId'); requireString('slot'); assertRevision(value.index, `${label}.index`); break
-    case 'RemoveNode': requireString('nodeId'); break
-    case 'DuplicateNode': requireString('nodeId'); if (!isPlainRecord(value.newIds)) throw new Error(`${label}.newIds must be an object`); break
-    case 'WrapNodes': if (!Array.isArray(value.nodeIds) || value.nodeIds.length === 0 || !value.nodeIds.every((id) => typeof id === 'string' && id !== '')) throw new Error(`${label}.nodeIds is invalid`); requireString('parentId'); requireString('slot'); assertRevision(value.index, `${label}.index`); if (!isPlainRecord(value.wrapper)) throw new Error(`${label}.wrapper must be an object`); break
-    case 'UpdateProps': requireString('nodeId'); if (!isPlainRecord(value.patch)) throw new Error(`${label}.patch must be an object`); if (value.removeKeys !== undefined && (!Array.isArray(value.removeKeys) || !value.removeKeys.every((key) => typeof key === 'string'))) throw new Error(`${label}.removeKeys is invalid`); break
-    case 'UpdateResponsiveValue': requireString('nodeId'); requireString('property'); requireString('breakpoint'); if (!Object.hasOwn(value, 'value')) throw new Error(`${label}.value is required`); break
-    case 'BindDataSource': requireString('nodeId'); requireString('property'); if (!Object.hasOwn(value, 'binding')) throw new Error(`${label}.binding is required`); break
-    case 'ApplyTheme': requireString('themeId'); break
-  }
 }
 
 function assertScope(value: unknown, label: string): asserts value is BuilderBatchScope {
@@ -229,7 +163,7 @@ function assertBatch(value: unknown, index: number, sessionId: string, documentI
   if (!Array.isArray(value.commands) || value.commands.length === 0 || value.commands.length > 100) throw new Error(`${label}.commands length is invalid`)
   value.commands.forEach((command, commandIndex) => {
     const commandLabel = `${label}.commands[${commandIndex}]`
-    assertPublicCommand(command, commandLabel)
+    assertPublicBuilderCommandShape(command)
     assertCommandScopeShape(command, scope, commandLabel)
   })
   if (value.frozen) {
@@ -238,7 +172,7 @@ function assertBatch(value: unknown, index: number, sessionId: string, documentI
     assertRevision(value.payload.baseRevision, `${label}.payload.baseRevision`)
     if (value.payload.clientSessionId !== sessionId) throw new Error(`${label}.payload.clientSessionId mismatch`)
     if (!Array.isArray(value.payload.commands)) throw new Error(`${label}.payload.commands must be an array`)
-    value.payload.commands.forEach((command, commandIndex) => assertPublicCommand(command, `${label}.payload.commands[${commandIndex}]`))
+    value.payload.commands.forEach((command) => assertPublicBuilderCommandShape(command))
     if (JSON.stringify(value.payload.commands) !== JSON.stringify(value.commands)) throw new Error(`${label}.payload.commands mismatch`)
     assertString(value.etag, `${label}.etag`)
     if (value.etag !== `builder-${documentId}-r${String(value.payload.baseRevision)}`) throw new Error(`${label}.etag does not match its base revision`)

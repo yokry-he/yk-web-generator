@@ -649,6 +649,39 @@ describe('builder session', () => {
     expect(storage.entries.size).toBe(0)
   })
 
+  it.each([
+    [{ type: 'UpdateProps', nodeId: 'hero-main', patch: {}, removeKeys: [''] }, { kind: 'page', pageId: 'home-page' }],
+    [{ type: 'UpdateProps', nodeId: 'hero-main', patch: { title: 'x' }, removeKeys: ['title'] }, { kind: 'page', pageId: 'home-page' }],
+    [{ type: 'UpdatePage', pageId: 'home-page', patch: { unknown: true } }, { kind: 'page', pageId: 'home-page' }],
+    [{ type: 'UpdatePage', pageId: 'home-page', patch: { title: 1 } }, { kind: 'page', pageId: 'home-page' }],
+    [{ type: 'UpdateResponsiveValue', nodeId: 'hero-main', property: 'layout', breakpoint: 'wide', value: 1 }, { kind: 'page', pageId: 'home-page' }],
+    [{ type: 'AddPage', page: { id: 'broken' } }, { kind: 'page-set' }],
+    [{ type: 'InsertNode', parentId: 'home-page-root', slot: 'default', index: 0, node: { id: 'broken' } }, { kind: 'page', pageId: 'home-page' }],
+    [{ type: 'WrapNodes', nodeIds: ['hero-main'], parentId: 'home-hero-container', slot: 'default', index: 0, wrapper: { id: 'broken' } }, { kind: 'page', pageId: 'home-page' }],
+    [{ type: 'UpdateEffects', nodeId: 'hero-main', effects: [{ id: 'x', enabled: true, intensity: 'low', options: { nested: {} } }] }, { kind: 'page', pageId: 'home-page' }],
+  ] as Array<[unknown, BuilderRecoveryPayload['batches'][number]['scope']]>)('clears a structurally invalid frozen public command before any API call %#', (command, scope) => {
+    const storage = memoryRecoveryStorage()
+    const payload = baseRecovery()
+    payload.batches[0] = {
+      idempotencyKey: payload.batches[0]!.idempotencyKey,
+      scope,
+      frozen: true,
+      commands: [command as never],
+      payload: {
+        baseRevision: 0,
+        ...(scope.kind === 'page' ? { pageId: scope.pageId, basePageRevision: 0 } : {}),
+        clientSessionId: payload.sessionId,
+        commands: [command as never],
+      },
+      etag: 'builder-builder-fixture-v1-r0',
+    }
+    storage.setItem(recoveryStorageKey(payload.actorId, payload.documentId), JSON.stringify(payload))
+    const api = new FakeBuilderApi(createBuilderFixture())
+    expect(() => createBuilderSession({ api, registry: createFixtureRegistry(), storage })).toThrowError(expect.objectContaining({ code: 'recovery_invalid_stored_payload', cause: undefined }))
+    expect(api.commandCalls).toHaveLength(0)
+    expect(storage.entries.size).toBe(0)
+  })
+
   it('publishes only the canonical acknowledgement when later replay fails and undo clears the blocked command', async () => {
     const storage = memoryRecoveryStorage()
     const api = new FakeBuilderApi(createBuilderFixture())
