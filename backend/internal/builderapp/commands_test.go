@@ -346,26 +346,31 @@ func TestPlanningWorkBudgetBoundariesAndEarlyRejection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	atLimit := maxPlanningWorkBytes / len(payload)
-	if atLimit < 1 {
+	passesAtLimit := maxPlanningWorkBytes / len(payload)
+	if passesAtLimit < 1 {
 		t.Fatalf("fixture unexpectedly exceeds budget: %d", len(payload))
 	}
-	if err := validatePlanningWorkBudget(document, 0); err != nil {
-		t.Fatalf("zero commands: %v", err)
+	budget := planningWorkBudget{remaining: maxPlanningWorkBytes}
+	for pass := 0; pass < passesAtLimit; pass++ {
+		if err := budget.consumeDocumentPass(document); err != nil {
+			t.Fatalf("pass %d within limit: %v", pass, err)
+		}
 	}
-	if err := validatePlanningWorkBudget(document, atLimit); err != nil {
-		t.Fatalf("at limit: %v", err)
+	if err := budget.consumeDocumentPass(document); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("pass over limit: %v", err)
 	}
-	if err := validatePlanningWorkBudget(document, atLimit+1); !errors.Is(err, ErrLimitExceeded) {
-		t.Fatalf("over limit: %v", err)
-	}
-	if err := validatePlanningWorkBudget(document, int(^uint(0)>>1)); !errors.Is(err, ErrLimitExceeded) {
-		t.Fatalf("overflow count: %v", err)
+	maxInt := int(^uint(0) >> 1)
+	overflowSafe := planningWorkBudget{remaining: maxInt}
+	if err := overflowSafe.consumeDocumentPass(document); err != nil || overflowSafe.remaining != maxInt-len(payload) {
+		t.Fatalf("overflow-safe decrement error=%v remaining=%d", err, overflowSafe.remaining)
 	}
 	largeDocument := builder.FixtureDocument()
 	largeDocument.Pages[0].Root.Props["budget"] = strings.Repeat("x", 9<<20)
-	if err := validatePlanningWorkBudget(largeDocument, 6); err != nil {
-		t.Fatalf("few commands for snapshot-sized document: %v", err)
+	largeBudget := planningWorkBudget{remaining: maxPlanningWorkBytes}
+	for pass := 0; pass < 6; pass++ {
+		if err := largeBudget.consumeDocumentPass(largeDocument); err != nil {
+			t.Fatalf("snapshot-sized pass %d: %v", pass, err)
+		}
 	}
 
 	fixture := newCommandServiceFixture(t, 4, 6)
@@ -381,6 +386,36 @@ func TestPlanningWorkBudgetBoundariesAndEarlyRejection(t *testing.T) {
 	_, err = fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, Commands: commands})
 	if !errors.Is(err, ErrLimitExceeded) || fixture.store.saveCalls != 0 || !reflect.DeepEqual(fixture.store.document.Document, before.Document) {
 		t.Fatalf("budget rejection error=%v saves=%d", err, fixture.store.saveCalls)
+	}
+}
+
+func TestPlanningWorkBudgetTracksGrowingDocumentBeforeEachApply(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 4, 6)
+	inserted := commandNodeClone(t, fixture.store.document.Document, "hero-main", "hero-budget-growth")
+	inserted.Props["budget"] = strings.Repeat("x", 1800<<10)
+	commands := make([]builder.Command, 100)
+	commands[0] = builder.Command{Type: builder.CommandInsertNode, ParentID: "home-hero-container", Slot: "default", Index: 1, Node: inserted}
+	for index := 1; index < len(commands)-1; index++ {
+		commands[index] = builder.Command{Type: builder.CommandUpdateProps, NodeID: inserted.ID, Patch: map[string]any{"iteration": index}}
+	}
+	// If planning reaches the final command, it returns validation rather than
+	// the expected work-limit error. This makes early termination observable.
+	commands[len(commands)-1] = builder.Command{Type: builder.CommandUpdateProps, NodeID: "must-not-be-planned", Patch: map[string]any{"unexpected": true}}
+	initialPayload, err := json.Marshal(fixture.store.document.Document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(initialPayload) > maxPlanningWorkBytes/len(commands) {
+		t.Fatalf("test requires the initial-only product to fit: bytes=%d commands=%d", len(initialPayload), len(commands))
+	}
+	before, err := fixture.store.document.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	basePage := uint64(6)
+	_, err = fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, PageID: "home-page", BasePageRevision: &basePage, Commands: commands})
+	if !errors.Is(err, ErrLimitExceeded) || errors.Is(err, ErrValidation) || fixture.store.saveCalls != 0 || !reflect.DeepEqual(fixture.store.document.Document, before.Document) {
+		t.Fatalf("dynamic budget error=%v saves=%d", err, fixture.store.saveCalls)
 	}
 }
 

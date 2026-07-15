@@ -222,7 +222,11 @@ func planCommandBatch(document builder.Document, registry *builder.Registry, com
 	}
 	var scope commandScope
 	retiredPageIDs := make(map[string]struct{})
+	budget := planningWorkBudget{remaining: maxPlanningWorkBytes}
 	for _, command := range commands {
+		if err := budget.consumeDocumentPass(working); err != nil {
+			return builder.Document{}, commandScope{}, err
+		}
 		if command.Type == builder.CommandAddPage && command.Page != nil {
 			if _, retired := retiredPageIDs[command.Page.ID]; retired {
 				return builder.Document{}, commandScope{}, fmt.Errorf("cannot reuse removed page identity %s in one command batch: %w", command.Page.ID, ErrValidation)
@@ -488,9 +492,6 @@ func (service *Service) planCommandBatchInStore(ctx context.Context, actor Actor
 	if current.Status != DocumentDraft {
 		return commandBatchPlan{}, fmt.Errorf("builder document is not editable: %w", ErrValidation)
 	}
-	if err := validatePlanningWorkBudget(current.Document, len(batch.Commands)); err != nil {
-		return commandBatchPlan{}, err
-	}
 	if batch.PageID != "" {
 		belongs := false
 		for _, page := range current.Document.Pages {
@@ -614,20 +615,26 @@ func (service *Service) planCommandBatchInStore(ctx context.Context, actor Actor
 	}, nil
 }
 
-func validatePlanningWorkBudget(document builder.Document, commandCount int) error {
-	if commandCount < 0 {
-		return fmt.Errorf("builder command count is negative: %w", ErrLimitExceeded)
-	}
-	if commandCount == 0 {
-		return nil
+// planningWorkBudget measures document-pass equivalents rather than exact CPU
+// time. Each canonical JSON sizing pass consumes the size it measures before
+// classification and ApplyCommand perform more linear work on that document.
+type planningWorkBudget struct {
+	remaining int
+}
+
+func (budget *planningWorkBudget) consumeDocumentPass(document builder.Document) error {
+	if budget == nil || budget.remaining < 0 {
+		return fmt.Errorf("builder command planning budget is invalid: %w", ErrLimitExceeded)
 	}
 	payload, err := json.Marshal(document)
 	if err != nil {
 		return fmt.Errorf("marshal builder planning budget: %v: %w", err, ErrValidation)
 	}
-	// Division avoids overflowing len(payload) * commandCount.
-	if len(payload) > maxPlanningWorkBytes/commandCount {
+	// Comparing before subtraction is overflow-safe and never permits a
+	// negative remaining budget.
+	if len(payload) > budget.remaining {
 		return fmt.Errorf("builder command planning work exceeds %d bytes: %w", maxPlanningWorkBytes, ErrLimitExceeded)
 	}
+	budget.remaining -= len(payload)
 	return nil
 }

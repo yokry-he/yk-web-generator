@@ -200,6 +200,7 @@ describe('executeBuilderCommand', () => {
   it('rejects hostile visibility and effects containers without invoking accessors', () => {
     const before = createBuilderFixture()
     let getterCalls = 0
+    let indexGetterCalls = 0
     const accessorOptions = {}
     Object.defineProperty(accessorOptions, 'delay', {
       enumerable: true,
@@ -214,6 +215,23 @@ describe('executeBuilderCommand', () => {
     customOptions.delay = 100
     const namedEffects = [{ id: 'x', enabled: true, intensity: 'low', options: {} }]
     Object.defineProperty(namedEffects, 'named', { value: true, enumerable: true })
+    const accessorEffects: any[] = []
+    Object.defineProperty(accessorEffects, '0', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        indexGetterCalls += 1
+        return { id: 'x', enabled: true, intensity: 'low', options: {} }
+      },
+    })
+    accessorEffects.length = 1
+    const nonWritableEffects = [{ id: 'x', enabled: true, intensity: 'low', options: {} }]
+    Object.defineProperty(nonWritableEffects, '0', {
+      value: nonWritableEffects[0],
+      enumerable: true,
+      writable: false,
+      configurable: true,
+    })
     for (const effects of [
       [{ id: 'x', enabled: true, intensity: 'low', options: accessorOptions }],
       [{ id: 'x', enabled: true, intensity: 'low', options: cyclicOptions }],
@@ -221,10 +239,13 @@ describe('executeBuilderCommand', () => {
       [{ id: 'x', enabled: true, intensity: 'low', options: [] }],
       [{ id: 'x', enabled: true, intensity: 'low', options: { n: Infinity } }],
       namedEffects,
+      accessorEffects,
+      nonWritableEffects,
     ]) {
       expect(() => executeBuilderCommand(before, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects: effects as any })).toThrow(/effects/i)
     }
     expect(getterCalls).toBe(0)
+    expect(indexGetterCalls).toBe(0)
 
     const visibility = { base: true }
     Object.defineProperty(visibility, 'extra', { value: true, enumerable: true })
@@ -275,6 +296,26 @@ describe('executeBuilderCommand', () => {
     result.inverse.effects[0]!.options.delay = 77
     expect(result.inverse.effects[1]!.options.delay).toBe(5)
     expect(oldOptions.delay).toBe(5)
+  })
+
+  it('does not invoke an effects array subclass map override', () => {
+    let mapCalls = 0
+    class EffectsArray<T> extends Array<T> {
+      map<U>(_callbackfn: (value: T, index: number, array: T[]) => U, _thisArg?: unknown): U[] {
+        mapCalls += 1
+        throw new Error('overridden map must not be called')
+      }
+    }
+    const options = { delay: 10 }
+    const effect = { id: 'subclassed', enabled: true, intensity: 'low' as const, options }
+    const effects = new EffectsArray<typeof effect>(effect, effect)
+    const result = executeBuilderCommand(createBuilderFixture(), registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects })
+    const output = findBuilderNode(result.document, 'hero-main')!.effects
+    output[0]!.options.delay = 99
+    expect(mapCalls).toBe(0)
+    expect(output[1]!.options.delay).toBe(10)
+    expect(output[0]).not.toBe(output[1])
+    expect(output[0]!.options).not.toBe(output[1]!.options)
   })
   it('updates props with shallow merge and explicit removeKeys without mutating input', () => {
     const before = createBuilderFixture()

@@ -198,7 +198,16 @@ export function cloneBuilderValue<T>(value: T): T {
 }
 
 function cloneEffectsIndependently(effects: BuilderEffectConfig[]): BuilderEffectConfig[] {
-  return effects.map((effect) => cloneBuilderValue(effect))
+  const cloned = new Array<BuilderEffectConfig>(effects.length)
+  for (let index = 0; index < effects.length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(effects, String(index))
+    // assertEffects has already established an own writable data property, so
+    // reading the descriptor value cannot invoke a getter or array override.
+    if (descriptor === undefined || !Object.hasOwn(descriptor, 'value'))
+      throw new Error(`UpdateEffects effects[${index}] must be an own enumerable writable data property`)
+    cloned[index] = cloneBuilderValue(descriptor.value as BuilderEffectConfig)
+  }
+  return cloned
 }
 
 function copyOwnRecord<T extends object>(source: T): T {
@@ -332,8 +341,8 @@ function assertEffects(value: unknown): void {
     throw new Error('UpdateEffects effects has invalid array properties')
   for (let index = 0; index < value.length; index += 1) {
     const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
-    if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true)
-      throw new Error(`UpdateEffects effects[${index}] must be an own enumerable data property`)
+    if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true || descriptor.writable !== true)
+      throw new Error(`UpdateEffects effects[${index}] must be an own enumerable writable data property`)
     const effect = descriptor.value
     assertPlainDataObject(effect, `UpdateEffects effects[${index}]`, ['id', 'enabled', 'intensity', 'options'])
     if (typeof effect.id !== 'string' || typeof effect.enabled !== 'boolean' || !['low', 'medium', 'high'].includes(effect.intensity as string))
