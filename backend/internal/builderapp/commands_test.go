@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"yk-web-generator/backend/internal/builder"
@@ -176,6 +177,76 @@ func TestPageCollectionRevisionMatrix(t *testing.T) {
 			t.Fatalf("mixed pages error=%v saves=%d", err, fixture.store.saveCalls)
 		}
 	})
+}
+
+func thirdPageCommandFixture(t *testing.T) builder.Page {
+	t.Helper()
+	page := twoPageCommandDocument(t).Pages[1]
+	page.ID, page.Key, page.Title, page.RoutePath, page.SortOrder = "third-page", "third", "Third", "/third", 1
+	stack := []*builder.Node{page.Root}
+	for len(stack) > 0 {
+		node := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		node.ID += "-p3"
+		for _, children := range node.Children {
+			stack = append(stack, children...)
+		}
+	}
+	return page
+}
+
+func TestCommandBatchRejectsRemovedPageIdentityReuse(t *testing.T) {
+	tests := []struct {
+		name     string
+		commands func(t *testing.T, document builder.Document) []builder.Command
+	}{
+		{
+			name: "existing page",
+			commands: func(t *testing.T, document builder.Document) []builder.Command {
+				page := document.Pages[1]
+				return []builder.Command{{Type: builder.CommandRemovePage, PageID: page.ID}, {Type: builder.CommandAddPage, Page: &page}}
+			},
+		},
+		{
+			name: "new page",
+			commands: func(t *testing.T, _ builder.Document) []builder.Command {
+				first := thirdPageCommandFixture(t)
+				second := thirdPageCommandFixture(t)
+				return []builder.Command{{Type: builder.CommandAddPage, Page: &first}, {Type: builder.CommandRemovePage, PageID: first.ID}, {Type: builder.CommandAddPage, Page: &second}}
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newCommandServiceFixture(t, 4, 6)
+			document := configureTwoPageCommandFixture(t, &fixture, 6, 3)
+			before, err := fixture.store.document.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, Commands: test.commands(t, document)})
+			if !errors.Is(err, ErrValidation) || !strings.Contains(err.Error(), "removed page identity") || fixture.store.saveCalls != 0 {
+				t.Fatalf("reuse error=%v saves=%d", err, fixture.store.saveCalls)
+			}
+			if !reflect.DeepEqual(fixture.store.document.Document, before.Document) || !reflect.DeepEqual(fixture.store.document.PageRevisions, before.PageRevisions) {
+				t.Fatalf("failed reuse mutated store: before=%+v after=%+v", before, fixture.store.document)
+			}
+		})
+	}
+}
+
+func TestCommandBatchAllowsDifferentPageAfterRemoval(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 4, 6)
+	configureTwoPageCommandFixture(t, &fixture, 6, 3)
+	page := thirdPageCommandFixture(t)
+	result, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, Commands: []builder.Command{{Type: builder.CommandRemovePage, PageID: "second-page"}, {Type: builder.CommandAddPage, Page: &page}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]uint64{"home-page": 6, "third-page": 0}
+	if !reflect.DeepEqual(result.PageRevisions, want) || !reflect.DeepEqual(fixture.store.saved.PageRevisions, want) || fixture.store.saveSet.Pages != PageWriteReplaceAll {
+		t.Fatalf("different replacement result=%v stored=%v save=%+v", result.PageRevisions, fixture.store.saved.PageRevisions, fixture.store.saveSet)
+	}
 }
 
 func TestNewPageContentCommandsUsePageScopedRevisionAndSave(t *testing.T) {

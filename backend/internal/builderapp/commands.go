@@ -10,11 +10,12 @@ import (
 )
 
 type commandScope struct {
-	Global         bool
-	PageID         string
-	Restore        bool
-	PageSetChanged bool
-	ContentPageIDs map[string]struct{}
+	Global          bool
+	PageID          string
+	Restore         bool
+	PageSetChanged  bool
+	MultiplePageIDs bool
+	ContentPageIDs  map[string]struct{}
 }
 
 func classifyCommandScope(document builder.Document, commands []builder.Command) (commandScope, error) {
@@ -162,9 +163,25 @@ func validateClaimedCommandScope(batch CommandBatch, scope commandScope) error {
 
 func mergeCommandScopes(current, next commandScope) (commandScope, error) {
 	pageMismatch := current.PageID != "" && next.PageID != "" && current.PageID != next.PageID
-	globalWithPage := current.Global && next.PageID != "" && (!current.PageSetChanged || current.PageID != next.PageID) || next.Global && current.PageID != "" && (!next.PageSetChanged || next.PageID != current.PageID)
-	globalWithoutPage := current.Global && current.PageID == "" && next.PageID != "" || next.Global && next.PageID == "" && current.PageID != ""
-	if pageMismatch || globalWithPage || globalWithoutPage {
+	collectionOnly := func(scope commandScope) bool {
+		return scope.PageSetChanged && !scope.Restore && len(scope.ContentPageIDs) == 0
+	}
+	if (current.MultiplePageIDs && !collectionOnly(next)) || (next.MultiplePageIDs && !collectionOnly(current)) {
+		return commandScope{}, fmt.Errorf("mixed or cross-page command batch: %w", ErrCommandScope)
+	}
+	if pageMismatch {
+		if !collectionOnly(current) || !collectionOnly(next) {
+			return commandScope{}, fmt.Errorf("mixed or cross-page command batch: %w", ErrCommandScope)
+		}
+		current.MultiplePageIDs, current.PageID = true, ""
+	}
+	if !current.MultiplePageIDs {
+		globalWithPage := current.Global && next.PageID != "" && (!current.PageSetChanged || current.PageID != next.PageID) || next.Global && current.PageID != "" && (!next.PageSetChanged || next.PageID != current.PageID)
+		globalWithoutPage := current.Global && current.PageID == "" && next.PageID != "" || next.Global && next.PageID == "" && current.PageID != ""
+		if globalWithPage || globalWithoutPage {
+			return commandScope{}, fmt.Errorf("mixed or cross-page command batch: %w", ErrCommandScope)
+		}
+	} else if (current.Global && !current.PageSetChanged) || (next.Global && !next.PageSetChanged) {
 		return commandScope{}, fmt.Errorf("mixed or cross-page command batch: %w", ErrCommandScope)
 	}
 	current.Global = current.Global || next.Global
@@ -178,7 +195,7 @@ func mergeCommandScopes(current, next commandScope) (commandScope, error) {
 			current.ContentPageIDs[pageID] = struct{}{}
 		}
 	}
-	if current.PageID == "" {
+	if current.PageID == "" && !current.MultiplePageIDs {
 		current.PageID = next.PageID
 	}
 	return current, nil
@@ -190,7 +207,13 @@ func planCommandBatch(document builder.Document, registry *builder.Registry, com
 		return builder.Document{}, commandScope{}, err
 	}
 	var scope commandScope
+	retiredPageIDs := make(map[string]struct{})
 	for _, command := range commands {
+		if command.Type == builder.CommandAddPage && command.Page != nil {
+			if _, retired := retiredPageIDs[command.Page.ID]; retired {
+				return builder.Document{}, commandScope{}, fmt.Errorf("cannot reuse removed page identity %s in one command batch: %w", command.Page.ID, ErrValidation)
+			}
+		}
 		commandScope, err := classifyCommandScope(working, []builder.Command{command})
 		if err != nil {
 			return builder.Document{}, commandScope, err
@@ -204,6 +227,9 @@ func planCommandBatch(document builder.Document, registry *builder.Registry, com
 			return builder.Document{}, commandScope, fmt.Errorf("apply builder command %s: %w: %v", command.Type, ErrValidation, err)
 		}
 		working = next
+		if command.Type == builder.CommandRemovePage {
+			retiredPageIDs[command.PageID] = struct{}{}
+		}
 	}
 	return working, scope, nil
 }
