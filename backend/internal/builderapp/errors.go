@@ -38,16 +38,16 @@ var (
 	ErrRepositoryConflict  error = &codedError{"repository_conflict", "数据已被并发修改"}
 )
 
-// Code 提取可跨 API、任务和日志边界持久使用的应用错误编码。它通过 errors.As
-// 穿透 fmt.Errorf 的 %w 包装；nil 返回空字符串，未知错误统一隐藏为 internal_error，
-// 避免把存储或集成实现细节暴露给调用方。
+// Code 提取可跨 API、任务和日志边界持久使用的应用错误编码。它只通过 errors.As
+// 识别本包私有 codedError 及其 %w 包装；外部同名 Code 方法不会穿透此信任边界。
+// nil 返回空字符串，未知错误统一隐藏为 internal_error。
 func Code(err error) string {
 	if err == nil {
 		return ""
 	}
-	var coded interface{ Code() string }
-	if errors.As(err, &coded) && coded.Code() != "" {
-		return coded.Code()
+	var coded *codedError
+	if errors.As(err, &coded) && coded.code != "" {
+		return coded.code
 	}
 	return "internal_error"
 }

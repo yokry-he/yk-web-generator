@@ -85,6 +85,7 @@ backend/internal/builder/
   registry.go       服务端组件注册与放置规则
   validation.go     服务端确定性文档校验
   command.go        与前端命令语义一致的不可变命令执行
+  clone.go          BuilderDocument/Command 唯一规范 clone、所有权与资源预算边界
   migration.go      服务端 schema 迁移管线
   fixture.go        嵌入并严格解码共享 v1 fixture
   testdata/document-v1.json
@@ -117,6 +118,8 @@ BuilderDocument
 新增组件描述符时，在前端 `createFixtureRegistry` 与 Go `FixtureRegistry` 中注册同一个 `type@version`，同时声明节点种类、允许的父组件、命名 slot 的 `accepts/min/max` 以及默认属性。新增或调整后必须补充 registry、placement 和 document validation 测试，避免仅在 UI 层限制非法结构。
 
 新增编辑命令时，应在两端命令联合类型中增加明确的 JSON 字段，保持零值、显式 `null` 和字段存在性语义；实现必须不修改输入，并提供能精确恢复原状态的紧凑 inverse。命令测试至少覆盖成功、inverse 往返、非法 ID/索引/放置关系、调用方传入对象的所有权和失败原子性。
+
+Go 侧跨层复制统一调用 `builder.CloneDocument` 与 `builder.CloneCommands`，`builderapp` 不再维护第二份 Builder 字段拷贝清单。一次 clone 会在整份文档或整批命令范围内拒绝共享 Node、共享 map、引用环和重叠 slice backing range；独立但等值的对象合法。clone 先执行资源与身份预检再分配输出，节点使用显式栈，允许 6,000 层合法节点树；当前 fail-closed 上限为 10,000 个节点、100,000 个动态值和 256 层动态容器。动态值只接受 JSON 值域（含 array、命名标量/map/slice、有效 `json.Number`），拒绝非有限浮点数、无效 `json.Number`、指针、函数、channel 和其他不支持类型。新增 `builder.Command` 字段时必须同步扩展 canonical clone，并更新字段清单漂移测试。
 
 `UpdateProps` 的公共协议是 `{ patch, removeKeys? }`：`patch` 只承载可序列化的新值，删除必须放入唯一、非空且不与 `patch` 键重叠的 `removeKeys`。禁止用 `patch: { key: undefined }` 表示删除，因为 JSON 序列化会静默丢失该键，使前后端执行不同的命令。执行时先写入 `patch` 再删除 `removeKeys`；任何字段非法时整条命令原子失败。内部 `RestoreProps` inverse 保存完整的旧 props，也必须保持 JSON-compatible。
 

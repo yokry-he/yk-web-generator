@@ -35,7 +35,7 @@
 
 ### Application and persistence
 
-- Create `backend/internal/builderapp/types.go`: API-neutral records, limits, actors, revisions, receipts.
+- Create `backend/internal/builderapp/limits.go`, `records.go`, and `clone.go`: limits/revisions, API-neutral records/enums, and thin ownership wrappers over the domain clone source of truth.
 - Create `backend/internal/builderapp/ports.go`: transaction, repository, clock, ID, fingerprint, registry provider ports.
 - Create `backend/internal/builderapp/service.go`: constructor and document create/read use cases.
 - Create `backend/internal/builderapp/commands.go`: scope classification, idempotent command batching, conflicts.
@@ -349,7 +349,10 @@ git commit -m "feat: add reversible mysql migrations"
 
 **Files:**
 
-- Create: `backend/internal/builderapp/types.go`
+- Create: `backend/internal/builderapp/limits.go`
+- Create: `backend/internal/builderapp/records.go`
+- Create: `backend/internal/builderapp/clone.go`
+- Create: `backend/internal/builder/clone.go`
 - Create: `backend/internal/builderapp/ports.go`
 - Create: `backend/internal/builderapp/errors.go`
 - Create: `backend/internal/builderapp/service_test.go`
@@ -423,9 +426,13 @@ type Store interface {
 
 type Transactions interface {
     WithinTransaction(context.Context, func(Store) error) error
-    ReadStore() Store
+    ReadStore() ReadStore
 }
 ```
+
+`ReadStore` 只暴露不带 `LockMode` 的 `GetProject`、`GetDocument`、版本与模板读取方法；不得包含 Create/Save/Complete/DeleteExpired 或 `LockUpdate` 能力。事务回调仍接收完整 `Store`，锁与写入能力不能从非事务只读端口逃逸。用 compile-time fake 和 reflection method-set 测试锁定此能力边界。
+
+Builder 所有权复制的唯一事实源位于 `backend/internal/builder`：公开 `CloneDocument`、`CloneCommands`，command/migration 与 builderapp record 都复用该实现。每次文档或命令批 clone 共享 identity state，先检查 10,000 node、100,000 dynamic value、256 dynamic depth 预算，再分配输出；节点遍历使用显式栈并覆盖合法 6,000 层树。拒绝共享 Node/map、引用环、重叠 slice backing range、NaN/Inf、无效 `json.Number` 与非 JSON 类型，同时保留命名类型及 nil/empty 语义。反射测试锁定 `builder.Command` 字段清单，新增字段必须显式加入 clone。
 
 Add injected `Clock`, `IDGenerator`, `RegistryProvider`, and `AuditSink`; tests use deterministic fakes.
 
@@ -485,7 +492,7 @@ Use Phase 1 `json.Marshal`/strict `json.Unmarshal` for page/global fields. Read 
 
 - [ ] **Step 4: Implement transaction adapters**
 
-`MySQLTransactions.WithinTransaction` must use `BeginTx`, defer rollback, pass a store backed only by `*sql.Tx`, commit only after the callback succeeds, and never call `sql.DB` inside the callback. `GetDocument(..., LockUpdate)` appends `FOR UPDATE` to the document primary-key query and locks page rows in stable page ID order.
+`MySQLTransactions.WithinTransaction` must use `BeginTx`, defer rollback, pass a store backed only by `*sql.Tx`, commit only after the callback succeeds, and never call `sql.DB` inside the callback. `GetDocument(..., LockUpdate)` appends `FOR UPDATE` to the document primary-key query and locks page rows in stable page ID order. `ReadStore()` returns a dedicated read-only wrapper backed by `*sql.DB`; that wrapper implements only the lock-free `ReadStore` method set, while the transaction store implements the lock/write `Store` contract.
 
 - [ ] **Step 5: Implement writes and references**
 

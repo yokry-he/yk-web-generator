@@ -356,15 +356,21 @@ func TestCommandBatchCloneAllowsIndependentEqualDynamicValues(t *testing.T) {
 	}
 }
 
-func TestCommandBatchCloneDoesNotTreatSharedEmptyDynamicContainersAsAliases(t *testing.T) {
+func TestCommandBatchCloneRejectsSharedEmptyMapsAndSafelyHandlesEmptySlices(t *testing.T) {
 	sharedMap := map[string]any{}
 	sharedSlice := []any{}
 	batch := CommandBatch{Commands: []builder.Command{{
 		Patch: map[string]any{"map": sharedMap, "slice": sharedSlice},
 		Props: map[string]any{"map": sharedMap, "slice": sharedSlice},
 	}}}
+	if _, err := batch.Clone(); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("shared empty map must be rejected: %v", err)
+	}
+
+	batch.Commands[0].Props = map[string]any{"slice": sharedSlice}
+	batch.Commands[0].Patch = map[string]any{"slice": sharedSlice}
 	if _, err := batch.Clone(); err != nil {
-		t.Fatalf("shared empty containers must not be rejected: %v", err)
+		t.Fatalf("zero-capacity empty slices must be handled safely: %v", err)
 	}
 }
 
@@ -525,6 +531,7 @@ func TestLockModeRejectsUnknownValues(t *testing.T) {
 // minimal fake. Future signature drift therefore fails in this small package.
 var (
 	_ Store            = storeFake{}
+	_ ReadStore        = readStoreFake{}
 	_ Transactions     = transactionsFake{}
 	_ Clock            = clockFake{}
 	_ IDGenerator      = idGeneratorFake{}
@@ -575,7 +582,7 @@ type transactionsFake struct{}
 func (transactionsFake) WithinTransaction(ctx context.Context, fn func(Store) error) error {
 	return fn(storeFake{})
 }
-func (transactionsFake) ReadStore() Store { return storeFake{} }
+func (transactionsFake) ReadStore() ReadStore { return readStoreFake{} }
 
 type clockFake struct{}
 

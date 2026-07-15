@@ -72,6 +72,15 @@ Infrastructure
 - `storage` 不决定冲突策略，只实现事务、锁和持久化。
 - `backend/cmd/server` 只负责依赖装配和路由注册，避免继续堆积 Builder 业务逻辑。
 
+### 4.1 所有权与只读能力边界
+
+- `backend/internal/builder` 是 Builder 模型 clone 的唯一事实源。`CloneDocument`、`CloneCommands` 被领域 command、migration 和 builderapp record 共同使用，应用层不得再手写一份 Builder 字段复制逻辑。
+- 一次 clone operation 在整份文档或整批命令内共享 identity state；共享 Node、共享 map、重叠 slice backing range 与引用环均失败。节点使用显式栈，动态 reflect 递归受 256 层上限保护。
+- 在任何输出容器分配前完成 10,000 node、100,000 dynamic value 与 256 dynamic depth 预算检查。该 node 上限明确容纳 6,000 层合法兼容 fixture；超限统一 fail closed。
+- 动态值域与 JSON 持久化一致：string/bool/integer/unsigned/finite float/有效 `json.Number`/map string keys/slice/array/null；保留命名类型与 nil/empty 语义，拒绝 NaN、Inf、无效 `json.Number`、pointer、func、channel 与其他类型。
+- 非事务读取依赖使用不带 `LockMode` 的 `ReadStore`，只含项目、文档、版本与模板纯读方法。事务回调使用 `Store`，后者才持有 `LockUpdate` 与写入/租约能力。MySQL adapter 因而分别提供只读 wrapper 与 tx store。
+- builderapp 稳定错误码只识别包内私有 `*codedError` sentinel 及其 `%w` 包装；外部依赖即使实现同名 `Code()` 也统一映射为 `internal_error`。
+
 ## 5. Schema 元数据治理
 
 ### 5.1 兼容性要求

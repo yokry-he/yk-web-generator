@@ -39,12 +39,24 @@ type Store interface {
 	DeleteExpiredReceipts(context.Context, time.Time, int) (int, error)
 }
 
+// ReadStore is the non-transactional, capability-limited read port. It exposes
+// neither LockMode nor any mutation/lease method, so callers cannot request a
+// write lock or persist data through a read-only dependency by mistake.
+type ReadStore interface {
+	GetProject(context.Context, string) (StoredProject, error)
+	GetDocument(context.Context, string) (StoredDocument, error)
+	ListVersions(context.Context, string, PageRequest) ([]VersionSummary, error)
+	GetVersion(context.Context, string, string) (StoredVersion, error)
+	ListTemplates(context.Context, TemplateFilter) ([]TemplateSummary, error)
+	GetTemplateVersion(context.Context, string, *uint64) (StoredTemplateVersion, error)
+}
+
 // Transactions 划定应用用例的原子边界。WithinTransaction 必须只把同一底层事务的
 // Store 交给同步回调：回调返回错误即回滚，成功才提交，Store 不得逃逸。ReadStore
 // 仅用于无需写锁的一致读取，不得接受 LockUpdate。
 type Transactions interface {
 	WithinTransaction(context.Context, func(Store) error) error
-	ReadStore() Store
+	ReadStore() ReadStore
 }
 
 // Clock 返回 UTC 时间。实现必须在边界规范化为 UTC，避免数据库会话时区参与租约、
