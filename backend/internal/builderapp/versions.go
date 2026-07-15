@@ -46,6 +46,7 @@ func (service *Service) CreateVersion(ctx context.Context, actor Actor, document
 		return StoredVersion{}, ErrInvalidArgument
 	}
 	var result StoredVersion
+	created := false
 	err = service.transactions.WithinTransaction(ctx, func(store Store) error {
 		current, err := service.lockVersionDocument(ctx, store, actor, projection)
 		if err != nil {
@@ -77,10 +78,17 @@ func (service *Service) CreateVersion(ctx context.Context, actor Actor, document
 			return err
 		}
 		result = StoredVersion{VersionSummary: VersionSummary{ID: id, DocumentID: documentID, VersionNumber: latest + 1, SourceRevision: current.Revision, SchemaVersion: current.Document.SchemaVersion, Label: request.Label, Description: request.Description, ContentSHA256: checksum, CreatedBy: actor.ID, CreatedAt: service.clock.Now().UTC()}, DocumentJSON: snapshot}
-		return store.CreateVersion(ctx, result)
+		if err := store.CreateVersion(ctx, result); err != nil {
+			return err
+		}
+		created = true
+		return nil
 	})
 	if err != nil {
-		return StoredVersion{}, err
+		return StoredVersion{}, service.withConflictAudit(ctx, actor, documentID, err)
+	}
+	if created {
+		service.recordBestEffortAudit(ctx, actor, auditVersionCreated, result.ID, AuditOutcomeSuccess, map[string]string{"documentId": documentID, "sourceRevision": auditRevision(result.SourceRevision), "versionNumber": auditRevision(result.VersionNumber)})
 	}
 	return result.Clone(), nil
 }
@@ -229,9 +237,14 @@ func (service *Service) RestoreVersion(ctx context.Context, actor Actor, documen
 		return store.SaveDocument(ctx, restored, SaveSet{Global: true, Pages: PageWriteReplaceAll})
 	})
 	if err != nil {
+		return DocumentResult{}, service.withConflictAudit(ctx, actor, documentID, err)
+	}
+	result, err := documentResult(restored)
+	if err != nil {
 		return DocumentResult{}, err
 	}
-	return documentResult(restored)
+	service.recordBestEffortAudit(ctx, actor, auditVersionRestored, documentID, AuditOutcomeSuccess, map[string]string{"versionId": versionID, "revision": auditRevision(restored.Revision)})
+	return result, nil
 }
 
 func (service *Service) authorizeVersionDocument(ctx context.Context, actor Actor, documentID string) (DocumentProjectAccess, error) {

@@ -6,16 +6,449 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"yk-web-generator/backend/internal/builder"
+	"yk-web-generator/backend/internal/builderapi"
+	"yk-web-generator/backend/internal/builderapp"
 	"yk-web-generator/backend/internal/platform"
 	"yk-web-generator/backend/internal/storage"
 	"yk-web-generator/backend/internal/worker"
 )
+
+func TestBuilderPersistenceDisabledKeepsLegacyRoutesAndReturns503(t *testing.T) {
+	opened := false
+	dependencies := serverDependencies{
+		openBuilder: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
+			opened = true
+			return builderRuntime{}, errors.New("must not open")
+		},
+		listen: func(server *http.Server) error {
+			for _, test := range []struct {
+				path string
+				want int
+			}{
+				{path: "/api/builder/templates", want: http.StatusServiceUnavailable},
+				{path: "/api/health", want: http.StatusOK},
+				{path: "/api/stacks", want: http.StatusOK},
+			} {
+				response := httptest.NewRecorder()
+				server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, test.path, nil))
+				if response.Code != test.want {
+					t.Fatalf("path=%s status=%d want=%d body=%s", test.path, response.Code, test.want, response.Body.String())
+				}
+			}
+			return http.ErrServerClosed
+		},
+	}
+	if err := runServer(t.Context(), testLogger(), func(string) string { return "" }, dependencies); err != nil {
+		t.Fatal(err)
+	}
+	if opened {
+		t.Fatal("disabled Builder persistence opened MySQL")
+	}
+}
+
+func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecrets(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		getenv    func(string) string
+		open      func(context.Context, storage.MySQLConfig) (builderRuntime, error)
+		wantError string
+	}{
+		{
+			name: "invalid flag",
+			getenv: func(key string) string {
+				if key == "BUILDER_PERSISTENCE_ENABLED" {
+					return "sometimes"
+				}
+				return ""
+			},
+			wantError: "BUILDER_PERSISTENCE_ENABLED must be true or false",
+		},
+		{
+			name: "database unavailable",
+			getenv: func(key string) string {
+				switch key {
+				case "BUILDER_PERSISTENCE_ENABLED":
+					return "true"
+				case "MYSQL_PASSWORD":
+					return "supersecret"
+				}
+				return ""
+			},
+			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
+				return builderRuntime{}, errors.New("dial user:supersecret@tcp(localhost:3306)/db")
+			},
+			wantError: "Builder persistence initialization failed",
+		},
+		{
+			name: "migration pending",
+			getenv: func(key string) string {
+				if key == "BUILDER_PERSISTENCE_ENABLED" {
+					return "true"
+				}
+				return ""
+			},
+			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
+				return builderRuntime{}, fmt.Errorf("outdated deployment detail: %w", storage.ErrMigrationTargetNotApplied)
+			},
+			wantError: "Builder persistence requires applied migration 002",
+		},
+		{
+			name: "schema outdated",
+			getenv: func(key string) string {
+				if key == "BUILDER_PERSISTENCE_ENABLED" {
+					return "true"
+				}
+				return ""
+			},
+			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
+				return builderRuntime{}, fmt.Errorf("unsafe table detail: %w", storage.ErrMigrationSchemaMismatch)
+			},
+			wantError: "Builder persistence migration 002 verification failed",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			listened := false
+			err := runServer(t.Context(), testLogger(), test.getenv, serverDependencies{openBuilder: test.open, listen: func(*http.Server) error {
+				listened = true
+				return nil
+			}})
+			if err == nil || listened {
+				t.Fatalf("err=%v listened=%v", err, listened)
+			}
+			if err.Error() != test.wantError {
+				t.Fatalf("error=%q want=%q", err, test.wantError)
+			}
+			if strings.Contains(err.Error(), "supersecret") || strings.Contains(err.Error(), "user:") {
+				t.Fatalf("startup error leaked connection secret: %v", err)
+			}
+		})
+	}
+}
+
+func TestBuilderPersistenceInjectedHandlerMountsAndBearerSessionBecomesActor(t *testing.T) {
+	platformService := platform.NewService(platform.Config{AdminEmail: "owner@example.com", AdminPassword: "secret", SessionTTL: time.Hour})
+	session, err := platformService.Login(platform.LoginRequest{Email: "owner@example.com", Password: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := setPlatformServiceForTest(platformService)
+	t.Cleanup(restore)
+
+	service := newCaptureBuilderService()
+	dependencies := serverDependencies{
+		openBuilder: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
+			handler, err := newBuilderHTTPHandler(service, authenticateBuilderRequest)
+			return builderRuntime{handler: handler}, err
+		},
+		listen: func(server *http.Server) error {
+			request := httptest.NewRequest(http.MethodGet, "/api/builder/documents/bdoc_api", nil)
+			request.Header.Set("Authorization", "Bearer "+session.Token)
+			response := httptest.NewRecorder()
+			server.Handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			return http.ErrServerClosed
+		},
+	}
+	getenv := func(key string) string {
+		if key == "BUILDER_PERSISTENCE_ENABLED" {
+			return "true"
+		}
+		return ""
+	}
+	if err := runServer(t.Context(), testLogger(), getenv, dependencies); err != nil {
+		t.Fatal(err)
+	}
+	if service.actor.ID != session.User.ID || !service.actor.HasPermission("builder.read") || !service.actor.HasPermission("builder.edit") || !service.actor.HasPermission("builder.templates.manage") {
+		t.Fatalf("session was not converted to the expected actor: %+v", service.actor)
+	}
+}
+
+func TestBuilderRuntimeClosesExactlyOnceAndPreservesLifecycleErrors(t *testing.T) {
+	listenFailure := errors.New("listen failed")
+	closeFailure := errors.New("close failed")
+	for _, test := range []struct {
+		name       string
+		handler    http.Handler
+		listenErr  error
+		closeErr   error
+		wantListen error
+		wantClose  error
+	}{
+		{name: "normal server close", handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), listenErr: http.ErrServerClosed},
+		{name: "close error after normal stop", handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), listenErr: http.ErrServerClosed, closeErr: closeFailure, wantClose: closeFailure},
+		{name: "listen and close errors", handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), listenErr: listenFailure, closeErr: closeFailure, wantListen: listenFailure, wantClose: closeFailure},
+		{name: "nil handler closes", closeErr: closeFailure, wantClose: closeFailure},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			closeCalls := 0
+			err := runServer(t.Context(), testLogger(), func(key string) string {
+				if key == "BUILDER_PERSISTENCE_ENABLED" {
+					return "true"
+				}
+				return ""
+			}, serverDependencies{
+				openBuilder: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
+					return builderRuntime{handler: test.handler, close: func() error { closeCalls++; return test.closeErr }}, nil
+				},
+				listen: func(*http.Server) error { return test.listenErr },
+			})
+			if closeCalls != 1 {
+				t.Fatalf("close calls=%d", closeCalls)
+			}
+			if test.wantListen != nil && !errors.Is(err, test.wantListen) || test.wantClose != nil && !errors.Is(err, test.wantClose) {
+				t.Fatalf("lifecycle error=%v wantListen=%v wantClose=%v", err, test.wantListen, test.wantClose)
+			}
+			if test.wantListen == nil && test.wantClose == nil && err != nil {
+				t.Fatalf("unexpected lifecycle error=%v", err)
+			}
+		})
+	}
+}
+
+func TestBuilderPersistenceAuthenticationAndPermissionFailures(t *testing.T) {
+	service := newCaptureBuilderService()
+	handler, err := newBuilderHTTPHandler(service, authenticateBuilderRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/builder/documents/bdoc_api", nil))
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	handler, err = newBuilderHTTPHandler(service, func(*http.Request) (builderapp.Actor, bool) {
+		return builderapp.NewActor("viewer", []string{"builder.read"}), true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/builder/templates/btpl_api/clone", strings.NewReader(`{"versionNumber":1,"projectName":"Clone"}`)))
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("read-only status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestBuilderProductionRegistryProviderIsIndependentAndRejectsUnknownPackages(t *testing.T) {
+	provider := personalSiteRegistryProvider{}
+	first, err := provider.RegistryFor("personal-site")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := provider.RegistryFor("personal-site")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second || len(first.List()) == 0 || len(first.List()) != len(second.List()) {
+		t.Fatalf("provider registries are not independent: first=%p second=%p", first, second)
+	}
+	if _, err := provider.RegistryFor("unknown"); !errors.Is(err, builderapp.ErrTemplatePackageUnsupported) {
+		t.Fatalf("unknown package error=%v", err)
+	}
+}
+
+func TestPlatformBuilderAuditSinkRecordsApplicationEventWithoutSessionMaterial(t *testing.T) {
+	service := platform.NewService(platform.Config{})
+	restore := setPlatformServiceForTest(service)
+	t.Cleanup(restore)
+	event := builderapp.AuditEvent{ActorID: "usr-audit", Action: "builder.document.created", TargetID: "bdoc_audit", Outcome: builderapp.AuditOutcomeSuccess, OccurredAt: time.Date(2026, 7, 15, 8, 30, 0, 0, time.UTC), Metadata: map[string]string{"revision": "0"}}
+	if err := (platformBuilderAuditSink{}).Record(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	events := service.AuditEvents()
+	if len(events) != 1 || events[0].ActorID != event.ActorID || events[0].Action != event.Action || events[0].ResourceID != event.TargetID || events[0].Outcome != string(event.Outcome) || !events[0].CreatedAt.Equal(event.OccurredAt) || events[0].Detail["revision"] != "0" || events[0].ActorEmail != "" {
+		t.Fatalf("platform audit events=%#v", events)
+	}
+}
+
+func TestBuilderMutationFlowsThroughServerIntoPlatformAudit(t *testing.T) {
+	platformService := platform.NewService(platform.Config{AdminEmail: "owner@example.com", AdminPassword: "secret", SessionTTL: time.Hour})
+	session, err := platformService.Login(platform.LoginRequest{Email: "owner@example.com", Password: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := setPlatformServiceForTest(platformService)
+	t.Cleanup(restore)
+
+	store := &serverAuditStore{project: builderapp.StoredProject{ID: "project_server_audit", CreatedBy: session.User.ID}}
+	service, err := builderapp.NewService(
+		serverAuditTransactions{store: store},
+		serverAuditClock{value: time.Date(2026, 7, 15, 9, 0, 0, 0, time.UTC)},
+		serverAuditIDGenerator{value: "bdoc_server_audit"},
+		personalSiteRegistryProvider{},
+		platformBuilderAuditSink{},
+		builderapp.DefaultLimits(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := newBuilderHTTPHandler(service, authenticateBuilderRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document := builder.FixtureDocument()
+	body, err := json.Marshal(builderapi.CreateDocumentRequest{ProjectID: store.project.ID, TemplatePackageID: "personal-site", InitialDocument: &document})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = runServer(t.Context(), testLogger(), func(key string) string {
+		if key == "BUILDER_PERSISTENCE_ENABLED" {
+			return "true"
+		}
+		return ""
+	}, serverDependencies{
+		openBuilder: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
+			return builderRuntime{handler: handler}, nil
+		},
+		listen: func(server *http.Server) error {
+			for _, test := range []struct {
+				name      string
+				createErr error
+				want      int
+			}{
+				{name: "success", want: http.StatusCreated},
+				{name: "conflict", createErr: builderapp.ErrRepositoryConflict, want: http.StatusConflict},
+			} {
+				store.createErr = test.createErr
+				request := httptest.NewRequest(http.MethodPost, "/api/builder/documents", strings.NewReader(string(body)))
+				request.Header.Set("Authorization", "Bearer "+session.Token)
+				request.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				server.Handler.ServeHTTP(response, request)
+				if response.Code != test.want {
+					t.Fatalf("%s status=%d want=%d body=%s", test.name, response.Code, test.want, response.Body.String())
+				}
+			}
+			return http.ErrServerClosed
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.created.Document.ID != "bdoc_server_audit" || store.created.CreatedBy != session.User.ID {
+		t.Fatalf("created document=%+v", store.created)
+	}
+	foundSuccess, foundConflict := false, false
+	for _, event := range platformService.AuditEvents() {
+		if event.Action == "builder.document.created" {
+			if event.ActorID != session.User.ID || event.ResourceID != "bdoc_server_audit" || event.Outcome != "success" || !event.CreatedAt.Equal(time.Date(2026, 7, 15, 9, 0, 0, 0, time.UTC)) || event.ActorEmail != "" || event.Detail["projectId"] != store.project.ID {
+				t.Fatalf("builder audit event=%+v", event)
+			}
+			foundSuccess = true
+		}
+		if event.Action == "builder.conflict" {
+			if event.ActorID != session.User.ID || event.ResourceID != store.project.ID || event.Outcome != "rejected" || !event.CreatedAt.Equal(time.Date(2026, 7, 15, 9, 0, 0, 0, time.UTC)) || event.ActorEmail != "" || event.Detail["errorCode"] != "repository_conflict" {
+				t.Fatalf("builder conflict audit event=%+v", event)
+			}
+			foundConflict = true
+		}
+	}
+	if !foundSuccess || !foundConflict {
+		t.Fatalf("builder audit events missing success=%v conflict=%v events=%+v", foundSuccess, foundConflict, platformService.AuditEvents())
+	}
+}
+
+type serverAuditTransactions struct{ store *serverAuditStore }
+
+func (transactions serverAuditTransactions) WithinTransaction(ctx context.Context, run func(builderapp.Store) error) error {
+	return run(transactions.store)
+}
+
+func (transactions serverAuditTransactions) ReadStore() builderapp.ReadStore {
+	return serverAuditReadStore{}
+}
+
+type serverAuditReadStore struct{ builderapp.ReadStore }
+
+type serverAuditStore struct {
+	builderapp.Store
+	project   builderapp.StoredProject
+	created   builderapp.StoredDocument
+	createErr error
+}
+
+func (store *serverAuditStore) GetProject(context.Context, string, builderapp.LockMode) (builderapp.StoredProject, error) {
+	return store.project.Clone(), nil
+}
+
+func (store *serverAuditStore) CreateDocument(_ context.Context, document builderapp.StoredDocument) error {
+	if store.createErr != nil {
+		return store.createErr
+	}
+	store.created = document
+	return nil
+}
+
+type serverAuditClock struct{ value time.Time }
+
+func (clock serverAuditClock) Now() time.Time { return clock.value }
+
+type serverAuditIDGenerator struct{ value string }
+
+func (generator serverAuditIDGenerator) NewID(string) (string, error) { return generator.value, nil }
+
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+type captureBuilderService struct {
+	document builderapp.DocumentResult
+	actor    builderapp.Actor
+}
+
+func newCaptureBuilderService() *captureBuilderService {
+	document := builder.FixtureDocument()
+	document.ID, document.ProjectID, document.Revision = "bdoc_api", "project_api", 0
+	return &captureBuilderService{document: builderapp.DocumentResult{Document: document, Revision: 0, PageRevisions: map[string]uint64{document.Pages[0].ID: 0}, ETag: "builder-bdoc_api-r0"}}
+}
+
+func (service *captureBuilderService) CreateDocument(context.Context, builderapp.Actor, builderapp.CreateDocumentRequest) (builderapp.DocumentResult, error) {
+	return builderapp.DocumentResult{}, errors.New("unexpected CreateDocument")
+}
+func (service *captureBuilderService) GetDocument(_ context.Context, actor builderapp.Actor, _ string) (builderapp.DocumentResult, error) {
+	service.actor = actor
+	return service.document, nil
+}
+func (service *captureBuilderService) ApplyCommandBatch(context.Context, builderapp.Actor, builderapp.CommandBatch) (builderapp.CommandBatchResult, error) {
+	return builderapp.CommandBatchResult{}, errors.New("unexpected ApplyCommandBatch")
+}
+func (service *captureBuilderService) CreateVersion(context.Context, builderapp.Actor, string, builderapp.CreateVersionRequest) (builderapp.StoredVersion, error) {
+	return builderapp.StoredVersion{}, errors.New("unexpected CreateVersion")
+}
+func (service *captureBuilderService) ListVersions(context.Context, builderapp.Actor, string, builderapp.PageRequest) (builderapp.VersionPage, error) {
+	return builderapp.VersionPage{}, errors.New("unexpected ListVersions")
+}
+func (service *captureBuilderService) GetVersion(context.Context, builderapp.Actor, string, string) (builderapp.StoredVersion, error) {
+	return builderapp.StoredVersion{}, errors.New("unexpected GetVersion")
+}
+func (service *captureBuilderService) RestoreVersion(context.Context, builderapp.Actor, string, string, builderapp.RestoreVersionRequest) (builderapp.DocumentResult, error) {
+	return builderapp.DocumentResult{}, errors.New("unexpected RestoreVersion")
+}
+func (service *captureBuilderService) SavePersonalTemplate(context.Context, builderapp.Actor, builderapp.SavePersonalTemplateRequest) (builderapp.StoredTemplateVersion, error) {
+	return builderapp.StoredTemplateVersion{}, errors.New("unexpected SavePersonalTemplate")
+}
+func (service *captureBuilderService) ListTemplates(context.Context, builderapp.Actor, builderapp.TemplateFilter) (builderapp.TemplatePage, error) {
+	return builderapp.TemplatePage{}, errors.New("unexpected ListTemplates")
+}
+func (service *captureBuilderService) CloneTemplate(context.Context, builderapp.Actor, builderapp.CloneTemplateRequest) (builderapp.CloneTemplateResult, error) {
+	return builderapp.CloneTemplateResult{}, errors.New("unexpected CloneTemplate")
+}
+
+var _ builderapi.Service = (*captureBuilderService)(nil)
 
 func TestPrivateDeploymentMigrationRequiresExplicitEnable(t *testing.T) {
 	original := os.Getenv("ALLOW_PRIVATE_DB_MIGRATION")

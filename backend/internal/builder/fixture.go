@@ -55,24 +55,5 @@ func decodeFixtureDocument(data []byte) (Document, error) {
 
 // FixtureRegistry returns a fresh registry matching FixtureDocument.
 func FixtureRegistry() *Registry {
-	r := NewRegistry()
-	max1 := 1
-	max0 := 0
-	ds := []ComponentDescriptor{
-		{"layout.page-root", 1, NodePageRoot, []string{}, map[string]SlotDescriptor{"default": {[]string{"layout.section"}, 1, &max1}}, map[string]any{}},
-		{"layout.section", 1, NodeSection, []string{"layout.page-root"}, map[string]SlotDescriptor{"default": {[]string{"layout.container", "layout.grid", "layout.stack", "layout.slot"}, 1, nil}}, map[string]any{}},
-		{"layout.container", 1, NodeContainer, []string{"layout.section", "layout.grid", "layout.stack"}, map[string]SlotDescriptor{"default": {[]string{"layout.grid", "layout.stack", "layout.slot", "content.hero"}, 0, nil}}, map[string]any{}},
-		{"layout.grid", 1, NodeGrid, []string{"layout.section", "layout.container", "layout.stack"}, map[string]SlotDescriptor{"default": {[]string{"layout.container", "layout.stack", "layout.slot"}, 0, nil}}, map[string]any{}},
-		{"layout.stack", 1, NodeStack, []string{"layout.section", "layout.container", "layout.grid"}, map[string]SlotDescriptor{"default": {[]string{"layout.container", "layout.grid", "layout.slot", "content.hero"}, 0, nil}}, map[string]any{}},
-		{"layout.slot", 1, NodeSlot, []string{"layout.section", "layout.container", "layout.grid", "layout.stack"}, map[string]SlotDescriptor{"default": {[]string{"content.hero"}, 0, nil}}, map[string]any{}},
-		{"content.hero", 1, NodeComponent, []string{"layout.container", "layout.stack", "layout.slot"}, map[string]SlotDescriptor{"default": {[]string{}, 0, &max0}}, map[string]any{"eyebrow": "Personal site", "heading": "Build a memorable personal presence"}}}
-	for _, d := range ds {
-		if err := r.Register(d); err != nil {
-			panic(err)
-		}
-	}
-	if err := r.ValidateConfiguration(); err != nil {
-		panic(err)
-	}
-	return r
+	return PersonalSiteRegistry()
 }

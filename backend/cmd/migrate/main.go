@@ -19,6 +19,7 @@ type openDatabase func(context.Context, storage.MySQLConfig) (*sql.DB, error)
 
 type migrationCommands interface {
 	Status(context.Context) ([]storage.MigrationStatus, error)
+	Verify(context.Context, string) error
 	Up(context.Context, string) error
 	Down(context.Context, string) error
 }
@@ -50,7 +51,7 @@ func runCLIWithRunner(ctx context.Context, args []string, getenv func(string) st
 			writeUsage(stderr)
 			return 2
 		}
-	case "up", "down":
+	case "verify", "up", "down":
 		fs := flag.NewFlagSet(command, flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		fs.StringVar(&target, "to", "", "目标迁移版本")
@@ -110,13 +111,19 @@ func runCLIWithRunner(ctx context.Context, args []string, getenv func(string) st
 		return 0
 	case "up":
 		err = runner.Up(ctx, target)
+	case "verify":
+		err = runner.Verify(ctx, target)
 	case "down":
 		err = runner.Down(ctx, target)
 	}
 	if err != nil {
 		return printMigrationError(stderr, err)
 	}
-	fmt.Fprintf(stdout, "%s migration target %s completed\n", command, target)
+	if command == "verify" {
+		fmt.Fprintf(stdout, "verified migration target %s\n", target)
+	} else {
+		fmt.Fprintf(stdout, "%s migration target %s completed\n", command, target)
+	}
 	return 0
 }
 
@@ -129,6 +136,10 @@ func printMigrationError(stderr io.Writer, err error) int {
 		code = "migration_lock_unavailable"
 	case errors.Is(err, storage.ErrBaselineSchemaIncomplete):
 		code = "baseline_schema_incomplete"
+	case errors.Is(err, storage.ErrMigrationTargetNotApplied):
+		code = "migration_target_not_applied"
+	case errors.Is(err, storage.ErrMigrationSchemaMismatch):
+		code = "migration_schema_mismatch"
 	case errors.Is(err, storage.ErrUnknownMigrationTarget):
 		code = "unknown_migration_target"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
@@ -141,6 +152,7 @@ func printMigrationError(stderr io.Writer, err error) int {
 func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  migrate status")
+	fmt.Fprintln(w, "  migrate verify --to 002")
 	fmt.Fprintln(w, "  migrate up --to 002")
 	fmt.Fprintln(w, "  CONFIRM_DESTRUCTIVE_MIGRATION=002 migrate down --to 001")
 }

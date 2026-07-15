@@ -190,6 +190,9 @@ func DefaultPermissions() []Permission {
 		{ID: "perm-roles-manage", Code: "roles.manage", Label: "Manage roles", Description: "Manage role permission assignments.", Scope: "settings"},
 		{ID: "perm-settings-manage", Code: "settings.manage", Label: "Manage settings", Description: "Change private deployment settings.", Scope: "settings"},
 		{ID: "perm-audit-read", Code: "audit.read", Label: "Read audit events", Description: "View security and governance audit events.", Scope: "audit"},
+		{ID: "perm-builder-read", Code: "builder.read", Label: "Read Builder documents", Description: "View Builder documents, versions, and templates allowed for the current account.", Scope: "builder"},
+		{ID: "perm-builder-edit", Code: "builder.edit", Label: "Edit Builder documents", Description: "Create and edit Builder documents, versions, and personal templates.", Scope: "builder"},
+		{ID: "perm-builder-templates-manage", Code: "builder.templates.manage", Label: "Manage Builder templates", Description: "Manage official Builder template lifecycle operations.", Scope: "builder"},
 	}
 }
 
@@ -217,21 +220,21 @@ func DefaultRoles() []Role {
 			Name:            "Template Manager",
 			Label:           "Template Manager",
 			Description:     "Maintains template assets, industry packs, presets, and themes.",
-			PermissionCodes: []string{"templates.read", "templates.write", "templates.publish", "industry_packs.manage", "themes.manage", "presets.manage", "projects.generate", "audit.read"},
+			PermissionCodes: []string{"templates.read", "templates.write", "templates.publish", "industry_packs.manage", "themes.manage", "presets.manage", "projects.generate", "audit.read", "builder.read", "builder.edit", "builder.templates.manage"},
 		},
 		{
 			ID:              "deployment-operator",
 			Name:            "Deployment Operator",
 			Label:           "Deployment Operator",
 			Description:     "Runs previews and deployments against approved local or SSH targets.",
-			PermissionCodes: []string{"templates.read", "projects.generate", "projects.preview", "deployments.run", "deploy_targets.manage", "audit.read"},
+			PermissionCodes: []string{"templates.read", "projects.generate", "projects.preview", "deployments.run", "deploy_targets.manage", "audit.read", "builder.read"},
 		},
 		{
 			ID:              "generator-operator",
 			Name:            "Generator Operator",
 			Label:           "Generator Operator",
 			Description:     "Generates and packages projects from published templates.",
-			PermissionCodes: []string{"templates.read", "projects.generate"},
+			PermissionCodes: []string{"templates.read", "projects.generate", "builder.read", "builder.edit"},
 		},
 	}
 }
@@ -325,6 +328,22 @@ func (service *Service) RecordAudit(actor User, action string, resourceType stri
 	return service.recordAuditLocked(actor.ID, actor.Email, action, resourceType, resourceID, outcome, detail)
 }
 
+// RecordActorAudit records an already authenticated application actor when the
+// caller intentionally does not retain a platform User value. It accepts no
+// token or request object, keeping session secrets outside the audit boundary.
+func (service *Service) RecordActorAudit(actorID string, action string, resourceType string, resourceID string, outcome string, detail map[string]string) AuditEvent {
+	return service.RecordActorAuditAt(actorID, action, resourceType, resourceID, outcome, detail, service.clock())
+}
+
+// RecordActorAuditAt preserves the occurrence time supplied by an application
+// boundary instead of replacing it with adapter ingestion time.
+func (service *Service) RecordActorAuditAt(actorID string, action string, resourceType string, resourceID string, outcome string, detail map[string]string, occurredAt time.Time) AuditEvent {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+
+	return service.recordAuditAtLocked(actorID, "", action, resourceType, resourceID, outcome, detail, occurredAt)
+}
+
 func (service *Service) Users() []User {
 	service.mu.Lock()
 	defer service.mu.Unlock()
@@ -410,9 +429,17 @@ func (service *Service) permissionsForRoleLocked(roleID string) []Permission {
 // 内存版只保留最近 200 条，避免本地开发长时间运行时无限增长；持久化版本应写入 MySQL，
 // 并通过 API 分页查询。
 func (service *Service) recordAuditLocked(actorID string, actorEmail string, action string, resourceType string, resourceID string, outcome string, detail map[string]string) AuditEvent {
+	return service.recordAuditAtLocked(actorID, actorEmail, action, resourceType, resourceID, outcome, detail, service.clock())
+}
+
+func (service *Service) recordAuditAtLocked(actorID string, actorEmail string, action string, resourceType string, resourceID string, outcome string, detail map[string]string, occurredAt time.Time) AuditEvent {
+	if occurredAt.IsZero() {
+		occurredAt = service.clock()
+	}
+	occurredAt = occurredAt.UTC()
 	service.auditSequence++
 	event := AuditEvent{
-		ID:           "audit-" + service.clock().Format("20060102150405") + "-" + strconv.Itoa(service.auditSequence),
+		ID:           "audit-" + occurredAt.Format("20060102150405") + "-" + strconv.Itoa(service.auditSequence),
 		ActorID:      actorID,
 		ActorEmail:   actorEmail,
 		Action:       action,
@@ -420,7 +447,7 @@ func (service *Service) recordAuditLocked(actorID string, actorEmail string, act
 		ResourceID:   resourceID,
 		Outcome:      outcome,
 		Detail:       copyStringMap(detail),
-		CreatedAt:    service.clock(),
+		CreatedAt:    occurredAt,
 	}
 	service.auditEvents = append([]AuditEvent{event}, service.auditEvents...)
 	if len(service.auditEvents) > 200 {

@@ -108,6 +108,7 @@ func (service *Service) SavePersonalTemplate(ctx context.Context, actor Actor, r
 		return StoredTemplateVersion{}, ErrNotFound
 	}
 	var result StoredTemplateVersion
+	created := false
 	err = service.transactions.WithinTransaction(ctx, func(store Store) error {
 		project, err := store.GetProject(ctx, projection.ProjectID, LockUpdate)
 		if err != nil || project.CreatedBy != actor.ID {
@@ -180,10 +181,17 @@ func (service *Service) SavePersonalTemplate(ctx context.Context, actor Actor, r
 		number := latest + 1
 		template.CurrentVersionNumber = &number
 		result = StoredTemplateVersion{Template: template, ID: versionID, TemplateID: template.ID, VersionNumber: number, SchemaVersion: current.Document.SchemaVersion, DocumentJSON: payload, ContentSHA256: checksum, ReleaseNotes: request.ReleaseNotes, CreatedBy: actor.ID, CreatedAt: now}
-		return store.CreateTemplateVersion(ctx, StoredTemplate{TemplateSummary: template}, result)
+		if err := store.CreateTemplateVersion(ctx, StoredTemplate{TemplateSummary: template}, result); err != nil {
+			return err
+		}
+		created = true
+		return nil
 	})
 	if err != nil {
-		return StoredTemplateVersion{}, err
+		return StoredTemplateVersion{}, service.withConflictAudit(ctx, actor, request.DocumentID, err)
+	}
+	if created {
+		service.recordBestEffortAudit(ctx, actor, auditTemplateSaved, result.TemplateID, AuditOutcomeSuccess, map[string]string{"documentId": request.DocumentID, "versionNumber": auditRevision(result.VersionNumber)})
 	}
 	return result.Clone(), nil
 }
@@ -204,7 +212,7 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 	}
 	document, err := service.migrateTemplateRaw(preflight)
 	if err != nil {
-		return CloneTemplateResult{}, err
+		return CloneTemplateResult{}, service.withConflictAudit(ctx, actor, request.TemplateID, err)
 	}
 	if err := validateCreateDocumentPageCount(document, service.limits); err != nil {
 		return CloneTemplateResult{}, err
@@ -235,7 +243,7 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 		return id, nil
 	})
 	if err != nil {
-		return CloneTemplateResult{}, err
+		return CloneTemplateResult{}, service.withConflictAudit(ctx, actor, request.TemplateID, err)
 	}
 	document.Revision = 0
 	registry, err := service.registry.RegistryFor(document.TemplatePackageID)
@@ -269,12 +277,13 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 		return store.CreateDocument(ctx, stored)
 	})
 	if err != nil {
-		return CloneTemplateResult{}, err
+		return CloneTemplateResult{}, service.withConflictAudit(ctx, actor, request.TemplateID, err)
 	}
 	documentResult, err := documentResult(stored)
 	if err != nil {
 		return CloneTemplateResult{}, err
 	}
+	service.recordBestEffortAudit(ctx, actor, auditTemplateCloned, documentResult.Document.ID, AuditOutcomeSuccess, map[string]string{"templateId": request.TemplateID, "templateVersion": auditRevision(*request.TemplateVersion), "projectId": project.ID})
 	return CloneTemplateResult{Project: project.Clone(), Document: documentResult}, nil
 }
 

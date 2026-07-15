@@ -48,6 +48,7 @@ export MYSQL_USER="${MYSQL_USER:-$(env_value MYSQL_USER yk_admin)}"
 export MYSQL_PASSWORD="${MYSQL_PASSWORD:-$(env_value MYSQL_PASSWORD change-me)}"
 export MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-$(env_value MYSQL_ROOT_PASSWORD root-change-me)}"
 export ALLOW_PRIVATE_DB_MIGRATION="${ALLOW_PRIVATE_DB_MIGRATION:-$(env_value ALLOW_PRIVATE_DB_MIGRATION false)}"
+export BUILDER_PERSISTENCE_ENABLED="false"
 
 compose_mysql() {
   if (
@@ -108,6 +109,12 @@ wait_for_docker_mysql() {
 
 start_docker_mysql
 wait_for_docker_mysql
+
+echo "应用并验证 Builder persistence migration 002..."
+go run ./backend/cmd/migrate up --to 002
+go run ./backend/cmd/migrate verify --to 002
+go run ./backend/cmd/migrate status
+export BUILDER_PERSISTENCE_ENABLED="true"
 
 echo "启动 API (端口 ${PORT})，数据库 ${MYSQL_USER}@${MYSQL_HOST}:${MYSQL_PORT}/${MYSQL_DATABASE}..."
 exec go run ./backend/cmd/server

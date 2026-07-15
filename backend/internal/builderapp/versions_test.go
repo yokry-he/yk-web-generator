@@ -21,10 +21,13 @@ import (
 
 func TestCreateVersionStoresCurrentValidatedSnapshot(t *testing.T) {
 	fixture := newVersionFixture(t, 4)
+	audit := &recordingAuditSink{}
+	fixture.service.audit = audit
 	result, err := fixture.service.CreateVersion(t.Context(), NewActor("owner-1", nil), fixture.documentID, CreateVersionRequest{BaseRevision: 4, Label: "Release 1", Description: "complete snapshot"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertAuditEvent(t, audit, 1, "builder.version.created", "bver_create")
 	if result.ID != "bver_create" || result.VersionNumber != 1 || result.SourceRevision != 4 || result.SchemaVersion != builder.BuilderSchemaVersion || result.Label != "Release 1" || result.Description != "complete snapshot" || result.CreatedBy != "owner-1" || !json.Valid(result.DocumentJSON) {
 		t.Fatalf("created version = %#v", result)
 	}
@@ -78,9 +81,12 @@ func TestCreateVersionRejectsUnsafeNextVersionAndStaleBase(t *testing.T) {
 		t.Fatalf("unsafe next version error=%v creates=%d", err, fixture.transactions.createCalls)
 	}
 	fixture = newVersionFixture(t, 4)
+	audit := &recordingAuditSink{}
+	fixture.service.audit = audit
 	if _, err := fixture.service.CreateVersion(t.Context(), NewActor("owner-1", nil), fixture.documentID, CreateVersionRequest{BaseRevision: 3}); !errors.Is(err, ErrDocumentConflict) || fixture.transactions.createCalls != 0 {
 		t.Fatalf("stale create error=%v creates=%d", err, fixture.transactions.createCalls)
 	}
+	assertAuditEvent(t, audit, 1, "builder.conflict", fixture.documentID)
 }
 
 func TestCreateVersionRejectsMalformedIndexedLatestSummary(t *testing.T) {
@@ -96,6 +102,8 @@ func TestCreateVersionRejectsMalformedIndexedLatestSummary(t *testing.T) {
 
 func TestRestoreCreatesProtectionSnapshotBeforeNewDraftRevision(t *testing.T) {
 	fixture := newVersionFixture(t, 6)
+	audit := &recordingAuditSink{}
+	fixture.service.audit = audit
 	targetDocument := fixture.transactions.state.document.Document
 	targetDocument.Revision = 2
 	targetDocument.Pages[0].Root.Children["default"][0].Children["default"][0].Props["heading"] = "historical"
@@ -107,6 +115,7 @@ func TestRestoreCreatesProtectionSnapshotBeforeNewDraftRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertAuditEvent(t, audit, 1, "builder.version.restored", fixture.documentID)
 	if result.Revision != 7 || result.Document.Revision != 7 || result.PageRevisions["home-page"] != 5 || fixture.transactions.createCalls != 1 || fixture.transactions.saveCalls != 1 {
 		t.Fatalf("restore result=%#v creates=%d saves=%d", result, fixture.transactions.createCalls, fixture.transactions.saveCalls)
 	}

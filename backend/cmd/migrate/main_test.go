@@ -25,6 +25,7 @@ func TestRunCLIRejectsInvalidSyntaxBeforeOpeningDatabase(t *testing.T) {
 		{"unknown_flag", []string{"status", "--wat"}, "usage:"},
 		{"extra_status_arg", []string{"status", "extra"}, "usage:"},
 		{"missing_target", []string{"up"}, "requires exactly --to"},
+		{"missing_verify_target", []string{"verify"}, "requires exactly --to"},
 		{"extra_up_arg", []string{"up", "--to", "002", "extra"}, "requires exactly --to"},
 		{"forbidden_zero", []string{"down", "--to", "000"}, "target 000 is forbidden"},
 	} {
@@ -60,7 +61,7 @@ func TestRunCLIDownRequiresExactConfirmation(t *testing.T) {
 	}
 }
 
-func TestRunCLIStatusUpAndDownCallRunner(t *testing.T) {
+func TestRunCLIStatusVerifyUpAndDownCallRunner(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		args       []string
@@ -69,6 +70,7 @@ func TestRunCLIStatusUpAndDownCallRunner(t *testing.T) {
 		wantOutput string
 	}{
 		{"status", []string{"status"}, "", "status", "001\tprivate_asset_model\tapplied"},
+		{"verify", []string{"verify", "--to", "002"}, "", "verify:002", "verified migration target 002"},
 		{"up", []string{"up", "--to", "002"}, "", "up:002", "up migration target 002 completed"},
 		{"down", []string{"down", "--to", "001"}, "002", "down:001", "down migration target 001 completed"},
 	} {
@@ -121,6 +123,10 @@ type fakeMigrationCommands struct {
 func (f *fakeMigrationCommands) Status(context.Context) ([]storage.MigrationStatus, error) {
 	f.call = "status"
 	return f.statuses, f.err
+}
+func (f *fakeMigrationCommands) Verify(_ context.Context, target string) error {
+	f.call = "verify:" + target
+	return f.err
 }
 func (f *fakeMigrationCommands) Up(_ context.Context, target string) error {
 	f.call = "up:" + target

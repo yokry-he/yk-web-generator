@@ -22,6 +22,7 @@ var (
 	ErrMigrationChecksumMismatch = errors.New("migration_checksum_mismatch")
 	ErrMigrationLockUnavailable  = errors.New("migration_lock_unavailable")
 	ErrUnknownMigrationTarget    = errors.New("unknown_migration_target")
+	ErrMigrationTargetNotApplied = errors.New("migration_target_not_applied")
 	ErrInvalidMigrationRunner    = errors.New("invalid_migration_runner")
 	ErrInvalidMigrationCatalog   = errors.New("invalid_migration_catalog")
 )
@@ -142,6 +143,38 @@ func (r *MigrationRunner) Status(ctx context.Context) (statuses []MigrationStatu
 		return nil
 	})
 	return statuses, err
+}
+
+// Verify confirms that target is present in the immutable migration catalog,
+// recorded with the current checksums, and represented by the expected live
+// schema. It never executes target DDL or inserts a migration ledger row, so a
+// server startup check cannot silently upgrade an outdated deployment.
+func (r *MigrationRunner) Verify(ctx context.Context, target string) error {
+	catalog, err := r.validCatalog()
+	if err != nil {
+		return err
+	}
+	if !containsVersion(catalog, target) {
+		return fmt.Errorf("%w: %q", ErrUnknownMigrationTarget, target)
+	}
+	return r.withLock(ctx, func(conn migrationConnection) error {
+		applied, err := loadAppliedLedger(ctx, conn)
+		if err != nil {
+			return err
+		}
+		if err := validateAppliedChecksums(catalog, applied, true); err != nil {
+			return err
+		}
+		if _, ok := applied[target]; !ok {
+			return fmt.Errorf("%w: %s", ErrMigrationTargetNotApplied, target)
+		}
+		for _, migration := range catalog {
+			if migration.Version == target {
+				return verifyMigrationSchema(ctx, conn, migration.Version, migration.schemaTables)
+			}
+		}
+		return fmt.Errorf("%w: %q", ErrUnknownMigrationTarget, target)
+	})
 }
 
 // Up 将数据库推进到 target（包含 target）。每段 DDL 完整 Exec 成功后才写台账。
@@ -320,6 +353,13 @@ func bootstrapAndLoad(ctx context.Context, conn migrationConnection) (map[string
 	if _, err := conn.ExecContext(ctx, generator.MigrationInfrastructureSQL()); err != nil {
 		return nil, fmt.Errorf("create migration ledger: %w", err)
 	}
+	return loadAppliedLedger(ctx, conn)
+}
+
+// loadAppliedLedger is deliberately query-only. Startup verification uses it
+// instead of bootstrapAndLoad so enabling Builder persistence cannot create
+// even migration infrastructure as a side effect.
+func loadAppliedLedger(ctx context.Context, conn migrationConnection) (map[string]appliedMigration, error) {
 	rows, err := conn.QueryContext(ctx, "SELECT version, name, checksum, down_checksum, applied_at, execution_ms FROM yk_schema_migrations ORDER BY version")
 	if err != nil {
 		return nil, fmt.Errorf("query migration ledger: %w", err)

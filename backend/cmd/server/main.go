@@ -8,7 +8,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,9 @@ import (
 	"sync"
 	"time"
 
+	"yk-web-generator/backend/internal/builder"
+	"yk-web-generator/backend/internal/builderapi"
+	"yk-web-generator/backend/internal/builderapp"
 	"yk-web-generator/backend/internal/generator"
 	"yk-web-generator/backend/internal/platform"
 	"yk-web-generator/backend/internal/storage"
@@ -146,7 +151,200 @@ func defaultPrivateMigrationWorkflow(ctx context.Context) (int, error) {
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	if err := runServer(context.Background(), logger, os.Getenv, defaultServerDependencies()); err != nil {
+		logger.Error("server stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+type serverConfig struct {
+	port                      string
+	builderPersistenceEnabled bool
+	mysql                     storage.MySQLConfig
+}
+
+type builderRuntime struct {
+	handler http.Handler
+	close   func() error
+}
+
+type serverDependencies struct {
+	openBuilder func(context.Context, storage.MySQLConfig) (builderRuntime, error)
+	listen      func(*http.Server) error
+}
+
+func defaultServerDependencies() serverDependencies {
+	return serverDependencies{
+		openBuilder: openBuilderPersistence,
+		listen:      func(server *http.Server) error { return server.ListenAndServe() },
+	}
+}
+
+func serverConfigFromEnv(getenv func(string) string) (serverConfig, error) {
+	if getenv == nil {
+		return serverConfig{}, errors.New("server environment reader is not configured")
+	}
+	rawEnabled := strings.ToLower(strings.TrimSpace(getenv("BUILDER_PERSISTENCE_ENABLED")))
+	enabled := false
+	switch rawEnabled {
+	case "", "false":
+	case "true":
+		enabled = true
+	default:
+		return serverConfig{}, errors.New("BUILDER_PERSISTENCE_ENABLED must be true or false")
+	}
+	configuredPort := strings.TrimSpace(getenv("PORT"))
+	if configuredPort == "" {
+		configuredPort = "8090"
+	}
+	return serverConfig{port: configuredPort, builderPersistenceEnabled: enabled, mysql: storage.MySQLConfigFromEnv(getenv)}, nil
+}
+
+func runServer(ctx context.Context, logger *slog.Logger, getenv func(string) string, dependencies serverDependencies) (returnErr error) {
+	if logger == nil || dependencies.listen == nil {
+		return errors.New("server dependencies are not configured")
+	}
+	config, err := serverConfigFromEnv(getenv)
+	if err != nil {
+		return err
+	}
+
+	runtime := builderRuntime{handler: disabledBuilderHandler()}
+	if config.builderPersistenceEnabled {
+		if dependencies.openBuilder == nil {
+			return errors.New("Builder persistence startup is not configured")
+		}
+		runtime, err = dependencies.openBuilder(ctx, config.mysql)
+		if err != nil {
+			return safeBuilderStartupError(err)
+		}
+		if runtime.close != nil {
+			defer func() {
+				if closeErr := runtime.close(); closeErr != nil {
+					returnErr = errors.Join(returnErr, fmt.Errorf("close Builder persistence runtime: %w", closeErr))
+				}
+			}()
+		}
+		if runtime.handler == nil {
+			return errors.New("Builder persistence startup returned no HTTP handler")
+		}
+	}
+
+	handler := newServerHTTPHandler(logger, runtime.handler)
+	server := &http.Server{Addr: ":" + config.port, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	logger.Info("api server listening", "addr", server.Addr)
+	if err := dependencies.listen(server); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func safeBuilderStartupError(err error) error {
+	switch {
+	case errors.Is(err, storage.ErrMigrationTargetNotApplied):
+		return errors.New("Builder persistence requires applied migration 002")
+	case errors.Is(err, storage.ErrMigrationChecksumMismatch), errors.Is(err, storage.ErrMigrationSchemaMismatch):
+		return errors.New("Builder persistence migration 002 verification failed")
+	case errors.Is(err, storage.ErrMySQLConnect):
+		return errors.New("Builder persistence MySQL is unavailable")
+	default:
+		return errors.New("Builder persistence initialization failed")
+	}
+}
+
+func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig) (builderRuntime, error) {
+	db, err := storage.OpenMySQL(ctx, mysqlConfig)
+	if err != nil {
+		return builderRuntime{}, err
+	}
+	closeOnError := func(err error) (builderRuntime, error) {
+		_ = db.Close()
+		return builderRuntime{}, err
+	}
+	runner := storage.MigrationRunner{DB: db, Migrations: storage.DefaultMigrations()}
+	if err := runner.Verify(ctx, "002"); err != nil {
+		return closeOnError(err)
+	}
+	limits := builderapp.DefaultLimits()
+	registry := personalSiteRegistryProvider{}
+	transactions := storage.NewMySQLTransactions(db, registry, limits)
+	service, err := builderapp.NewService(transactions, systemClock{}, cryptoIDGenerator{}, registry, platformBuilderAuditSink{}, limits)
+	if err != nil {
+		return closeOnError(err)
+	}
+	handler, err := newBuilderHTTPHandler(service, authenticateBuilderRequest)
+	if err != nil {
+		return closeOnError(err)
+	}
+	return builderRuntime{handler: handler, close: db.Close}, nil
+}
+
+func newBuilderHTTPHandler(service builderapi.Service, authenticate builderapi.Authenticator) (http.Handler, error) {
+	ids := cryptoIDGenerator{}
+	return builderapi.NewHandler(builderapi.Config{
+		Service: service, Authenticate: authenticate, Limits: builderapp.DefaultLimits(),
+		NewRequestID: func() (string, error) { return ids.NewID("req_") },
+	})
+}
+
+func authenticateBuilderRequest(request *http.Request) (builderapp.Actor, bool) {
+	session, ok := currentPlatformService().Authenticate(bearerToken(request))
+	if !ok {
+		return builderapp.Actor{}, false
+	}
+	permissions := make([]string, 0, len(session.Permissions))
+	for _, permission := range session.Permissions {
+		permissions = append(permissions, permission.Code)
+	}
+	return builderapp.NewActor(session.User.ID, permissions), true
+}
+
+type systemClock struct{}
+
+func (systemClock) Now() time.Time { return time.Now().UTC() }
+
+type cryptoIDGenerator struct{}
+
+func (cryptoIDGenerator) NewID(prefix string) (string, error) {
+	bytes := make([]byte, 24)
+	if _, err := rand.Read(bytes); err != nil {
+		return "", fmt.Errorf("generate secure identifier: %w", err)
+	}
+	return prefix + hex.EncodeToString(bytes), nil
+}
+
+type personalSiteRegistryProvider struct{}
+
+func (personalSiteRegistryProvider) RegistryFor(templatePackageID string) (*builder.Registry, error) {
+	if templatePackageID != "personal-site" {
+		return nil, builderapp.ErrTemplatePackageUnsupported
+	}
+	return builder.PersonalSiteRegistry(), nil
+}
+
+func (personalSiteRegistryProvider) MigrationRegistryFor(templatePackageID string) (*builder.MigrationRegistry, error) {
+	if templatePackageID != "personal-site" {
+		return nil, builderapp.ErrTemplatePackageUnsupported
+	}
+	return builder.NewMigrationRegistry(), nil
+}
+
+type platformBuilderAuditSink struct{}
+
+func (platformBuilderAuditSink) Record(_ context.Context, event builderapp.AuditEvent) error {
+	currentPlatformService().RecordActorAuditAt(event.ActorID, event.Action, "builder", event.TargetID, string(event.Outcome), event.Metadata, event.OccurredAt)
+	return nil
+}
+
+func disabledBuilderHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusServiceUnavailable, "builder_persistence_disabled", "Builder persistence is disabled by server configuration.")
+	})
+}
+
+func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle("/api/builder/", builderHandler)
 
 	// 平台身份接口：当前使用 Bearer token 内存会话，目标方案会演进为 HttpOnly Cookie
 	// 和 MySQL 持久化 session，但路由语义保持不变。
@@ -190,18 +388,7 @@ func main() {
 	mux.HandleFunc("POST /api/projects/package", handlePackage)
 	mux.HandleFunc("POST /api/projects/write", handleWriteProject)
 
-	handler := requestLog(logger, cors(mux))
-	server := &http.Server{
-		Addr:              ":" + port(),
-		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-
-	logger.Info("api server listening", "addr", server.Addr)
-	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		logger.Error("server stopped", "error", err)
-		os.Exit(1)
-	}
+	return requestLog(logger, cors(mux))
 }
 
 func handleHealth(w http.ResponseWriter, _ *http.Request) {

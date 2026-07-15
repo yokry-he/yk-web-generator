@@ -16,10 +16,13 @@ import (
 
 func TestFirstRequestReservesLeaseThenCompletesWithDocument(t *testing.T) {
 	fixture := newIdempotencyFixture(t)
+	audit := &recordingAuditSink{}
+	fixture.service.audit = audit
 	result, err := fixture.apply(t, fixture.batch("first-key"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertAuditEvent(t, audit, 1, "builder.commands.applied", fixture.documentID)
 	receipt := fixture.transactions.receipt(t)
 	if fixture.transactions.withinCalls != 2 || fixture.transactions.reserveCalls != 1 || fixture.transactions.saveCalls != 1 || fixture.transactions.completeCalls != 1 {
 		t.Fatalf("two-transaction flow calls: tx=%d reserve=%d save=%d complete=%d", fixture.transactions.withinCalls, fixture.transactions.reserveCalls, fixture.transactions.saveCalls, fixture.transactions.completeCalls)
@@ -37,6 +40,8 @@ func TestFirstRequestReservesLeaseThenCompletesWithDocument(t *testing.T) {
 
 func TestCompletedDuplicateReturnsStoredStatusHeadersAndBody(t *testing.T) {
 	fixture := newIdempotencyFixture(t)
+	audit := &recordingAuditSink{}
+	fixture.service.audit = audit
 	first, err := fixture.apply(t, fixture.batch("replay-key"))
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +57,7 @@ func TestCompletedDuplicateReturnsStoredStatusHeadersAndBody(t *testing.T) {
 	if fixture.transactions.documentLocks != documentLocks || fixture.transactions.saveCalls != 1 {
 		t.Fatalf("completed replay locked/mutated document: locks=%d saves=%d", fixture.transactions.documentLocks, fixture.transactions.saveCalls)
 	}
+	assertAuditEvent(t, audit, 1, "builder.commands.applied", fixture.documentID)
 }
 
 func TestCompletedPageReplayRestoresTypedResultWithoutAliases(t *testing.T) {
@@ -228,6 +234,8 @@ func TestFailedReceiptReplaysOriginalInvalidClaimShapes(t *testing.T) {
 
 func TestSameKeyDifferentFingerprintReturnsIdempotencyReuse(t *testing.T) {
 	fixture := newIdempotencyFixture(t)
+	audit := &recordingAuditSink{}
+	fixture.service.audit = audit
 	if _, err := fixture.apply(t, fixture.batch("reused-key")); err != nil {
 		t.Fatal(err)
 	}
@@ -241,10 +249,13 @@ func TestSameKeyDifferentFingerprintReturnsIdempotencyReuse(t *testing.T) {
 	if got := fixture.transactions.receipt(t); got.RequestFingerprint != receiptBefore.RequestFingerprint || got.Status != receiptBefore.Status || fixture.transactions.saveCalls != 1 {
 		t.Fatalf("reused key changed original receipt: before=%#v after=%#v", receiptBefore, got)
 	}
+	assertAuditEvent(t, audit, 2, "builder.conflict", fixture.documentID)
 }
 
 func TestConcurrentActiveLeaseReturnsRequestInProgress(t *testing.T) {
 	fixture := newIdempotencyFixture(t)
+	audit := &recordingAuditSink{}
+	fixture.service.audit = audit
 	fixture.transactions.saveErr = ErrPersistenceUnavailable
 	if _, err := fixture.apply(t, fixture.batch("busy-key")); !errors.Is(err, ErrPersistenceUnavailable) {
 		t.Fatalf("first persistence error = %v", err)
@@ -258,6 +269,7 @@ func TestConcurrentActiveLeaseReturnsRequestInProgress(t *testing.T) {
 	if fixture.transactions.documentLocks != documentLocks {
 		t.Fatalf("active duplicate locked document: before=%d after=%d", documentLocks, fixture.transactions.documentLocks)
 	}
+	assertAuditEvent(t, audit, 1, "builder.conflict", fixture.documentID)
 }
 
 func TestExpiredLeaseCanBeTakenOverBySameFingerprint(t *testing.T) {

@@ -94,9 +94,18 @@ type AuditEvent struct {
 	ActorID    string
 	Action     string
 	TargetID   string
+	Outcome    AuditOutcome
 	OccurredAt time.Time
 	Metadata   map[string]string
 }
+
+type AuditOutcome string
+
+const (
+	AuditOutcomeSuccess  AuditOutcome = "success"
+	AuditOutcomeRejected AuditOutcome = "rejected"
+	AuditOutcomeFailed   AuditOutcome = "failed"
+)
 
 func (event AuditEvent) Clone() AuditEvent {
 	if event.Metadata == nil {
@@ -110,8 +119,9 @@ func (event AuditEvent) Clone() AuditEvent {
 	return event
 }
 
-// AuditSink 接收已经完成业务校验的审计事件。实现失败必须显式返回错误，是否令业务
-// 事务失败由具体用例决定，不能在端口实现内静默吞掉。
+// AuditSink 接收已经完成业务校验的审计事件。Phase 2 在业务提交后以 best-effort
+// 方式投递：实现应显式返回失败，由应用边界记录脱敏告警，但不能把已经提交的业务
+// 结果反转成失败响应。需要保证投递时应演进为与业务写同事务的 outbox。
 type AuditSink interface {
 	Record(context.Context, AuditEvent) error
 }

@@ -197,9 +197,14 @@ func (service *Service) CreateDocument(ctx context.Context, actor Actor, request
 		}
 		return nil
 	}); err != nil {
+		return DocumentResult{}, service.withConflictAudit(ctx, actor, request.ProjectID, err)
+	}
+	result, err := documentResult(stored)
+	if err != nil {
 		return DocumentResult{}, err
 	}
-	return documentResult(stored)
+	service.recordBestEffortAudit(ctx, actor, auditDocumentCreated, stored.Document.ID, AuditOutcomeSuccess, map[string]string{"projectId": stored.Document.ProjectID, "revision": auditRevision(stored.Revision)})
+	return result, nil
 }
 
 func (service *Service) loadDocumentSource(ctx context.Context, actor Actor, request CreateDocumentRequest) (builder.Document, *StoredTemplateVersion, error) {

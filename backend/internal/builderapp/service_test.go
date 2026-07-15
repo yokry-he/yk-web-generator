@@ -617,12 +617,15 @@ func TestCreateDocumentPersistsValidatedIndependentClone(t *testing.T) {
 	transactions.store.projects["project-1"] = StoredProject{ID: "project-1", Name: "Project", CreatedBy: "actor-1"}
 	ids := &recordingIDGenerator{values: []string{"bdoc_generated"}}
 	service := mustService(t, transactions, ids, DefaultLimits())
+	audit := &recordingAuditSink{}
+	service.audit = audit
 	document := builder.FixtureDocument()
 	document.ID, document.ProjectID, document.TemplatePackageID, document.Revision = "client-id", "other-project", "other-package", 99
 	result, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-1", TemplatePackageID: "personal-site", InitialDocument: &document})
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertAuditEvent(t, audit, 1, "builder.document.created", "bdoc_generated")
 	if len(ids.prefixes) != 1 || ids.prefixes[0] != "bdoc_" {
 		t.Fatalf("document ID prefix = %v", ids.prefixes)
 	}

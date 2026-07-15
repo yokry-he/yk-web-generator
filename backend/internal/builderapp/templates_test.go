@@ -27,12 +27,15 @@ func TestSavePersonalTemplateCreatesImmutableVersionAndReusesChecksum(t *testing
 	transactions.store.documents[document.ID] = storedDocumentForTest(document, 3, "owner")
 	ids := &recordingIDGenerator{values: []string{"btpl_personal", "btplv_personal_v1"}}
 	service := mustService(t, transactions, ids, DefaultLimits())
+	audit := &recordingAuditSink{}
+	service.audit = audit
 	request := SavePersonalTemplateRequest{DocumentID: document.ID, BaseRevision: 3, Name: "Portfolio", Slug: "my-portfolio", Description: "Personal template", ReleaseNotes: "First"}
 
 	first, err := service.SavePersonalTemplate(t.Context(), NewActor("owner", nil), request)
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertAuditEvent(t, audit, 1, "builder.template.saved", first.TemplateID)
 	if first.Template.Kind != TemplatePersonal || first.Template.OwnerID != "owner" || first.Template.Slug != request.Slug || first.VersionNumber != 1 || first.CreatedBy != "owner" || first.SchemaVersion != builder.BuilderSchemaVersion || len(first.DocumentJSON) == 0 {
 		t.Fatalf("saved personal version=%#v", first)
 	}
@@ -44,6 +47,7 @@ func TestSavePersonalTemplateCreatesImmutableVersionAndReusesChecksum(t *testing
 	if err != nil || !reflect.DeepEqual(first, second) || transactions.store.templateCreateCalls != 1 || len(ids.prefixes) != 2 {
 		t.Fatalf("checksum reuse first=%#v second=%#v err=%v creates=%d ids=%v", first, second, err, transactions.store.templateCreateCalls, ids.prefixes)
 	}
+	assertAuditEvent(t, audit, 1, "builder.template.saved", first.TemplateID)
 }
 
 func TestSavePersonalTemplateProjectionAndIdentityAreFailClosed(t *testing.T) {
@@ -133,7 +137,10 @@ func TestCloneTemplateCreatesNewProjectAndRemapsEveryStructuralID(t *testing.T) 
 	transactions.read.templates[serviceTemplateKey(template.ID, 1)] = old
 	version := uint64(1)
 	values := append([]string{"project_clone_a", "bdoc_clone_a", "bpage_clone_a1", "bnode_clone_a1", "bnode_clone_a2", "bnode_clone_a3", "bnode_clone_a4", "bpage_clone_a2", "bnode_clone_a5", "bnode_clone_a6", "bnode_clone_a7", "bnode_clone_a8"}, []string{"project_clone_b", "bdoc_clone_b", "bpage_clone_b1", "bnode_clone_b1", "bnode_clone_b2", "bnode_clone_b3", "bnode_clone_b4", "bpage_clone_b2", "bnode_clone_b5", "bnode_clone_b6", "bnode_clone_b7", "bnode_clone_b8"}...)
-	service := mustService(t, transactions, &recordingIDGenerator{values: values}, DefaultLimits())
+	ids := &recordingIDGenerator{values: values}
+	service := mustService(t, transactions, ids, DefaultLimits())
+	audit := &recordingAuditSink{}
+	service.audit = audit
 	request := CloneTemplateRequest{TemplateID: template.ID, TemplateVersion: &version, ProjectName: "Cloned", ProjectDescription: "Exact", StackJSON: json.RawMessage(`{"runtime":"vue"}`), FeaturesJSON: json.RawMessage(`{"cms":true}`), VariablesJSON: json.RawMessage(`{"brand":"blue"}`), ProjectStatus: "draft"}
 
 	first, err := service.CloneTemplate(t.Context(), NewActor("reader", nil), request)
@@ -144,6 +151,7 @@ func TestCloneTemplateCreatesNewProjectAndRemapsEveryStructuralID(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertAuditEvent(t, audit, 2, "builder.template.cloned", second.Document.Document.ID)
 	if first.Project.CreatedBy != "reader" || !reflect.DeepEqual(first.Project.StackJSON, request.StackJSON) || first.Project.Status != request.ProjectStatus {
 		t.Fatalf("cloned project=%#v", first.Project)
 	}
@@ -158,6 +166,13 @@ func TestCloneTemplateCreatesNewProjectAndRemapsEveryStructuralID(t *testing.T) 
 	if first.Document.Revision != 0 || firstStored.Revision != 0 || firstStored.PageRevisions[first.Document.Document.Pages[0].ID] != 0 {
 		t.Fatalf("clone revisions=%#v stored=%#v", first.Document, firstStored)
 	}
+	ids.values = []string{"project_clone_conflict", "bdoc_clone_conflict", "bpage_clone_c1", "bnode_clone_c1", "bnode_clone_c2", "bnode_clone_c3", "bnode_clone_c4", "bpage_clone_c2", "bnode_clone_c5", "bnode_clone_c6", "bnode_clone_c7", "bnode_clone_c8"}
+	transactions.store.createErr = ErrRepositoryConflict
+	if _, err := service.CloneTemplate(t.Context(), NewActor("reader", nil), request); !errors.Is(err, ErrRepositoryConflict) {
+		t.Fatalf("clone repository conflict error=%v", err)
+	}
+	assertAuditEvent(t, audit, 3, "builder.conflict", template.ID)
+	transactions.store.createErr = nil
 	archived := old
 	archived.Template.Kind, archived.Template.OwnerID, archived.Template.Status = TemplatePersonal, "reader", TemplateArchived
 	transactions.read.templates[serviceTemplateKey(template.ID, 1)] = archived

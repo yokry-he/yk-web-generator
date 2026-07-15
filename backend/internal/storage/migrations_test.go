@@ -453,6 +453,88 @@ func TestMigrationRunnerStatusSortedAndExecutionMSClamped(t *testing.T) {
 	}
 }
 
+func TestMigrationRunnerVerifyRequiresAppliedTargetAndValidSchemaWithoutDDL(t *testing.T) {
+	migrations := DefaultMigrations()
+	ledger := [][]driver.Value{
+		{migrations[0].Version, migrations[0].Name, migrations[0].Checksum, checksum(migrations[0].DownSQL), time.Unix(1, 0), int64(1)},
+		{migrations[1].Version, migrations[1].Name, migrations[1].Checksum, checksum(migrations[1].DownSQL), time.Unix(2, 0), int64(2)},
+	}
+	steps := []dbStep{acquireStep(), ledgerStep(ledger)}
+	steps = append(steps, schemaVerificationSteps(migrations[1].schemaTables)...)
+	steps = append(steps, releaseStep())
+	runner, fake := newScriptedMigrationRunner(t, steps)
+	if err := runner.Verify(context.Background(), "002"); err != nil {
+		t.Fatalf("Verify returned error: %v", err)
+	}
+	for _, call := range fake.calls {
+		if call.kind == "exec" {
+			t.Fatalf("verify performed database write: %s", call.query)
+		}
+	}
+	fake.assertDone(t)
+
+	steps = []dbStep{acquireStep(), ledgerStep(ledger[:1]), releaseStep()}
+	runner, fake = newScriptedMigrationRunner(t, steps)
+	if err := runner.Verify(context.Background(), "002"); !errors.Is(err, ErrMigrationTargetNotApplied) {
+		t.Fatalf("expected target-not-applied, got %v", err)
+	}
+	fake.assertDone(t)
+}
+
+func TestMigrationRunnerVerifyErrorPathsNeverExecuteWrites(t *testing.T) {
+	migrations := DefaultMigrations()
+	validLedger := [][]driver.Value{
+		{migrations[0].Version, migrations[0].Name, migrations[0].Checksum, checksum(migrations[0].DownSQL), time.Unix(1, 0), int64(1)},
+		{migrations[1].Version, migrations[1].Name, migrations[1].Checksum, checksum(migrations[1].DownSQL), time.Unix(2, 0), int64(2)},
+	}
+	ledgerFailure := errors.New("ledger query failed")
+	releaseFailure := errors.New("release failed")
+
+	schemaMismatchSteps := []dbStep{acquireStep(), ledgerStep(validLedger)}
+	invalidSchema := schemaVerificationSteps(migrations[1].schemaTables)
+	invalidSchema[1].rows = nil
+	schemaMismatchSteps = append(schemaMismatchSteps, invalidSchema...)
+	schemaMismatchSteps = append(schemaMismatchSteps, releaseStep())
+
+	validThenReleaseFailure := []dbStep{acquireStep(), ledgerStep(validLedger)}
+	validThenReleaseFailure = append(validThenReleaseFailure, schemaVerificationSteps(migrations[1].schemaTables)...)
+	validThenReleaseFailure = append(validThenReleaseFailure, dbStep{kind: "query_row", contains: "SELECT RELEASE_LOCK(?)", args: []driver.Value{migrationLockName}, err: releaseFailure})
+
+	badChecksum := cloneDriverRows(validLedger)
+	badChecksum[1][2] = strings.Repeat("f", 64)
+	for _, test := range []struct {
+		name  string
+		steps []dbStep
+		is    error
+	}{
+		{name: "checksum", steps: []dbStep{acquireStep(), ledgerStep(badChecksum), releaseStep()}, is: ErrMigrationChecksumMismatch},
+		{name: "schema", steps: schemaMismatchSteps, is: ErrMigrationSchemaMismatch},
+		{name: "ledger query", steps: []dbStep{acquireStep(), {kind: "query", contains: "SELECT version, name, checksum", err: ledgerFailure}, releaseStep()}, is: ledgerFailure},
+		{name: "release", steps: validThenReleaseFailure, is: releaseFailure},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runner, fake := newScriptedMigrationRunner(t, test.steps)
+			if err := runner.Verify(t.Context(), "002"); !errors.Is(err, test.is) {
+				t.Fatalf("Verify error=%v want errors.Is(%v)", err, test.is)
+			}
+			for _, call := range fake.calls {
+				if call.kind == "exec" {
+					t.Fatalf("Verify error path executed write: %s", call.query)
+				}
+			}
+			fake.assertDone(t)
+		})
+	}
+}
+
+func cloneDriverRows(rows [][]driver.Value) [][]driver.Value {
+	cloned := make([][]driver.Value, len(rows))
+	for index := range rows {
+		cloned[index] = append([]driver.Value(nil), rows[index]...)
+	}
+	return cloned
+}
+
 func ledgerExecutionMS(calls []dbCall) int64 {
 	for _, call := range calls {
 		if strings.Contains(call.query, "INSERT INTO yk_schema_migrations") {

@@ -194,13 +194,13 @@ func (service *Service) ApplyCommandBatch(ctx context.Context, actor Actor, requ
 		reserved, reserveErr = store.ReserveReceipt(ctx, reservation)
 		return reserveErr
 	}); err != nil {
-		return CommandBatchResult{}, err
+		return CommandBatchResult{}, service.withConflictAudit(ctx, actor, request.DocumentID, err)
 	}
 	switch reserved.Disposition {
 	case ReceiptReplay:
 		return replayCommandReceipt(reserved.Receipt)
 	case ReceiptBusy:
-		return CommandBatchResult{}, ErrRequestInProgress
+		return CommandBatchResult{}, service.withConflictAudit(ctx, actor, request.DocumentID, ErrRequestInProgress)
 	case ReceiptReserved:
 	default:
 		return CommandBatchResult{}, fmt.Errorf("builder receipt disposition is invalid: %w", ErrPersistenceUnavailable)
@@ -282,12 +282,21 @@ func (service *Service) ApplyCommandBatch(ctx context.Context, actor Actor, requ
 		return store.CompleteReceipt(ctx, receipt)
 	})
 	if err != nil {
-		return CommandBatchResult{}, err
+		return CommandBatchResult{}, service.withConflictAudit(ctx, actor, request.DocumentID, err)
 	}
 	if domainErr != nil {
-		return result, domainErr
+		return result, service.withConflictAudit(ctx, actor, request.DocumentID, domainErr)
 	}
-	return result.Clone()
+	owned, err := result.Clone()
+	if err != nil {
+		return CommandBatchResult{}, err
+	}
+	metadata := map[string]string{"revision": auditRevision(result.Revision)}
+	if request.PageID != "" {
+		metadata["pageId"] = request.PageID
+	}
+	service.recordBestEffortAudit(ctx, actor, auditCommandsApplied, request.DocumentID, AuditOutcomeSuccess, metadata)
+	return owned, nil
 }
 
 func validatePublicCommandTypes(commands []builder.Command) error {

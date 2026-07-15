@@ -30,6 +30,53 @@ func TestDefaultCatalogProvidesCommercialPermissions(t *testing.T) {
 	}
 }
 
+func TestDefaultCatalogAssignsStableBuilderPermissionsToExistingRoles(t *testing.T) {
+	permissions := DefaultPermissions()
+	for _, expected := range []Permission{
+		{ID: "perm-builder-read", Code: "builder.read"},
+		{ID: "perm-builder-edit", Code: "builder.edit"},
+		{ID: "perm-builder-templates-manage", Code: "builder.templates.manage"},
+	} {
+		found := false
+		for _, permission := range permissions {
+			if permission.ID == expected.ID && permission.Code == expected.Code {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing stable Builder permission %+v", expected)
+		}
+	}
+
+	roles := DefaultRoles()
+	for _, test := range []struct {
+		roleID string
+		want   []string
+		deny   []string
+	}{
+		{roleID: "platform-admin", want: []string{"builder.read", "builder.edit", "builder.templates.manage"}},
+		{roleID: "template-manager", want: []string{"builder.read", "builder.edit", "builder.templates.manage"}},
+		{roleID: "generator-operator", want: []string{"builder.read", "builder.edit"}, deny: []string{"builder.templates.manage"}},
+		{roleID: "deployment-operator", want: []string{"builder.read"}, deny: []string{"builder.edit", "builder.templates.manage"}},
+	} {
+		role := findRole(roles, test.roleID)
+		if role.ID == "" {
+			t.Fatalf("existing role %q was removed", test.roleID)
+		}
+		for _, code := range test.want {
+			if !containsCode(role.PermissionCodes, code) {
+				t.Fatalf("role %q missing %q: %v", role.ID, code, role.PermissionCodes)
+			}
+		}
+		for _, code := range test.deny {
+			if containsCode(role.PermissionCodes, code) {
+				t.Fatalf("role %q unexpectedly has %q: %v", role.ID, code, role.PermissionCodes)
+			}
+		}
+	}
+}
+
 func TestLoginCreatesSessionAndAuditEvent(t *testing.T) {
 	service := NewService(Config{
 		AdminEmail:    "owner@example.com",
@@ -88,6 +135,20 @@ func TestInvalidLoginRecordsAuditFailure(t *testing.T) {
 	}
 }
 
+func TestRecordActorAuditStoresBuilderActorWithoutSessionSecret(t *testing.T) {
+	service := NewService(Config{})
+	detail := map[string]string{"revision": "3"}
+	event := service.RecordActorAudit("usr-external", "builder.document.updated", "builder", "bdoc_1", "success", detail)
+	detail["revision"] = "changed"
+	if event.ActorID != "usr-external" || event.ActorEmail != "" || event.Detail["revision"] != "3" {
+		t.Fatalf("unexpected actor audit event: %+v", event)
+	}
+	events := service.AuditEvents()
+	if len(events) != 1 || events[0].ResourceID != "bdoc_1" || events[0].Detail["revision"] != "3" {
+		t.Fatalf("stored actor audit event is invalid: %+v", events)
+	}
+}
+
 func TestAuthenticateRejectsExpiredSession(t *testing.T) {
 	service := NewService(Config{
 		AdminEmail:    "owner@example.com",
@@ -125,4 +186,13 @@ func findRole(roles []Role, id string) Role {
 		}
 	}
 	return Role{}
+}
+
+func containsCode(codes []string, code string) bool {
+	for _, candidate := range codes {
+		if candidate == code {
+			return true
+		}
+	}
+	return false
 }
