@@ -73,6 +73,40 @@ function deepDefaultProps(depth: number): Record<string, unknown> {
   return root
 }
 
+function nullPrototypeDefaultProps(value: unknown): Record<string, unknown> {
+  const root = Object.create(null) as Record<string, unknown>
+  root.value = value
+  return root
+}
+
+function createValuePackage(
+  registeredDefaultProps: Record<string, unknown>,
+  editorDefaultProps: Record<string, unknown>,
+): TemplatePackage {
+  const components = new ComponentRegistry()
+  components.register({
+    ...descriptor('content.value'),
+    defaultProps: registeredDefaultProps,
+  })
+  components.validateConfiguration()
+
+  return {
+    id: 'value-package',
+    version: '1.0.0',
+    components,
+    editorComponents: new Map([
+      [
+        'content.value',
+        {
+          ...descriptor('content.value'),
+          defaultProps: editorDefaultProps,
+        },
+      ],
+    ]),
+    themeIds: ['default'],
+  }
+}
+
 describe('TemplatePackageProvider', () => {
   it('returns independent package registries and rejects unknown IDs', () => {
     const provider = new TemplatePackageProvider([createTestTemplatePackage()])
@@ -189,6 +223,52 @@ describe('TemplatePackageProvider', () => {
     ).toThrow(
       'Package test-package editor descriptor content.hero@1 does not match registry content.hero@1',
     )
+  })
+
+  it('distinguishes negative zero from positive zero during agreement', () => {
+    expect(
+      () =>
+        new TemplatePackageProvider([
+          createValuePackage({ value: -0 }, { value: 0 }),
+        ]),
+    ).toThrow(
+      'Package value-package editor descriptor content.value@1 does not match registry content.value@1',
+    )
+  })
+
+  it('distinguishes null-prototype and ordinary objects during agreement', () => {
+    expect(
+      () =>
+        new TemplatePackageProvider([
+          createValuePackage(nullPrototypeDefaultProps('same'), {
+            value: 'same',
+          }),
+        ]),
+    ).toThrow(
+      'Package value-package editor descriptor content.value@1 does not match registry content.value@1',
+    )
+  })
+
+  it('accepts and preserves matching negative zero and null prototypes', () => {
+    const provider = new TemplatePackageProvider([
+      createValuePackage(
+        nullPrototypeDefaultProps(-0),
+        nullPrototypeDefaultProps(-0),
+      ),
+    ])
+
+    const first = provider.require('value-package')
+    const second = provider.require('value-package')
+    const firstProps = first.components.get('content.value', 1)!.defaultProps
+    const secondEditorProps = second.editorComponents.get(
+      'content.value',
+    )!.defaultProps
+
+    expect(Object.getPrototypeOf(firstProps)).toBeNull()
+    expect(Object.getPrototypeOf(secondEditorProps)).toBeNull()
+    expect(Object.is(firstProps.value, -0)).toBe(true)
+    expect(Object.is(secondEditorProps.value, -0)).toBe(true)
+    expect(firstProps).not.toBe(secondEditorProps)
   })
 
   it('treats allowed parents and slot accepts as unordered sets', () => {

@@ -310,7 +310,7 @@ function jsonValuesEqual(left: unknown, right: unknown): boolean {
 
   while (work.length > 0) {
     const [leftValue, rightValue] = work.pop()!
-    if (leftValue === rightValue) {
+    if (Object.is(leftValue, rightValue)) {
       continue
     }
     if (
@@ -320,6 +320,9 @@ function jsonValuesEqual(left: unknown, right: unknown): boolean {
       rightValue === null ||
       Array.isArray(leftValue) !== Array.isArray(rightValue)
     ) {
+      return false
+    }
+    if (Object.getPrototypeOf(leftValue) !== Object.getPrototypeOf(rightValue)) {
       return false
     }
     if (Array.isArray(leftValue) && Array.isArray(rightValue)) {
