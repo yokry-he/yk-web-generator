@@ -9,6 +9,32 @@ export const MAX_RECOVERY_BYTES = 256 * 1024
 export const MAX_RECOVERY_AGE_MS = 24 * 60 * 60 * 1000
 export const MAX_FUTURE_CLOCK_SKEW_MS = 5 * 60 * 1000
 
+export type BuilderRecoveryErrorCode =
+  | 'recovery_invalid_payload'
+  | 'recovery_invalid_stored_payload'
+  | 'recovery_size_exceeded'
+  | 'recovery_expired'
+  | 'recovery_storage_failed'
+  | 'recovery_cleanup_failed'
+
+const recoveryErrorMessages: Record<BuilderRecoveryErrorCode, string> = {
+  recovery_invalid_payload: 'Builder recovery payload is invalid.',
+  recovery_invalid_stored_payload: 'Stored builder recovery is invalid.',
+  recovery_size_exceeded: 'Builder recovery exceeds the 256 KiB limit.',
+  recovery_expired: 'Builder recovery is older than 24 hours.',
+  recovery_storage_failed: 'Builder recovery storage is unavailable.',
+  recovery_cleanup_failed: 'Builder recovery cleanup failed.',
+}
+
+export class BuilderRecoveryError extends Error {
+  readonly cause = undefined
+
+  constructor(readonly code: BuilderRecoveryErrorCode) {
+    super(recoveryErrorMessages[code])
+    this.name = 'BuilderRecoveryError'
+  }
+}
+
 const repositoryIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const sessionIdPattern = /^bses_[a-f0-9-]{36}$/
 const magicKeys = new Set(['__proto__', 'prototype', 'constructor'])
@@ -225,6 +251,15 @@ function assertRecoveryPayload(value: unknown, context?: RecoveryLoadContext): a
     if (identifiers.has(key)) throw new Error('recovery contains duplicate session identifiers')
     identifiers.add(key)
   })
+  const frozenIndexes = (value.batches as BuilderRecoveryBatch[])
+    .map((batch, index) => batch.frozen ? index : -1)
+    .filter((index) => index >= 0)
+  if (frozenIndexes.length > 1 || frozenIndexes.some((index) => index !== 0)) throw new Error('recovery frozen batch topology is invalid')
+  const frozen = (value.batches as BuilderRecoveryBatch[])[0]
+  if (frozen?.frozen) {
+    if (frozen.payload!.baseRevision !== value.baseRevision) throw new Error('recovery frozen base revision mismatch')
+    if (frozen.scope.kind === 'page' && frozen.payload!.basePageRevision !== (value.pageRevisions as Record<string, number>)[frozen.scope.pageId]) throw new Error('recovery frozen page revision mismatch')
+  }
   if (!Number.isSafeInteger(value.timestamp) || (value.timestamp as number) < 0) throw new Error('recovery.timestamp is invalid')
   if (context !== undefined) {
     if (value.actorId !== context.actorId || value.documentId !== context.documentId) throw new Error('recovery owner or document mismatch')
@@ -237,37 +272,62 @@ function assertRecoveryPayload(value: unknown, context?: RecoveryLoadContext): a
 function serializeBounded(payload: unknown): string {
   assertRecoveryPayload(payload)
   let serialized: string
-  try { serialized = JSON.stringify(payload) } catch (error) { throw new Error('recovery cannot be serialized', { cause: error }) }
+  try { serialized = JSON.stringify(payload) } catch { throw new Error('recovery cannot be serialized') }
   if (new TextEncoder().encode(serialized).byteLength > MAX_RECOVERY_BYTES) throw new Error('recovery exceeds the 256 KiB limit')
   return serialized
 }
 
 export function exportRecovery(payload: BuilderRecoveryPayload): string {
-  return serializeBounded(payload)
+  try {
+    return serializeBounded(payload)
+  } catch (error) {
+    if (error instanceof BuilderRecoveryError) throw error
+    if (error instanceof Error && error.message.includes('256 KiB')) throw new BuilderRecoveryError('recovery_size_exceeded')
+    throw new BuilderRecoveryError('recovery_invalid_payload')
+  }
 }
 
 export function saveRecovery(storage: RecoveryStorage, payload: BuilderRecoveryPayload): void {
-  const serialized = serializeBounded(payload)
-  storage.setItem(recoveryStorageKey(payload.actorId, payload.documentId), serialized)
+  const serialized = exportRecovery(payload)
+  try {
+    storage.setItem(recoveryStorageKey(payload.actorId, payload.documentId), serialized)
+  } catch {
+    throw new BuilderRecoveryError('recovery_storage_failed')
+  }
 }
 
 export function loadRecovery(storage: RecoveryStorage, context: RecoveryLoadContext): BuilderRecoveryPayload | null {
   const key = recoveryStorageKey(context.actorId, context.documentId)
-  const serialized = storage.getItem(key)
+  let serialized: string | null
+  try {
+    serialized = storage.getItem(key)
+  } catch {
+    throw new BuilderRecoveryError('recovery_storage_failed')
+  }
   if (serialized === null) return null
   try {
-    if (new TextEncoder().encode(serialized).byteLength > MAX_RECOVERY_BYTES) throw new Error('recovery exceeds the 256 KiB limit')
+    if (new TextEncoder().encode(serialized).byteLength > MAX_RECOVERY_BYTES) throw new BuilderRecoveryError('recovery_size_exceeded')
     const parsed: unknown = JSON.parse(serialized)
     assertRecoveryPayload(parsed, context)
     return cloneBuilderValue(parsed)
   } catch (error) {
-    storage.removeItem(key)
-    throw new Error('stored builder recovery is invalid and was removed', { cause: error })
+    try {
+      storage.removeItem(key)
+    } catch {
+      throw new BuilderRecoveryError('recovery_cleanup_failed')
+    }
+    if (error instanceof BuilderRecoveryError) throw error
+    if (error instanceof Error && error.message.includes('24 hours')) throw new BuilderRecoveryError('recovery_expired')
+    throw new BuilderRecoveryError('recovery_invalid_stored_payload')
   }
 }
 
 export function clearRecovery(storage: RecoveryStorage, actorId: string, documentId: string): void {
-  storage.removeItem(recoveryStorageKey(actorId, documentId))
+  try {
+    storage.removeItem(recoveryStorageKey(actorId, documentId))
+  } catch {
+    throw new BuilderRecoveryError('recovery_cleanup_failed')
+  }
 }
 
 export function recoveryPayloadFromBatches(input: {

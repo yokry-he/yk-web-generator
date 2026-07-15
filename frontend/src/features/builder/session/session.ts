@@ -13,12 +13,14 @@ import { validateBuilderDocument } from '../core/validation'
 import { createAutosaveScheduler, RETRY_DELAYS_MS } from './autosave'
 import {
   clearRecovery,
+  BuilderRecoveryError,
   loadRecovery,
   recoveryBatches,
   recoveryPayloadFromBatches,
   saveRecovery,
   type RecoveryStorage,
 } from './recovery'
+import { BuilderSessionError, BuilderSessionTransportError } from './types'
 import type {
   BuilderBatchScope,
   BuilderConflict,
@@ -154,9 +156,14 @@ function nodeMetadata(batch: BuilderLogicalBatch): string | undefined {
 }
 
 function isRetryable(error: unknown): boolean {
-  if (error instanceof BuilderApiError) return error.status >= 500 || error.status === 0 && error.code === 'network_error'
-  if (error instanceof TypeError && error.cause !== undefined) return true
+  if (error instanceof BuilderApiError) return error.status >= 500 && error.status <= 599 || error.status === 0 && error.code === 'network_error'
   return false
+}
+
+function transportError(error: unknown): BuilderSessionTransportError {
+  return error instanceof BuilderApiError
+    ? new BuilderSessionTransportError(error.status, error.code, error.requestId)
+    : new BuilderSessionTransportError(0, 'transport_error', '')
 }
 
 function asPublicCommand(command: BuilderCommand): PublicBuilderCommand {
@@ -179,13 +186,20 @@ function createSessionId(source: CryptoSource, used: Set<string>): string {
     if (!/^bses_[a-f0-9-]{36}$/.test(id)) throw new Error('Secure crypto returned an invalid UUID')
     if (!used.has(id)) { used.add(id); return id }
   }
-  throw new Error('Secure crypto repeatedly generated a duplicate builder session ID')
+  throw new BuilderSessionError('builder_session_id_generation_failed')
 }
 
 export function createBuilderSession(options: CreateBuilderSessionOptions): BuilderSession {
-  if (options.api.actorId.trim() === '') throw new Error('Builder session actor ID must not be empty')
-  const initial = validateEnvelope(options.api.initial, options.registry)
-  if (initial.document.pages.length === 0) throw new Error('Builder session requires at least one page')
+  let actorId: string
+  let initial: BuilderDocumentEnvelope
+  try {
+    actorId = options.api.actorId
+    if (typeof actorId !== 'string' || actorId.trim() === '') throw new Error('invalid actor')
+    initial = validateEnvelope(options.api.initial, options.registry)
+    if (initial.document.pages.length === 0) throw new Error('missing page')
+  } catch {
+    throw new BuilderSessionError('builder_session_invalid_initial')
+  }
   const sleep = options.sleep ?? ((delayMs) => new Promise<void>((resolve) => setTimeout(resolve, delayMs)))
   const now = options.now ?? Date.now
   const cryptoSource = options.crypto ?? globalThis.crypto
@@ -194,23 +208,28 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
   let sessionId = createSessionId(cryptoSource, usedIds)
   let batches: BuilderLogicalBatch[] = []
   let recoveredHistory: BuilderHistory | undefined
-  const recovered = loadRecovery(options.storage, { actorId: options.api.actorId, documentId: initial.document.id, now: now() })
+  const recovered = loadRecovery(options.storage, { actorId, documentId: initial.document.id, now: now() })
   if (recovered !== null) {
     sessionId = recovered.sessionId
     usedIds.clear()
     usedIds.add(sessionId)
     batches = recoveryBatches(recovered)
-    for (const batch of batches) {
-      if (usedIds.has(batch.idempotencyKey)) throw new Error('Builder recovery contains duplicate session IDs')
-      usedIds.add(batch.idempotencyKey)
-    }
-    recoveredHistory = new BuilderHistory(initial.document, options.registry)
-    for (const batch of batches) {
-      for (const command of batch.commands) {
-        const actualScope = classifyScope(recoveredHistory.document, command)
-        if (!sameScope(actualScope, batch.scope)) throw new Error('Builder recovery command scope does not match its logical batch')
-        recoveredHistory.apply(command)
+    try {
+      for (const batch of batches) {
+        if (usedIds.has(batch.idempotencyKey)) throw new Error('duplicate ID')
+        usedIds.add(batch.idempotencyKey)
       }
+      recoveredHistory = new BuilderHistory(initial.document, options.registry)
+      for (const batch of batches) {
+        for (const command of batch.commands) {
+          const actualScope = classifyScope(recoveredHistory.document, command)
+          if (!sameScope(actualScope, batch.scope)) throw new Error('scope mismatch')
+          recoveredHistory.apply(command)
+        }
+      }
+    } catch {
+      clearRecovery(options.storage, actorId, initial.document.id)
+      throw new BuilderRecoveryError('recovery_invalid_stored_payload')
     }
   }
   let history = recoveredHistory ?? buildHistory(initial.document, options.registry, pendingCommands(batches))
@@ -229,6 +248,7 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
   let redoCommands: PublicBuilderCommand[] = []
   let activeFlush: Promise<void> | null = null
   let disposed = false
+  let cleanupPending = false
   let terminalError: unknown
   const scheduler = createAutosaveScheduler(options.debounceMs ?? 500)
 
@@ -248,7 +268,7 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
 
   function payloadFor(queue: BuilderLogicalBatch[]): ReturnType<typeof recoveryPayloadFromBatches> {
     return recoveryPayloadFromBatches({
-      actorId: options.api.actorId,
+      actorId,
       documentId: internalState.value.acknowledged.id,
       sessionId,
       baseRevision: internalState.value.acknowledgedRevision,
@@ -259,7 +279,7 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
   }
 
   function persist(queue = batches): void {
-    if (queue.length === 0) clearRecovery(options.storage, options.api.actorId, initial.document.id)
+    if (queue.length === 0) clearRecovery(options.storage, actorId, initial.document.id)
     else saveRecovery(options.storage, payloadFor(queue))
   }
 
@@ -276,11 +296,20 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
   }
 
   function dispatch(command: BuilderCommand): void {
-    if (disposed) throw new Error('Builder session is disposed')
-    const publicCommand = asPublicCommand(command)
-    const scope = classifyScope(internalState.value.optimistic, publicCommand)
-    const candidateBatches = appendToQueue(batches, scope, publicCommand)
-    const candidateHistory = buildHistory(internalState.value.acknowledged, options.registry, pendingCommands(candidateBatches))
+    if (disposed) throw new BuilderSessionError('session_disposed')
+    let publicCommand: PublicBuilderCommand
+    let scope: BuilderBatchScope
+    let candidateBatches: BuilderLogicalBatch[]
+    let candidateHistory: BuilderHistory
+    try {
+      publicCommand = asPublicCommand(command)
+      scope = classifyScope(internalState.value.optimistic, publicCommand)
+      candidateBatches = appendToQueue(batches, scope, publicCommand)
+      candidateHistory = buildHistory(internalState.value.acknowledged, options.registry, pendingCommands(candidateBatches))
+    } catch (error) {
+      if (error instanceof BuilderSessionError || error instanceof BuilderRecoveryError) throw error
+      throw new BuilderSessionError('builder_session_invalid_command')
+    }
     try { persist(candidateBatches) } catch (error) { terminalError = error; setState({ status: 'error' }); throw error }
     batches = candidateBatches
     history = candidateHistory
@@ -365,8 +394,13 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
   }
 
   function adoptAcknowledgement(response: BuilderDocumentEnvelope, batch: BuilderLogicalBatch): void {
-    const canonical = validateEnvelope(response, options.registry, initial.document.id)
-    if (batches[0] !== batch) throw new Error('Builder autosave queue changed during acknowledgement')
+    let canonical: BuilderDocumentEnvelope
+    try {
+      canonical = validateEnvelope(response, options.registry, initial.document.id)
+    } catch {
+      throw new BuilderSessionError('builder_session_invalid_response')
+    }
+    if (batches[0] !== batch) throw new BuilderSessionError('builder_session_invalid_response')
     const later = batches.slice(1)
     batches = later
     const acknowledged = cloneBuilderValue(canonical.document)
@@ -384,17 +418,40 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
       persist(later)
       setState({ status: 'error' })
       queueVersion.value += 1
-      throw new Error('Pending builder commands could not be rebased after acknowledgement', { cause: error })
+      throw new BuilderSessionError('builder_session_rebase_failed')
     }
     history = rebased
     setState({ optimistic: history.document })
-    persist(later)
     redoCommands = []
     queueVersion.value += 1
+    try {
+      persist(later)
+      cleanupPending = false
+    } catch (error) {
+      if (later.length === 0 && error instanceof BuilderRecoveryError && error.code === 'recovery_cleanup_failed') {
+        cleanupPending = true
+        setState({ status: 'error' })
+      }
+      throw error
+    }
   }
 
   async function runFlush(): Promise<void> {
     if (internalState.value.status === 'conflict') throw terminalError ?? new Error('Builder session has an unresolved conflict')
+    if (disposed) throw new BuilderSessionError('session_disposed')
+    if (batches.length === 0 && cleanupPending) {
+      try {
+        clearRecovery(options.storage, actorId, initial.document.id)
+      } catch (error) {
+        terminalError = error
+        setState({ status: 'error' })
+        throw error
+      }
+      cleanupPending = false
+      terminalError = undefined
+      setState({ status: 'saved', conflict: null })
+      return
+    }
     while (batches.length > 0) {
       const batch = batches[0]!
       try { freeze(batch) } catch (error) { setState({ status: 'error' }); terminalError = error; throw error }
@@ -402,39 +459,66 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
       let response: BuilderDocumentEnvelope | undefined
       let finalError: unknown
       for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+        if (disposed) {
+          const error = new BuilderSessionError('session_disposed')
+          terminalError = error
+          setState({ status: 'error' })
+          throw error
+        }
         try {
+          // BuilderSessionApi does not currently expose AbortSignal. An already
+          // in-flight request is therefore allowed to settle and be adopted.
           response = await options.api.applyCommands(initial.document.id, cloneBuilderValue(batch.payload!), batch.etag!, batch.idempotencyKey)
           break
         } catch (error) {
           finalError = error
+          if (disposed) {
+            const disposedFailure = new BuilderSessionError('session_disposed')
+            terminalError = disposedFailure
+            setState({ status: 'error' })
+            throw disposedFailure
+          }
           if (error instanceof BuilderApiError && error.status === 409 && (error.code === 'document_revision_conflict' || error.code === 'page_revision_conflict')) {
             const conflict = await conflictFor(error, batch)
+            const publicError = transportError(error)
             setState({ status: 'conflict', conflict })
-            terminalError = error
+            terminalError = publicError
             persist()
-            throw error
+            throw publicError
           }
           if (!isRetryable(error) || attempt === RETRY_DELAYS_MS.length) {
+            const publicError = transportError(error)
             setState({ status: 'error' })
-            terminalError = error
+            terminalError = publicError
             persist()
-            throw error
+            throw publicError
           }
           setState({ status: 'retrying' })
           await sleep(RETRY_DELAYS_MS[attempt]!)
+          if (disposed) {
+            const disposedFailure = new BuilderSessionError('session_disposed')
+            terminalError = disposedFailure
+            setState({ status: 'error' })
+            throw disposedFailure
+          }
         }
       }
       if (response === undefined) throw finalError
       try { adoptAcknowledgement(response, batch) } catch (error) { terminalError = error; throw error }
+      if (disposed) {
+        const error = new BuilderSessionError('session_disposed')
+        terminalError = error
+        setState({ status: 'error' })
+        throw error
+      }
     }
-    clearRecovery(options.storage, options.api.actorId, initial.document.id)
     terminalError = undefined
     setState({ status: 'saved', conflict: null })
   }
 
   function flush(): Promise<void> {
     scheduler.cancel()
-    if (disposed) return Promise.reject(new Error('Builder session is disposed'))
+    if (disposed) return Promise.reject(new BuilderSessionError('session_disposed'))
     if (activeFlush !== null) return activeFlush
     if (internalState.value.status === 'error' || internalState.value.status === 'conflict') {
       return Promise.reject(terminalError ?? new Error(`Builder session cannot flush while ${internalState.value.status}`))
@@ -446,7 +530,7 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
 
   function retry(): Promise<void> {
     scheduler.cancel()
-    if (disposed) return Promise.reject(new Error('Builder session is disposed'))
+    if (disposed && activeFlush === null) return Promise.reject(new BuilderSessionError('session_disposed'))
     if (activeFlush !== null) return activeFlush
     if (internalState.value.status === 'conflict') return Promise.reject(terminalError ?? new Error('Builder session has an unresolved conflict'))
     const operation = runFlush()

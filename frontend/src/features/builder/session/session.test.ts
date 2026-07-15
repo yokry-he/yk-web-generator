@@ -57,6 +57,7 @@ class FakeBuilderApi implements BuilderSessionApi {
   readonly initial: BuilderDocumentEnvelope
   readonly commandCalls: CommandCall[] = []
   readonly failures: unknown[] = []
+  readonly getFailures: unknown[] = []
   readonly deferredResponses: Array<ReturnType<typeof deferred<BuilderDocumentEnvelope>>> = []
   getCalls = 0
   authoritative: BuilderDocumentEnvelope
@@ -115,6 +116,8 @@ class FakeBuilderApi implements BuilderSessionApi {
 
   async getDocument(): Promise<BuilderDocumentEnvelope> {
     this.getCalls += 1
+    const failure = this.getFailures.shift()
+    if (failure !== undefined) throw failure
     return cloneBuilderValue(this.authoritative)
   }
 }
@@ -319,7 +322,7 @@ describe('builder session', () => {
     const api = new FakeBuilderApi(createBuilderFixture())
     const initialTheme = api.initial.document.globalSettings.defaultThemeId
     const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage: memoryRecoveryStorage(), debounceMs: 60_000 })
-    expect(() => session.dispatch({ type: 'RestoreSnapshot', document: createBuilderFixture() })).toThrow('public')
+    expect(() => session.dispatch({ type: 'RestoreSnapshot', document: createBuilderFixture() })).toThrowError(expect.objectContaining({ code: 'builder_session_invalid_command' }))
     session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })
     expect(session.canUndo.value).toBe(true)
     session.undo()
@@ -340,7 +343,7 @@ describe('builder session', () => {
       removeItem: () => {},
     }
     const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 1 })
-    expect(() => session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })).toThrow('quota')
+    expect(() => session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })).toThrowError(expect.objectContaining({ code: 'recovery_storage_failed' }))
     expect(session.state.value.optimistic.globalSettings.defaultThemeId).toBe(initialTheme)
     session.dispose()
     await new Promise((resolve) => setTimeout(resolve, 5))
@@ -363,7 +366,7 @@ describe('builder session', () => {
     const api = new FakeBuilderApi(createBuilderFixture())
     const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
     session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })
-    await expect(session.flush()).rejects.toThrow('freeze quota')
+    await expect(session.flush()).rejects.toMatchObject({ code: 'recovery_storage_failed' })
     expect(api.commandCalls).toHaveLength(0)
     const raw = [...backing.entries.values()][0]!
     expect(JSON.parse(raw).batches[0]).toMatchObject({ frozen: false })
@@ -389,7 +392,7 @@ describe('builder session', () => {
   it('rejects inconsistent bootstrap metadata before sending requests', () => {
     const api = new FakeBuilderApi(createBuilderFixture())
     delete api.initial.pageRevisions['home-page']
-    expect(() => createBuilderSession({ api, registry: createFixtureRegistry(), storage: memoryRecoveryStorage() })).toThrow('page revisions')
+    expect(() => createBuilderSession({ api, registry: createFixtureRegistry(), storage: memoryRecoveryStorage() })).toThrowError(expect.objectContaining({ code: 'builder_session_invalid_initial' }))
     expect(api.commandCalls).toHaveLength(0)
   })
 
@@ -412,7 +415,7 @@ describe('builder session', () => {
     const recovered = baseRecovery()
     recovered.batches[0]!.scope = { kind: 'theme' }
     saveRecovery(storage, recovered)
-    expect(() => createBuilderSession({ api: new FakeBuilderApi(createBuilderFixture()), registry: createFixtureRegistry(), storage })).toThrow('scope')
+    expect(() => createBuilderSession({ api: new FakeBuilderApi(createBuilderFixture()), registry: createFixtureRegistry(), storage })).toThrowError(expect.objectContaining({ code: 'recovery_invalid_stored_payload', cause: undefined }))
   })
 
   it('removes the acknowledged batch but retains a later command when rebase fails', async () => {
@@ -428,11 +431,173 @@ describe('builder session', () => {
     const canonical = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), { type: 'RemoveNode', nodeId: 'hero-main' }).document
     canonical.revision = 1
     first.resolve({ document: canonical, revision: 1, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r1', requestId: 'req_rebase' })
-    await expect(flushing).rejects.toThrow('rebased')
+    await expect(flushing).rejects.toMatchObject({ code: 'builder_session_rebase_failed', cause: undefined })
     const saved = loadRecovery(storage, { actorId: api.actorId, documentId: api.initial.document.id })!
     expect(saved.baseRevision).toBe(1)
     expect(saved.batches).toHaveLength(1)
     expect(saved.batches[0]!.commands[0]).toMatchObject({ type: 'UpdateProps', patch: { subheading: 'B' } })
+  })
+
+  it('accepts in-flight acknowledgement after dispose but never sends the later batch', async () => {
+    const storage = memoryRecoveryStorage()
+    const api = new FakeBuilderApi(createBuilderFixture())
+    const first = deferred<BuilderDocumentEnvelope>()
+    api.deferredResponses.push(first)
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'A' } })
+    const flushing = session.flush()
+    await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { subheading: 'B' } })
+    session.dispose()
+    const canonical = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), api.commandCalls[0]!.commands[0]!).document
+    canonical.revision = 1
+    first.resolve({ document: canonical, revision: 1, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r1', requestId: 'req_dispose_ack' })
+    await expect(flushing).rejects.toMatchObject({ code: 'session_disposed', cause: undefined })
+    expect(api.commandCalls).toHaveLength(1)
+    expect(session.state.value.acknowledgedRevision).toBe(1)
+    const saved = loadRecovery(storage, { actorId: api.actorId, documentId: api.initial.document.id })!
+    expect(saved.baseRevision).toBe(1)
+    expect(saved.batches).toHaveLength(1)
+    expect(saved.batches[0]!.commands[0]).toMatchObject({ patch: { subheading: 'B' } })
+  })
+
+  it('does not retry after disposal during retry sleep', async () => {
+    const storage = memoryRecoveryStorage()
+    const api = new FakeBuilderApi(createBuilderFixture())
+    api.failures.push(new BuilderApiError(0, 'network_error', 'offline', 'req_sleep'))
+    const sleeping = deferred<void>()
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000, sleep: () => sleeping.promise })
+    session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })
+    const flushing = session.flush()
+    await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
+    session.dispose()
+    sleeping.resolve()
+    await expect(flushing).rejects.toMatchObject({ code: 'session_disposed', cause: undefined })
+    expect(api.commandCalls).toHaveLength(1)
+    expect(loadRecovery(storage, { actorId: api.actorId, documentId: api.initial.document.id })!.batches[0]).toMatchObject({ frozen: true })
+  })
+
+  it.each([
+    [new TypeError('plain SECRET'), 0],
+    [new TypeError('wrapped SECRET', { cause: new Error('fetch SECRET') }), 0],
+    [new BuilderApiError(400, 'validation_failed', 'bad', 'req_400', new Error('API SECRET')), 0],
+    [new BuilderApiError(429, 'rate_limited', 'slow', 'req_429'), 0],
+    [new BuilderApiError(409, 'request_in_progress', 'busy', 'req_409'), 0],
+    [new BuilderApiError(600, 'invalid_status', 'bad', 'req_600'), 0],
+  ])('does not retry errors outside the closed retry set %#', async (failure, expectedSleeps) => {
+    const api = new FakeBuilderApi(createBuilderFixture())
+    api.failures.push(failure)
+    const sleeps: number[] = []
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage: memoryRecoveryStorage(), debounceMs: 60_000, sleep: async (delay) => { sleeps.push(delay) } })
+    session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })
+    await expect(session.flush()).rejects.toMatchObject({
+      code: failure instanceof BuilderApiError ? failure.code : 'transport_error',
+      status: failure instanceof BuilderApiError ? failure.status : 0,
+      requestId: failure instanceof BuilderApiError ? failure.requestId : '',
+      cause: undefined,
+      message: expect.not.stringContaining('SECRET'),
+    })
+    expect(api.commandCalls).toHaveLength(1)
+    expect(sleeps).toHaveLength(expectedSleeps)
+    expect(session.state.value.status).toBe('error')
+  })
+
+  it('falls back to acknowledged revision when conflict metadata lookup fails', async () => {
+    const api = new FakeBuilderApi(createBuilderFixture())
+    api.failures.push(new BuilderApiError(409, 'page_revision_conflict', 'conflict', 'req_original'))
+    api.getFailures.push(new Error('metadata SECRET'))
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage: memoryRecoveryStorage(), debounceMs: 60_000 })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'local' } })
+    await expect(session.flush()).rejects.toMatchObject({ requestId: 'req_original' })
+    expect(session.state.value.conflict).toMatchObject({ requestId: 'req_original', serverRevision: 0 })
+  })
+
+  it('normalizes hostile initial and command boundaries without leaking causes', () => {
+    const initialApi = Object.create(null) as BuilderSessionApi
+    Object.defineProperty(initialApi, 'actorId', { get() { throw new Error('INITIAL SECRET') } })
+    expect(() => createBuilderSession({ api: initialApi, registry: createFixtureRegistry(), storage: memoryRecoveryStorage() })).toThrowError(expect.objectContaining({
+      code: 'builder_session_invalid_initial',
+      cause: undefined,
+      message: expect.not.stringContaining('SECRET'),
+    }))
+
+    const api = new FakeBuilderApi(createBuilderFixture())
+    const storage = memoryRecoveryStorage()
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    const hostile = new Proxy({ type: 'ApplyTheme', themeId: 'mint' } as BuilderCommand, {
+      get() { throw new Error('COMMAND SECRET') },
+    })
+    const before = session.state.value
+    expect(() => session.dispatch(hostile)).toThrowError(expect.objectContaining({
+      code: 'builder_session_invalid_command',
+      cause: undefined,
+      message: expect.not.stringContaining('SECRET'),
+    }))
+    expect(session.state.value).toEqual(before)
+    expect(storage.entries.size).toBe(0)
+  })
+
+  it('adopts an acknowledgement even when cleanup fails and retries cleanup without API calls', async () => {
+    const backing = memoryRecoveryStorage()
+    let removeFailures = 1
+    const storage: RecoveryStorage = {
+      getItem: backing.getItem,
+      setItem: backing.setItem,
+      removeItem(key) {
+        if (removeFailures > 0) { removeFailures -= 1; throw new Error('REMOVE SECRET') }
+        backing.removeItem(key)
+      },
+    }
+    const api = new FakeBuilderApi(createBuilderFixture())
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })
+    await expect(session.flush()).rejects.toMatchObject({ code: 'recovery_cleanup_failed', cause: undefined })
+    expect(session.state.value).toMatchObject({ status: 'error', acknowledgedRevision: 1, etag: 'builder-builder-fixture-v1-r1' })
+    expect(api.commandCalls).toHaveLength(1)
+    await session.retry()
+    expect(session.state.value.status).toBe('saved')
+    expect(api.commandCalls).toHaveLength(1)
+    expect(backing.entries.size).toBe(0)
+  })
+
+  it('keeps cleanup-only retry terminal when removeItem always fails', async () => {
+    const backing = memoryRecoveryStorage()
+    const storage: RecoveryStorage = {
+      getItem: backing.getItem,
+      setItem: backing.setItem,
+      removeItem: () => { throw new Error('PERMANENT SECRET') },
+    }
+    const api = new FakeBuilderApi(createBuilderFixture())
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })
+    await expect(session.flush()).rejects.toMatchObject({ code: 'recovery_cleanup_failed' })
+    await expect(session.retry()).rejects.toMatchObject({ code: 'recovery_cleanup_failed', cause: undefined })
+    expect(session.state.value.status).toBe('error')
+    expect(api.commandCalls).toHaveLength(1)
+  })
+
+  it('owns the exact API response object after resolution', async () => {
+    const initial = envelope(createBuilderFixture())
+    let response!: BuilderDocumentEnvelope
+    const api: BuilderSessionApi = {
+      actorId: 'actor_exact',
+      initial,
+      async applyCommands(_documentId, payload) {
+        let document = cloneBuilderValue(initial.document)
+        for (const command of payload.commands) document = executeBuilderCommand(document, createFixtureRegistry(), command).document
+        document.revision = 1
+        response = { document, revision: 1, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r1', requestId: 'req_exact' }
+        return response
+      },
+      async getDocument() { return initial },
+    }
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage: memoryRecoveryStorage(), debounceMs: 60_000 })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'owned-response' } })
+    await session.flush()
+    response.document.globalSettings.defaultThemeId = 'mutated-after-resolve'
+    response.pageRevisions['home-page'] = 999
+    expect(session.state.value.acknowledged.globalSettings.defaultThemeId).not.toBe('mutated-after-resolve')
+    expect(session.state.value.pageRevisions['home-page']).toBe(1)
   })
 })
 
@@ -505,7 +670,97 @@ describe('builder recovery', () => {
       },
       etag: 'builder-builder-fixture-v1-r0',
     }
-    expect(() => exportRecovery(payload)).toThrow('page')
+    expect(() => exportRecovery(payload)).toThrowError(expect.objectContaining({ code: 'recovery_invalid_payload' }))
+  })
+
+  it('rejects invalid recovery topology, baselines, keys, and ETags', () => {
+    const variants: BuilderRecoveryPayload[] = []
+    const secondFrozen = baseRecovery()
+    secondFrozen.batches.push({
+      ...cloneBuilderValue(secondFrozen.batches[0]!),
+      idempotencyKey: 'bses_33333333-3333-4333-8333-333333333333',
+      frozen: true,
+      payload: {
+        baseRevision: 0,
+        pageId: 'home-page',
+        basePageRevision: 0,
+        clientSessionId: secondFrozen.sessionId,
+        commands: cloneBuilderValue(secondFrozen.batches[0]!.commands),
+      },
+      etag: 'builder-builder-fixture-v1-r0',
+    })
+    variants.push(secondFrozen)
+    const frozenAfterUnfrozen = cloneBuilderValue(secondFrozen)
+    frozenAfterUnfrozen.batches[0]!.frozen = false
+    frozenAfterUnfrozen.batches[0]!.payload = undefined
+    frozenAfterUnfrozen.batches[0]!.etag = undefined
+    variants.push(frozenAfterUnfrozen)
+    const baseMismatch = baseRecovery()
+    baseMismatch.baseRevision = 2
+    baseMismatch.batches[0]!.frozen = true
+    baseMismatch.batches[0]!.payload = {
+      baseRevision: 0, pageId: 'home-page', basePageRevision: 0,
+      clientSessionId: baseMismatch.sessionId,
+      commands: cloneBuilderValue(baseMismatch.batches[0]!.commands),
+    }
+    baseMismatch.batches[0]!.etag = 'builder-builder-fixture-v1-r0'
+    variants.push(baseMismatch)
+    const pageMismatch = baseRecovery()
+    pageMismatch.pageRevisions['home-page'] = 4
+    pageMismatch.batches[0]!.frozen = true
+    pageMismatch.batches[0]!.payload = {
+      baseRevision: 0, pageId: 'home-page', basePageRevision: 0,
+      clientSessionId: pageMismatch.sessionId,
+      commands: cloneBuilderValue(pageMismatch.batches[0]!.commands),
+    }
+    pageMismatch.batches[0]!.etag = 'builder-builder-fixture-v1-r0'
+    variants.push(pageMismatch)
+    const duplicate = baseRecovery()
+    duplicate.batches.push({ ...cloneBuilderValue(duplicate.batches[0]!), frozen: false, payload: undefined, etag: undefined })
+    variants.push(duplicate)
+    for (const etag of ['"builder-builder-fixture-v1-r0"', 'builder-other-r0', 'builder-builder-fixture-v1-r1', 'not-an-etag']) {
+      const malformed = baseRecovery()
+      malformed.batches[0]!.frozen = true
+      malformed.batches[0]!.payload = {
+        baseRevision: 0,
+        pageId: 'home-page',
+        basePageRevision: 0,
+        clientSessionId: malformed.sessionId,
+        commands: cloneBuilderValue(malformed.batches[0]!.commands),
+      }
+      malformed.batches[0]!.etag = etag
+      variants.push(malformed)
+    }
+    for (const payload of variants) {
+      expect(() => exportRecovery(payload)).toThrowError(expect.objectContaining({ cause: undefined }))
+    }
+    const empty = baseRecovery({ batches: [] })
+    expect(() => exportRecovery(empty)).toThrowError(expect.objectContaining({ cause: undefined }))
+
+    const storage = memoryRecoveryStorage()
+    const key = recoveryStorageKey('actor_fixture', 'builder-fixture-v1')
+    storage.setItem(key, JSON.stringify(secondFrozen))
+    expect(() => loadRecovery(storage, { actorId: 'actor_fixture', documentId: 'builder-fixture-v1' })).toThrowError(expect.objectContaining({ code: 'recovery_invalid_stored_payload', cause: undefined }))
+    expect(storage.entries.size).toBe(0)
+  })
+
+  it('returns stable recovery errors without leaking storage, parse, schema, or serialization causes', () => {
+    const secret = 'RECOVERY SECRET'
+    const throwingStorage: RecoveryStorage = {
+      getItem: () => { throw new Error(secret) },
+      setItem: () => { throw new Error(secret) },
+      removeItem: () => { throw new Error(secret) },
+    }
+    for (const operation of [
+      () => loadRecovery(throwingStorage, { actorId: 'actor_fixture', documentId: 'builder-fixture-v1' }),
+      () => saveRecovery(throwingStorage, baseRecovery()),
+      () => exportRecovery(new Proxy(baseRecovery(), { ownKeys() { throw new Error(secret) } })),
+    ]) {
+      expect(operation).toThrowError(expect.objectContaining({ cause: undefined, message: expect.not.stringContaining(secret) }))
+    }
+    const malformed = memoryRecoveryStorage()
+    malformed.setItem(recoveryStorageKey('actor_fixture', 'builder-fixture-v1'), `{ "bad": "${secret}"`)
+    expect(() => loadRecovery(malformed, { actorId: 'actor_fixture', documentId: 'builder-fixture-v1' })).toThrowError(expect.objectContaining({ cause: undefined, message: expect.not.stringContaining(secret) }))
   })
 
   it('clears recovery after the final acknowledgement', async () => {
