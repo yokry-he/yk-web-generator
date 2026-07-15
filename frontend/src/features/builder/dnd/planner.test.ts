@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
+import { reactive, readonly } from 'vue'
 
 import {
   executeBuilderCommand,
@@ -10,6 +11,7 @@ import { createBuilderFixture } from '../core/fixtures'
 import {
   ComponentRegistry,
   createFixtureRegistry,
+  type ComponentDescriptor,
 } from '../core/registry'
 import type {
   BuilderDocument,
@@ -135,6 +137,63 @@ function createCrossSlotFixture(): {
   return { document, registry }
 }
 
+function createRegistryWith(
+  change: (descriptor: ComponentDescriptor) => void,
+): ComponentRegistry {
+  const registry = new ComponentRegistry()
+  for (const descriptor of createFixtureRegistry().list()) {
+    change(descriptor)
+    registry.register(descriptor)
+  }
+  registry.validateConfiguration()
+  return registry
+}
+
+function createVersionedHeroRegistry(): ComponentRegistry {
+  let heroV1: ComponentDescriptor | undefined
+  const registry = createRegistryWith((descriptor) => {
+    if (descriptor.type === 'content.hero') {
+      descriptor.allowedParents = ['layout.container']
+      heroV1 = structuredClone(descriptor)
+    }
+  })
+  registry.register({
+    ...structuredClone(heroV1!),
+    version: 2,
+    allowedParents: ['layout.container', 'layout.stack'],
+  })
+  registry.validateConfiguration()
+  return registry
+}
+
+function createVersionedStackRegistry(): ComponentRegistry {
+  let stackV1: ComponentDescriptor | undefined
+  const registry = createRegistryWith((descriptor) => {
+    if (descriptor.type === 'layout.stack') {
+      descriptor.slots.default!.accepts =
+        descriptor.slots.default!.accepts.filter(
+          (componentType) => componentType !== 'content.hero',
+        )
+      stackV1 = structuredClone(descriptor)
+    }
+  })
+  registry.register({
+    ...structuredClone(stackV1!),
+    version: 2,
+    slots: {
+      default: {
+        ...structuredClone(stackV1!.slots.default!),
+        accepts: [
+          ...stackV1!.slots.default!.accepts,
+          'content.hero',
+        ],
+      },
+    },
+  })
+  registry.validateConfiguration()
+  return registry
+}
+
 describe('planDrop', () => {
   it('rejects hostile runtime operations without invoking accessors or leaking causes', () => {
     expectInvalidOperation(null)
@@ -246,6 +305,44 @@ describe('planDrop', () => {
     expectInvalidOperation(nonEnumerable)
   })
 
+  it('accepts frozen, sealed, reactive, and readonly operations without mutation', () => {
+    const document = createBuilderFixture()
+    container(document).children.default!.unshift(
+      node('target-stack', 'layout.stack', 'stack'),
+    )
+    const base: BuilderDropOperation = {
+      activeNodeId: 'hero-main',
+      targetNodeId: 'target-stack',
+      targetSlot: 'default',
+      placement: 'inside',
+    }
+    const operations = [
+      Object.freeze({ ...base }),
+      Object.seal({ ...base }),
+      reactive({ ...base }),
+      readonly({ ...base }),
+    ]
+
+    for (const operation of operations) {
+      expectMove(
+        planDrop(
+          document,
+          createFixtureRegistry(),
+          'desktop',
+          operation,
+        ),
+        {
+          type: 'MoveNode',
+          nodeId: 'hero-main',
+          parentId: 'target-stack',
+          slot: 'default',
+          index: 0,
+        },
+      )
+      expect(operation).toEqual(base)
+    }
+  })
+
   it('applies capability policy immediately after safe placement extraction', () => {
     let hostileReads = 0
     const operation = {
@@ -272,6 +369,29 @@ describe('planDrop', () => {
     ).toThrow('builder_capability_forbidden')
     expect(hostileReads).toBe(0)
     expectInvalidOperation(operation)
+    expect(hostileReads).toBe(0)
+
+    const mobileOperation = {
+      placement: 'before',
+      targetNodeId: 'hero-main',
+      targetSlot: null,
+    }
+    Object.defineProperty(mobileOperation, 'activeNodeId', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        hostileReads += 1
+        throw new Error('SECRET mobile active getter')
+      },
+    })
+    expect(() =>
+      planDrop(
+        createBuilderFixture(),
+        createFixtureRegistry(),
+        'mobile',
+        mobileOperation as unknown as BuilderDropOperation,
+      ),
+    ).toThrow('builder_capability_forbidden')
     expect(hostileReads).toBe(0)
   })
 
@@ -473,6 +593,60 @@ describe('planDrop', () => {
     ).toThrow('builder_capability_forbidden')
   })
 
+  it('treats only same-parent same-slot before/after moves as reorder', () => {
+    const crossParent = createBuilderFixture()
+    const stack = node('target-stack', 'layout.stack', 'stack')
+    stack.children.default!.push(node('hero-2'))
+    container(crossParent).children.default!.unshift(stack)
+    const crossParentOperation: BuilderDropOperation = {
+      activeNodeId: 'hero-main',
+      targetNodeId: 'hero-2',
+      targetSlot: null,
+      placement: 'before',
+    }
+
+    expect(() =>
+      planDrop(
+        crossParent,
+        createFixtureRegistry(),
+        'tablet',
+        crossParentOperation,
+      ),
+    ).toThrow('builder_capability_forbidden')
+    expect(() =>
+      planDrop(
+        crossParent,
+        new ComponentRegistry(),
+        'tablet',
+        crossParentOperation,
+      ),
+    ).toThrow('builder_capability_forbidden')
+
+    const crossSlot = createCrossSlotFixture()
+    expect(() =>
+      planDrop(crossSlot.document, crossSlot.registry, 'tablet', {
+        activeNodeId: 'hero-main',
+        targetNodeId: 'hero-right',
+        targetSlot: 'right',
+        placement: 'after',
+      }),
+    ).toThrow('builder_capability_forbidden')
+
+    expect(() =>
+      planDrop(
+        createBuilderFixture(),
+        createFixtureRegistry(),
+        'tablet',
+        {
+          activeNodeId: 'hero-main',
+          targetNodeId: 'missing-target',
+          targetSlot: null,
+          placement: 'before',
+        },
+      ),
+    ).toThrow('builder_drop_invalid')
+  })
+
   it('rejects roots, missing targets, cycles, and cross-page moves', () => {
     const document = createBuilderFixture()
     const secondPage = structuredClone(document.pages[0]!)
@@ -560,6 +734,139 @@ describe('planDrop', () => {
         placement: 'inside',
       }),
     ).toThrow('builder_drop_registry_rejected')
+  })
+
+  it('uses exact active component versions for registry placement', () => {
+    const registry = createVersionedHeroRegistry()
+    const rejected = createBuilderFixture()
+    container(rejected).children.default!.unshift(
+      node('target-stack', 'layout.stack', 'stack'),
+    )
+    expect(registry.canPlace('content.hero', 'layout.stack', 'default')).toBe(true)
+    expect(() =>
+      planDrop(rejected, registry, 'desktop', {
+        activeNodeId: 'hero-main',
+        targetNodeId: 'target-stack',
+        targetSlot: 'default',
+        placement: 'inside',
+      }),
+    ).toThrow('builder_drop_registry_rejected')
+
+    const allowed = createBuilderFixture()
+    findNode(allowed, 'hero-main').componentVersion = 2
+    container(allowed).children.default!.unshift(
+      node('target-stack', 'layout.stack', 'stack'),
+    )
+    const result = executeDrop(allowed, registry, 'desktop', {
+      activeNodeId: 'hero-main',
+      targetNodeId: 'target-stack',
+      targetSlot: 'default',
+      placement: 'inside',
+    })
+    expect(findNode(result, 'target-stack').children.default![0]!.id).toBe(
+      'hero-main',
+    )
+  })
+
+  it('uses exact parent component versions for registry placement', () => {
+    const registry = createVersionedStackRegistry()
+    const rejected = createBuilderFixture()
+    const rejectedStack = node('target-stack', 'layout.stack', 'stack')
+    container(rejected).children.default!.unshift(rejectedStack)
+    expect(registry.canPlace('content.hero', 'layout.stack', 'default')).toBe(true)
+    expect(() =>
+      planDrop(rejected, registry, 'desktop', {
+        activeNodeId: 'hero-main',
+        targetNodeId: 'target-stack',
+        targetSlot: 'default',
+        placement: 'inside',
+      }),
+    ).toThrow('builder_drop_registry_rejected')
+
+    const allowed = createBuilderFixture()
+    const allowedStack = node('target-stack', 'layout.stack', 'stack')
+    allowedStack.componentVersion = 2
+    container(allowed).children.default!.unshift(allowedStack)
+    const result = executeDrop(allowed, registry, 'desktop', {
+      activeNodeId: 'hero-main',
+      targetNodeId: 'target-stack',
+      targetSlot: 'default',
+      placement: 'inside',
+    })
+    expect(findNode(result, 'target-stack').children.default![0]!.id).toBe(
+      'hero-main',
+    )
+  })
+
+  it('enforces source minimum and destination maximum for structural moves', () => {
+    const sourceMinimum = createBuilderFixture()
+    const targetContainer = node(
+      'target-container',
+      'layout.container',
+      'container',
+    )
+    targetContainer.children.default!.push(
+      node('target-stack', 'layout.stack', 'stack'),
+    )
+    findNode(sourceMinimum, 'home-hero-section').children.default!.push(
+      targetContainer,
+    )
+    const minimumRegistry = createRegistryWith((descriptor) => {
+      if (descriptor.type === 'layout.container') {
+        descriptor.slots.default!.min = 1
+      }
+    })
+    expect(() =>
+      planDrop(sourceMinimum, minimumRegistry, 'desktop', {
+        activeNodeId: 'hero-main',
+        targetNodeId: 'target-stack',
+        targetSlot: 'default',
+        placement: 'inside',
+      }),
+    ).toThrow('builder_drop_registry_rejected')
+
+    for (const placement of ['inside', 'before', 'after'] as const) {
+      const targetMaximum = createBuilderFixture()
+      const fullStack = node('target-stack', 'layout.stack', 'stack')
+      fullStack.children.default!.push(node('hero-2'))
+      container(targetMaximum).children.default!.unshift(fullStack)
+      const maximumRegistry = createRegistryWith((descriptor) => {
+        if (descriptor.type === 'layout.stack') {
+          descriptor.slots.default!.max = 1
+        }
+      })
+      expect(() =>
+        planDrop(targetMaximum, maximumRegistry, 'desktop', {
+          activeNodeId: 'hero-main',
+          targetNodeId:
+            placement === 'inside' ? 'target-stack' : 'hero-2',
+          targetSlot: placement === 'inside' ? 'default' : null,
+          placement,
+        }),
+      ).toThrow('builder_drop_registry_rejected')
+    }
+  })
+
+  it('does not apply min/max deltas to same-slot moves', () => {
+    const document = createBuilderFixture()
+    container(document).children.default!.push(node('hero-2'))
+    const registry = createRegistryWith((descriptor) => {
+      if (descriptor.type === 'layout.container') {
+        descriptor.slots.default!.min = 2
+        descriptor.slots.default!.max = 2
+      }
+    })
+
+    const appended = executeDrop(document, registry, 'desktop', {
+      activeNodeId: 'hero-main',
+      targetNodeId: 'home-hero-container',
+      targetSlot: 'default',
+      placement: 'inside',
+    })
+    expect(container(appended).children.default!.map(({ id }) => id)).toEqual([
+      'hero-2',
+      'hero-main',
+    ])
   })
 
   it('rejects duplicate node IDs instead of selecting an ambiguous location', () => {

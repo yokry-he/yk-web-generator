@@ -8,6 +8,8 @@ const emit = defineEmits<{
   drop: [operation: BuilderDropOperation]
 }>()
 
+defineOptions({ inheritAttrs: false })
+
 const BuilderDndBoundary = defineComponent({
   name: 'BuilderDndBoundary',
   inheritAttrs: false,

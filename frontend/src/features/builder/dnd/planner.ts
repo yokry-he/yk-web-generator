@@ -1,5 +1,8 @@
 import type { BuilderCommand } from '../core/commands'
-import type { ComponentRegistry } from '../core/registry'
+import type {
+  ComponentDescriptor,
+  ComponentRegistry,
+} from '../core/registry'
 import type { BreakpointId, BuilderDocument } from '../core/types'
 import { capabilityFor } from '../session/capabilities'
 import type { BuilderDropOperation } from './types'
@@ -74,9 +77,7 @@ function safelyGetDataProperty(value: object, key: string): unknown {
   if (
     descriptor === undefined ||
     !Object.hasOwn(descriptor, 'value') ||
-    descriptor.enumerable !== true ||
-    descriptor.writable !== true ||
-    descriptor.configurable !== true
+    descriptor.enumerable !== true
   ) {
     return invalidOperation()
   }
@@ -247,31 +248,71 @@ function indexDocument(document: BuilderDocument): Map<string, NodeLocation> {
   return locations
 }
 
-function assertRegistryPlacement(
+function exactDescriptor(
   registry: ComponentRegistry,
+  location: NodeLocation,
+): ComponentDescriptor {
+  const descriptor = registry.get(
+    location.node.componentType,
+    location.node.componentVersion,
+  )
+  if (descriptor === undefined) fail('builder_drop_registry_rejected')
+  return descriptor
+}
+
+function assertRegistryConstraints(
+  registry: ComponentRegistry,
+  locations: Map<string, NodeLocation>,
   active: NodeLocation,
   parent: NodeLocation,
   slot: string,
+  sameList: boolean,
 ): void {
-  const activeDescriptor = registry.get(
-    active.node.componentType,
-    active.node.componentVersion,
-  )
-  const parentDescriptor = registry.get(
-    parent.node.componentType,
-    parent.node.componentVersion,
-  )
+  const activeDescriptor = exactDescriptor(registry, active)
+  const parentDescriptor = exactDescriptor(registry, parent)
+  const targetSlotDescriptor = parentDescriptor.slots[slot]
   if (
-    activeDescriptor === undefined ||
-    parentDescriptor === undefined ||
-    !Object.hasOwn(parentDescriptor.slots, slot) ||
-    !registry.canPlace(
-      active.node.componentType,
-      parent.node.componentType,
-      slot,
-    )
+    targetSlotDescriptor === undefined ||
+    !activeDescriptor.allowedParents.includes(parentDescriptor.type) ||
+    !targetSlotDescriptor.accepts.includes(activeDescriptor.type)
   ) {
     fail('builder_drop_registry_rejected')
+  }
+
+  if (sameList) return
+
+  if (active.parentId === null || active.slot === null) {
+    fail('builder_drop_invalid')
+  }
+  const sourceParent = locations.get(active.parentId)
+  if (sourceParent === undefined) fail('builder_drop_invalid')
+  const sourceParentDescriptor = exactDescriptor(registry, sourceParent)
+  const sourceSlotDescriptor = sourceParentDescriptor.slots[active.slot]
+  const sourceChildren = sourceParent.node.children[active.slot]
+  const targetChildren = parent.node.children[slot]
+  if (
+    sourceSlotDescriptor === undefined ||
+    !Array.isArray(sourceChildren) ||
+    !Array.isArray(targetChildren) ||
+    sourceChildren.length - 1 < sourceSlotDescriptor.min ||
+    (targetSlotDescriptor.max !== undefined &&
+      targetChildren.length + 1 > targetSlotDescriptor.max)
+  ) {
+    fail('builder_drop_registry_rejected')
+  }
+}
+
+function assertMoveCapability(
+  capabilities: ReturnType<typeof capabilityFor>,
+  placement: DropPlacement,
+  sameList: boolean,
+): void {
+  if (
+    placement !== 'inside' &&
+    !sameList &&
+    !capabilities.nestedMove
+  ) {
+    fail('builder_capability_forbidden')
   }
 }
 
@@ -348,7 +389,20 @@ export function planDrop(
     }
   }
 
-  assertRegistryPlacement(registry, active, parent, slot)
+  const sameList = active.parentId === parent.node.id && active.slot === slot
+  assertMoveCapability(
+    capabilities,
+    parsedOperation.placement,
+    sameList,
+  )
+  assertRegistryConstraints(
+    registry,
+    locations,
+    active,
+    parent,
+    slot,
+    sameList,
+  )
   if (
     active.parentId === parent.node.id &&
     active.slot === slot &&
