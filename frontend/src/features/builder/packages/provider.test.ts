@@ -32,6 +32,47 @@ function descriptor(type: string, version = 1): EditorComponentDescriptor {
   }
 }
 
+function dangerousDefaultProps(): Record<string, unknown> {
+  const value = Object.create(null) as Record<string, unknown>
+  Object.defineProperty(value, '__proto__', {
+    enumerable: true,
+    configurable: true,
+    writable: true,
+    value: 'polluted',
+  })
+  return value
+}
+
+function cyclicDefaultProps(): Record<string, unknown> {
+  const value: Record<string, unknown> = {}
+  value.self = value
+  return value
+}
+
+function accessorDefaultProps(onAccess: () => void): Record<string, unknown> {
+  const value: Record<string, unknown> = {}
+  Object.defineProperty(value, 'heading', {
+    enumerable: true,
+    get: () => {
+      onAccess()
+      return 'Unsafe'
+    },
+  })
+  return value
+}
+
+function deepDefaultProps(depth: number): Record<string, unknown> {
+  const root: Record<string, unknown> = {}
+  let cursor = root
+  for (let index = 0; index < depth; index += 1) {
+    const child: Record<string, unknown> = {}
+    cursor.child = child
+    cursor = child
+  }
+  cursor.value = 'leaf'
+  return root
+}
+
 describe('TemplatePackageProvider', () => {
   it('returns independent package registries and rejects unknown IDs', () => {
     const provider = new TemplatePackageProvider([createTestTemplatePackage()])
@@ -118,6 +159,207 @@ describe('TemplatePackageProvider', () => {
     ).toThrow(
       'Package test-package editor descriptor content.hero@2 does not match registry content.hero@1',
     )
+  })
+
+  it('accepts JSON object key reordering but rejects different JSON values', () => {
+    const accepted = createPackage((templatePackage) => {
+      templatePackage.editorComponents.get('content.hero')!.defaultProps = {
+        heading: 'Build a memorable personal presence',
+        eyebrow: 'Personal site',
+      }
+    })
+    expect(
+      new TemplatePackageProvider([accepted])
+        .require('test-package')
+        .components.get('content.hero', 1)?.defaultProps,
+    ).toEqual({
+      eyebrow: 'Personal site',
+      heading: 'Build a memorable personal presence',
+    })
+
+    expect(
+      () =>
+        new TemplatePackageProvider([
+          createPackage((templatePackage) => {
+            templatePackage.editorComponents.get(
+              'content.hero',
+            )!.defaultProps.heading = 'Different'
+          }),
+        ]),
+    ).toThrow(
+      'Package test-package editor descriptor content.hero@1 does not match registry content.hero@1',
+    )
+  })
+
+  it('treats allowed parents and slot accepts as unordered sets', () => {
+    const templatePackage = createPackage((source) => {
+      source.editorComponents.get('layout.slot')!.allowedParents.reverse()
+      source.editorComponents.get(
+        'layout.section',
+      )!.slots.default!.accepts.reverse()
+    })
+
+    expect(
+      () => new TemplatePackageProvider([templatePackage]),
+    ).not.toThrow()
+  })
+
+  it.each([
+    [
+      'allowed parent',
+      descriptor('content.card', 1),
+      (candidate: EditorComponentDescriptor) => {
+        candidate.allowedParents = ['layout.root', 'layout.root']
+      },
+      'Duplicate allowed parent layout.root for content.card@1',
+    ],
+    [
+      'accepted type',
+      descriptor('layout.container', 1),
+      (candidate: EditorComponentDescriptor) => {
+        candidate.slots = {
+          default: {
+            accepts: ['content.card', 'content.card'],
+            min: 0,
+          },
+        }
+      },
+      'Duplicate accepted type content.card for layout.container@1 slot default',
+    ],
+  ])('rejects a duplicate %s during registry registration', (
+    _case,
+    candidate,
+    mutate,
+    message,
+  ) => {
+    mutate(candidate)
+    const registry = new ComponentRegistry()
+
+    expect(() => registry.register(candidate)).toThrow(message)
+  })
+
+  it.each([
+    ['Map', () => ({ value: new Map([['key', 'value']]) })],
+    ['Set', () => ({ value: new Set(['value']) })],
+    ['Date', () => ({ value: new Date('2026-07-15T00:00:00.000Z') })],
+    ['sparse array', () => ({ value: new Array(2) })],
+    ['cycle', cyclicDefaultProps],
+    [
+      'non-plain object',
+      () => ({ value: new (class NonPlainValue {})() }),
+    ],
+    ['dangerous key', dangerousDefaultProps],
+  ])('rejects %s in registry defaultProps with a stable error', (
+    _case,
+    createDefaultProps,
+  ) => {
+    const registry = new ComponentRegistry()
+
+    let thrown: unknown
+    try {
+      registry.register({
+        ...descriptor('content.invalid'),
+        defaultProps: createDefaultProps(),
+      })
+    } catch (error) {
+      thrown = error
+    }
+    expect(thrown).toBeInstanceOf(Error)
+    expect(thrown).not.toBeInstanceOf(RangeError)
+    expect((thrown as Error).message).toContain(
+      'Invalid defaultProps for content.invalid@1',
+    )
+  })
+
+  it('rejects accessor defaultProps without invoking the accessor', () => {
+    let accessed = false
+    const registry = new ComponentRegistry()
+
+    expect(() =>
+      registry.register({
+        ...descriptor('content.invalid'),
+        defaultProps: accessorDefaultProps(() => {
+          accessed = true
+        }),
+      }),
+    ).toThrow('Invalid defaultProps for content.invalid@1')
+    expect(accessed).toBe(false)
+  })
+
+  it.each([
+    ['Map', () => ({ value: new Map([['key', 'value']]) })],
+    ['Date', () => ({ value: new Date('2026-07-15T00:00:00.000Z') })],
+    ['Set', () => ({ value: new Set(['value']) })],
+    ['sparse array', () => ({ value: new Array(2) })],
+    ['cycle', cyclicDefaultProps],
+    [
+      'non-plain object',
+      () => ({ value: new (class NonPlainValue {})() }),
+    ],
+    ['dangerous key', dangerousDefaultProps],
+  ])('rejects %s in editor descriptor defaultProps', (
+    _case,
+    createDefaultProps,
+  ) => {
+    expect(
+      () =>
+        new TemplatePackageProvider([
+          createPackage((templatePackage) => {
+            templatePackage.editorComponents.get(
+              'content.hero',
+            )!.defaultProps = createDefaultProps()
+          }),
+        ]),
+    ).toThrow(/Invalid editor descriptor for package test-package: Invalid defaultProps for content\.hero@1/)
+  })
+
+  it('rejects editor accessor defaultProps without invoking the accessor', () => {
+    let accessed = false
+
+    expect(
+      () =>
+        new TemplatePackageProvider([
+          createPackage((templatePackage) => {
+            templatePackage.editorComponents.get(
+              'content.hero',
+            )!.defaultProps = accessorDefaultProps(() => {
+              accessed = true
+            })
+          }),
+        ]),
+    ).toThrow(/Invalid editor descriptor for package test-package/)
+    expect(accessed).toBe(false)
+  })
+
+  it('validates, compares, and clones deeply nested JSON without overflowing', () => {
+    const components = new ComponentRegistry()
+    const registered = {
+      ...descriptor('content.deep'),
+      defaultProps: deepDefaultProps(5_000),
+    }
+    expect(() => components.register(registered)).not.toThrow()
+    components.validateConfiguration()
+
+    expect(
+      () =>
+        new TemplatePackageProvider([
+          {
+            id: 'deep-package',
+            version: '1.0.0',
+            components,
+            editorComponents: new Map([
+              [
+                'content.deep',
+                {
+                  ...descriptor('content.deep'),
+                  defaultProps: deepDefaultProps(5_000),
+                },
+              ],
+            ]),
+            themeIds: ['default'],
+          },
+        ]),
+    ).not.toThrow()
   })
 
   it('rejects editor descriptors absent from the registry and multiple versions of one type', () => {

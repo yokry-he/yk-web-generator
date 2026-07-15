@@ -1,4 +1,10 @@
-import { ComponentRegistry, type ComponentDescriptor } from '../core/registry'
+import {
+  assertComponentDescriptor,
+  cloneComponentDescriptor,
+  componentDescriptorsAgree,
+  ComponentRegistry,
+  type ComponentDescriptor,
+} from '../core/registry'
 import type {
   EditorComponentDescriptor,
   InspectorField,
@@ -26,16 +32,10 @@ function isNonEmptyString(value: unknown): value is string {
 function cloneEditorDescriptor(
   descriptor: EditorComponentDescriptor,
 ): EditorComponentDescriptor {
+  const core = cloneComponentDescriptor(descriptor)
   return {
     ...descriptor,
-    allowedParents: [...descriptor.allowedParents],
-    slots: Object.fromEntries(
-      Object.entries(descriptor.slots).map(([name, slot]) => [
-        name,
-        { ...slot, accepts: [...slot.accepts] },
-      ]),
-    ),
-    defaultProps: structuredClone(descriptor.defaultProps),
+    ...core,
     inspector: descriptor.inspector.map((field) =>
       field.kind === 'select'
         ? {
@@ -45,45 +45,6 @@ function cloneEditorDescriptor(
         : { ...field },
     ),
   }
-}
-
-function deepEqual(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) {
-    return true
-  }
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return (
-      Array.isArray(left) &&
-      Array.isArray(right) &&
-      left.length === right.length &&
-      left.every((value, index) => deepEqual(value, right[index]))
-    )
-  }
-  if (!isRecord(left) || !isRecord(right)) {
-    return false
-  }
-  const leftKeys = Object.keys(left)
-  const rightKeys = Object.keys(right)
-  return (
-    leftKeys.length === rightKeys.length &&
-    leftKeys.every(
-      (key) => Object.hasOwn(right, key) && deepEqual(left[key], right[key]),
-    )
-  )
-}
-
-function coreDescriptorsAgree(
-  editor: EditorComponentDescriptor,
-  registered: ComponentDescriptor,
-): boolean {
-  return (
-    editor.type === registered.type &&
-    editor.version === registered.version &&
-    editor.nodeKind === registered.nodeKind &&
-    deepEqual(editor.allowedParents, registered.allowedParents) &&
-    deepEqual(editor.slots, registered.slots) &&
-    deepEqual(editor.defaultProps, registered.defaultProps)
-  )
 }
 
 function invalidInspector(
@@ -194,12 +155,20 @@ function validateEditorDescriptor(
   descriptor: EditorComponentDescriptor,
   packageId: string,
 ): void {
-  const componentId = `${String(descriptor?.type)}@${String(descriptor?.version)}`
   if (!isRecord(descriptor)) {
     throw new Error(
       `Invalid editor descriptor for package ${packageId}: expected an object`,
     )
   }
+  try {
+    assertComponentDescriptor(descriptor)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    throw new Error(
+      `Invalid editor descriptor for package ${packageId}: ${message}`,
+    )
+  }
+  const componentId = `${descriptor.type}@${descriptor.version}`
   if (!isNonEmptyString(descriptor.displayName)) {
     throw new Error(
       `Invalid display name for package ${packageId} component ${componentId}`,
@@ -304,7 +273,7 @@ function cloneAndValidatePackage(source: TemplatePackage): TemplatePackage {
         `Package ${packageId} editor descriptor ${editor.type}@${editor.version} is absent from the registry`,
       )
     }
-    if (!coreDescriptorsAgree(editor, registered)) {
+    if (!componentDescriptorsAgree(editor, registered)) {
       throw new Error(
         `Package ${packageId} editor descriptor ${editor.type}@${editor.version} does not match registry ${registered.type}@${registered.version}`,
       )

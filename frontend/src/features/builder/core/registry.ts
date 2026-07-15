@@ -37,6 +37,153 @@ function isPositiveSafeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0
 }
 
+const DANGEROUS_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+])
+
+function invalidDefaultProps(context: string, reason: string): never {
+  throw new Error(`Invalid defaultProps for ${context}: ${reason}`)
+}
+
+/**
+ * Verifies the persistence-safe value domain without invoking accessors or
+ * recursing through attacker-controlled depth.
+ */
+function assertJsonCompatibleValue(value: unknown, context: string): void {
+  type WorkItem =
+    | { phase: 'enter'; value: unknown; path: string }
+    | { phase: 'leave'; value: object }
+
+  const active = new WeakSet<object>()
+  const validated = new WeakSet<object>()
+  const work: WorkItem[] = [{ phase: 'enter', value, path: '$' }]
+
+  while (work.length > 0) {
+    const item = work.pop()!
+    if (item.phase === 'leave') {
+      active.delete(item.value)
+      validated.add(item.value)
+      continue
+    }
+
+    const candidate = item.value
+    if (
+      candidate === null ||
+      typeof candidate === 'string' ||
+      typeof candidate === 'boolean'
+    ) {
+      continue
+    }
+    if (typeof candidate === 'number') {
+      if (!Number.isFinite(candidate)) {
+        invalidDefaultProps(context, `${item.path} must be a finite number`)
+      }
+      continue
+    }
+    if (typeof candidate !== 'object') {
+      invalidDefaultProps(
+        context,
+        `${item.path} contains unsupported type ${typeof candidate}`,
+      )
+    }
+    if (active.has(candidate)) {
+      invalidDefaultProps(context, `${item.path} contains a cycle`)
+    }
+    if (validated.has(candidate)) {
+      continue
+    }
+
+    let prototype: object | null
+    let descriptors: PropertyDescriptorMap
+    let keys: (string | symbol)[]
+    try {
+      prototype = Object.getPrototypeOf(candidate)
+      descriptors = Object.getOwnPropertyDescriptors(candidate)
+      keys = Reflect.ownKeys(candidate)
+    } catch {
+      invalidDefaultProps(context, `${item.path} cannot be inspected safely`)
+    }
+
+    active.add(candidate)
+    work.push({ phase: 'leave', value: candidate })
+
+    if (Array.isArray(candidate)) {
+      if (prototype !== Array.prototype) {
+        invalidDefaultProps(context, `${item.path} must be a plain array`)
+      }
+      const indexes: string[] = []
+      for (const key of keys) {
+        if (typeof key !== 'string') {
+          invalidDefaultProps(context, `${item.path} contains a symbol key`)
+        }
+        if (key === 'length') {
+          continue
+        }
+        const index = Number(key)
+        if (
+          !Number.isSafeInteger(index) ||
+          index < 0 ||
+          index >= candidate.length ||
+          String(index) !== key
+        ) {
+          invalidDefaultProps(
+            context,
+            `${item.path} contains non-index property ${key}`,
+          )
+        }
+        indexes.push(key)
+      }
+      if (indexes.length !== candidate.length) {
+        invalidDefaultProps(context, `${item.path} must be a dense array`)
+      }
+      for (const key of indexes) {
+        const property = descriptors[key]!
+        if (!('value' in property) || property.enumerable !== true) {
+          invalidDefaultProps(
+            context,
+            `${item.path}[${key}] must be a data property`,
+          )
+        }
+        work.push({
+          phase: 'enter',
+          value: property.value,
+          path: `${item.path}[${key}]`,
+        })
+      }
+      continue
+    }
+
+    if (prototype !== Object.prototype && prototype !== null) {
+      invalidDefaultProps(context, `${item.path} must be a plain object`)
+    }
+    for (const key of keys) {
+      if (typeof key !== 'string') {
+        invalidDefaultProps(context, `${item.path} contains a symbol key`)
+      }
+      if (DANGEROUS_OBJECT_KEYS.has(key)) {
+        invalidDefaultProps(
+          context,
+          `${item.path} contains dangerous key ${key}`,
+        )
+      }
+      const property = descriptors[key]!
+      if (!('value' in property) || property.enumerable !== true) {
+        invalidDefaultProps(
+          context,
+          `${item.path}.${key} must be a data property`,
+        )
+      }
+      work.push({
+        phase: 'enter',
+        value: property.value,
+        path: `${item.path}.${key}`,
+      })
+    }
+  }
+}
+
 const BUILDER_NODE_KINDS = new Set<unknown>([
   'page-root',
   'section',
@@ -47,7 +194,9 @@ const BUILDER_NODE_KINDS = new Set<unknown>([
   'component',
 ] satisfies BuilderNodeKind[])
 
-function assertDescriptorShape(descriptor: ComponentDescriptor): void {
+export function assertComponentDescriptor(
+  descriptor: ComponentDescriptor,
+): void {
   if (!isRecord(descriptor)) {
     throw new Error(
       'Invalid component descriptor: expected a non-null object',
@@ -88,6 +237,20 @@ function assertDescriptorShape(descriptor: ComponentDescriptor): void {
       `Invalid defaultProps for ${descriptor.type}@${descriptor.version}: expected a non-null object`,
     )
   }
+  assertJsonCompatibleValue(
+    descriptor.defaultProps,
+    `${descriptor.type}@${descriptor.version}`,
+  )
+
+  const allowedParents = new Set<string>()
+  for (const parentType of descriptor.allowedParents) {
+    if (allowedParents.has(parentType)) {
+      throw new Error(
+        `Duplicate allowed parent ${parentType} for ${descriptor.type}@${descriptor.version}`,
+      )
+    }
+    allowedParents.add(parentType)
+  }
 
   for (const [slotName, slotValue] of Object.entries(descriptor.slots)) {
     if (!isNonEmptyString(slotName)) {
@@ -110,6 +273,15 @@ function assertDescriptorShape(descriptor: ComponentDescriptor): void {
         `Invalid accepted types for ${descriptor.type}@${descriptor.version} slot ${slotName}: entries must be non-empty strings`,
       )
     }
+    const acceptedTypes = new Set<string>()
+    for (const acceptedType of slotValue.accepts) {
+      if (acceptedTypes.has(acceptedType)) {
+        throw new Error(
+          `Duplicate accepted type ${acceptedType} for ${descriptor.type}@${descriptor.version} slot ${slotName}`,
+        )
+      }
+      acceptedTypes.add(acceptedType)
+    }
     if (!isNonNegativeSafeInteger(slotValue.min)) {
       throw new Error(
         `Invalid minimum for ${descriptor.type}@${descriptor.version} slot ${slotName}: expected a non-negative safe integer`,
@@ -126,6 +298,156 @@ function assertDescriptorShape(descriptor: ComponentDescriptor): void {
   }
 }
 
+function stringSetsEqual(left: string[], right: string[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((value) => right.includes(value))
+  )
+}
+
+function jsonValuesEqual(left: unknown, right: unknown): boolean {
+  const work: Array<[unknown, unknown]> = [[left, right]]
+
+  while (work.length > 0) {
+    const [leftValue, rightValue] = work.pop()!
+    if (leftValue === rightValue) {
+      continue
+    }
+    if (
+      typeof leftValue !== 'object' ||
+      leftValue === null ||
+      typeof rightValue !== 'object' ||
+      rightValue === null ||
+      Array.isArray(leftValue) !== Array.isArray(rightValue)
+    ) {
+      return false
+    }
+    if (Array.isArray(leftValue) && Array.isArray(rightValue)) {
+      if (leftValue.length !== rightValue.length) {
+        return false
+      }
+      for (let index = 0; index < leftValue.length; index += 1) {
+        work.push([leftValue[index], rightValue[index]])
+      }
+      continue
+    }
+
+    const leftKeys = Object.keys(leftValue)
+    const rightKeys = Object.keys(rightValue)
+    if (
+      leftKeys.length !== rightKeys.length ||
+      !leftKeys.every((key) => Object.hasOwn(rightValue, key))
+    ) {
+      return false
+    }
+    const leftDescriptors = Object.getOwnPropertyDescriptors(leftValue)
+    const rightDescriptors = Object.getOwnPropertyDescriptors(rightValue)
+    for (const key of leftKeys) {
+      work.push([
+        leftDescriptors[key]!.value,
+        rightDescriptors[key]!.value,
+      ])
+    }
+  }
+
+  return true
+}
+
+function cloneJsonCompatibleValue<T>(value: T): T {
+  if (typeof value !== 'object' || value === null) {
+    return value
+  }
+
+  const createContainer = (source: object): object =>
+    Array.isArray(source)
+      ? new Array(source.length)
+      : Object.create(
+          Object.getPrototypeOf(source) === null ? null : Object.prototype,
+        )
+
+  const root = createContainer(value)
+  const clones = new WeakMap<object, object>([[value, root]])
+  const work: Array<{ source: object; target: object }> = [
+    { source: value, target: root },
+  ]
+
+  while (work.length > 0) {
+    const { source, target } = work.pop()!
+    const descriptors = Object.getOwnPropertyDescriptors(source)
+    const keys = Array.isArray(source)
+      ? Object.keys(source)
+      : Object.keys(descriptors)
+
+    for (const key of keys) {
+      const sourceValue = descriptors[key]!.value
+      let clonedValue = sourceValue
+      if (typeof sourceValue === 'object' && sourceValue !== null) {
+        const existing = clones.get(sourceValue)
+        if (existing === undefined) {
+          clonedValue = createContainer(sourceValue)
+          clones.set(sourceValue, clonedValue)
+          work.push({ source: sourceValue, target: clonedValue })
+        } else {
+          clonedValue = existing
+        }
+      }
+      Object.defineProperty(target, key, {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: clonedValue,
+      })
+    }
+  }
+
+  return root as T
+}
+
+/** Compares validated component contracts using set and JSON semantics. */
+export function componentDescriptorsAgree(
+  left: ComponentDescriptor,
+  right: ComponentDescriptor,
+): boolean {
+  if (
+    left.type !== right.type ||
+    left.version !== right.version ||
+    left.nodeKind !== right.nodeKind ||
+    !stringSetsEqual(left.allowedParents, right.allowedParents)
+  ) {
+    return false
+  }
+
+  const leftSlotNames = Object.keys(left.slots)
+  const rightSlotNames = Object.keys(right.slots)
+  if (
+    leftSlotNames.length !== rightSlotNames.length ||
+    !leftSlotNames.every((name) => Object.hasOwn(right.slots, name))
+  ) {
+    return false
+  }
+  for (const slotName of leftSlotNames) {
+    const leftSlot = left.slots[slotName]!
+    const rightSlot = right.slots[slotName]!
+    if (
+      leftSlot.min !== rightSlot.min ||
+      leftSlot.max !== rightSlot.max ||
+      !stringSetsEqual(leftSlot.accepts, rightSlot.accepts)
+    ) {
+      return false
+    }
+  }
+
+  return jsonValuesEqual(left.defaultProps, right.defaultProps)
+}
+
+/** Validates and defensively clones a component descriptor. */
+export function cloneComponentDescriptor(
+  descriptor: ComponentDescriptor,
+): ComponentDescriptor {
+  assertComponentDescriptor(descriptor)
+  return cloneDescriptor(descriptor)
+}
+
 function cloneDescriptor(
   descriptor: ComponentDescriptor,
 ): ComponentDescriptor {
@@ -138,7 +460,7 @@ function cloneDescriptor(
         { ...slot, accepts: [...slot.accepts] },
       ]),
     ),
-    defaultProps: structuredClone(descriptor.defaultProps),
+    defaultProps: cloneJsonCompatibleValue(descriptor.defaultProps),
   }
 }
 
@@ -152,7 +474,7 @@ export class ComponentRegistry {
   readonly #registrationOrder: ComponentDescriptor[] = []
 
   register(descriptor: ComponentDescriptor): void {
-    assertDescriptorShape(descriptor)
+    const stored = cloneComponentDescriptor(descriptor)
     const versions = this.#descriptors.get(descriptor.type)
     if (versions?.has(descriptor.version)) {
       throw new Error(
@@ -160,7 +482,6 @@ export class ComponentRegistry {
       )
     }
 
-    const stored = cloneDescriptor(descriptor)
     if (versions === undefined) {
       this.#descriptors.set(
         descriptor.type,
