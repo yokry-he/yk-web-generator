@@ -142,6 +142,9 @@ JavaScript 安全版本号和 MySQL `DATETIME(6)` 年份范围，非法游标在
 版本和模板分页、模板不可变身份以及损坏 JSON/终态记录拒绝。模板的 package、owner、kind、
 slug 和 `created_at` 创建后不可修改；版本/模板快照写入前必须是迁移校验后的规范 JSON，读取
 MySQL JSON 后会重新规范化字节再校验摘要，避免数据库格式化空白导致误判。
+文档版本、模板和模板版本 ID 必须符合最长 64 字符的稳定 ID 规则，持久版本号限制在
+JavaScript 安全整数范围。终态回执中 `completed/succeeded` 不允许错误码，`failed` 的
+`rejected/failed` 响应必须携带稳定的非空错误码，防止损坏记录以零值响应参与重放。
 
 ## 权限和审计原则
 

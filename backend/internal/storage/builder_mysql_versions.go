@@ -32,11 +32,11 @@ func (s *mySQLBuilderStore) CreateVersion(ctx context.Context, version builderap
 	if err := s.requireTransaction(); err != nil {
 		return err
 	}
-	if _, err := s.validateVersionSnapshot(version); err != nil {
+	if err := validatePersistentVersionIdentity(version.DocumentID, version.ID, version.VersionNumber); err != nil {
 		return err
 	}
-	if version.ID == "" || version.VersionNumber == 0 {
-		return fmt.Errorf("builder version metadata is invalid: %w", builderapp.ErrValidation)
+	if _, err := s.validateVersionSnapshot(version); err != nil {
+		return err
 	}
 	_, err := s.exec.ExecContext(ctx, `INSERT INTO yk_builder_versions (id,document_id,version_number,source_revision,schema_version,label,description,document_json,content_sha256,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, version.ID, version.DocumentID, version.VersionNumber, version.SourceRevision, version.SchemaVersion, nullableString(version.Label), nullableString(version.Description), version.DocumentJSON, version.ContentSHA256, nullableString(version.CreatedBy), utcTime(version.CreatedAt))
 	return mapWriteError("create builder version", err, builderapp.ErrValidation)
@@ -81,6 +81,9 @@ func (s *mySQLBuilderStore) ListVersions(ctx context.Context, documentID string,
 }
 
 func (s *mySQLBuilderStore) GetVersion(ctx context.Context, documentID, id string) (builderapp.StoredVersion, error) {
+	if !stableRepositoryID.MatchString(documentID) || !stableRepositoryID.MatchString(id) {
+		return builderapp.StoredVersion{}, fmt.Errorf("builder version identity is invalid: %w", builderapp.ErrInvalidArgument)
+	}
 	var version builderapp.StoredVersion
 	err := s.exec.QueryRowContext(ctx, `SELECT id,document_id,version_number,source_revision,schema_version,COALESCE(label,''),COALESCE(description,''),content_sha256,COALESCE(created_by,''),created_at,document_json FROM yk_builder_versions WHERE document_id=? AND id=?`, documentID, id).Scan(&version.ID, &version.DocumentID, &version.VersionNumber, &version.SourceRevision, &version.SchemaVersion, &version.Label, &version.Description, &version.ContentSHA256, &version.CreatedBy, &version.CreatedAt, &version.DocumentJSON)
 	if err != nil {
@@ -106,7 +109,10 @@ func (s *mySQLBuilderStore) CreateTemplateVersion(ctx context.Context, template 
 		return err
 	}
 	t := template.TemplateSummary
-	if t.ID == "" || t.TemplatePackageID == "" || t.Name == "" || t.Slug == "" || !t.Kind.Valid() || !t.Status.Valid() || (t.Kind == builderapp.TemplateOfficial && t.OwnerID != "") || (t.Kind == builderapp.TemplatePersonal && t.OwnerID == "") || version.TemplateID != t.ID || !reflect.DeepEqual(version.Template, t) || version.VersionNumber == 0 || t.CurrentVersionNumber == nil || *t.CurrentVersionNumber != version.VersionNumber {
+	if err := validatePersistentVersionIdentity(t.ID, version.ID, version.VersionNumber); err != nil {
+		return err
+	}
+	if t.TemplatePackageID == "" || t.Name == "" || t.Slug == "" || !t.Kind.Valid() || !t.Status.Valid() || (t.Kind == builderapp.TemplateOfficial && t.OwnerID != "") || (t.Kind == builderapp.TemplatePersonal && t.OwnerID == "") || version.TemplateID != t.ID || !reflect.DeepEqual(version.Template, t) || t.CurrentVersionNumber == nil || *t.CurrentVersionNumber != version.VersionNumber || *t.CurrentVersionNumber == 0 || *t.CurrentVersionNumber > builderapp.MaxJavaScriptSafeInteger {
 		return fmt.Errorf("builder template version metadata is inconsistent: %w", builderapp.ErrValidation)
 	}
 	existing, err := scanTemplateSummary(s.exec.QueryRowContext(ctx, `SELECT id,template_package_id,owner_id,kind,name,slug,COALESCE(description,''),status,current_version_number,created_at,updated_at FROM yk_builder_templates WHERE id=? FOR UPDATE`, t.ID))
@@ -196,6 +202,9 @@ func (s *mySQLBuilderStore) ListTemplates(ctx context.Context, filter builderapp
 }
 
 func (s *mySQLBuilderStore) GetTemplateVersion(ctx context.Context, templateID string, number *uint64) (builderapp.StoredTemplateVersion, error) {
+	if !stableRepositoryID.MatchString(templateID) || number != nil && (*number == 0 || *number > builderapp.MaxJavaScriptSafeInteger) {
+		return builderapp.StoredTemplateVersion{}, fmt.Errorf("template version number is invalid: %w", builderapp.ErrInvalidArgument)
+	}
 	query := `SELECT t.id,t.template_package_id,t.owner_id,t.kind,t.name,t.slug,COALESCE(t.description,''),t.status,t.current_version_number,t.created_at,t.updated_at,v.id,v.template_id,v.version_number,v.schema_version,v.document_json,v.content_sha256,COALESCE(v.release_notes,''),COALESCE(v.created_by,''),v.created_at FROM yk_builder_templates t JOIN yk_builder_template_versions v ON v.template_id=t.id WHERE t.id=?`
 	args := []any{templateID}
 	if number == nil {
@@ -251,6 +260,9 @@ func (s *mySQLBuilderStore) validateSnapshot(snapshot []byte) (builder.Document,
 }
 
 func (s *mySQLBuilderStore) validateVersionSnapshot(version builderapp.StoredVersion) (builder.Document, error) {
+	if err := validatePersistentVersionIdentity(version.DocumentID, version.ID, version.VersionNumber); err != nil {
+		return builder.Document{}, err
+	}
 	document, err := s.validateSnapshot(version.DocumentJSON)
 	if err != nil {
 		return builder.Document{}, err
@@ -270,6 +282,12 @@ func (s *mySQLBuilderStore) validateVersionSnapshot(version builderapp.StoredVer
 }
 
 func (s *mySQLBuilderStore) validateTemplateVersionSnapshot(template builderapp.TemplateSummary, version builderapp.StoredTemplateVersion) (builder.Document, error) {
+	if err := validatePersistentVersionIdentity(template.ID, version.ID, version.VersionNumber); err != nil {
+		return builder.Document{}, err
+	}
+	if template.CurrentVersionNumber == nil || *template.CurrentVersionNumber == 0 || *template.CurrentVersionNumber > builderapp.MaxJavaScriptSafeInteger {
+		return builder.Document{}, validationError("builder template current version is invalid", nil)
+	}
 	document, err := s.validateSnapshot(version.DocumentJSON)
 	if err != nil {
 		return builder.Document{}, err
@@ -300,6 +318,13 @@ func validateTemplateImmutableIdentity(existing, requested builderapp.TemplateSu
 	createdEqual := existing.CreatedAt.UTC().Truncate(time.Microsecond).Equal(requested.CreatedAt.UTC().Truncate(time.Microsecond))
 	if existing.ID != requested.ID || existing.TemplatePackageID != requested.TemplatePackageID || existing.OwnerID != requested.OwnerID || existing.Kind != requested.Kind || existing.Slug != requested.Slug || !createdEqual {
 		return fmt.Errorf("builder template immutable identity changed: %w", builderapp.ErrTemplateImmutable)
+	}
+	return nil
+}
+
+func validatePersistentVersionIdentity(masterID, versionID string, versionNumber uint64) error {
+	if !stableRepositoryID.MatchString(masterID) || !stableRepositoryID.MatchString(versionID) || versionNumber == 0 || versionNumber > builderapp.MaxJavaScriptSafeInteger {
+		return validationError("persistent builder record identity or version is invalid", nil)
 	}
 	return nil
 }

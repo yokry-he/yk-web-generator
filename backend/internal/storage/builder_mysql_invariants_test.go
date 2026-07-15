@@ -22,7 +22,7 @@ func TestReceiptStateValidationRejectsMalformedCombinations(t *testing.T) {
 	revision := uint64(1)
 	validProcessing := builderapp.CommandReceipt{Status: builderapp.ReceiptProcessing, ProcessingToken: strings.Repeat("a", 64), ProcessingExpiresAt: &lease, RequestJSON: json.RawMessage(`{}`)}
 	validCompleted := builderapp.CommandReceipt{Status: builderapp.ReceiptCompleted, ResultRevision: &revision, CompletedAt: &completed, RequestJSON: json.RawMessage(`{}`), ResponseOutcome: builderapp.ResponseSucceeded, ResponseJSON: json.RawMessage(`{"ok":true}`)}
-	validFailed := builderapp.CommandReceipt{Status: builderapp.ReceiptFailed, CompletedAt: &completed, RequestJSON: json.RawMessage(`{}`), ResponseOutcome: builderapp.ResponseRejected, ResponseJSON: json.RawMessage(`{"error":true}`)}
+	validFailed := builderapp.CommandReceipt{Status: builderapp.ReceiptFailed, CompletedAt: &completed, RequestJSON: json.RawMessage(`{}`), ResponseOutcome: builderapp.ResponseRejected, ResponseErrorCode: "validation_failed", ResponseJSON: json.RawMessage(`{"error":true}`)}
 	for name, receipt := range map[string]builderapp.CommandReceipt{
 		"processing": validProcessing, "completed": validCompleted, "failed": validFailed,
 	} {
@@ -40,7 +40,9 @@ func TestReceiptStateValidationRejectsMalformedCombinations(t *testing.T) {
 		"terminal missing response":   cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ResponseJSON = nil }),
 		"completed rejected outcome":  cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ResponseOutcome = builderapp.ResponseRejected }),
 		"completed missing revision":  cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ResultRevision = nil }),
+		"completed error code":        cloneReceiptWith(validCompleted, func(r *builderapp.CommandReceipt) { r.ResponseErrorCode = "unexpected" }),
 		"failed succeeded outcome":    cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResponseOutcome = builderapp.ResponseSucceeded }),
+		"failed empty error code":     cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResponseErrorCode = "" }),
 		"terminal malformed response": cloneReceiptWith(validFailed, func(r *builderapp.CommandReceipt) { r.ResponseJSON = json.RawMessage(`{} {}`) }),
 	}
 	for name, receipt := range cases {
@@ -49,6 +51,49 @@ func TestReceiptStateValidationRejectsMalformedCombinations(t *testing.T) {
 				t.Fatalf("expected validation error, got %v", err)
 			}
 		})
+	}
+}
+
+func TestPersistentRecordIdentityAndVersionBounds(t *testing.T) {
+	validID := "record_1-ok"
+	for _, id := range []string{"", "bad/id", strings.Repeat("a", 65)} {
+		if err := validatePersistentVersionIdentity(id, validID, 1); !errors.Is(err, builderapp.ErrValidation) {
+			t.Fatalf("invalid master id %q accepted: %v", id, err)
+		}
+		if err := validatePersistentVersionIdentity(validID, id, 1); !errors.Is(err, builderapp.ErrValidation) {
+			t.Fatalf("invalid version id %q accepted: %v", id, err)
+		}
+	}
+	for _, number := range []uint64{0, builderapp.MaxJavaScriptSafeInteger + 1} {
+		if err := validatePersistentVersionIdentity(validID, "version_1", number); !errors.Is(err, builderapp.ErrValidation) {
+			t.Fatalf("invalid version number %d accepted: %v", number, err)
+		}
+	}
+	if err := validatePersistentVersionIdentity(validID, "version_1", builderapp.MaxJavaScriptSafeInteger); err != nil {
+		t.Fatalf("safe upper bound rejected: %v", err)
+	}
+}
+
+func TestGetTemplateVersionRejectsExplicitNumberBeforeSQL(t *testing.T) {
+	store := &mySQLBuilderStore{limits: builderapp.DefaultLimits(), registry: fixtureRegistryProvider{}}
+	for _, number := range []uint64{0, builderapp.MaxJavaScriptSafeInteger + 1} {
+		if _, err := store.GetTemplateVersion(t.Context(), "template_1", &number); !errors.Is(err, builderapp.ErrInvalidArgument) {
+			t.Fatalf("invalid explicit template version %d reached SQL: %v", number, err)
+		}
+	}
+}
+
+func TestVersionWritesRejectIdentityBoundsBeforeSQL(t *testing.T) {
+	store := &mySQLBuilderStore{transactional: true, limits: builderapp.DefaultLimits(), registry: fixtureRegistryProvider{}}
+	invalidVersion := builderapp.StoredVersion{VersionSummary: builderapp.VersionSummary{ID: "bad/id", DocumentID: "document_1", VersionNumber: 1}}
+	if err := store.CreateVersion(t.Context(), invalidVersion); !errors.Is(err, builderapp.ErrValidation) {
+		t.Fatalf("invalid stored version reached SQL: %v", err)
+	}
+	current := builderapp.MaxJavaScriptSafeInteger + 1
+	summary := builderapp.TemplateSummary{ID: "template_1", TemplatePackageID: "personal-site", Kind: builderapp.TemplateOfficial, Name: "Template", Slug: "stable", Status: builderapp.TemplateDraft, CurrentVersionNumber: &current}
+	invalidTemplateVersion := builderapp.StoredTemplateVersion{Template: summary, ID: "version_1", TemplateID: summary.ID, VersionNumber: current}
+	if err := store.CreateTemplateVersion(t.Context(), builderapp.StoredTemplate{TemplateSummary: summary}, invalidTemplateVersion); !errors.Is(err, builderapp.ErrValidation) {
+		t.Fatalf("unsafe template version reached SQL: %v", err)
 	}
 }
 

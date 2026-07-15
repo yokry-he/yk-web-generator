@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,6 +20,8 @@ type receiptResponseEnvelope struct {
 	ETag      string                     `json:"etag"`
 	Body      []byte                     `json:"bodyBase64"`
 }
+
+var stableReceiptErrorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 func (s *mySQLBuilderStore) ReserveReceipt(ctx context.Context, request builderapp.ReceiptReservation) (builderapp.ReceiptReservationResult, error) {
 	if err := s.requireTransaction(); err != nil {
@@ -195,10 +198,10 @@ func validateReceiptCompletionInput(receipt builderapp.CommandReceipt) error {
 	if receipt.Status != builderapp.ReceiptCompleted && receipt.Status != builderapp.ReceiptFailed || len(receipt.ProcessingToken) != 64 || receipt.CompletedAt == nil || !jsonValid(receipt.ResponseJSON) {
 		return validationError("completed receipt input is invalid", nil)
 	}
-	if receipt.Status == builderapp.ReceiptCompleted && (receipt.ResponseOutcome != builderapp.ResponseSucceeded || receipt.ResultRevision == nil) {
+	if receipt.Status == builderapp.ReceiptCompleted && (receipt.ResponseOutcome != builderapp.ResponseSucceeded || receipt.ResponseErrorCode != "" || receipt.ResultRevision == nil) {
 		return validationError("completed receipt requires succeeded outcome and result revision", nil)
 	}
-	if receipt.Status == builderapp.ReceiptFailed && receipt.ResponseOutcome != builderapp.ResponseRejected && receipt.ResponseOutcome != builderapp.ResponseFailed {
+	if receipt.Status == builderapp.ReceiptFailed && ((receipt.ResponseOutcome != builderapp.ResponseRejected && receipt.ResponseOutcome != builderapp.ResponseFailed) || !stableReceiptErrorCode.MatchString(receipt.ResponseErrorCode)) {
 		return validationError("failed receipt requires rejected or failed outcome", nil)
 	}
 	return nil
@@ -214,11 +217,11 @@ func validateReceiptState(receipt builderapp.CommandReceipt) error {
 			return validationError("persisted processing receipt state is invalid", nil)
 		}
 	case builderapp.ReceiptCompleted:
-		if receipt.ProcessingToken != "" || receipt.ProcessingExpiresAt != nil || receipt.CompletedAt == nil || receipt.ResultRevision == nil || receipt.ResponseOutcome != builderapp.ResponseSucceeded || !jsonValid(receipt.ResponseJSON) {
+		if receipt.ProcessingToken != "" || receipt.ProcessingExpiresAt != nil || receipt.CompletedAt == nil || receipt.ResultRevision == nil || receipt.ResponseOutcome != builderapp.ResponseSucceeded || receipt.ResponseErrorCode != "" || !jsonValid(receipt.ResponseJSON) {
 			return validationError("persisted completed receipt state is invalid", nil)
 		}
 	case builderapp.ReceiptFailed:
-		if receipt.ProcessingToken != "" || receipt.ProcessingExpiresAt != nil || receipt.CompletedAt == nil || (receipt.ResponseOutcome != builderapp.ResponseRejected && receipt.ResponseOutcome != builderapp.ResponseFailed) || !jsonValid(receipt.ResponseJSON) {
+		if receipt.ProcessingToken != "" || receipt.ProcessingExpiresAt != nil || receipt.CompletedAt == nil || (receipt.ResponseOutcome != builderapp.ResponseRejected && receipt.ResponseOutcome != builderapp.ResponseFailed) || !stableReceiptErrorCode.MatchString(receipt.ResponseErrorCode) || !jsonValid(receipt.ResponseJSON) {
 			return validationError("persisted failed receipt state is invalid", nil)
 		}
 	}

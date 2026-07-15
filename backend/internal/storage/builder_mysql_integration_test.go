@@ -759,3 +759,42 @@ func TestMySQLBuilderRepositoryReceiptLeaseTakeoverTokenLossAndExpiryDelete(t *t
 		t.Fatalf("expired receipt delete mismatch: deleted=%d err=%v", deleted, err)
 	}
 }
+
+func TestMySQLBuilderRepositoryFailedReceiptRoundTripsStableErrorCode(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "receipt_failed")
+	now := time.Date(2026, 7, 15, 10, 0, 0, 0, time.UTC)
+	request := builderapp.ReceiptReservation{ID: "receipt_failed", DocumentID: stored.Document.ID, IdempotencyKey: "failed", RequestFingerprint: strings.Repeat("9", 64), ProcessingToken: strings.Repeat("a", 64), ProcessingExpiresAt: now.Add(time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: now.Add(time.Hour), CreatedAt: now}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { _, err := store.ReserveReceipt(t.Context(), request); return err }); err != nil {
+		t.Fatal(err)
+	}
+	completedAt := now.Add(time.Second)
+	wantBody := json.RawMessage(`{"error": "invalid command"}`)
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		receipt, err := store.LockReceipt(t.Context(), request.DocumentID, request.IdempotencyKey)
+		if err != nil {
+			return err
+		}
+		receipt.Status = builderapp.ReceiptFailed
+		receipt.ResponseOutcome = builderapp.ResponseRejected
+		receipt.ResponseErrorCode = "validation_failed"
+		receipt.ResponseJSON = wantBody
+		receipt.CompletedAt = &completedAt
+		return store.CompleteReceipt(t.Context(), receipt)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		result, err := store.ReserveReceipt(t.Context(), request)
+		if err != nil {
+			return err
+		}
+		if result.Disposition != builderapp.ReceiptReplay || result.Receipt.ResponseOutcome != builderapp.ResponseRejected || result.Receipt.ResponseErrorCode != "validation_failed" || !reflect.DeepEqual(result.Receipt.ResponseJSON, wantBody) {
+			return fmt.Errorf("failed receipt replay mismatch: %#v", result)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
