@@ -24,6 +24,8 @@ func StorageRevision(revision int) (uint64, error) {
 	return uint64(revision), nil
 }
 
+// MaxPageJSONBytes and MaxSnapshotJSONBytes measure canonical builder JSON
+// before any storage envelope or transport escaping is applied.
 type Limits struct {
 	MaxCommands          int
 	MaxPages             int

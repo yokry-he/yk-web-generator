@@ -198,6 +198,134 @@ func TestMySQLBuilderRepositoryRoundTripsCanonicalDocument(t *testing.T) {
 	}
 }
 
+func TestMySQLBuilderRepositoryEnforcesLogicalPageJSONLimit(t *testing.T) {
+	db := builderIntegrationDB(t)
+	defaultTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, defaultTransactions, "page_limit")
+
+	current, err := defaultTransactions.ReadStore().GetDocument(t.Context(), stored.Document.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Revision, current.Document.Revision = 1, 1
+	current.PageRevisions[current.Document.Pages[0].ID] = 1
+	current.Document.Pages[0].Root.Props["escapeHeavy"] = strings.Repeat("<&\"", 256)
+	current.UpdatedAt = current.UpdatedAt.Add(time.Second)
+	pagePayload, err := json.Marshal(current.Document.Pages[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := builderapp.DefaultLimits()
+	limits.MaxPageJSONBytes = len(pagePayload)
+	limitedTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, limits)
+	if err := limitedTransactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.SaveDocument(t.Context(), current, builderapp.SaveSet{Pages: builderapp.PageWriteChanged, ChangedPageIDs: []string{current.Document.Pages[0].ID}, AssetReferences: []builderapp.AssetReference{}})
+	}); err != nil {
+		t.Fatalf("escape-heavy page at logical maximum was rejected on write: %v", err)
+	}
+	if _, err := limitedTransactions.ReadStore().GetDocument(t.Context(), stored.Document.ID); err != nil {
+		t.Fatalf("escape-heavy page at logical maximum was rejected on read: %v", err)
+	}
+
+	tooSmall := limits
+	tooSmall.MaxPageJSONBytes--
+	tooSmallTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, tooSmall)
+	oversizedWrite, err := current.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oversizedWrite.Revision, oversizedWrite.Document.Revision = 2, 2
+	oversizedWrite.PageRevisions[oversizedWrite.Document.Pages[0].ID] = 2
+	oversizedWrite.UpdatedAt = oversizedWrite.UpdatedAt.Add(time.Second)
+	if err := tooSmallTransactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.SaveDocument(t.Context(), oversizedWrite, builderapp.SaveSet{Pages: builderapp.PageWriteChanged, ChangedPageIDs: []string{oversizedWrite.Document.Pages[0].ID}, AssetReferences: []builderapp.AssetReference{}})
+	}); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("oversized logical page write error = %v", err)
+	}
+	if _, err := tooSmallTransactions.ReadStore().GetDocument(t.Context(), stored.Document.ID); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("oversized logical page read error = %v", err)
+	}
+	afterRejectedWrite, err := limitedTransactions.ReadStore().GetDocument(t.Context(), stored.Document.ID)
+	if err != nil || afterRejectedWrite.Revision != 1 {
+		t.Fatalf("oversized page write reached SQL: revision=%d err=%v", afterRejectedWrite.Revision, err)
+	}
+
+	var envelope []byte
+	if err := db.QueryRowContext(t.Context(), `SELECT page_json FROM yk_builder_pages WHERE id=?`, current.Document.Pages[0].ID).Scan(&envelope); err != nil {
+		t.Fatal(err)
+	}
+	if len(envelope) <= len(pagePayload) {
+		t.Fatalf("escape-heavy page did not exercise envelope expansion: inner=%d outer=%d", len(pagePayload), len(envelope))
+	}
+	logicalPayload, err := decodeLosslessJSON(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maliciousOuter, err := json.Marshal(strings.Repeat(" ", len(pagePayload)*7) + string(logicalPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_pages SET page_json=? WHERE id=?`, maliciousOuter, current.Document.Pages[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := limitedTransactions.ReadStore().GetDocument(t.Context(), stored.Document.ID); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("malicious oversized page envelope error = %v", err)
+	}
+}
+
+func TestMySQLBuilderRepositoryEnforcesLogicalSnapshotJSONLimit(t *testing.T) {
+	db := builderIntegrationDB(t)
+	defaultTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, defaultTransactions, "snapshot_limit")
+	document := stored.Document
+	document.DataSources["escapeHeavy"] = strings.Repeat("<&\"", 256)
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := builderapp.DefaultLimits()
+	limits.MaxSnapshotJSONBytes = len(payload)
+	limitedTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, limits)
+	version := builderapp.StoredVersion{VersionSummary: builderapp.VersionSummary{ID: "snapshot_limit_v1", DocumentID: document.ID, VersionNumber: 1, SourceRevision: uint64(document.Revision), SchemaVersion: document.SchemaVersion, ContentSHA256: snapshotDigest(payload), CreatedAt: stored.CreatedAt.Add(time.Second)}, DocumentJSON: payload}
+	if err := limitedTransactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.CreateVersion(t.Context(), version)
+	}); err != nil {
+		t.Fatalf("escape-heavy snapshot at logical maximum was rejected on write: %v", err)
+	}
+	if _, err := limitedTransactions.ReadStore().GetVersion(t.Context(), document.ID, version.ID); err != nil {
+		t.Fatalf("escape-heavy snapshot at logical maximum was rejected on read: %v", err)
+	}
+
+	tooSmall := limits
+	tooSmall.MaxSnapshotJSONBytes--
+	tooSmallTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, tooSmall)
+	version2 := version.Clone()
+	version2.ID, version2.VersionNumber = "snapshot_limit_v2", 2
+	if err := tooSmallTransactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.CreateVersion(t.Context(), version2)
+	}); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("oversized logical snapshot write error = %v", err)
+	}
+	if _, err := tooSmallTransactions.ReadStore().GetVersion(t.Context(), document.ID, version.ID); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("oversized logical snapshot read error = %v", err)
+	}
+	var count int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM yk_builder_versions WHERE document_id=?`, document.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("oversized snapshot write reached SQL: count=%d err=%v", count, err)
+	}
+
+	maliciousOuter, err := json.Marshal(strings.Repeat(" ", len(payload)*7) + string(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_versions SET document_json=? WHERE id=?`, maliciousOuter, version.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := limitedTransactions.ReadStore().GetVersion(t.Context(), document.ID, version.ID); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("malicious oversized snapshot envelope error = %v", err)
+	}
+}
+
 func TestMySQLBuilderRepositoryLocksOneDocumentRow(t *testing.T) {
 	db := builderIntegrationDB(t)
 	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())

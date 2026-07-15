@@ -35,7 +35,7 @@ func TestBuilderDocumentCodecRoundTripsCanonicalFixture(t *testing.T) {
 	if encoded.document.dataSourcesJSON[0] != '"' || encoded.pages[0].pageJSON[0] != '"' {
 		t.Fatal("dynamic builder JSON was not stored in a lossless envelope")
 	}
-	decoded, err := assembleStoredDocument(encoded.document, encoded.pages, fixtureRegistryProvider{})
+	decoded, err := assembleStoredDocument(encoded.document, encoded.pages, fixtureRegistryProvider{}, builderapp.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestBuilderDocumentCodecRoundTripsCanonicalFixture(t *testing.T) {
 	}
 	encoded.document.dataSourcesJSON = legacyData
 	encoded.pages[0].pageJSON = legacyPage
-	if _, err := assembleStoredDocument(encoded.document, encoded.pages, fixtureRegistryProvider{}); err != nil {
+	if _, err := assembleStoredDocument(encoded.document, encoded.pages, fixtureRegistryProvider{}, builderapp.DefaultLimits()); err != nil {
 		t.Fatalf("historical unwrapped JSON row is unreadable: %v", err)
 	}
 	decoded.PageRevisions[fixture.Pages[0].ID] = 99
@@ -115,7 +115,7 @@ func TestBuilderDocumentCodecRejectsIndexedPageMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	encoded.pages[0].routePath = "/tampered"
-	_, err = assembleStoredDocument(encoded.document, encoded.pages, fixtureRegistryProvider{})
+	_, err = assembleStoredDocument(encoded.document, encoded.pages, fixtureRegistryProvider{}, builderapp.DefaultLimits())
 	if !errors.Is(err, builderapp.ErrValidation) {
 		t.Fatalf("expected validation error, got %v", err)
 	}
@@ -133,5 +133,62 @@ func TestBuilderDocumentCodecRejectsOversizedPage(t *testing.T) {
 	_, err := encodeStoredDocument(stored, limits, fixtureRegistryProvider{})
 	if !errors.Is(err, builderapp.ErrLimitExceeded) {
 		t.Fatalf("expected limit error, got %v", err)
+	}
+}
+
+func TestSnapshotLogicalLimitAllowsEscapeHeavyEnvelopeAtMaximum(t *testing.T) {
+	document := builder.FixtureDocument()
+	document.DataSources["escapeHeavy"] = strings.Repeat("<&\"", 256)
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := builderapp.DefaultLimits()
+	limits.MaxSnapshotJSONBytes = len(payload)
+	store := &mySQLBuilderStore{registry: fixtureRegistryProvider{}, limits: limits}
+	envelope, err := encodeLosslessJSONWithinLimit(payload, limits.MaxSnapshotJSONBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(envelope) <= len(payload) {
+		t.Fatalf("escape-heavy snapshot did not exercise envelope expansion: inner=%d outer=%d", len(payload), len(envelope))
+	}
+	decoded, err := store.validateSnapshot(envelope)
+	if err != nil {
+		t.Fatalf("escape-heavy snapshot at logical maximum was rejected: %v", err)
+	}
+	if !reflect.DeepEqual(decoded, document) {
+		t.Fatalf("escape-heavy snapshot changed after envelope read")
+	}
+}
+
+func TestSnapshotLogicalLimitRejectsOversizedInnerAndOuter(t *testing.T) {
+	document := builder.FixtureDocument()
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := builderapp.DefaultLimits()
+	limits.MaxSnapshotJSONBytes = len(payload) - 1
+	store := &mySQLBuilderStore{registry: fixtureRegistryProvider{}, limits: limits}
+	if _, err := encodeLosslessJSONWithinLimit(payload, limits.MaxSnapshotJSONBytes); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("oversized logical snapshot write error = %v", err)
+	}
+	if _, err := store.validateSnapshot(payload); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("oversized logical snapshot error = %v", err)
+	}
+
+	limits.MaxSnapshotJSONBytes = len(payload)
+	store.limits = limits
+	envelope, err := encodeLosslessJSON(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maliciousOuter := append([]byte(strings.Repeat(" ", len(payload)*7)), envelope...)
+	if _, err := store.validateSnapshot(maliciousOuter); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("malicious oversized snapshot envelope error = %v", err)
+	}
+	if _, err := losslessJSONOuterByteLimit(int(^uint(0) >> 1)); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("overflowing outer limit error = %v", err)
 	}
 }

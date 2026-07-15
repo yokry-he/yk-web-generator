@@ -38,7 +38,7 @@ func (s *mySQLBuilderStore) CreateVersion(ctx context.Context, version builderap
 	if _, err := s.validateVersionSnapshot(version); err != nil {
 		return err
 	}
-	storedJSON, err := encodeLosslessJSON(version.DocumentJSON)
+	storedJSON, err := encodeLosslessJSONWithinLimit(version.DocumentJSON, s.limits.MaxSnapshotJSONBytes)
 	if err != nil {
 		return validationError("encode lossless builder version snapshot", err)
 	}
@@ -119,6 +119,10 @@ func (s *mySQLBuilderStore) CreateTemplateVersion(ctx context.Context, template 
 	if t.TemplatePackageID == "" || t.Name == "" || t.Slug == "" || !t.Kind.Valid() || !t.Status.Valid() || (t.Kind == builderapp.TemplateOfficial && t.OwnerID != "") || (t.Kind == builderapp.TemplatePersonal && t.OwnerID == "") || version.TemplateID != t.ID || !reflect.DeepEqual(version.Template, t) || t.CurrentVersionNumber == nil || *t.CurrentVersionNumber != version.VersionNumber || *t.CurrentVersionNumber == 0 || *t.CurrentVersionNumber > builderapp.MaxJavaScriptSafeInteger {
 		return fmt.Errorf("builder template version metadata is inconsistent: %w", builderapp.ErrValidation)
 	}
+	storedJSON, err := encodeLosslessJSONWithinLimit(version.DocumentJSON, s.limits.MaxSnapshotJSONBytes)
+	if err != nil {
+		return validationError("encode lossless builder template snapshot", err)
+	}
 	existing, err := scanTemplateSummary(s.exec.QueryRowContext(ctx, `SELECT id,template_package_id,owner_id,kind,name,slug,COALESCE(description,''),status,current_version_number,created_at,updated_at FROM yk_builder_templates WHERE id=? FOR UPDATE`, t.ID))
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err := s.validateTemplateVersionSnapshot(t, version); err != nil {
@@ -144,10 +148,6 @@ func (s *mySQLBuilderStore) CreateTemplateVersion(ctx context.Context, template 
 		if err := mapWriteError("update builder template", err, builderapp.ErrValidation); err != nil {
 			return err
 		}
-	}
-	storedJSON, err := encodeLosslessJSON(version.DocumentJSON)
-	if err != nil {
-		return validationError("encode lossless builder template snapshot", err)
 	}
 	_, err = s.exec.ExecContext(ctx, `INSERT INTO yk_builder_template_versions (id,template_id,version_number,schema_version,document_json,content_sha256,release_notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)`, version.ID, version.TemplateID, version.VersionNumber, version.SchemaVersion, storedJSON, version.ContentSHA256, nullableString(version.ReleaseNotes), nullableString(version.CreatedBy), utcTime(version.CreatedAt))
 	return mapWriteError("create builder template version", err, builderapp.ErrValidation)
@@ -246,8 +246,9 @@ func (s *mySQLBuilderStore) GetTemplateVersion(ctx context.Context, templateID s
 }
 
 func (s *mySQLBuilderStore) validateSnapshot(snapshot []byte) (builder.Document, error) {
-	if s.limits.MaxSnapshotJSONBytes <= 0 || len(snapshot) > s.limits.MaxSnapshotJSONBytes {
-		return builder.Document{}, fmt.Errorf("builder snapshot exceeds limit: %w", builderapp.ErrLimitExceeded)
+	snapshot, err := decodeLosslessJSONWithinLimit(snapshot, s.limits.MaxSnapshotJSONBytes)
+	if err != nil {
+		return builder.Document{}, fmt.Errorf("decode builder snapshot storage envelope: %w", err)
 	}
 	var document builder.Document
 	if err := decodeSingleJSON(snapshot, &document); err != nil {

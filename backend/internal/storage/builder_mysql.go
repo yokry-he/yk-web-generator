@@ -172,7 +172,7 @@ func (s *mySQLBuilderStore) GetDocument(ctx context.Context, id string, lock bui
 	if err := pageRows.Err(); err != nil {
 		return builderapp.StoredDocument{}, persistenceError("iterate builder pages", err)
 	}
-	return assembleStoredDocument(row, pages, s.registry)
+	return assembleStoredDocument(row, pages, s.registry, s.limits)
 }
 
 func (s *mySQLBuilderStore) checkLock(lock builderapp.LockMode) error {

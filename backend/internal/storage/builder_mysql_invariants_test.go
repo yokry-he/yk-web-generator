@@ -97,6 +97,24 @@ func TestVersionWritesRejectIdentityBoundsBeforeSQL(t *testing.T) {
 	}
 }
 
+func TestTemplateSnapshotLimitIsRejectedBeforeSQL(t *testing.T) {
+	document := builder.FixtureDocument()
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := builderapp.DefaultLimits()
+	limits.MaxSnapshotJSONBytes = len(payload) - 1
+	store := &mySQLBuilderStore{transactional: true, limits: limits, registry: fixtureRegistryProvider{}}
+	now := time.Date(2026, 7, 15, 1, 0, 0, 0, time.UTC)
+	current := uint64(1)
+	summary := builderapp.TemplateSummary{ID: "template_limit", TemplatePackageID: "personal-site", Kind: builderapp.TemplateOfficial, Name: "Template", Slug: "template-limit", Status: builderapp.TemplateDraft, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}
+	version := builderapp.StoredTemplateVersion{Template: summary, ID: "template_version_limit", TemplateID: summary.ID, VersionNumber: 1, SchemaVersion: document.SchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotDigest(payload), CreatedAt: now}
+	if err := store.CreateTemplateVersion(t.Context(), builderapp.StoredTemplate{TemplateSummary: summary}, version); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("oversized template snapshot reached SQL: %v", err)
+	}
+}
+
 func cloneReceiptWith(receipt builderapp.CommandReceipt, mutate func(*builderapp.CommandReceipt)) builderapp.CommandReceipt {
 	copy := receipt.Clone()
 	mutate(&copy)

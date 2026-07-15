@@ -125,10 +125,7 @@ func encodeStoredDocument(stored builderapp.StoredDocument, limits builderapp.Li
 		if err != nil {
 			return encodedStoredDocument{}, validationError("marshal page", err)
 		}
-		if limits.MaxPageJSONBytes <= 0 || len(payload) > limits.MaxPageJSONBytes {
-			return encodedStoredDocument{}, fmt.Errorf("builder page JSON exceeds limit: %w", builderapp.ErrLimitExceeded)
-		}
-		payload, err = encodeLosslessJSON(payload)
+		payload, err = encodeLosslessJSONWithinLimit(payload, limits.MaxPageJSONBytes)
 		if err != nil {
 			return encodedStoredDocument{}, validationError("encode lossless page", err)
 		}
@@ -141,7 +138,7 @@ func encodeStoredDocument(stored builderapp.StoredDocument, limits builderapp.Li
 	return result, nil
 }
 
-func assembleStoredDocument(row builderDocumentRow, pageRows []builderPageRow, provider builderapp.RegistryProvider) (builderapp.StoredDocument, error) {
+func assembleStoredDocument(row builderDocumentRow, pageRows []builderPageRow, provider builderapp.RegistryProvider, limits builderapp.Limits) (builderapp.StoredDocument, error) {
 	revision, err := builderapp.BuilderRevision(row.revision)
 	if err != nil {
 		return builderapp.StoredDocument{}, err
@@ -176,8 +173,12 @@ func assembleStoredDocument(row builderDocumentRow, pageRows []builderPageRow, p
 		if pageRow.documentID != row.id {
 			return builderapp.StoredDocument{}, validationError("page belongs to another document", nil)
 		}
+		pageJSON, err := decodeLosslessJSONWithinLimit(pageRow.pageJSON, limits.MaxPageJSONBytes)
+		if err != nil {
+			return builderapp.StoredDocument{}, fmt.Errorf("decode builder page storage envelope: %w", err)
+		}
 		var page builder.Page
-		if err := decodeSingleJSON(pageRow.pageJSON, &page); err != nil {
+		if err := decodeSingleJSON(pageJSON, &page); err != nil {
 			return builderapp.StoredDocument{}, validationError("decode page", err)
 		}
 		if page.ID != pageRow.id || page.Key != pageRow.pageKey || page.RoutePath != pageRow.routePath || page.Title != pageRow.title || page.SortOrder != pageRow.sortOrder {
@@ -257,6 +258,55 @@ func encodeLosslessJSON(data []byte) ([]byte, error) {
 		return nil, fmt.Errorf("lossless JSON payload is invalid")
 	}
 	return json.Marshal(string(data))
+}
+
+// A JSON string can encode one logical byte as a six-byte \u00XX escape. The
+// two surrounding quotes are the only fixed overhead, so this derived bound is
+// safe for arbitrary valid canonical JSON and independent of its escape mix.
+const maximumLosslessJSONExpansion = 6
+
+func losslessJSONOuterByteLimit(logicalLimit int) (int, error) {
+	maxInt := int(^uint(0) >> 1)
+	if logicalLimit <= 0 || logicalLimit > (maxInt-2)/maximumLosslessJSONExpansion {
+		return 0, fmt.Errorf("logical JSON byte limit is invalid: %w", builderapp.ErrLimitExceeded)
+	}
+	return logicalLimit*maximumLosslessJSONExpansion + 2, nil
+}
+
+func encodeLosslessJSONWithinLimit(data []byte, logicalLimit int) ([]byte, error) {
+	outerLimit, err := losslessJSONOuterByteLimit(logicalLimit)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > logicalLimit {
+		return nil, fmt.Errorf("logical JSON payload exceeds %d bytes: %w", logicalLimit, builderapp.ErrLimitExceeded)
+	}
+	encoded, err := encodeLosslessJSON(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(encoded) > outerLimit {
+		return nil, fmt.Errorf("lossless JSON envelope exceeds %d bytes: %w", outerLimit, builderapp.ErrLimitExceeded)
+	}
+	return encoded, nil
+}
+
+func decodeLosslessJSONWithinLimit(data []byte, logicalLimit int) ([]byte, error) {
+	outerLimit, err := losslessJSONOuterByteLimit(logicalLimit)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > outerLimit {
+		return nil, fmt.Errorf("lossless JSON envelope exceeds %d bytes: %w", outerLimit, builderapp.ErrLimitExceeded)
+	}
+	decoded, err := decodeLosslessJSON(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(decoded) > logicalLimit {
+		return nil, fmt.Errorf("logical JSON payload exceeds %d bytes: %w", logicalLimit, builderapp.ErrLimitExceeded)
+	}
+	return decoded, nil
 }
 
 func decodeLosslessJSON(data []byte) ([]byte, error) {
