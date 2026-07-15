@@ -186,6 +186,16 @@ export class ComponentRegistry {
     return this.#registrationOrder.map(cloneDescriptor)
   }
 
+  /** Returns a validated registry with independent descriptor storage. */
+  clone(): ComponentRegistry {
+    const registry = new ComponentRegistry()
+    for (const descriptor of this.#registrationOrder) {
+      registry.register(descriptor)
+    }
+    registry.validateConfiguration()
+    return registry
+  }
+
   /**
    * Checks both sides of the type-level placement contract.
    *
