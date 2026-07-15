@@ -611,8 +611,10 @@ function assertUpdatePropsCommand(
  * the source node has been removed. This makes same-slot forward and backward
  * moves use the same indexing rule as cross-container moves.
  *
- * Ordinary operations produce compact command-level inverses. Explicit
- * RestoreSnapshot is the only operation whose inverse owns a full document.
+ * Ordinary operations produce compact command-level inverses. RestoreSnapshot
+ * normally appears only when explicitly requested; page commands use it as a
+ * narrow fallback when legacy, non-normalized sortOrder values must be restored
+ * losslessly after the successful result normalizes them to 0..n-1.
  */
 export function executeBuilderCommand(
   document: BuilderDocument,

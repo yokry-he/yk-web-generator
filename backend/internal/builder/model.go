@@ -739,6 +739,14 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 		next.Patch = nil
 		next.PagePatch = &patch
 	}
+	if typ == CommandMovePage && (next.Index < 0 || next.Index > maxSafeInteger) {
+		return fmt.Errorf("MovePage command field index must be a non-negative JavaScript-safe integer")
+	}
+	if typ == CommandUpdateEffects {
+		if err := validateEffects(next.Effects); err != nil {
+			return err
+		}
+	}
 	*c = Command(next)
 	return nil
 }

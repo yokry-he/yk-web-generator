@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"yk-web-generator/backend/internal/builder"
@@ -48,6 +49,35 @@ func TestPublicCommandScopeMatrix(t *testing.T) {
 	}
 }
 
+func TestCommandScopeSeparatesPageSetAndContentChanges(t *testing.T) {
+	document := twoPageCommandDocument(t)
+	tests := []struct {
+		name        string
+		command     builder.Command
+		pageSet     bool
+		contentPage string
+	}{
+		{"add", builder.Command{Type: builder.CommandAddPage, Page: &document.Pages[1]}, true, ""},
+		{"move page", builder.Command{Type: builder.CommandMovePage, PageID: "second-page", Index: 0}, true, ""},
+		{"remove page", builder.Command{Type: builder.CommandRemovePage, PageID: "second-page"}, true, ""},
+		{"update page", builder.Command{Type: builder.CommandUpdatePage, PageID: "second-page", PagePatch: &builder.PagePatch{Title: commandStringPointer("updated")}}, false, "second-page"},
+		{"visibility", builder.Command{Type: builder.CommandUpdateVisibility, NodeID: "hero-main-p2", Visibility: &builder.ResponsiveValue{Base: false}}, false, "second-page"},
+		{"effects", builder.Command{Type: builder.CommandUpdateEffects, NodeID: "hero-main-p2", Effects: []builder.EffectConfig{}}, false, "second-page"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			scope, err := classifyCommandScope(document, []builder.Command{test.command})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, changed := scope.ContentPageIDs[test.contentPage]
+			if scope.PageSetChanged != test.pageSet || changed != (test.contentPage != "") {
+				t.Fatalf("scope = %+v", scope)
+			}
+		})
+	}
+}
+
 func commandStringPointer(value string) *string { return &value }
 
 func TestPageCollectionCommandReconcilesRevisionsAndSaveSet(t *testing.T) {
@@ -62,6 +92,114 @@ func TestPageCollectionCommandReconcilesRevisionsAndSaveSet(t *testing.T) {
 	}
 	if !fixture.store.saveSet.Global || fixture.store.saveSet.Pages != PageWriteReplaceAll || len(fixture.store.saveSet.ChangedPageIDs) != 0 {
 		t.Fatalf("page collection save set = %+v", fixture.store.saveSet)
+	}
+}
+
+func configureTwoPageCommandFixture(t *testing.T, fixture *commandServiceFixture, homeRevision, secondRevision uint64) builder.Document {
+	t.Helper()
+	document := twoPageCommandDocument(t)
+	document.ID, document.ProjectID, document.Revision = fixture.documentID, fixture.store.project.ID, fixture.store.document.Document.Revision
+	fixture.store.document = storedDocumentForTest(document, fixture.store.document.Revision, "actor-1")
+	fixture.store.document.PageRevisions["home-page"] = homeRevision
+	fixture.store.document.PageRevisions["second-page"] = secondRevision
+	return document
+}
+
+func TestPageCollectionRevisionMatrix(t *testing.T) {
+	t.Run("pure move preserves all existing revisions", func(t *testing.T) {
+		fixture := newCommandServiceFixture(t, 4, 6)
+		configureTwoPageCommandFixture(t, &fixture, 6, 3)
+		result, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, Commands: []builder.Command{{Type: builder.CommandMovePage, PageID: "second-page", Index: 0}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(result.PageRevisions, map[string]uint64{"home-page": 6, "second-page": 3}) || !reflect.DeepEqual(fixture.store.saved.PageRevisions, result.PageRevisions) {
+			t.Fatalf("move revisions result=%v stored=%v", result.PageRevisions, fixture.store.saved.PageRevisions)
+		}
+		if !fixture.store.saveSet.Global || fixture.store.saveSet.Pages != PageWriteReplaceAll || len(fixture.store.saveSet.ChangedPageIDs) != 0 {
+			t.Fatalf("move save = %+v", fixture.store.saveSet)
+		}
+	})
+
+	t.Run("move and update existing page increments only that page", func(t *testing.T) {
+		updates := []struct {
+			name    string
+			command builder.Command
+		}{
+			{"page", builder.Command{Type: builder.CommandUpdatePage, PageID: "second-page", PagePatch: &builder.PagePatch{Title: commandStringPointer("Moved and updated")}}},
+			{"visibility", builder.Command{Type: builder.CommandUpdateVisibility, NodeID: "hero-main-p2", Visibility: &builder.ResponsiveValue{Base: false}}},
+			{"effects", builder.Command{Type: builder.CommandUpdateEffects, NodeID: "hero-main-p2", Effects: []builder.EffectConfig{{ID: "reveal", Enabled: true, Intensity: "low", Options: map[string]any{}}}}},
+		}
+		for _, update := range updates {
+			t.Run(update.name, func(t *testing.T) {
+				fixture := newCommandServiceFixture(t, 4, 6)
+				configureTwoPageCommandFixture(t, &fixture, 6, 3)
+				result, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, Commands: []builder.Command{{Type: builder.CommandMovePage, PageID: "second-page", Index: 0}, update.command}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := map[string]uint64{"home-page": 6, "second-page": 4}
+				if !reflect.DeepEqual(result.PageRevisions, want) || !reflect.DeepEqual(fixture.store.saved.PageRevisions, want) {
+					t.Fatalf("move+update revisions result=%v stored=%v", result.PageRevisions, fixture.store.saved.PageRevisions)
+				}
+				if fixture.store.saveSet.Pages != PageWriteReplaceAll || len(fixture.store.saveSet.ChangedPageIDs) != 0 {
+					t.Fatalf("move+update save = %+v", fixture.store.saveSet)
+				}
+			})
+		}
+	})
+
+	t.Run("remove deletes revision and later reference fails", func(t *testing.T) {
+		fixture := newCommandServiceFixture(t, 4, 6)
+		configureTwoPageCommandFixture(t, &fixture, 6, 3)
+		result, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, Commands: []builder.Command{{Type: builder.CommandRemovePage, PageID: "second-page"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(result.PageRevisions, map[string]uint64{"home-page": 6}) {
+			t.Fatalf("remove revisions = %v", result.PageRevisions)
+		}
+
+		fixture = newCommandServiceFixture(t, 4, 6)
+		configureTwoPageCommandFixture(t, &fixture, 6, 3)
+		_, err = fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, Commands: []builder.Command{{Type: builder.CommandRemovePage, PageID: "second-page"}, {Type: builder.CommandUpdatePage, PageID: "second-page", PagePatch: &builder.PagePatch{Title: commandStringPointer("missing")}}}})
+		if !errors.Is(err, ErrValidation) || fixture.store.saveCalls != 0 {
+			t.Fatalf("removed reference error=%v saves=%d", err, fixture.store.saveCalls)
+		}
+	})
+
+	t.Run("collection batch rejects content changes on another page", func(t *testing.T) {
+		fixture := newCommandServiceFixture(t, 4, 6)
+		configureTwoPageCommandFixture(t, &fixture, 6, 3)
+		_, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, Commands: []builder.Command{{Type: builder.CommandMovePage, PageID: "second-page", Index: 0}, {Type: builder.CommandUpdatePage, PageID: "home-page", PagePatch: &builder.PagePatch{Title: commandStringPointer("mixed")}}}})
+		if !errors.Is(err, ErrCommandScope) || fixture.store.saveCalls != 0 {
+			t.Fatalf("mixed pages error=%v saves=%d", err, fixture.store.saveCalls)
+		}
+	})
+}
+
+func TestNewPageContentCommandsUsePageScopedRevisionAndSave(t *testing.T) {
+	commands := []struct {
+		name    string
+		command builder.Command
+	}{
+		{"page", builder.Command{Type: builder.CommandUpdatePage, PageID: "second-page", PagePatch: &builder.PagePatch{Title: commandStringPointer("Updated")}}},
+		{"visibility", builder.Command{Type: builder.CommandUpdateVisibility, NodeID: "hero-main-p2", Visibility: &builder.ResponsiveValue{Base: false}}},
+		{"effects", builder.Command{Type: builder.CommandUpdateEffects, NodeID: "hero-main-p2", Effects: []builder.EffectConfig{{ID: "reveal", Enabled: true, Intensity: "low", Options: map[string]any{}}}}},
+	}
+	for _, test := range commands {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newCommandServiceFixture(t, 4, 6)
+			configureTwoPageCommandFixture(t, &fixture, 6, 3)
+			basePage := uint64(3)
+			result, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, PageID: "second-page", BasePageRevision: &basePage, Commands: []builder.Command{test.command}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.PageRevisions["second-page"] != 4 || fixture.store.saved.PageRevisions["second-page"] != 4 || fixture.store.saveSet.Global || fixture.store.saveSet.Pages != PageWriteChanged || !reflect.DeepEqual(fixture.store.saveSet.ChangedPageIDs, []string{"second-page"}) {
+				t.Fatalf("result=%v stored=%v save=%+v", result.PageRevisions, fixture.store.saved.PageRevisions, fixture.store.saveSet)
+			}
+		})
 	}
 }
 

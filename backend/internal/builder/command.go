@@ -193,8 +193,9 @@ func validateBooleanVisibility(value ResponsiveValue) error {
 
 // ApplyCommand executes against an independently owned clone and validates both
 // boundaries. Failure is atomic: neither the input nor command-owned maps are
-// exposed. Ordinary operations return compact inverses; only RestoreSnapshot
-// intentionally carries a complete document.
+// exposed. Ordinary operations return compact inverses. RestoreSnapshot is
+// also a narrow fallback for page commands when legacy, non-normalized page
+// sort orders must be restored losslessly after normalizing the result.
 func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, error) {
 	if err := validInput(input, r, "input builder document"); err != nil {
 		return Document{}, Command{}, err

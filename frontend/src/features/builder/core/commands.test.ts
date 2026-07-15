@@ -196,6 +196,65 @@ describe('executeBuilderCommand', () => {
       expect(() => executeBuilderCommand(before, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects: effects as any })).toThrow(/effects/i)
     }
   })
+
+  it('rejects hostile visibility and effects containers without invoking accessors', () => {
+    const before = createBuilderFixture()
+    let getterCalls = 0
+    const accessorOptions = {}
+    Object.defineProperty(accessorOptions, 'delay', {
+      enumerable: true,
+      get() {
+        getterCalls += 1
+        return 100
+      },
+    })
+    const cyclicOptions: Record<string, unknown> = {}
+    cyclicOptions.self = cyclicOptions
+    const customOptions = Object.create({ inherited: true })
+    customOptions.delay = 100
+    const namedEffects = [{ id: 'x', enabled: true, intensity: 'low', options: {} }]
+    Object.defineProperty(namedEffects, 'named', { value: true, enumerable: true })
+    for (const effects of [
+      [{ id: 'x', enabled: true, intensity: 'low', options: accessorOptions }],
+      [{ id: 'x', enabled: true, intensity: 'low', options: cyclicOptions }],
+      [{ id: 'x', enabled: true, intensity: 'low', options: customOptions }],
+      [{ id: 'x', enabled: true, intensity: 'low', options: [] }],
+      [{ id: 'x', enabled: true, intensity: 'low', options: { n: Infinity } }],
+      namedEffects,
+    ]) {
+      expect(() => executeBuilderCommand(before, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects: effects as any })).toThrow(/effects/i)
+    }
+    expect(getterCalls).toBe(0)
+
+    const visibility = { base: true }
+    Object.defineProperty(visibility, 'extra', { value: true, enumerable: true })
+    expect(() => executeBuilderCommand(before, registry, { type: 'UpdateVisibility', nodeId: 'hero-main', visibility: visibility as any })).toThrow(/visibility/i)
+    const accessorVisibility = {}
+    Object.defineProperty(accessorVisibility, 'base', {
+      enumerable: true,
+      get() {
+        getterCalls += 1
+        return true
+      },
+    })
+    expect(() => executeBuilderCommand(before, registry, { type: 'UpdateVisibility', nodeId: 'hero-main', visibility: accessorVisibility as any })).toThrow(/visibility/i)
+    expect(getterCalls).toBe(0)
+  })
+
+  it('keeps inverse visibility and effects isolated from input and output mutations', () => {
+    const before = createBuilderFixture()
+    const hero = findBuilderNode(before, 'hero-main')!
+    hero.effects = [{ id: 'old', enabled: true, intensity: 'low', options: { delay: 10 } }]
+    const visibilityResult = executeBuilderCommand(before, registry, { type: 'UpdateVisibility', nodeId: 'hero-main', visibility: { base: false } })
+    hero.visibility.base = false
+    expect(findBuilderNode(executeBuilderCommand(visibilityResult.document, registry, visibilityResult.inverse).document, 'hero-main')!.visibility.base).toBe(true)
+
+    const effectsResult = executeBuilderCommand(before, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects: [{ id: 'new', enabled: true, intensity: 'medium', options: { delay: 20 } }] })
+    ;(hero.effects[0]!.options as { delay: number }).delay = 999
+    findBuilderNode(effectsResult.document, 'hero-main')!.effects[0]!.options.delay = 777
+    const restored = executeBuilderCommand(effectsResult.document, registry, effectsResult.inverse).document
+    expect(findBuilderNode(restored, 'hero-main')!.effects[0]!.options.delay).toBe(10)
+  })
   it('updates props with shallow merge and explicit removeKeys without mutating input', () => {
     const before = createBuilderFixture()
     const originalRoot = before.pages[0]!.root

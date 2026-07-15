@@ -357,6 +357,55 @@ func TestNewCommandJSONContract(t *testing.T) {
 	}
 }
 
+func TestNewCommandJSONStrictPresenceAndShapeMatrix(t *testing.T) {
+	decodeFailures := []string{
+		`{"type":"AddPage"}`, `{"type":"AddPage","page":null}`,
+		`{"type":"UpdatePage","patch":{"title":"x"}}`, `{"type":"UpdatePage","pageId":"page-notes","patch":null}`, `{"type":"UpdatePage","pageId":"page-notes","patch":{}}`, `{"type":"UpdatePage","pageId":"page-notes","patch":{"rogue":true}}`,
+		`{"type":"MovePage","pageId":"page-notes"}`, `{"type":"MovePage","pageId":"page-notes","index":null}`, `{"type":"MovePage","pageId":"page-notes","index":1.5}`,
+		`{"type":"MovePage","pageId":"page-notes","index":-1}`, `{"type":"MovePage","pageId":"page-notes","index":9007199254740992}`,
+		`{"type":"RemovePage"}`, `{"type":"RemovePage","pageId":null}`,
+		`{"type":"UpdateVisibility","nodeId":"hero-main"}`, `{"type":"UpdateVisibility","nodeId":"hero-main","visibility":null}`, `{"type":"UpdateVisibility","nodeId":"hero-main","visibility":{}}`, `{"type":"UpdateVisibility","nodeId":"hero-main","visibility":{"base":true,"tablet":1}}`, `{"type":"UpdateVisibility","nodeId":"hero-main","visibility":{"base":true,"rogue":false}}`,
+		`{"type":"UpdateEffects","nodeId":"hero-main"}`, `{"type":"UpdateEffects","nodeId":"hero-main","effects":null}`, `{"type":"UpdateEffects","nodeId":"hero-main","effects":[{"id":"x","enabled":true,"intensity":"low"}]}`, `{"type":"UpdateEffects","nodeId":"hero-main","effects":[{"id":"x","enabled":null,"intensity":"low","options":{}}]}`, `{"type":"UpdateEffects","nodeId":"hero-main","effects":[{"id":"x","enabled":true,"intensity":"low","options":{"nested":[]}}]}`,
+		`{"type":"UpdateEffects","nodeId":"hero-main","effects":[{"id":"x","enabled":true,"intensity":"invalid","options":{}}]}`, `{"type":"UpdateEffects","nodeId":"hero-main","effects":[{"id":"x","enabled":true,"intensity":"low","options":{"n":1e999}}]}`,
+		`{"type":"MovePage","pageId":"page-notes","index":0,"rogue":true}`,
+	}
+	for _, raw := range decodeFailures {
+		var command Command
+		if err := json.Unmarshal([]byte(raw), &command); err == nil {
+			t.Fatalf("strict command accepted: %s", raw)
+		}
+	}
+
+	page := notesPage(t)
+	validCommands := []Command{
+		{Type: CommandAddPage, Page: &page},
+		{Type: CommandUpdatePage, PageID: "page-notes", PagePatch: &PagePatch{Title: stringPointer("Notes")}},
+		{Type: CommandMovePage, PageID: "page-notes", Index: 0},
+		{Type: CommandRemovePage, PageID: "page-notes"},
+		{Type: CommandUpdateVisibility, NodeID: "hero-main", Visibility: &ResponsiveValue{Base: false}},
+		{Type: CommandUpdateEffects, NodeID: "hero-main", Effects: []EffectConfig{}},
+	}
+	for _, command := range validCommands {
+		raw, err := json.Marshal(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err = json.Unmarshal(raw, &payload); err != nil {
+			t.Fatal(err)
+		}
+		payload["rogue"] = true
+		raw, err = json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded Command
+		if err = json.Unmarshal(raw, &decoded); err == nil {
+			t.Fatalf("%s accepted unknown key: %s", command.Type, raw)
+		}
+	}
+}
+
 func TestAllCommandsHaveCompactRoundTrips(t *testing.T) {
 	t.Run("insert and remove", func(t *testing.T) {
 		before := FixtureDocument()

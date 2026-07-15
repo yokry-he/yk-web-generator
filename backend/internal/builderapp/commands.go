@@ -14,6 +14,7 @@ type commandScope struct {
 	PageID         string
 	Restore        bool
 	PageSetChanged bool
+	ContentPageIDs map[string]struct{}
 }
 
 func classifyCommandScope(document builder.Document, commands []builder.Command) (commandScope, error) {
@@ -54,6 +55,7 @@ func classifyCommandScope(document builder.Document, commands []builder.Command)
 	var result commandScope
 	for _, command := range commands {
 		var commandPage string
+		contentChanged := false
 		switch command.Type {
 		case builder.CommandAddPage:
 			if command.Page == nil || strings.TrimSpace(command.Page.ID) == "" {
@@ -70,6 +72,7 @@ func classifyCommandScope(document builder.Document, commands []builder.Command)
 				return commandScope{}, err
 			}
 			commandPage = command.PageID
+			contentChanged = true
 		case builder.CommandApplyTheme:
 			result.Global = true
 		case builder.CommandRestoreSnapshot:
@@ -80,6 +83,7 @@ func classifyCommandScope(document builder.Document, commands []builder.Command)
 				return commandScope{}, err
 			}
 			commandPage = pageID
+			contentChanged = true
 		case builder.CommandMoveNode:
 			source, err := pageFor(command.NodeID)
 			if err != nil {
@@ -93,12 +97,14 @@ func classifyCommandScope(document builder.Document, commands []builder.Command)
 				return commandScope{}, fmt.Errorf("cross-page move is not public: %w", ErrCommandScope)
 			}
 			commandPage = source
+			contentChanged = true
 		case builder.CommandRemoveNode, builder.CommandDuplicateNode, builder.CommandUpdateProps, builder.CommandUpdateResponsiveValue, builder.CommandBindDataSource, builder.CommandUpdateVisibility, builder.CommandUpdateEffects:
 			pageID, err := pageFor(command.NodeID)
 			if err != nil {
 				return commandScope{}, err
 			}
 			commandPage = pageID
+			contentChanged = true
 		case builder.CommandWrapNodes:
 			parentPage, err := pageFor(command.ParentID)
 			if err != nil {
@@ -117,6 +123,7 @@ func classifyCommandScope(document builder.Document, commands []builder.Command)
 				}
 			}
 			commandPage = parentPage
+			contentChanged = true
 		case builder.CommandRestoreProps, builder.CommandRestoreResponsiveProperty, builder.CommandRestoreBindingProperty, builder.CommandUnwrapNodes:
 			return commandScope{}, fmt.Errorf("inverse builder command is not public: %w", ErrCommandScope)
 		default:
@@ -127,6 +134,12 @@ func classifyCommandScope(document builder.Document, commands []builder.Command)
 				return commandScope{}, fmt.Errorf("mixed or cross-page command batch: %w", ErrCommandScope)
 			}
 			result.PageID = commandPage
+			if contentChanged {
+				if result.ContentPageIDs == nil {
+					result.ContentPageIDs = make(map[string]struct{})
+				}
+				result.ContentPageIDs[commandPage] = struct{}{}
+			}
 		} else if result.PageID != "" {
 			return commandScope{}, fmt.Errorf("mixed global and page command batch: %w", ErrCommandScope)
 		}
@@ -157,6 +170,14 @@ func mergeCommandScopes(current, next commandScope) (commandScope, error) {
 	current.Global = current.Global || next.Global
 	current.Restore = current.Restore || next.Restore
 	current.PageSetChanged = current.PageSetChanged || next.PageSetChanged
+	if len(next.ContentPageIDs) != 0 {
+		if current.ContentPageIDs == nil {
+			current.ContentPageIDs = make(map[string]struct{}, len(next.ContentPageIDs))
+		}
+		for pageID := range next.ContentPageIDs {
+			current.ContentPageIDs[pageID] = struct{}{}
+		}
+	}
 	if current.PageID == "" {
 		current.PageID = next.PageID
 	}
@@ -500,20 +521,35 @@ func (service *Service) planCommandBatchInStore(ctx context.Context, actor Actor
 	next.UpdatedBy = actor.ID
 	next.UpdatedAt = service.clock.Now().UTC()
 	save := SaveSet{Global: scope.Global, Pages: PageWriteNone}
-	if scope.Restore || scope.PageSetChanged {
+	if scope.Restore {
 		revisions := make(map[string]uint64, len(working.Pages))
 		for _, page := range working.Pages {
 			if prior, ok := current.PageRevisions[page.ID]; ok {
-				if scope.PageSetChanged && !scope.Restore {
-					revisions[page.ID] = prior
-					continue
-				}
 				if prior >= MaxJavaScriptSafeInteger {
 					return commandBatchPlan{}, ErrRevisionOutOfRange
 				}
 				revisions[page.ID] = prior + 1
 			} else {
 				revisions[page.ID] = 0
+			}
+		}
+		next.PageRevisions = revisions
+		save.Pages = PageWriteReplaceAll
+	} else if scope.PageSetChanged {
+		revisions := make(map[string]uint64, len(working.Pages))
+		for _, page := range working.Pages {
+			prior, existed := current.PageRevisions[page.ID]
+			if !existed {
+				revisions[page.ID] = 0
+				continue
+			}
+			if _, changed := scope.ContentPageIDs[page.ID]; changed {
+				if prior >= MaxJavaScriptSafeInteger {
+					return commandBatchPlan{}, ErrRevisionOutOfRange
+				}
+				revisions[page.ID] = prior + 1
+			} else {
+				revisions[page.ID] = prior
 			}
 		}
 		next.PageRevisions = revisions
