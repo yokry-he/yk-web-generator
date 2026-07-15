@@ -513,6 +513,12 @@ func validateEffectOptions(data []byte) error {
 type CommandType string
 
 const (
+	CommandAddPage                   CommandType = "AddPage"
+	CommandUpdatePage                CommandType = "UpdatePage"
+	CommandMovePage                  CommandType = "MovePage"
+	CommandRemovePage                CommandType = "RemovePage"
+	CommandUpdateVisibility          CommandType = "UpdateVisibility"
+	CommandUpdateEffects             CommandType = "UpdateEffects"
 	CommandInsertNode                CommandType = "InsertNode"
 	CommandMoveNode                  CommandType = "MoveNode"
 	CommandRemoveNode                CommandType = "RemoveNode"
@@ -529,11 +535,50 @@ const (
 	CommandUnwrapNodes               CommandType = "UnwrapNodes"
 )
 
+// PagePatch is a presence-preserving full-field replacement patch. Pointers
+// distinguish an omitted field from an explicitly supplied zero value.
+type PagePatch struct {
+	Title     *string  `json:"title,omitempty"`
+	RoutePath *string  `json:"routePath,omitempty"`
+	SEO       *PageSEO `json:"seo,omitempty"`
+}
+
+func (p *PagePatch) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := unmarshalJSONUseNumber(data, &raw); err != nil {
+		return fmt.Errorf("UpdatePage patch must be an object: %w", err)
+	}
+	if raw == nil || len(raw) == 0 {
+		return fmt.Errorf("UpdatePage patch requires at least one field")
+	}
+	allowed := map[string]struct{}{"title": {}, "routePath": {}, "seo": {}}
+	if err := rejectUnknownJSONFields(raw, "UpdatePage patch", allowed); err != nil {
+		return err
+	}
+	for key, value := range raw {
+		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("UpdatePage patch field %s cannot be null", key)
+		}
+	}
+	type alias PagePatch
+	var next alias
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
+		return err
+	}
+	*p = PagePatch(next)
+	return nil
+}
+
 // Command is the tagged JSON union shared with TypeScript. Inverse-only fields
 // are represented too, so undo data can cross a process boundary without a
 // full snapshot. Binding=nil means remove the binding.
 type Command struct {
 	Type                    CommandType       `json:"type"`
+	Page                    *Page             `json:"page,omitempty"`
+	PageID                  string            `json:"pageId,omitempty"`
+	PagePatch               *PagePatch        `json:"-"`
+	Visibility              *ResponsiveValue  `json:"visibility,omitempty"`
+	Effects                 []EffectConfig    `json:"effects,omitempty"`
 	ParentID                string            `json:"parentId,omitempty"`
 	Slot                    string            `json:"slot,omitempty"`
 	Index                   int               `json:"index,omitempty"`
@@ -576,7 +621,7 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 	if err := unmarshalJSONUseNumber(typeRaw, &typ); err != nil {
 		return err
 	}
-	required := map[CommandType][]string{CommandInsertNode: {"parentId", "slot", "index", "node"}, CommandMoveNode: {"nodeId", "parentId", "slot", "index"}, CommandRemoveNode: {"nodeId"}, CommandDuplicateNode: {"nodeId", "newIds"}, CommandWrapNodes: {"nodeIds", "parentId", "slot", "index", "wrapper"}, CommandUpdateProps: {"nodeId", "patch"}, CommandUpdateResponsiveValue: {"nodeId", "property", "breakpoint", "value"}, CommandBindDataSource: {"nodeId", "property", "binding"}, CommandApplyTheme: {"themeId"}, CommandRestoreSnapshot: {"document"}, CommandRestoreProps: {"nodeId", "props"}, CommandRestoreResponsiveProperty: {"nodeId", "property", "existed"}, CommandRestoreBindingProperty: {"nodeId", "property", "existed"}, CommandUnwrapNodes: {"wrapperId", "parentId", "slot", "wrapperIndex", "startIndex", "nodeIds", "wrapperComponentType", "wrapperComponentVersion"}}
+	required := map[CommandType][]string{CommandAddPage: {"page"}, CommandUpdatePage: {"pageId", "patch"}, CommandMovePage: {"pageId", "index"}, CommandRemovePage: {"pageId"}, CommandUpdateVisibility: {"nodeId", "visibility"}, CommandUpdateEffects: {"nodeId", "effects"}, CommandInsertNode: {"parentId", "slot", "index", "node"}, CommandMoveNode: {"nodeId", "parentId", "slot", "index"}, CommandRemoveNode: {"nodeId"}, CommandDuplicateNode: {"nodeId", "newIds"}, CommandWrapNodes: {"nodeIds", "parentId", "slot", "index", "wrapper"}, CommandUpdateProps: {"nodeId", "patch"}, CommandUpdateResponsiveValue: {"nodeId", "property", "breakpoint", "value"}, CommandBindDataSource: {"nodeId", "property", "binding"}, CommandApplyTheme: {"themeId"}, CommandRestoreSnapshot: {"document"}, CommandRestoreProps: {"nodeId", "props"}, CommandRestoreResponsiveProperty: {"nodeId", "property", "existed"}, CommandRestoreBindingProperty: {"nodeId", "property", "existed"}, CommandUnwrapNodes: {"wrapperId", "parentId", "slot", "wrapperIndex", "startIndex", "nodeIds", "wrapperComponentType", "wrapperComponentVersion"}}
 	fields, ok := required[typ]
 	if !ok {
 		return fmt.Errorf("unsupported builder command %q", typ)
@@ -643,6 +688,27 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 			return err
 		}
 	}
+	if typ == CommandUpdateVisibility {
+		var visibility map[string]json.RawMessage
+		if err := unmarshalJSONUseNumber(raw["visibility"], &visibility); err != nil || visibility == nil {
+			return fmt.Errorf("UpdateVisibility command field visibility must be an object")
+		}
+		allowed := map[string]struct{}{"base": {}, "tablet": {}, "desktop": {}}
+		if err := rejectUnknownJSONFields(visibility, "UpdateVisibility visibility", allowed); err != nil {
+			return err
+		}
+		base, ok := visibility["base"]
+		if !ok {
+			return fmt.Errorf("UpdateVisibility visibility requires base")
+		}
+		for key, value := range visibility {
+			var decoded bool
+			if err := unmarshalJSONUseNumber(value, &decoded); err != nil {
+				return fmt.Errorf("UpdateVisibility visibility.%s must be a boolean", key)
+			}
+		}
+		_ = base
+	}
 	if typ == CommandRestoreResponsiveProperty || typ == CommandRestoreBindingProperty {
 		var existed bool
 		if err := unmarshalJSONUseNumber(raw["existed"], &existed); err != nil {
@@ -665,6 +731,14 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
+	if typ == CommandUpdatePage {
+		var patch PagePatch
+		if err := unmarshalJSONUseNumber(raw["patch"], &patch); err != nil {
+			return err
+		}
+		next.Patch = nil
+		next.PagePatch = &patch
+	}
 	*c = Command(next)
 	return nil
 }
@@ -676,6 +750,18 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 func (c Command) MarshalJSON() ([]byte, error) {
 	m := map[string]any{"type": c.Type}
 	switch c.Type {
+	case CommandAddPage:
+		m["page"] = c.Page
+	case CommandUpdatePage:
+		m["pageId"], m["patch"] = c.PageID, c.PagePatch
+	case CommandMovePage:
+		m["pageId"], m["index"] = c.PageID, c.Index
+	case CommandRemovePage:
+		m["pageId"] = c.PageID
+	case CommandUpdateVisibility:
+		m["nodeId"], m["visibility"] = c.NodeID, c.Visibility
+	case CommandUpdateEffects:
+		m["nodeId"], m["effects"] = c.NodeID, c.Effects
 	case CommandInsertNode:
 		m["parentId"], m["slot"], m["index"], m["node"] = c.ParentID, c.Slot, c.Index, c.Node
 	case CommandMoveNode:

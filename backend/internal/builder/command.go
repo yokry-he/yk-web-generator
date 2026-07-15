@@ -1,7 +1,10 @@
 package builder
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"reflect"
 	"strings"
 )
 
@@ -87,6 +90,107 @@ func collectIDs(root *Node) []string {
 	return out
 }
 
+func pagePosition(doc *Document, pageID string) (int, error) {
+	for index := range doc.Pages {
+		if doc.Pages[index].ID == pageID {
+			return index, nil
+		}
+	}
+	return -1, fmt.Errorf("builder page %s does not exist", pageID)
+}
+
+func normalizePageSortOrders(pages []Page) {
+	for index := range pages {
+		pages[index].SortOrder = index
+	}
+}
+
+func hasNormalizedPageSortOrders(doc Document) bool {
+	for index := range doc.Pages {
+		if doc.Pages[index].SortOrder != index {
+			return false
+		}
+	}
+	return true
+}
+
+func clonePage(page Page) (Page, error) {
+	root, err := cloneNodeTree(page.Root)
+	if err != nil {
+		return Page{}, err
+	}
+	page.Root = root
+	return page, nil
+}
+
+func cloneEffects(effects []EffectConfig) ([]EffectConfig, error) {
+	out := make([]EffectConfig, len(effects))
+	for index, effect := range effects {
+		options, err := cloneAnyMap(effect.Options)
+		if err != nil {
+			return nil, fmt.Errorf("UpdateEffects effects[%d]: %w", index, err)
+		}
+		out[index] = effect
+		out[index].Options = options
+	}
+	return out, nil
+}
+
+func validateEffects(effects []EffectConfig) error {
+	if effects == nil {
+		return fmt.Errorf("UpdateEffects effects must be an array")
+	}
+	for index, effect := range effects {
+		if effect.Intensity != "low" && effect.Intensity != "medium" && effect.Intensity != "high" {
+			return fmt.Errorf("UpdateEffects effects[%d].intensity is invalid", index)
+		}
+		if effect.Options == nil {
+			return fmt.Errorf("UpdateEffects effects[%d].options must be an object", index)
+		}
+		for key, option := range effect.Options {
+			if number, ok := option.(json.Number); ok {
+				value, err := number.Float64()
+				if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+					return fmt.Errorf("UpdateEffects effects[%d].options.%s must be a finite scalar", index, key)
+				}
+				continue
+			}
+			if option == nil {
+				return fmt.Errorf("UpdateEffects effects[%d].options.%s must be a finite scalar", index, key)
+			}
+			value := reflect.ValueOf(option)
+			switch value.Kind() {
+			case reflect.String, reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			case reflect.Float32, reflect.Float64:
+				float := value.Float()
+				if math.IsNaN(float) || math.IsInf(float, 0) {
+					return fmt.Errorf("UpdateEffects effects[%d].options.%s must be a finite scalar", index, key)
+				}
+			default:
+				return fmt.Errorf("UpdateEffects effects[%d].options.%s must be a finite scalar", index, key)
+			}
+		}
+	}
+	return nil
+}
+
+func validateBooleanVisibility(value ResponsiveValue) error {
+	if _, ok := value.Base.(bool); !ok {
+		return fmt.Errorf("UpdateVisibility visibility.base must be a boolean")
+	}
+	if value.HasTablet() {
+		if _, ok := value.Tablet.(bool); !ok {
+			return fmt.Errorf("UpdateVisibility visibility.tablet must be a boolean")
+		}
+	}
+	if value.HasDesktop() {
+		if _, ok := value.Desktop.(bool); !ok {
+			return fmt.Errorf("UpdateVisibility visibility.desktop must be a boolean")
+		}
+	}
+	return nil
+}
+
 // ApplyCommand executes against an independently owned clone and validates both
 // boundaries. Failure is atomic: neither the input nor command-owned maps are
 // exposed. Ordinary operations return compact inverses; only RestoreSnapshot
@@ -100,7 +204,124 @@ func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, er
 		return Document{}, Command{}, err
 	}
 	var inv Command
+	pageSortOrdersWereNormalized := hasNormalizedPageSortOrders(input)
 	switch c.Type {
+	case CommandAddPage:
+		if c.Page == nil {
+			return Document{}, Command{}, fmt.Errorf("AddPage requires page")
+		}
+		if err = insertionIndex(c.Page.SortOrder, len(doc.Pages)); err != nil {
+			return Document{}, Command{}, err
+		}
+		page, cloneErr := clonePage(*c.Page)
+		if cloneErr != nil {
+			return Document{}, Command{}, cloneErr
+		}
+		doc.Pages = append(doc.Pages, Page{})
+		copy(doc.Pages[page.SortOrder+1:], doc.Pages[page.SortOrder:])
+		doc.Pages[page.SortOrder] = page
+		normalizePageSortOrders(doc.Pages)
+		inv = Command{Type: CommandRemovePage, PageID: page.ID}
+	case CommandUpdatePage:
+		if c.PagePatch == nil || c.PagePatch.Title == nil && c.PagePatch.RoutePath == nil && c.PagePatch.SEO == nil {
+			return Document{}, Command{}, fmt.Errorf("UpdatePage patch requires at least one field")
+		}
+		index, findErr := pagePosition(&doc, c.PageID)
+		if findErr != nil {
+			return Document{}, Command{}, findErr
+		}
+		page := &doc.Pages[index]
+		if page.RoutePath == "/" && c.PagePatch.RoutePath != nil && *c.PagePatch.RoutePath != "/" {
+			return Document{}, Command{}, fmt.Errorf("cannot move the home page away from route /")
+		}
+		if page.RoutePath != "/" && c.PagePatch.RoutePath != nil && *c.PagePatch.RoutePath == "/" {
+			return Document{}, Command{}, fmt.Errorf("cannot replace the existing home page route")
+		}
+		oldTitle, oldRoute, oldSEO := page.Title, page.RoutePath, page.SEO
+		inv = Command{Type: CommandUpdatePage, PageID: c.PageID, PagePatch: &PagePatch{Title: &oldTitle, RoutePath: &oldRoute, SEO: &oldSEO}}
+		if c.PagePatch.Title != nil {
+			page.Title = *c.PagePatch.Title
+		}
+		if c.PagePatch.RoutePath != nil {
+			page.RoutePath = *c.PagePatch.RoutePath
+		}
+		if c.PagePatch.SEO != nil {
+			page.SEO = *c.PagePatch.SEO
+		}
+		normalizePageSortOrders(doc.Pages)
+	case CommandMovePage:
+		from, findErr := pagePosition(&doc, c.PageID)
+		if findErr != nil {
+			return Document{}, Command{}, findErr
+		}
+		if c.Index < 0 || c.Index > maxSafeInteger || c.Index >= len(doc.Pages) {
+			return Document{}, Command{}, fmt.Errorf("index %d is outside the page range 0..%d", c.Index, len(doc.Pages)-1)
+		}
+		page := doc.Pages[from]
+		doc.Pages = append(doc.Pages[:from], doc.Pages[from+1:]...)
+		doc.Pages = append(doc.Pages, Page{})
+		copy(doc.Pages[c.Index+1:], doc.Pages[c.Index:])
+		doc.Pages[c.Index] = page
+		normalizePageSortOrders(doc.Pages)
+		inv = Command{Type: CommandMovePage, PageID: c.PageID, Index: from}
+	case CommandRemovePage:
+		index, findErr := pagePosition(&doc, c.PageID)
+		if findErr != nil {
+			return Document{}, Command{}, findErr
+		}
+		if doc.Pages[index].RoutePath == "/" {
+			return Document{}, Command{}, fmt.Errorf("cannot remove the home page")
+		}
+		if len(doc.Pages) == 1 {
+			return Document{}, Command{}, fmt.Errorf("cannot remove the last page")
+		}
+		page, cloneErr := clonePage(doc.Pages[index])
+		if cloneErr != nil {
+			return Document{}, Command{}, cloneErr
+		}
+		page.SortOrder = index
+		doc.Pages = append(doc.Pages[:index], doc.Pages[index+1:]...)
+		normalizePageSortOrders(doc.Pages)
+		inv = Command{Type: CommandAddPage, Page: &page}
+	case CommandUpdateVisibility:
+		if c.Visibility == nil {
+			return Document{}, Command{}, fmt.Errorf("UpdateVisibility requires visibility")
+		}
+		if err = validateBooleanVisibility(*c.Visibility); err != nil {
+			return Document{}, Command{}, err
+		}
+		l, ok := locate(&doc, c.NodeID)
+		if !ok {
+			return Document{}, Command{}, fmt.Errorf("builder node %s does not exist", c.NodeID)
+		}
+		old, cloneErr := cloneResponsiveValue(l.node.Visibility)
+		if cloneErr != nil {
+			return Document{}, Command{}, cloneErr
+		}
+		next, cloneErr := cloneResponsiveValue(*c.Visibility)
+		if cloneErr != nil {
+			return Document{}, Command{}, cloneErr
+		}
+		l.node.Visibility = next
+		inv = Command{Type: CommandUpdateVisibility, NodeID: c.NodeID, Visibility: &old}
+	case CommandUpdateEffects:
+		if err = validateEffects(c.Effects); err != nil {
+			return Document{}, Command{}, err
+		}
+		l, ok := locate(&doc, c.NodeID)
+		if !ok {
+			return Document{}, Command{}, fmt.Errorf("builder node %s does not exist", c.NodeID)
+		}
+		old, cloneErr := cloneEffects(l.node.Effects)
+		if cloneErr != nil {
+			return Document{}, Command{}, cloneErr
+		}
+		next, cloneErr := cloneEffects(c.Effects)
+		if cloneErr != nil {
+			return Document{}, Command{}, cloneErr
+		}
+		l.node.Effects = next
+		inv = Command{Type: CommandUpdateEffects, NodeID: c.NodeID, Effects: old}
 	case CommandInsertNode:
 		if c.Node == nil {
 			return Document{}, Command{}, fmt.Errorf("InsertNode requires node")
@@ -437,6 +658,13 @@ func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, er
 		inv = Command{Type: CommandRestoreSnapshot, Document: &old}
 	default:
 		return Document{}, Command{}, fmt.Errorf("unsupported builder command %q", c.Type)
+	}
+	if !pageSortOrdersWereNormalized && (c.Type == CommandAddPage || c.Type == CommandUpdatePage || c.Type == CommandMovePage || c.Type == CommandRemovePage) {
+		snapshot, cloneErr := cloneDocument(input)
+		if cloneErr != nil {
+			return Document{}, Command{}, cloneErr
+		}
+		inv = Command{Type: CommandRestoreSnapshot, Document: &snapshot}
 	}
 	if err := validInput(doc, r, "command result"); err != nil {
 		return Document{}, Command{}, err

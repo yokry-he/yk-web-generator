@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest'
 
 import { createBuilderFixture } from './fixtures'
 import { createFixtureRegistry } from './registry'
-import type { BuilderDocument, BuilderJsonValue, BuilderNode } from './types'
+import type {
+  BuilderDocument,
+  BuilderJsonValue,
+  BuilderNode,
+  BuilderPage,
+} from './types'
 import {
   executeBuilderCommand,
   findBuilderNode,
@@ -57,6 +62,22 @@ function container(document: BuilderDocument) {
   return findBuilderNode(document, 'home-hero-container')!
 }
 
+function notesPageFixture(): BuilderPage {
+  const page = structuredClone(createBuilderFixture().pages[0]!)
+  page.id = 'page-notes'
+  page.key = 'notes'
+  page.title = 'Notebook'
+  page.routePath = '/notebook'
+  page.sortOrder = 1
+  const stack = [page.root]
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    current.id = `notes-${current.id}`
+    for (const children of Object.values(current.children)) stack.push(...children)
+  }
+  return page
+}
+
 function defineOwn(
   record: Record<string, unknown>,
   key: string,
@@ -89,6 +110,92 @@ function createDeepDocument(depth = 6000) {
 }
 
 describe('executeBuilderCommand', () => {
+  it('adds, updates, reorders, and removes a non-home page through commands', () => {
+    let document = executeRoundTrip(createBuilderFixture(), {
+      type: 'AddPage',
+      page: notesPageFixture(),
+    })
+    expect(document.pages.map((page) => [page.id, page.sortOrder])).toEqual([
+      ['home-page', 0],
+      ['page-notes', 1],
+    ])
+    document = executeRoundTrip(document, {
+      type: 'UpdatePage',
+      pageId: 'page-notes',
+      patch: {
+        title: 'Notes',
+        routePath: '/notes',
+        seo: { title: 'Notes SEO', description: 'Notes description' },
+      },
+    })
+    document = executeRoundTrip(document, {
+      type: 'MovePage',
+      pageId: 'page-notes',
+      index: 0,
+    })
+    expect(document.pages.map((page) => [page.id, page.sortOrder])).toEqual([
+      ['page-notes', 0],
+      ['home-page', 1],
+    ])
+    document = executeRoundTrip(document, {
+      type: 'RemovePage',
+      pageId: 'page-notes',
+    })
+    expect(document.pages.some((page) => page.id === 'page-notes')).toBe(false)
+    expect(() => executeBuilderCommand(document, registry, { type: 'RemovePage', pageId: 'home-page' })).toThrow(/home page/i)
+  })
+
+  it('enforces page invariants and owns page and SEO payloads', () => {
+    const page = notesPageFixture()
+    const added = executeBuilderCommand(createBuilderFixture(), registry, { type: 'AddPage', page })
+    page.title = 'mutated'
+    page.seo.title = 'mutated'
+    expect(added.document.pages[1]!.title).toBe('Notebook')
+    expect(added.document.pages[1]!.seo.title).not.toBe('mutated')
+    const seo = { title: 'Owned', description: 'Owned description' }
+    const updated = executeBuilderCommand(added.document, registry, { type: 'UpdatePage', pageId: 'page-notes', patch: { seo } })
+    seo.title = 'mutated'
+    expect(updated.document.pages[1]!.seo.title).toBe('Owned')
+    expect(() => executeBuilderCommand(updated.document, registry, { type: 'UpdatePage', pageId: 'page-notes', patch: {} })).toThrow(/at least one/i)
+    expect(() => executeBuilderCommand(updated.document, registry, { type: 'UpdatePage', pageId: 'home-page', patch: { routePath: '/moved-home' } })).toThrow(/home page/i)
+    expect(() => executeBuilderCommand(updated.document, registry, { type: 'UpdatePage', pageId: 'page-notes', patch: { routePath: '/' } })).toThrow(/home page|route/i)
+    expect(() => executeBuilderCommand(updated.document, registry, { type: 'MovePage', pageId: 'page-notes', index: 2 })).toThrow(/range/i)
+
+    const nonCanonical = structuredClone(updated.document)
+    nonCanonical.pages[0]!.sortOrder = 9
+    nonCanonical.pages[1]!.sortOrder = 7
+    const normalized = executeBuilderCommand(nonCanonical, registry, { type: 'UpdatePage', pageId: 'page-notes', patch: { title: 'Normalized' } })
+    expect(normalized.document.pages.map((entry) => entry.sortOrder)).toEqual([0, 1])
+    expect(executeBuilderCommand(normalized.document, registry, normalized.inverse).document).toEqual(nonCanonical)
+  })
+
+  it('updates visibility and effects without using props and owns both directions', () => {
+    const visibility = { base: false, tablet: true }
+    const effects = [{ id: 'scroll-reveal', enabled: true, intensity: 'medium' as const, options: { delay: 120, once: true } }]
+    const visible = executeBuilderCommand(createBuilderFixture(), registry, { type: 'UpdateVisibility', nodeId: 'hero-main', visibility })
+    const effected = executeBuilderCommand(visible.document, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects })
+    visibility.base = true
+    effects[0]!.options.delay = 999
+    expect(findBuilderNode(effected.document, 'hero-main')!.visibility).toEqual({ base: false, tablet: true })
+    expect(findBuilderNode(effected.document, 'hero-main')!.effects[0]).toEqual({ id: 'scroll-reveal', enabled: true, intensity: 'medium', options: { delay: 120, once: true } })
+    expect(executeBuilderCommand(effected.document, registry, effected.inverse).document).toEqual(visible.document)
+    expect(executeBuilderCommand(visible.document, registry, visible.inverse).document).toEqual(createBuilderFixture())
+  })
+
+  it('rejects invalid visibility and effect shapes atomically', () => {
+    const before = createBuilderFixture()
+    for (const visibility of [{}, { base: 'yes' }, { base: true, tablet: 1 }]) {
+      expect(() => executeBuilderCommand(before, registry, { type: 'UpdateVisibility', nodeId: 'hero-main', visibility: visibility as any })).toThrow(/visibility/i)
+    }
+    for (const effects of [
+      [{ id: 'x', enabled: true, intensity: 'invalid', options: {} }],
+      [{ id: 'x', enabled: true, intensity: 'low', options: { nested: {} } }],
+      [{ id: 'x', enabled: true, intensity: 'low', options: { n: NaN } }],
+      new Array(1),
+    ]) {
+      expect(() => executeBuilderCommand(before, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects: effects as any })).toThrow(/effects/i)
+    }
+  })
   it('updates props with shallow merge and explicit removeKeys without mutating input', () => {
     const before = createBuilderFixture()
     const originalRoot = before.pages[0]!.root

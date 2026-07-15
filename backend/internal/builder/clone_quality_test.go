@@ -313,12 +313,38 @@ func TestCloneCommandFieldInventoryGuardsMutableFieldDrift(t *testing.T) {
 		got[index] = typeOfCommand.Field(index).Name
 	}
 	want := []string{
-		"Type", "ParentID", "Slot", "Index", "Node", "NodeID", "NewIDs", "NodeIDs", "Wrapper",
+		"Type", "Page", "PageID", "PagePatch", "Visibility", "Effects", "ParentID", "Slot", "Index", "Node", "NodeID", "NewIDs", "NodeIDs", "Wrapper",
 		"Patch", "RemoveKeys", "Property", "Breakpoint", "Value", "Binding", "ThemeID", "Document",
 		"Props", "Existed", "WrapperID", "WrapperIndex", "StartIndex", "WrapperComponentType",
 		"WrapperComponentVersion", "containerWasNil",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Command fields changed; update canonical clone and this coverage lock: got %v want %v", got, want)
+	}
+}
+
+func TestCloneCommandsOwnsNewEditorCommandPayloads(t *testing.T) {
+	page := FixtureDocument().Pages[0]
+	title, routePath := "Notes", "/notes"
+	visibility := ResponsiveValue{Base: false}
+	_ = visibility.Set(BreakpointTablet, true)
+	commands := []Command{
+		{Type: CommandAddPage, Page: &page},
+		{Type: CommandUpdatePage, PageID: page.ID, PagePatch: &PagePatch{Title: &title, RoutePath: &routePath, SEO: &PageSEO{Title: "SEO", Description: "Description"}}},
+		{Type: CommandUpdateVisibility, NodeID: "hero-main", Visibility: &visibility},
+		{Type: CommandUpdateEffects, NodeID: "hero-main", Effects: []EffectConfig{{ID: "reveal", Enabled: true, Intensity: "low", Options: map[string]any{"delay": 100}}}},
+	}
+	cloned, err := CloneCommands(commands)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands[0].Page.Title = "mutated"
+	commands[0].Page.Root.ID = "mutated"
+	*commands[1].PagePatch.Title = "mutated"
+	commands[1].PagePatch.SEO.Title = "mutated"
+	commands[2].Visibility.Base = true
+	commands[3].Effects[0].Options["delay"] = 999
+	if cloned[0].Page.Title == "mutated" || cloned[0].Page.Root.ID == "mutated" || *cloned[1].PagePatch.Title != "Notes" || cloned[1].PagePatch.SEO.Title != "SEO" || cloned[2].Visibility.Base != false || cloned[3].Effects[0].Options["delay"] != 100 {
+		t.Fatalf("new command payload shares caller state: %+v", cloned)
 	}
 }

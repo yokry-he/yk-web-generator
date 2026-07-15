@@ -312,6 +312,30 @@ func (state *clonePreflight) command(input Command, path *clonePath) error {
 	if err := state.nodeTree(input.Wrapper, path.field("wrapper")); err != nil {
 		return err
 	}
+	if input.Page != nil {
+		if err := state.nodeTree(input.Page.Root, path.field("page").field("root")); err != nil {
+			return err
+		}
+	}
+	if input.Visibility != nil {
+		values := appendResponsiveValues(nil, *input.Visibility, path.field("visibility"))
+		for _, item := range values {
+			if err := state.dynamic(reflect.ValueOf(item.value), item.path, 0); err != nil {
+				return err
+			}
+		}
+	}
+	if err := state.consumeValues(len(input.Effects), path.field("effects")); err != nil {
+		return err
+	}
+	if err := state.claimSlice(reflect.ValueOf(input.Effects), path.field("effects")); err != nil {
+		return err
+	}
+	for index := range input.Effects {
+		if err := state.dynamic(reflect.ValueOf(input.Effects[index].Options), path.field("effects").index(index).field("options"), 0); err != nil {
+			return err
+		}
+	}
 	if input.Document != nil {
 		if err := state.document(*input.Document, path.field("document")); err != nil {
 			return err
@@ -605,6 +629,45 @@ func cloneCommandAllocated(in Command) (Command, error) {
 	out.Wrapper, err = cloneNodeTreeAllocated(in.Wrapper)
 	if err != nil {
 		return Command{}, err
+	}
+	if in.Page != nil {
+		page := *in.Page
+		page.Root, err = cloneNodeTreeAllocated(in.Page.Root)
+		if err != nil {
+			return Command{}, err
+		}
+		out.Page = &page
+	}
+	if in.PagePatch != nil {
+		patch := *in.PagePatch
+		if in.PagePatch.Title != nil {
+			title := *in.PagePatch.Title
+			patch.Title = &title
+		}
+		if in.PagePatch.RoutePath != nil {
+			routePath := *in.PagePatch.RoutePath
+			patch.RoutePath = &routePath
+		}
+		if in.PagePatch.SEO != nil {
+			seo := *in.PagePatch.SEO
+			patch.SEO = &seo
+		}
+		out.PagePatch = &patch
+	}
+	if in.Visibility != nil {
+		visibility, cloneErr := cloneResponsiveValueAllocated(*in.Visibility)
+		if cloneErr != nil {
+			return Command{}, cloneErr
+		}
+		out.Visibility = &visibility
+	}
+	out.Effects = make([]EffectConfig, len(in.Effects))
+	for index := range in.Effects {
+		out.Effects[index] = in.Effects[index]
+		out.Effects[index].Options, err = cloneAnyMapAllocated(in.Effects[index].Options)
+		if err != nil {
+			return Command{}, err
+		}
 	}
 	if in.Document != nil {
 		document, cloneErr := cloneDocumentAllocated(*in.Document)

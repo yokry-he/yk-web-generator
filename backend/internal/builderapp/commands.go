@@ -10,9 +10,10 @@ import (
 )
 
 type commandScope struct {
-	Global  bool
-	PageID  string
-	Restore bool
+	Global         bool
+	PageID         string
+	Restore        bool
+	PageSetChanged bool
 }
 
 func classifyCommandScope(document builder.Document, commands []builder.Command) (commandScope, error) {
@@ -42,10 +43,33 @@ func classifyCommandScope(document builder.Document, commands []builder.Command)
 		}
 		return pageID, nil
 	}
+	pageExists := func(pageID string) error {
+		for index := range document.Pages {
+			if document.Pages[index].ID == pageID {
+				return nil
+			}
+		}
+		return fmt.Errorf("builder command page is missing: %w", ErrValidation)
+	}
 	var result commandScope
 	for _, command := range commands {
 		var commandPage string
 		switch command.Type {
+		case builder.CommandAddPage:
+			if command.Page == nil || strings.TrimSpace(command.Page.ID) == "" {
+				return commandScope{}, fmt.Errorf("add page command is missing page: %w", ErrValidation)
+			}
+			result.Global, result.PageSetChanged, commandPage = true, true, command.Page.ID
+		case builder.CommandMovePage, builder.CommandRemovePage:
+			if err := pageExists(command.PageID); err != nil {
+				return commandScope{}, err
+			}
+			result.Global, result.PageSetChanged, commandPage = true, true, command.PageID
+		case builder.CommandUpdatePage:
+			if err := pageExists(command.PageID); err != nil {
+				return commandScope{}, err
+			}
+			commandPage = command.PageID
 		case builder.CommandApplyTheme:
 			result.Global = true
 		case builder.CommandRestoreSnapshot:
@@ -69,7 +93,7 @@ func classifyCommandScope(document builder.Document, commands []builder.Command)
 				return commandScope{}, fmt.Errorf("cross-page move is not public: %w", ErrCommandScope)
 			}
 			commandPage = source
-		case builder.CommandRemoveNode, builder.CommandDuplicateNode, builder.CommandUpdateProps, builder.CommandUpdateResponsiveValue, builder.CommandBindDataSource:
+		case builder.CommandRemoveNode, builder.CommandDuplicateNode, builder.CommandUpdateProps, builder.CommandUpdateResponsiveValue, builder.CommandBindDataSource, builder.CommandUpdateVisibility, builder.CommandUpdateEffects:
 			pageID, err := pageFor(command.NodeID)
 			if err != nil {
 				return commandScope{}, err
@@ -99,7 +123,7 @@ func classifyCommandScope(document builder.Document, commands []builder.Command)
 			return commandScope{}, fmt.Errorf("unsupported public builder command %q: %w", command.Type, ErrCommandScope)
 		}
 		if commandPage != "" {
-			if result.Global || result.PageID != "" && result.PageID != commandPage {
+			if result.Global && !result.PageSetChanged || result.PageID != "" && result.PageID != commandPage {
 				return commandScope{}, fmt.Errorf("mixed or cross-page command batch: %w", ErrCommandScope)
 			}
 			result.PageID = commandPage
@@ -112,7 +136,7 @@ func classifyCommandScope(document builder.Document, commands []builder.Command)
 
 func validateClaimedCommandScope(batch CommandBatch, scope commandScope) error {
 	if scope.Global {
-		if scope.PageID != "" || batch.PageID != "" || batch.BasePageRevision != nil {
+		if batch.PageID != "" || batch.BasePageRevision != nil {
 			return fmt.Errorf("global command batch cannot claim a page: %w", ErrCommandScope)
 		}
 		return nil
@@ -124,11 +148,15 @@ func validateClaimedCommandScope(batch CommandBatch, scope commandScope) error {
 }
 
 func mergeCommandScopes(current, next commandScope) (commandScope, error) {
-	if current.Global && next.PageID != "" || next.Global && current.PageID != "" || current.PageID != "" && next.PageID != "" && current.PageID != next.PageID {
+	pageMismatch := current.PageID != "" && next.PageID != "" && current.PageID != next.PageID
+	globalWithPage := current.Global && next.PageID != "" && (!current.PageSetChanged || current.PageID != next.PageID) || next.Global && current.PageID != "" && (!next.PageSetChanged || next.PageID != current.PageID)
+	globalWithoutPage := current.Global && current.PageID == "" && next.PageID != "" || next.Global && next.PageID == "" && current.PageID != ""
+	if pageMismatch || globalWithPage || globalWithoutPage {
 		return commandScope{}, fmt.Errorf("mixed or cross-page command batch: %w", ErrCommandScope)
 	}
 	current.Global = current.Global || next.Global
 	current.Restore = current.Restore || next.Restore
+	current.PageSetChanged = current.PageSetChanged || next.PageSetChanged
 	if current.PageID == "" {
 		current.PageID = next.PageID
 	}
@@ -304,7 +332,9 @@ func validatePublicCommandTypes(commands []builder.Command) error {
 		switch command.Type {
 		case builder.CommandApplyTheme, builder.CommandRestoreSnapshot, builder.CommandInsertNode, builder.CommandMoveNode,
 			builder.CommandRemoveNode, builder.CommandDuplicateNode, builder.CommandUpdateProps,
-			builder.CommandUpdateResponsiveValue, builder.CommandBindDataSource, builder.CommandWrapNodes:
+			builder.CommandUpdateResponsiveValue, builder.CommandBindDataSource, builder.CommandWrapNodes,
+			builder.CommandAddPage, builder.CommandUpdatePage, builder.CommandMovePage, builder.CommandRemovePage,
+			builder.CommandUpdateVisibility, builder.CommandUpdateEffects:
 			continue
 		default:
 			return fmt.Errorf("unsupported public builder command %q: %w", command.Type, ErrCommandScope)
@@ -470,10 +500,14 @@ func (service *Service) planCommandBatchInStore(ctx context.Context, actor Actor
 	next.UpdatedBy = actor.ID
 	next.UpdatedAt = service.clock.Now().UTC()
 	save := SaveSet{Global: scope.Global, Pages: PageWriteNone}
-	if scope.Restore {
+	if scope.Restore || scope.PageSetChanged {
 		revisions := make(map[string]uint64, len(working.Pages))
 		for _, page := range working.Pages {
 			if prior, ok := current.PageRevisions[page.ID]; ok {
+				if scope.PageSetChanged && !scope.Restore {
+					revisions[page.ID] = prior
+					continue
+				}
 				if prior >= MaxJavaScriptSafeInteger {
 					return commandBatchPlan{}, ErrRevisionOutOfRange
 				}

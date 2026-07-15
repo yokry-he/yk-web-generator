@@ -4,6 +4,7 @@ import canonicalDocument from '../../../../../backend/internal/builder/testdata/
 import { createBuilderFixture } from './fixtures'
 import { createFixtureRegistry } from './registry'
 import type { BuilderDocument } from './types'
+import type { BuilderCommand } from './commands'
 import { validateBuilderDocument } from './validation'
 
 describe('builder v1 shared contract', () => {
@@ -28,5 +29,30 @@ describe('builder v1 shared contract', () => {
     expect(second).toEqual(canonicalDocument)
     expect(second).not.toBe(first)
     expect(second.pages[0]!.root).not.toBe(first.pages[0]!.root)
+  })
+
+  it('keeps the six editor command payloads canonical across JSON round trips', () => {
+    const page = structuredClone(createBuilderFixture().pages[0]!)
+    page.id = 'page-notes'
+    page.key = 'notes'
+    page.title = 'Notebook'
+    page.routePath = '/notebook'
+    page.sortOrder = 1
+    const stack = [page.root]
+    while (stack.length > 0) {
+      const node = stack.pop()!
+      node.id = `notes-${node.id}`
+      for (const children of Object.values(node.children))
+        stack.push(...children)
+    }
+    const commands: BuilderCommand[] = [
+      { type: 'AddPage', page },
+      { type: 'UpdatePage', pageId: 'page-notes', patch: { title: 'Notes', routePath: '/notes', seo: { title: 'Notes', description: 'Description' } } },
+      { type: 'MovePage', pageId: 'page-notes', index: 0 },
+      { type: 'RemovePage', pageId: 'page-notes' },
+      { type: 'UpdateVisibility', nodeId: 'hero-main', visibility: { base: false, tablet: true } },
+      { type: 'UpdateEffects', nodeId: 'hero-main', effects: [{ id: 'scroll-reveal', enabled: true, intensity: 'medium', options: { delay: 120, once: true } }] },
+    ]
+    for (const command of commands) expect(JSON.parse(JSON.stringify(command))).toEqual(command)
   })
 })

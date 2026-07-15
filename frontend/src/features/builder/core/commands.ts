@@ -2,14 +2,30 @@ import type { ComponentRegistry } from './registry'
 import type {
   BreakpointId,
   BuilderDocument,
+  BuilderEffectConfig,
   BuilderJsonValue,
   BuilderNode,
+  BuilderPage,
   DataBinding,
   ResponsiveValue,
 } from './types'
 import { validateBuilderDocument } from './validation'
 
 export type BuilderCommand =
+  | { type: 'AddPage'; page: BuilderPage }
+  | {
+      type: 'UpdatePage'
+      pageId: string
+      patch: { title?: string; routePath?: string; seo?: BuilderPage['seo'] }
+    }
+  | { type: 'MovePage'; pageId: string; index: number }
+  | { type: 'RemovePage'; pageId: string }
+  | {
+      type: 'UpdateVisibility'
+      nodeId: string
+      visibility: ResponsiveValue<boolean>
+    }
+  | { type: 'UpdateEffects'; nodeId: string; effects: BuilderEffectConfig[] }
   | {
       type: 'InsertNode'
       parentId: string
@@ -217,6 +233,112 @@ function assertIndex(index: number, length: number): void {
     throw new Error(
       `Index ${String(index)} is outside the insertion range 0..${length}`,
     )
+  }
+}
+
+function pageIndex(document: BuilderDocument, pageId: string): number {
+  const index = document.pages.findIndex((page) => page.id === pageId)
+  if (index < 0) throw new Error(`Builder page ${pageId} does not exist`)
+  return index
+}
+
+function normalizePages(pages: BuilderPage[]): BuilderPage[] {
+  return pages.map((page, index) =>
+    page.sortOrder === index ? page : { ...page, sortOrder: index },
+  )
+}
+
+function hasNormalizedPageSortOrders(document: BuilderDocument): boolean {
+  return document.pages.every((page, index) => page.sortOrder === index)
+}
+
+function assertPlainDataObject(
+  value: unknown,
+  label: string,
+  allowedKeys?: readonly string[],
+): asserts value is Record<string, unknown> {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value) ||
+    (Object.getPrototypeOf(value) !== Object.prototype &&
+      Object.getPrototypeOf(value) !== null)
+  ) {
+    throw new Error(`${label} must be a plain object`)
+  }
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string') throw new Error(`${label} has an invalid key`)
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (
+      descriptor === undefined ||
+      !Object.hasOwn(descriptor, 'value') ||
+      descriptor.enumerable !== true
+    ) {
+      throw new Error(`${label}.${key} must be an own enumerable data property`)
+    }
+    if (allowedKeys !== undefined && !allowedKeys.includes(key))
+      throw new Error(`${label} has unknown field ${key}`)
+  }
+}
+
+function assertPagePatch(
+  patch: Extract<BuilderCommand, { type: 'UpdatePage' }>['patch'],
+): void {
+  assertPlainDataObject(patch, 'UpdatePage patch', ['title', 'routePath', 'seo'])
+  const keys = Object.keys(patch)
+  if (keys.length === 0)
+    throw new Error('UpdatePage patch requires at least one field')
+  if (Object.hasOwn(patch, 'title') && typeof patch.title !== 'string')
+    throw new Error('UpdatePage patch.title must be a string')
+  if (Object.hasOwn(patch, 'routePath') && typeof patch.routePath !== 'string')
+    throw new Error('UpdatePage patch.routePath must be a string')
+  if (Object.hasOwn(patch, 'seo')) {
+    assertPlainDataObject(patch.seo, 'UpdatePage patch.seo', [
+      'title',
+      'description',
+    ])
+    if (
+      Object.keys(patch.seo).length !== 2 ||
+      typeof patch.seo.title !== 'string' ||
+      typeof patch.seo.description !== 'string'
+    ) {
+      throw new Error('UpdatePage patch.seo requires string title and description')
+    }
+  }
+}
+
+function assertVisibility(value: unknown): void {
+  assertPlainDataObject(value, 'UpdateVisibility visibility', [
+    'base',
+    'tablet',
+    'desktop',
+  ])
+  if (!Object.hasOwn(value, 'base') || typeof value.base !== 'boolean')
+    throw new Error('UpdateVisibility visibility.base must be a boolean')
+  for (const key of ['tablet', 'desktop'] as const) {
+    if (Object.hasOwn(value, key) && typeof value[key] !== 'boolean')
+      throw new Error(`UpdateVisibility visibility.${key} must be a boolean`)
+  }
+}
+
+function assertEffects(value: unknown): void {
+  if (!Array.isArray(value))
+    throw new Error('UpdateEffects effects must be an array')
+  if (Reflect.ownKeys(value).some((key) => key !== 'length' && (!/^(0|[1-9]\d*)$/.test(String(key)) || Number(key) >= value.length)))
+    throw new Error('UpdateEffects effects has invalid array properties')
+  for (let index = 0; index < value.length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
+    if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true)
+      throw new Error(`UpdateEffects effects[${index}] must be an own enumerable data property`)
+    const effect = descriptor.value
+    assertPlainDataObject(effect, `UpdateEffects effects[${index}]`, ['id', 'enabled', 'intensity', 'options'])
+    if (typeof effect.id !== 'string' || typeof effect.enabled !== 'boolean' || !['low', 'medium', 'high'].includes(effect.intensity as string))
+      throw new Error(`UpdateEffects effects[${index}] has invalid id, enabled, or intensity`)
+    assertPlainDataObject(effect.options, `UpdateEffects effects[${index}].options`)
+    for (const [key, option] of Object.entries(effect.options)) {
+      if (!['string', 'number', 'boolean'].includes(typeof option) || (typeof option === 'number' && !Number.isFinite(option)))
+        throw new Error(`UpdateEffects effects[${index}].options.${key} must be a finite scalar`)
+    }
   }
 }
 
@@ -500,8 +622,77 @@ export function executeBuilderCommand(
   assertValidDocument(document, registry, 'Input builder document')
   let inverse: BuilderCommand
   let next: BuilderDocument
+  const pageSortOrdersWereNormalized = hasNormalizedPageSortOrders(document)
 
   switch (command.type) {
+    case 'AddPage': {
+      const page = cloneBuilderValue(command.page)
+      assertIndex(page.sortOrder, document.pages.length)
+      const pages = [...document.pages]
+      pages.splice(page.sortOrder, 0, page)
+      next = { ...document, pages: normalizePages(pages) }
+      inverse = { type: 'RemovePage', pageId: page.id }
+      break
+    }
+    case 'UpdatePage': {
+      assertPagePatch(command.patch)
+      const index = pageIndex(document, command.pageId)
+      const oldPage = document.pages[index]!
+      if (oldPage.routePath === '/' && command.patch.routePath !== undefined && command.patch.routePath !== '/')
+        throw new Error('Cannot move the home page away from route /')
+      if (oldPage.routePath !== '/' && command.patch.routePath === '/')
+        throw new Error('Cannot replace the existing home page route')
+      const patch = cloneBuilderValue(command.patch)
+      const pages = [...document.pages]
+      pages[index] = { ...oldPage, ...patch }
+      next = { ...document, pages: normalizePages(pages) }
+      inverse = {
+        type: 'UpdatePage',
+        pageId: command.pageId,
+        patch: {
+          title: oldPage.title,
+          routePath: oldPage.routePath,
+          seo: cloneBuilderValue(oldPage.seo),
+        },
+      }
+      break
+    }
+    case 'MovePage': {
+      const from = pageIndex(document, command.pageId)
+      if (!Number.isSafeInteger(command.index) || command.index < 0 || command.index >= document.pages.length)
+        throw new Error(`Index ${String(command.index)} is outside the page range 0..${document.pages.length - 1}`)
+      const pages = [...document.pages]
+      const [page] = pages.splice(from, 1)
+      pages.splice(command.index, 0, page!)
+      next = { ...document, pages: normalizePages(pages) }
+      inverse = { type: 'MovePage', pageId: command.pageId, index: from }
+      break
+    }
+    case 'RemovePage': {
+      const index = pageIndex(document, command.pageId)
+      const page = document.pages[index]!
+      if (page.routePath === '/') throw new Error('Cannot remove the home page')
+      if (document.pages.length === 1) throw new Error('Cannot remove the last page')
+      const pages = [...document.pages]
+      pages.splice(index, 1)
+      next = { ...document, pages: normalizePages(pages) }
+      inverse = { type: 'AddPage', page: { ...cloneBuilderValue(page), sortOrder: index } }
+      break
+    }
+    case 'UpdateVisibility': {
+      assertVisibility(command.visibility)
+      const location = requireLocation(document, command.nodeId)
+      inverse = { type: 'UpdateVisibility', nodeId: command.nodeId, visibility: cloneBuilderValue(location.node.visibility) }
+      next = replaceAtLocation(document, location, { ...location.node, visibility: cloneBuilderValue(command.visibility) })
+      break
+    }
+    case 'UpdateEffects': {
+      assertEffects(command.effects)
+      const location = requireLocation(document, command.nodeId)
+      inverse = { type: 'UpdateEffects', nodeId: command.nodeId, effects: cloneBuilderValue(location.node.effects) }
+      next = replaceAtLocation(document, location, { ...location.node, effects: cloneBuilderValue(command.effects) })
+      break
+    }
     case 'InsertNode': {
       const child = cloneBuilderValue(command.node)
       next = insertNode(
@@ -850,6 +1041,16 @@ export function executeBuilderCommand(
       next = cloneBuilderValue(command.document)
       break
     }
+  }
+
+  if (
+    !pageSortOrdersWereNormalized &&
+    (command.type === 'AddPage' ||
+      command.type === 'UpdatePage' ||
+      command.type === 'MovePage' ||
+      command.type === 'RemovePage')
+  ) {
+    inverse = { type: 'RestoreSnapshot', document: cloneBuilderValue(document) }
   }
 
   assertValidDocument(next, registry, 'Command result')

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"reflect"
 	"strings"
@@ -232,6 +233,128 @@ func mustRoundTrip(t *testing.T, before Document, command Command) Document {
 		t.Fatalf("%s inverse did not restore input", command.Type)
 	}
 	return after
+}
+
+func notesPage(t *testing.T) Page {
+	t.Helper()
+	page := FixtureDocument().Pages[0]
+	page.ID, page.Key, page.Title, page.RoutePath, page.SortOrder = "page-notes", "notes", "Notebook", "/notebook", 1
+	stack := []*Node{page.Root}
+	for len(stack) > 0 {
+		node := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		node.ID = "notes-" + node.ID
+		for _, children := range node.Children {
+			stack = append(stack, children...)
+		}
+	}
+	return page
+}
+
+func stringPointer(value string) *string { return &value }
+
+func TestPageCommandRoundTripsAndHomeInvariants(t *testing.T) {
+	before := FixtureDocument()
+	page := notesPage(t)
+	added := mustRoundTrip(t, before, Command{Type: CommandAddPage, Page: &page})
+	updated := mustRoundTrip(t, added, Command{Type: CommandUpdatePage, PageID: "page-notes", PagePatch: &PagePatch{Title: stringPointer("Notes"), RoutePath: stringPointer("/notes"), SEO: &PageSEO{Title: "Notes SEO", Description: "Notes description"}}})
+	moved := mustRoundTrip(t, updated, Command{Type: CommandMovePage, PageID: "page-notes", Index: 0})
+	if moved.Pages[0].ID != "page-notes" || moved.Pages[0].SortOrder != 0 || moved.Pages[1].SortOrder != 1 {
+		t.Fatalf("moved pages = %+v", moved.Pages)
+	}
+	removed := mustRoundTrip(t, moved, Command{Type: CommandRemovePage, PageID: "page-notes"})
+	if len(removed.Pages) != 1 || removed.Pages[0].ID != "home-page" {
+		t.Fatalf("removed pages = %+v", removed.Pages)
+	}
+	if _, _, err := ApplyCommand(removed, FixtureRegistry(), Command{Type: CommandRemovePage, PageID: "home-page"}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "home page") {
+		t.Fatalf("remove home error = %v", err)
+	}
+	if _, _, err := ApplyCommand(added, FixtureRegistry(), Command{Type: CommandUpdatePage, PageID: "home-page", PagePatch: &PagePatch{RoutePath: stringPointer("/moved")}}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "home page") {
+		t.Fatalf("move home route error = %v", err)
+	}
+	nonCanonical := added
+	nonCanonical.Pages[0].SortOrder, nonCanonical.Pages[1].SortOrder = 9, 7
+	normalized, inverse, err := ApplyCommand(nonCanonical, FixtureRegistry(), Command{Type: CommandUpdatePage, PageID: "page-notes", PagePatch: &PagePatch{Title: stringPointer("Normalized")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if normalized.Pages[0].SortOrder != 0 || normalized.Pages[1].SortOrder != 1 {
+		t.Fatalf("updated sort orders = %+v", normalized.Pages)
+	}
+	restored, _, err := ApplyCommand(normalized, FixtureRegistry(), inverse)
+	if err != nil || !reflect.DeepEqual(restored, nonCanonical) {
+		t.Fatalf("restore non-canonical page order: %v", err)
+	}
+}
+
+func TestVisibilityAndEffectsCommandRoundTripsAndOwnPayloads(t *testing.T) {
+	before := FixtureDocument()
+	visibility := ResponsiveValue{Base: false}
+	_ = visibility.Set(BreakpointTablet, true)
+	visible := mustRoundTrip(t, before, Command{Type: CommandUpdateVisibility, NodeID: "hero-main", Visibility: &visibility})
+	effects := []EffectConfig{{ID: "scroll-reveal", Enabled: true, Intensity: "medium", Options: map[string]any{"delay": 120, "once": true}}}
+	effected := mustRoundTrip(t, visible, Command{Type: CommandUpdateEffects, NodeID: "hero-main", Effects: effects})
+	visibility.Base = true
+	effects[0].Options["delay"] = 999
+	hero, _ := locate(&effected, "hero-main")
+	if hero.node.Visibility.Base != false || hero.node.Effects[0].Options["delay"] != 120 {
+		t.Fatalf("command payload leaked: visibility=%+v effects=%+v", hero.node.Visibility, hero.node.Effects)
+	}
+}
+
+func TestUpdateEffectsRejectsInvalidDirectCommandShapes(t *testing.T) {
+	invalid := [][]EffectConfig{
+		nil,
+		{{ID: "x", Enabled: true, Intensity: "invalid", Options: map[string]any{}}},
+		{{ID: "x", Enabled: true, Intensity: "low", Options: nil}},
+		{{ID: "x", Enabled: true, Intensity: "low", Options: map[string]any{"nested": map[string]any{}}}},
+		{{ID: "x", Enabled: true, Intensity: "low", Options: map[string]any{"n": math.NaN()}}},
+	}
+	for _, effects := range invalid {
+		if _, _, err := ApplyCommand(FixtureDocument(), FixtureRegistry(), Command{Type: CommandUpdateEffects, NodeID: "hero-main", Effects: effects}); err == nil || !strings.Contains(err.Error(), "UpdateEffects effects") {
+			t.Fatalf("invalid effects accepted: %#v error=%v", effects, err)
+		}
+	}
+}
+
+func TestNewCommandJSONContract(t *testing.T) {
+	page := notesPage(t)
+	commands := []Command{
+		{Type: CommandAddPage, Page: &page},
+		{Type: CommandUpdatePage, PageID: "page-notes", PagePatch: &PagePatch{Title: stringPointer("Notes"), RoutePath: stringPointer("/notes"), SEO: &PageSEO{Title: "Notes", Description: "Description"}}},
+		{Type: CommandMovePage, PageID: "page-notes", Index: 0},
+		{Type: CommandRemovePage, PageID: "page-notes"},
+		{Type: CommandUpdateVisibility, NodeID: "hero-main", Visibility: &ResponsiveValue{Base: false}},
+		{Type: CommandUpdateEffects, NodeID: "hero-main", Effects: []EffectConfig{{ID: "scroll-reveal", Enabled: true, Intensity: "medium", Options: map[string]any{"delay": 120, "once": true}}}},
+	}
+	for _, command := range commands {
+		raw, err := json.Marshal(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded Command
+		if err = json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("decode %s: %v\n%s", command.Type, err, raw)
+		}
+		roundTrip, err := json.Marshal(decoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(raw, roundTrip) {
+			t.Fatalf("%s canonical mismatch:\n%s\n%s", command.Type, raw, roundTrip)
+		}
+	}
+	for _, raw := range []string{
+		`{"type":"UpdatePage","pageId":"page-notes","patch":{}}`,
+		`{"type":"UpdateVisibility","nodeId":"hero-main","visibility":{"base":"yes"}}`,
+		`{"type":"UpdateEffects","nodeId":"hero-main","effects":[{"id":"x","enabled":true,"intensity":"low","options":{"nested":{}}}]}`,
+		`{"type":"MovePage","pageId":"page-notes","index":0,"rogue":true}`,
+	} {
+		var decoded Command
+		if err := json.Unmarshal([]byte(raw), &decoded); err == nil {
+			t.Fatalf("invalid command accepted: %s", raw)
+		}
+	}
 }
 
 func TestAllCommandsHaveCompactRoundTrips(t *testing.T) {

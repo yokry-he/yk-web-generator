@@ -28,6 +28,12 @@ func TestPublicCommandScopeMatrix(t *testing.T) {
 		{"binding", builder.Command{Type: builder.CommandBindDataSource, NodeID: "hero-main"}, false, "home-page"},
 		{"theme", builder.Command{Type: builder.CommandApplyTheme}, true, ""},
 		{"restore", builder.Command{Type: builder.CommandRestoreSnapshot, Document: &snapshot}, true, ""},
+		{"add page", builder.Command{Type: builder.CommandAddPage, Page: &document.Pages[1]}, true, "second-page"},
+		{"update page", builder.Command{Type: builder.CommandUpdatePage, PageID: "second-page", PagePatch: &builder.PagePatch{Title: commandStringPointer("Second updated")}}, false, "second-page"},
+		{"move page", builder.Command{Type: builder.CommandMovePage, PageID: "second-page", Index: 0}, true, "second-page"},
+		{"remove page", builder.Command{Type: builder.CommandRemovePage, PageID: "second-page"}, true, "second-page"},
+		{"visibility", builder.Command{Type: builder.CommandUpdateVisibility, NodeID: "hero-main", Visibility: &builder.ResponsiveValue{Base: false}}, false, "home-page"},
+		{"effects", builder.Command{Type: builder.CommandUpdateEffects, NodeID: "hero-main", Effects: []builder.EffectConfig{}}, false, "home-page"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -39,6 +45,23 @@ func TestPublicCommandScopeMatrix(t *testing.T) {
 				t.Fatalf("scope = %+v", scope)
 			}
 		})
+	}
+}
+
+func commandStringPointer(value string) *string { return &value }
+
+func TestPageCollectionCommandReconcilesRevisionsAndSaveSet(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 4, 6)
+	page := twoPageCommandDocument(t).Pages[1]
+	result, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, Commands: []builder.Command{{Type: builder.CommandAddPage, Page: &page}, {Type: builder.CommandUpdatePage, PageID: page.ID, PagePatch: &builder.PagePatch{Title: commandStringPointer("Added then updated")}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.PageRevisions["home-page"] != 6 || result.PageRevisions[page.ID] != 0 || len(result.PageRevisions) != 2 {
+		t.Fatalf("page revisions = %v", result.PageRevisions)
+	}
+	if !fixture.store.saveSet.Global || fixture.store.saveSet.Pages != PageWriteReplaceAll || len(fixture.store.saveSet.ChangedPageIDs) != 0 {
+		t.Fatalf("page collection save set = %+v", fixture.store.saveSet)
 	}
 }
 
