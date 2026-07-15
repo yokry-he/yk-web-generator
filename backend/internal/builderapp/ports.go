@@ -36,6 +36,7 @@ type Store interface {
 	CreateTemplateVersion(context.Context, StoredTemplate, StoredTemplateVersion) error
 	ListTemplates(context.Context, TemplateFilter) ([]TemplateSummary, error)
 	GetTemplateVersion(context.Context, string, *uint64) (StoredTemplateVersion, error)
+	GetTemplateVersionForUpdate(context.Context, string, *uint64) (StoredTemplateVersion, error)
 	DeleteExpiredReceipts(context.Context, time.Time, int) (int, error)
 }
 

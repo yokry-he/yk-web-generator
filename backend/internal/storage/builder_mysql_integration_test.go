@@ -123,6 +123,19 @@ func (generator *integrationIDGenerator) NewID(prefix string) (string, error) {
 	return value, nil
 }
 
+type blockingIntegrationIDGenerator struct {
+	value   string
+	reached chan struct{}
+	release <-chan struct{}
+	once    sync.Once
+}
+
+func (generator *blockingIntegrationIDGenerator) NewID(string) (string, error) {
+	generator.once.Do(func() { close(generator.reached) })
+	<-generator.release
+	return generator.value, nil
+}
+
 type integrationAuditSink struct{}
 
 func (integrationAuditSink) Record(context.Context, builderapp.AuditEvent) error { return nil }
@@ -316,6 +329,87 @@ func TestMySQLBuilderServiceAuthorizesBeforeCorruptAggregateDecode(t *testing.T)
 	_, missingErr := service.GetDocument(t.Context(), builderapp.NewActor("other-user", nil), "bdoc_missing_projection")
 	if !errors.Is(unauthorizedErr, builderapp.ErrNotFound) || unauthorizedErr.Error() != missingErr.Error() {
 		t.Fatalf("corrupt private aggregate leaked: unauthorized=%v missing=%v", unauthorizedErr, missingErr)
+	}
+}
+
+func TestMySQLBuilderTemplateAuthorizationLockOrdering(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	now := time.Date(2026, 7, 15, 6, 0, 0, 0, time.UTC)
+	document := builder.FixtureDocument()
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := uint64(1)
+	template := builderapp.StoredTemplate{TemplateSummary: builderapp.TemplateSummary{ID: "template_auth_lock", TemplatePackageID: "personal-site", Kind: builderapp.TemplateOfficial, Name: "Lock", Slug: "auth-lock", Status: builderapp.TemplatePublished, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}}
+	version := builderapp.StoredTemplateVersion{Template: template.TemplateSummary, ID: "template_auth_lock_v1", TemplateID: template.ID, VersionNumber: current, SchemaVersion: document.SchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotDigest(payload), CreatedBy: "admin", CreatedAt: now}
+	project := builderapp.StoredProject{ID: "project_template_auth_lock", Name: "Auth lock", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), Status: "draft", CreatedBy: "actor-1", CreatedAt: now, UpdatedAt: now}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		if err := store.CreateProject(t.Context(), project); err != nil {
+			return err
+		}
+		return store.CreateTemplateVersion(t.Context(), template, version)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The non-transactional preflight sees published, then archive commits
+	// before creation starts its locking read. Creation must fail closed.
+	reached, release := make(chan struct{}), make(chan struct{})
+	ids := &blockingIntegrationIDGenerator{value: "bdoc_template_auth_lock", reached: reached, release: release}
+	service, err := builderapp.NewService(transactions, integrationClock{now}, ids, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	createDone := make(chan error, 1)
+	go func() {
+		_, err := service.CreateDocument(context.Background(), builderapp.NewActor("actor-1", nil), builderapp.CreateDocumentRequest{ProjectID: project.ID, TemplatePackageID: "personal-site", TemplateID: template.ID, TemplateVersion: &current})
+		createDone <- err
+	}()
+	<-reached
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_templates SET status='archived' WHERE id=?`, template.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-createDone; !errors.Is(err, builderapp.ErrNotFound) {
+		t.Fatalf("archive-first create error = %v", err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_templates SET status='published' WHERE id=?`, template.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Once the transactional locking read has completed, an archive update must
+	// wait until that transaction releases the template and version rows.
+	locked, unlock := make(chan struct{}), make(chan struct{})
+	lockDone := make(chan error, 1)
+	go func() {
+		lockDone <- transactions.WithinTransaction(context.Background(), func(store builderapp.Store) error {
+			if _, err := store.GetTemplateVersionForUpdate(context.Background(), template.ID, &current); err != nil {
+				return err
+			}
+			close(locked)
+			<-unlock
+			return nil
+		})
+	}()
+	<-locked
+	archiveDone := make(chan error, 1)
+	go func() {
+		_, err := db.ExecContext(context.Background(), `UPDATE yk_builder_templates SET status='archived' WHERE id=?`, template.ID)
+		archiveDone <- err
+	}()
+	select {
+	case err := <-archiveDone:
+		t.Fatalf("archive did not wait for template lock: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(unlock)
+	if err := <-lockDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-archiveDone; err != nil {
+		t.Fatal(err)
 	}
 }
 

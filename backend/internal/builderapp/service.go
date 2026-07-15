@@ -99,12 +99,17 @@ func (service *Service) CreateDocument(ctx context.Context, actor Actor, request
 	if hasInitial == hasTemplatePart || hasTemplatePart && (strings.TrimSpace(request.TemplateID) == "" || request.TemplateVersion == nil || *request.TemplateVersion == 0) {
 		return DocumentResult{}, fmt.Errorf("create builder document requires exactly one complete source: %w", ErrInvalidArgument)
 	}
+	if request.InitialDocument != nil {
+		if err := validatePageUTF8(*request.InitialDocument); err != nil {
+			return DocumentResult{}, err
+		}
+	}
 
-	document, sourceTemplateID, sourceTemplateVersion, err := service.loadDocumentSource(ctx, actor, request)
+	document, sourceTemplate, err := service.loadDocumentSource(ctx, actor, request)
 	if err != nil {
 		return DocumentResult{}, err
 	}
-	if err := validateCreateDocumentLimits(document, service.limits); err != nil {
+	if err := validateCreateDocumentPageCount(document, service.limits); err != nil {
 		return DocumentResult{}, err
 	}
 	registry, err := service.registry.RegistryFor(request.TemplatePackageID)
@@ -123,7 +128,7 @@ func (service *Service) CreateDocument(ctx context.Context, actor Actor, request
 	document.ProjectID = request.ProjectID
 	document.TemplatePackageID = request.TemplatePackageID
 	document.Revision = 0
-	if sourceTemplateID != "" {
+	if sourceTemplate != nil {
 		if err := remapTemplatePageIDs(&document, documentID); err != nil {
 			return DocumentResult{}, err
 		}
@@ -138,13 +143,20 @@ func (service *Service) CreateDocument(ctx context.Context, actor Actor, request
 	if problems := builder.ValidateDocument(document, registry); len(problems) != 0 {
 		return DocumentResult{}, fmt.Errorf("validate builder document %s at %s: %w", problems[0].Code, problems[0].Path, ErrValidation)
 	}
+	if err := validateCanonicalPageSizes(document, service.limits); err != nil {
+		return DocumentResult{}, err
+	}
 
 	now := service.clock.Now().UTC()
 	pageRevisions := make(map[string]uint64, len(document.Pages))
 	for _, page := range document.Pages {
 		pageRevisions[page.ID] = 0
 	}
-	stored := StoredDocument{Document: document, Revision: 0, Status: DocumentDraft, SourceTemplateID: sourceTemplateID, SourceTemplateVersionNumber: cloneUint64Pointer(sourceTemplateVersion), PageRevisions: pageRevisions, CreatedBy: actor.ID, UpdatedBy: actor.ID, CreatedAt: now, UpdatedAt: now}
+	stored := StoredDocument{Document: document, Revision: 0, Status: DocumentDraft, PageRevisions: pageRevisions, CreatedBy: actor.ID, UpdatedBy: actor.ID, CreatedAt: now, UpdatedAt: now}
+	if sourceTemplate != nil {
+		stored.SourceTemplateID = sourceTemplate.TemplateID
+		stored.SourceTemplateVersionNumber = cloneUint64Pointer(&sourceTemplate.VersionNumber)
+	}
 	if err := service.transactions.WithinTransaction(ctx, func(store Store) error {
 		project, err := store.GetProject(ctx, request.ProjectID, LockUpdate)
 		if err != nil {
@@ -155,6 +167,18 @@ func (service *Service) CreateDocument(ctx context.Context, actor Actor, request
 		}
 		if !service.actorCanAccessProject(actor, project) {
 			return ErrNotFound
+		}
+		if sourceTemplate != nil {
+			locked, err := store.GetTemplateVersionForUpdate(ctx, request.TemplateID, request.TemplateVersion)
+			if err != nil {
+				if hideTemplateReadError(err) {
+					return ErrNotFound
+				}
+				return err
+			}
+			if !templateVersionVisibleToActor(locked, actor, request) || !sameTemplateVersionIdentity(*sourceTemplate, locked) {
+				return ErrNotFound
+			}
 		}
 		if err := store.CreateDocument(ctx, stored); err != nil {
 			if errors.Is(err, ErrProjectBuilderExists) {
@@ -169,27 +193,38 @@ func (service *Service) CreateDocument(ctx context.Context, actor Actor, request
 	return documentResult(stored)
 }
 
-func (service *Service) loadDocumentSource(ctx context.Context, actor Actor, request CreateDocumentRequest) (builder.Document, string, *uint64, error) {
+func (service *Service) loadDocumentSource(ctx context.Context, actor Actor, request CreateDocumentRequest) (builder.Document, *StoredTemplateVersion, error) {
 	if request.InitialDocument != nil {
 		document, err := cloneBuilderDocument(*request.InitialDocument)
-		return document, "", nil, err
+		return document, nil, err
 	}
 	version, err := service.read.GetTemplateVersion(ctx, request.TemplateID, request.TemplateVersion)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrValidation) || errors.Is(err, ErrLimitExceeded) || errors.Is(err, ErrTemplatePackageUnsupported) {
-			return builder.Document{}, "", nil, ErrNotFound
+		if hideTemplateReadError(err) {
+			return builder.Document{}, nil, ErrNotFound
 		}
-		return builder.Document{}, "", nil, err
+		return builder.Document{}, nil, err
 	}
 	if !templateVersionVisibleToActor(version, actor, request) {
-		return builder.Document{}, "", nil, ErrNotFound
+		return builder.Document{}, nil, ErrNotFound
 	}
 	var document builder.Document
 	if err := json.Unmarshal(version.DocumentJSON, &document); err != nil {
-		return builder.Document{}, "", nil, fmt.Errorf("decode template version document: %w: %v", ErrValidation, err)
+		return builder.Document{}, nil, fmt.Errorf("decode template version document: %w: %v", ErrValidation, err)
 	}
-	versionNumber := version.VersionNumber
-	return document, version.TemplateID, &versionNumber, nil
+	owned := version.Clone()
+	return document, &owned, nil
+}
+
+func hideTemplateReadError(err error) bool {
+	return errors.Is(err, ErrNotFound) || errors.Is(err, ErrValidation) || errors.Is(err, ErrLimitExceeded) || errors.Is(err, ErrTemplatePackageUnsupported)
+}
+
+func sameTemplateVersionIdentity(preflight, locked StoredTemplateVersion) bool {
+	return preflight.ID == locked.ID && preflight.TemplateID == locked.TemplateID && preflight.VersionNumber == locked.VersionNumber &&
+		preflight.SchemaVersion == locked.SchemaVersion && preflight.ContentSHA256 == locked.ContentSHA256 &&
+		preflight.Template.ID == locked.Template.ID && preflight.Template.TemplatePackageID == locked.Template.TemplatePackageID &&
+		preflight.Template.OwnerID == locked.Template.OwnerID && preflight.Template.Kind == locked.Template.Kind
 }
 
 func templateVersionVisibleToActor(version StoredTemplateVersion, actor Actor, request CreateDocumentRequest) bool {
@@ -229,10 +264,14 @@ func remapTemplatePageIDs(document *builder.Document, documentID string) error {
 	return nil
 }
 
-func validateCreateDocumentLimits(document builder.Document, limits Limits) error {
+func validateCreateDocumentPageCount(document builder.Document, limits Limits) error {
 	if limits.MaxPages <= 0 || len(document.Pages) > limits.MaxPages {
 		return fmt.Errorf("builder document page count exceeds %d: %w", limits.MaxPages, ErrLimitExceeded)
 	}
+	return nil
+}
+
+func validateCanonicalPageSizes(document builder.Document, limits Limits) error {
 	if limits.MaxPageJSONBytes <= 0 {
 		return fmt.Errorf("builder page JSON limit is invalid: %w", ErrLimitExceeded)
 	}
@@ -248,7 +287,19 @@ func validateCreateDocumentLimits(document builder.Document, limits Limits) erro
 	return nil
 }
 
+func validatePageUTF8(document builder.Document) error {
+	for _, page := range document.Pages {
+		if !utf8.ValidString(page.ID) || !utf8.ValidString(page.Key) || !utf8.ValidString(page.Title) || !utf8.ValidString(page.RoutePath) {
+			return fmt.Errorf("builder page contains invalid UTF-8: %w", ErrValidation)
+		}
+	}
+	return nil
+}
+
 func validatePersistentDocumentPages(document builder.Document) error {
+	if err := validatePageUTF8(document); err != nil {
+		return err
+	}
 	seen := make(map[int]struct{}, len(document.Pages))
 	for _, page := range document.Pages {
 		if !ValidRepositoryID(page.ID) {

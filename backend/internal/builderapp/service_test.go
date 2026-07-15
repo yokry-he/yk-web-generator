@@ -887,6 +887,58 @@ func TestCreateDocumentHidesInvalidTemplateRepositoryMetadata(t *testing.T) {
 	}
 }
 
+func TestCreateDocumentReauthorizesLockedTemplateVersion(t *testing.T) {
+	for name, mutate := range map[string]func(*StoredTemplateVersion){
+		"archived before transaction": func(version *StoredTemplateVersion) { version.Template.Status = TemplateArchived },
+		"snapshot hash changed":       func(version *StoredTemplateVersion) { version.ContentSHA256 = "changed-hash" },
+		"version identity changed":    func(version *StoredTemplateVersion) { version.ID = "template-race-v1-replaced" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			transactions := newServiceTransactionsFake()
+			transactions.store.projects["project-template-race"] = StoredProject{ID: "project-template-race", CreatedBy: "actor-1"}
+			document := builder.FixtureDocument()
+			payload, err := json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			versionNumber := uint64(1)
+			key := serviceTemplateKey("template-race", versionNumber)
+			external := StoredTemplateVersion{Template: TemplateSummary{ID: "template-race", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-race-v1", TemplateID: "template-race", VersionNumber: versionNumber, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: "stable-hash"}
+			transactions.read.templates[key] = external
+			locked := external.Clone()
+			mutate(&locked)
+			transactions.store.lockedTemplates[key] = locked
+			service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_template_race"}}, DefaultLimits())
+			_, err = service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-template-race", TemplatePackageID: "personal-site", TemplateID: "template-race", TemplateVersion: &versionNumber})
+			if !errors.Is(err, ErrNotFound) {
+				t.Fatalf("stale template authorization error = %v", err)
+			}
+			if transactions.withinCalls != 1 || transactions.store.createCalls != 0 || transactions.store.lockedTemplateCalls != 1 {
+				t.Fatalf("transaction calls=%d locked=%d create=%d", transactions.withinCalls, transactions.store.lockedTemplateCalls, transactions.store.createCalls)
+			}
+		})
+	}
+}
+
+func TestCreateDocumentPreservesLockedTemplateInfrastructureError(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	transactions.store.projects["project-template-infra"] = StoredProject{ID: "project-template-infra", CreatedBy: "actor-1"}
+	document := builder.FixtureDocument()
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versionNumber := uint64(1)
+	key := serviceTemplateKey("template-infra", versionNumber)
+	transactions.read.templates[key] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-infra", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-infra-v1", TemplateID: "template-infra", VersionNumber: versionNumber, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: "stable-hash"}
+	transactions.store.lockedTemplateErr = ErrPersistenceUnavailable
+	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_template_infra"}}, DefaultLimits())
+	_, err = service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-template-infra", TemplatePackageID: "personal-site", TemplateID: "template-infra", TemplateVersion: &versionNumber})
+	if !errors.Is(err, ErrPersistenceUnavailable) || errors.Is(err, ErrNotFound) {
+		t.Fatalf("locked template infrastructure error = %v", err)
+	}
+}
+
 func TestCreateDocumentRemapsTemplatePageIDsPerDocument(t *testing.T) {
 	transactions := newServiceTransactionsFake()
 	transactions.store.projects["project-clone-1"] = StoredProject{ID: "project-clone-1", CreatedBy: "actor-1"}
@@ -914,6 +966,33 @@ func TestCreateDocumentRemapsTemplatePageIDsPerDocument(t *testing.T) {
 	}
 	if first.PageRevisions[firstID] != 0 || second.PageRevisions[secondID] != 0 {
 		t.Fatalf("remapped page revisions = first:%v second:%v", first.PageRevisions, second.PageRevisions)
+	}
+}
+
+func TestCreateDocumentChecksCanonicalPageSizeAfterTemplateRemap(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	transactions.store.projects["project-remap-size"] = StoredProject{ID: "project-remap-size", CreatedBy: "actor-1"}
+	document := builder.FixtureDocument()
+	document.Pages[0].ID = "p"
+	pageJSON, err := json.Marshal(document.Pages[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := uint64(1)
+	transactions.read.templates[serviceTemplateKey("template-remap-size", version)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-remap-size", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-remap-size-v1", TemplateID: "template-remap-size", VersionNumber: version, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: "hash-before-remap"}
+	limits := DefaultLimits()
+	limits.MaxPageJSONBytes = len(pageJSON) + 10
+	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_remap_size"}}, limits)
+	_, err = service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-remap-size", TemplatePackageID: "personal-site", TemplateID: "template-remap-size", TemplateVersion: &version})
+	if !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("remapped canonical page size error = %v", err)
+	}
+	if transactions.withinCalls != 0 {
+		t.Fatalf("remapped oversized page entered transaction %d times", transactions.withinCalls)
 	}
 }
 
@@ -960,6 +1039,34 @@ func TestCreateDocumentRejectsPersistentPageBoundsBeforeTransaction(t *testing.T
 			}
 			if !test.valid && transactions.withinCalls != 0 {
 				t.Fatalf("invalid page boundary entered transaction %d times", transactions.withinCalls)
+			}
+		})
+	}
+}
+
+func TestCreateDocumentRejectsInvalidUTF8PageStringsBeforeTransaction(t *testing.T) {
+	invalid := string([]byte{0xff})
+	for name, mutate := range map[string]func(*builder.Page){
+		"id":    func(page *builder.Page) { page.ID = "p" + invalid },
+		"key":   func(page *builder.Page) { page.Key = "key" + invalid },
+		"title": func(page *builder.Page) { page.Title = "title" + invalid },
+		"route": func(page *builder.Page) { page.RoutePath = "/route" + invalid },
+	} {
+		t.Run(name, func(t *testing.T) {
+			transactions := newServiceTransactionsFake()
+			transactions.store.projects["project-utf8"] = StoredProject{ID: "project-utf8", CreatedBy: "actor-1"}
+			document := builder.FixtureDocument()
+			mutate(&document.Pages[0])
+			service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_utf8"}}, DefaultLimits())
+			_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-utf8", TemplatePackageID: "personal-site", InitialDocument: &document})
+			if !errors.Is(err, ErrValidation) {
+				t.Fatalf("invalid UTF-8 %s error = %v", name, err)
+			}
+			if !strings.Contains(err.Error(), "UTF-8") {
+				t.Fatalf("invalid UTF-8 %s was rejected for the wrong reason: %v", name, err)
+			}
+			if transactions.withinCalls != 0 {
+				t.Fatalf("invalid UTF-8 %s entered transaction %d times", name, transactions.withinCalls)
 			}
 		})
 	}
@@ -1025,9 +1132,14 @@ func (clock clockAt) Now() time.Time { return clock.value }
 
 type serviceStoreFake struct {
 	storeFake
-	projects  map[string]StoredProject
-	documents map[string]StoredDocument
-	createErr error
+	projects            map[string]StoredProject
+	documents           map[string]StoredDocument
+	createErr           error
+	templateVersions    map[string]StoredTemplateVersion
+	lockedTemplates     map[string]StoredTemplateVersion
+	lockedTemplateCalls int
+	lockedTemplateErr   error
+	createCalls         int
 }
 
 func (store *serviceStoreFake) GetProject(_ context.Context, id string, _ LockMode) (StoredProject, error) {
@@ -1047,6 +1159,7 @@ func (store *serviceStoreFake) GetDocument(_ context.Context, id string, _ LockM
 }
 
 func (store *serviceStoreFake) CreateDocument(_ context.Context, document StoredDocument) error {
+	store.createCalls++
 	if store.createErr != nil {
 		return store.createErr
 	}
@@ -1061,6 +1174,25 @@ func (store *serviceStoreFake) CreateDocument(_ context.Context, document Stored
 	}
 	store.documents[document.Document.ID] = owned
 	return nil
+}
+
+func (store *serviceStoreFake) GetTemplateVersionForUpdate(_ context.Context, id string, version *uint64) (StoredTemplateVersion, error) {
+	store.lockedTemplateCalls++
+	if store.lockedTemplateErr != nil {
+		return StoredTemplateVersion{}, store.lockedTemplateErr
+	}
+	if version == nil {
+		return StoredTemplateVersion{}, ErrNotFound
+	}
+	key := serviceTemplateKey(id, *version)
+	if locked, ok := store.lockedTemplates[key]; ok {
+		return locked.Clone(), nil
+	}
+	stored, ok := store.templateVersions[key]
+	if !ok {
+		return StoredTemplateVersion{}, ErrNotFound
+	}
+	return stored.Clone(), nil
 }
 
 type serviceReadStoreFake struct {
@@ -1125,8 +1257,9 @@ func (transactions readStoreTransactionsFake) WithinTransaction(context.Context,
 func (transactions readStoreTransactionsFake) ReadStore() ReadStore { return transactions.read }
 
 func newServiceTransactionsFake() *serviceTransactionsFake {
-	store := &serviceStoreFake{projects: map[string]StoredProject{}, documents: map[string]StoredDocument{}}
-	return &serviceTransactionsFake{store: store, read: &serviceReadStoreFake{store: store, templates: map[string]StoredTemplateVersion{}, templateErrors: map[string]error{}, documentProjects: map[string]DocumentProjectAccess{}, documentErrors: map[string]error{}}}
+	templates := map[string]StoredTemplateVersion{}
+	store := &serviceStoreFake{projects: map[string]StoredProject{}, documents: map[string]StoredDocument{}, templateVersions: templates, lockedTemplates: map[string]StoredTemplateVersion{}}
+	return &serviceTransactionsFake{store: store, read: &serviceReadStoreFake{store: store, templates: templates, templateErrors: map[string]error{}, documentProjects: map[string]DocumentProjectAccess{}, documentErrors: map[string]error{}}}
 }
 
 func (transactions *serviceTransactionsFake) WithinTransaction(ctx context.Context, callback func(Store) error) error {
@@ -1181,6 +1314,9 @@ func (storeFake) ListTemplates(context.Context, TemplateFilter) ([]TemplateSumma
 	return nil, nil
 }
 func (storeFake) GetTemplateVersion(context.Context, string, *uint64) (StoredTemplateVersion, error) {
+	return StoredTemplateVersion{}, nil
+}
+func (storeFake) GetTemplateVersionForUpdate(context.Context, string, *uint64) (StoredTemplateVersion, error) {
 	return StoredTemplateVersion{}, nil
 }
 func (storeFake) DeleteExpiredReceipts(context.Context, time.Time, int) (int, error) {

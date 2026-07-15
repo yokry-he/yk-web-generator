@@ -207,6 +207,17 @@ func (s *mySQLBuilderStore) ListTemplates(ctx context.Context, filter builderapp
 }
 
 func (s *mySQLBuilderStore) GetTemplateVersion(ctx context.Context, templateID string, number *uint64) (builderapp.StoredTemplateVersion, error) {
+	return s.getTemplateVersion(ctx, templateID, number, false)
+}
+
+func (s *mySQLBuilderStore) GetTemplateVersionForUpdate(ctx context.Context, templateID string, number *uint64) (builderapp.StoredTemplateVersion, error) {
+	if err := s.requireTransaction(); err != nil {
+		return builderapp.StoredTemplateVersion{}, err
+	}
+	return s.getTemplateVersion(ctx, templateID, number, true)
+}
+
+func (s *mySQLBuilderStore) getTemplateVersion(ctx context.Context, templateID string, number *uint64, forUpdate bool) (builderapp.StoredTemplateVersion, error) {
 	if !builderapp.ValidRepositoryID(templateID) || number != nil && (*number == 0 || *number > builderapp.MaxJavaScriptSafeInteger) {
 		return builderapp.StoredTemplateVersion{}, fmt.Errorf("template version number is invalid: %w", builderapp.ErrInvalidArgument)
 	}
@@ -217,6 +228,11 @@ func (s *mySQLBuilderStore) GetTemplateVersion(ctx context.Context, templateID s
 	} else {
 		query += ` AND v.version_number=?`
 		args = append(args, *number)
+	}
+	if forUpdate {
+		// The joined locking read protects both the mutable template authorization
+		// row and the selected immutable version until document creation commits.
+		query += ` FOR UPDATE`
 	}
 	var version builderapp.StoredTemplateVersion
 	var ownerID sql.NullString
