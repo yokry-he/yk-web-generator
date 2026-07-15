@@ -55,9 +55,9 @@ func (s *mySQLBuilderStore) SaveDocument(ctx context.Context, stored builderapp.
 			return fmt.Errorf("changed page set is empty: %w", builderapp.ErrValidation)
 		}
 		for _, id := range ids {
-			page, ok := pagesByID[id]
-			if id == "" || !ok || page.pageRevision == 0 {
-				return fmt.Errorf("changed page %q is missing or cannot advance: %w", id, builderapp.ErrValidation)
+			_, ok := pagesByID[id]
+			if id == "" || !ok {
+				return fmt.Errorf("changed page %q is missing: %w", id, builderapp.ErrValidation)
 			}
 		}
 	} else if len(save.ChangedPageIDs) != 0 {
@@ -94,6 +94,15 @@ func (s *mySQLBuilderStore) SaveDocument(ctx context.Context, stored builderapp.
 		ids := deduplicateSorted(save.ChangedPageIDs)
 		for _, id := range ids {
 			page := pagesByID[id]
+			// A zero page revision identifies a page created by this document
+			// revision. Existing pages retain optimistic concurrency through the
+			// revision predicate below.
+			if page.pageRevision == 0 {
+				if err := s.insertPage(ctx, page); err != nil {
+					return err
+				}
+				continue
+			}
 			result, err := s.exec.ExecContext(ctx, `UPDATE yk_builder_pages SET page_key=?,route_path=?,title=?,sort_order=?,page_revision=?,page_json=?,updated_at=? WHERE document_id=? AND id=? AND page_revision=?`, page.pageKey, page.routePath, page.title, page.sortOrder, page.pageRevision, page.pageJSON, page.updatedAt, row.id, page.id, page.pageRevision-1)
 			if err != nil {
 				return mapWriteError("save changed builder page", err, builderapp.ErrValidation)

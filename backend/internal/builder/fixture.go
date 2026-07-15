@@ -37,6 +37,7 @@ func FixtureDocument() Document {
 // exact structural keys at every nested boundary.
 func decodeFixtureDocument(data []byte) (Document, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
 	decoder.DisallowUnknownFields()
 
 	var document Document

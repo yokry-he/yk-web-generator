@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -232,8 +233,7 @@ func nullableUint64(value *uint64) any {
 func utcTime(value time.Time) time.Time { return value.UTC() }
 
 func jsonValid(value []byte) bool {
-	var decoded any
-	return len(value) != 0 && decodeSingleJSON(value, &decoded) == nil
+	return len(value) != 0 && json.Valid(value)
 }
 
 type rowScanner interface{ Scan(...any) error }

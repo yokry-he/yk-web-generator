@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -13,6 +14,8 @@ import (
 
 func TestBuilderDocumentCodecRoundTripsCanonicalFixture(t *testing.T) {
 	fixture := builder.FixtureDocument()
+	fixture.DataSources["largeInteger"] = json.Number("900719925474099312345")
+	fixture.Pages[0].Root.Props["preciseDecimal"] = json.Number("0.123456789012345678901")
 	stored := builderapp.StoredDocument{
 		Document:      fixture,
 		Revision:      0,
@@ -29,12 +32,28 @@ func TestBuilderDocumentCodecRoundTripsCanonicalFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if encoded.document.dataSourcesJSON[0] != '"' || encoded.pages[0].pageJSON[0] != '"' {
+		t.Fatal("dynamic builder JSON was not stored in a lossless envelope")
+	}
 	decoded, err := assembleStoredDocument(encoded.document, encoded.pages, fixtureRegistryProvider{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(decoded, stored) {
 		t.Fatalf("round trip mismatch\n got: %#v\nwant: %#v", decoded, stored)
+	}
+	legacyData, err := decodeLosslessJSON(encoded.document.dataSourcesJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyPage, err := decodeLosslessJSON(encoded.pages[0].pageJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded.document.dataSourcesJSON = legacyData
+	encoded.pages[0].pageJSON = legacyPage
+	if _, err := assembleStoredDocument(encoded.document, encoded.pages, fixtureRegistryProvider{}); err != nil {
+		t.Fatalf("historical unwrapped JSON row is unreadable: %v", err)
 	}
 	decoded.PageRevisions[fixture.Pages[0].ID] = 99
 	decoded.Document.Pages[0].Root.Props["mutated"] = true

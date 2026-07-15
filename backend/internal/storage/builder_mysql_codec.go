@@ -95,6 +95,10 @@ func encodeStoredDocument(stored builderapp.StoredDocument, limits builderapp.Li
 	if err != nil {
 		return encodedStoredDocument{}, validationError("marshal data sources", err)
 	}
+	dataJSON, err = encodeLosslessJSON(dataJSON)
+	if err != nil {
+		return encodedStoredDocument{}, validationError("encode lossless data sources", err)
+	}
 	assetJSON, err := json.Marshal(owned.Document.AssetIDs)
 	if err != nil {
 		return encodedStoredDocument{}, validationError("marshal asset ids", err)
@@ -123,6 +127,10 @@ func encodeStoredDocument(stored builderapp.StoredDocument, limits builderapp.Li
 		}
 		if limits.MaxPageJSONBytes <= 0 || len(payload) > limits.MaxPageJSONBytes {
 			return encodedStoredDocument{}, fmt.Errorf("builder page JSON exceeds limit: %w", builderapp.ErrLimitExceeded)
+		}
+		payload, err = encodeLosslessJSON(payload)
+		if err != nil {
+			return encodedStoredDocument{}, validationError("encode lossless page", err)
 		}
 		result.pages = append(result.pages, builderPageRow{
 			id: page.ID, documentID: owned.Document.ID, pageKey: page.Key, routePath: page.RoutePath,
@@ -221,7 +229,12 @@ func registryFor(provider builderapp.RegistryProvider, packageID string) (*build
 }
 
 func decodeSingleJSON(data []byte, target any) error {
+	data, err := decodeLosslessJSON(data)
+	if err != nil {
+		return err
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
 		return err
@@ -233,6 +246,33 @@ func decodeSingleJSON(data []byte, target any) error {
 		return err
 	}
 	return nil
+}
+
+// MySQL normalizes numbers stored as JSON scalars (notably high-precision
+// decimals) before returning them. Storing canonical JSON inside a JSON string
+// preserves every numeric token while keeping the existing JSON columns and
+// allowing historical unwrapped rows to remain readable.
+func encodeLosslessJSON(data []byte) ([]byte, error) {
+	if !json.Valid(data) {
+		return nil, fmt.Errorf("lossless JSON payload is invalid")
+	}
+	return json.Marshal(string(data))
+}
+
+func decodeLosslessJSON(data []byte) ([]byte, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return data, nil
+	}
+	var payload string
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return nil, fmt.Errorf("decode lossless JSON envelope: %w", err)
+	}
+	decoded := []byte(payload)
+	if !json.Valid(decoded) {
+		return nil, fmt.Errorf("lossless JSON envelope contains invalid JSON")
+	}
+	return decoded, nil
 }
 
 func validationError(operation string, cause error) error {

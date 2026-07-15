@@ -1,7 +1,6 @@
 package builder
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -28,7 +27,7 @@ func (s *SlotDescriptor) UnmarshalJSON(data []byte) error {
 	}
 	type alias SlotDescriptor
 	var next alias
-	if err := json.Unmarshal(data, &next); err != nil {
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
 	*s = SlotDescriptor(next)
@@ -55,7 +54,7 @@ func (d *ComponentDescriptor) UnmarshalJSON(data []byte) error {
 	}
 	type alias ComponentDescriptor
 	var next alias
-	if err := json.Unmarshal(data, &next); err != nil {
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
 	*d = ComponentDescriptor(next)

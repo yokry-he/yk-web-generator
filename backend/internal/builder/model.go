@@ -5,9 +5,29 @@ package builder
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 )
+
+// unmarshalJSONUseNumber applies one numeric policy to every dynamic builder
+// value. json.Number retains the original decimal token instead of rounding it
+// through float64 before validation, cloning, or persistence.
+func unmarshalJSONUseNumber(data []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return fmt.Errorf("JSON contains a trailing value")
+		}
+		return err
+	}
+	return nil
+}
 
 const BuilderSchemaVersion = 1
 
@@ -42,7 +62,7 @@ func (b *BreakpointDefinition) UnmarshalJSON(data []byte) error {
 	}
 	type alias BreakpointDefinition
 	var next alias
-	if err := json.Unmarshal(data, &next); err != nil {
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
 	*b = BreakpointDefinition(next)
@@ -95,7 +115,7 @@ func (v *ResponsiveValue) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := unmarshalJSONUseNumber(data, &raw); err != nil {
 		return err
 	}
 	b, ok := raw["base"]
@@ -103,18 +123,18 @@ func (v *ResponsiveValue) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("responsive value requires base")
 	}
 	next := ResponsiveValue{}
-	if err := json.Unmarshal(b, &next.Base); err != nil {
+	if err := unmarshalJSONUseNumber(b, &next.Base); err != nil {
 		return err
 	}
 	if b, ok = raw["tablet"]; ok {
 		next.tabletPresent = true
-		if err := json.Unmarshal(b, &next.Tablet); err != nil {
+		if err := unmarshalJSONUseNumber(b, &next.Tablet); err != nil {
 			return err
 		}
 	}
 	if b, ok = raw["desktop"]; ok {
 		next.desktopPresent = true
-		if err := json.Unmarshal(b, &next.Desktop); err != nil {
+		if err := unmarshalJSONUseNumber(b, &next.Desktop); err != nil {
 			return err
 		}
 	}
@@ -135,7 +155,7 @@ func (b *DataBinding) UnmarshalJSON(data []byte) error {
 	}
 	type alias DataBinding
 	var next alias
-	if err := json.Unmarshal(data, &next); err != nil {
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
 	*b = DataBinding(next)
@@ -160,7 +180,7 @@ func (e *EffectConfig) UnmarshalJSON(data []byte) error {
 	}
 	type alias EffectConfig
 	var next alias
-	if err := json.Unmarshal(data, &next); err != nil {
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
 	*e = EffectConfig(next)
@@ -181,7 +201,7 @@ func (e *EditorMetadata) UnmarshalJSON(data []byte) error {
 	}
 	type alias EditorMetadata
 	var next alias
-	if err := json.Unmarshal(data, &next); err != nil {
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
 	*e = EditorMetadata(next)
@@ -215,7 +235,7 @@ func (n *Node) UnmarshalJSON(data []byte) error {
 	}
 	type alias Node
 	var next alias
-	if err := json.Unmarshal(data, &next); err != nil {
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
 	*n = Node(next)
@@ -233,7 +253,7 @@ func (s *PageSEO) UnmarshalJSON(data []byte) error {
 	}
 	type alias PageSEO
 	var next alias
-	if err := json.Unmarshal(data, &next); err != nil {
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
 	*s = PageSEO(next)
@@ -256,7 +276,7 @@ func (p *Page) UnmarshalJSON(data []byte) error {
 	}
 	type alias Page
 	var next alias
-	if err := json.Unmarshal(data, &next); err != nil {
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
 	*p = Page(next)
@@ -275,7 +295,7 @@ func (t *Typography) UnmarshalJSON(data []byte) error {
 	}
 	type alias Typography
 	var next alias
-	if err := json.Unmarshal(data, &next); err != nil {
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
 	*t = Typography(next)
@@ -293,7 +313,7 @@ func (s *SEODefaults) UnmarshalJSON(data []byte) error {
 	}
 	type alias SEODefaults
 	var next alias
-	if err := json.Unmarshal(data, &next); err != nil {
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
 	*s = SEODefaults(next)
@@ -313,7 +333,7 @@ func (g *GlobalSettings) UnmarshalJSON(data []byte) error {
 	}
 	type alias GlobalSettings
 	var next alias
-	if err := json.Unmarshal(data, &next); err != nil {
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
 	*g = GlobalSettings(next)
@@ -347,7 +367,7 @@ func (d *Document) UnmarshalJSON(data []byte) error {
 	}
 	type documentAlias Document
 	var decoded documentAlias
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := unmarshalJSONUseNumber(data, &decoded); err != nil {
 		return err
 	}
 	*d = Document(decoded)
@@ -372,7 +392,7 @@ func requireJSONFieldsWithOptional(data []byte, context string, optional []strin
 // their containing structural field is listed here.
 func requireJSONFieldsAllowingNull(data []byte, context string, optional, nullableRequired []string, fields ...string) error {
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := unmarshalJSONUseNumber(data, &raw); err != nil {
 		return fmt.Errorf("decode %s object: %w", context, err)
 	}
 	if raw == nil {
@@ -423,7 +443,7 @@ func rejectUnknownJSONFields(raw map[string]json.RawMessage, context string, all
 
 func rejectJSONNullFields(data []byte, context string, fields ...string) error {
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := unmarshalJSONUseNumber(data, &raw); err != nil {
 		return err
 	}
 	for _, field := range fields {
@@ -436,11 +456,11 @@ func rejectJSONNullFields(data []byte, context string, fields ...string) error {
 
 func rejectNullArrayElements(data []byte, context, field string) error {
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := unmarshalJSONUseNumber(data, &raw); err != nil {
 		return err
 	}
 	var values []json.RawMessage
-	if err := json.Unmarshal(raw[field], &values); err != nil {
+	if err := unmarshalJSONUseNumber(raw[field], &values); err != nil {
 		return fmt.Errorf("%s field %s must be an array: %w", context, field, err)
 	}
 	for i, value := range values {
@@ -452,11 +472,11 @@ func rejectNullArrayElements(data []byte, context, field string) error {
 }
 func rejectNullRecordValues(data []byte, context, field string) error {
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := unmarshalJSONUseNumber(data, &raw); err != nil {
 		return err
 	}
 	var values map[string]json.RawMessage
-	if err := json.Unmarshal(raw[field], &values); err != nil {
+	if err := unmarshalJSONUseNumber(raw[field], &values); err != nil {
 		return fmt.Errorf("%s field %s must be an object: %w", context, field, err)
 	}
 	for key, value := range values {
@@ -469,11 +489,11 @@ func rejectNullRecordValues(data []byte, context, field string) error {
 
 func validateEffectOptions(data []byte) error {
 	var outer map[string]json.RawMessage
-	if err := json.Unmarshal(data, &outer); err != nil {
+	if err := unmarshalJSONUseNumber(data, &outer); err != nil {
 		return err
 	}
 	var options map[string]json.RawMessage
-	if err := json.Unmarshal(outer["options"], &options); err != nil {
+	if err := unmarshalJSONUseNumber(outer["options"], &options); err != nil {
 		return fmt.Errorf("effect field options must be an object: %w", err)
 	}
 	for key, value := range options {
@@ -542,7 +562,7 @@ type Command struct {
 
 func (c *Command) UnmarshalJSON(data []byte) error {
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := unmarshalJSONUseNumber(data, &raw); err != nil {
 		return fmt.Errorf("decode builder command object: %w", err)
 	}
 	if raw == nil {
@@ -553,7 +573,7 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("required JSON field type is missing")
 	}
 	var typ CommandType
-	if err := json.Unmarshal(typeRaw, &typ); err != nil {
+	if err := unmarshalJSONUseNumber(typeRaw, &typ); err != nil {
 		return err
 	}
 	required := map[CommandType][]string{CommandInsertNode: {"parentId", "slot", "index", "node"}, CommandMoveNode: {"nodeId", "parentId", "slot", "index"}, CommandRemoveNode: {"nodeId"}, CommandDuplicateNode: {"nodeId", "newIds"}, CommandWrapNodes: {"nodeIds", "parentId", "slot", "index", "wrapper"}, CommandUpdateProps: {"nodeId", "patch"}, CommandUpdateResponsiveValue: {"nodeId", "property", "breakpoint", "value"}, CommandBindDataSource: {"nodeId", "property", "binding"}, CommandApplyTheme: {"themeId"}, CommandRestoreSnapshot: {"document"}, CommandRestoreProps: {"nodeId", "props"}, CommandRestoreResponsiveProperty: {"nodeId", "property", "existed"}, CommandRestoreBindingProperty: {"nodeId", "property", "existed"}, CommandUnwrapNodes: {"wrapperId", "parentId", "slot", "wrapperIndex", "startIndex", "nodeIds", "wrapperComponentType", "wrapperComponentVersion"}}
@@ -592,7 +612,7 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 	}
 	if typ == CommandUpdateProps {
 		var patch map[string]json.RawMessage
-		if err := json.Unmarshal(raw["patch"], &patch); err != nil {
+		if err := unmarshalJSONUseNumber(raw["patch"], &patch); err != nil {
 			return fmt.Errorf("UpdateProps command field patch must be an object: %w", err)
 		}
 		var removeKeys []string
@@ -600,7 +620,7 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 				return fmt.Errorf("UpdateProps command field removeKeys cannot be null")
 			}
-			if err := json.Unmarshal(value, &removeKeys); err != nil {
+			if err := unmarshalJSONUseNumber(value, &removeKeys); err != nil {
 				return fmt.Errorf("UpdateProps command field removeKeys must be a string array: %w", err)
 			}
 		}
@@ -625,7 +645,7 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 	}
 	if typ == CommandRestoreResponsiveProperty || typ == CommandRestoreBindingProperty {
 		var existed bool
-		if err := json.Unmarshal(raw["existed"], &existed); err != nil {
+		if err := unmarshalJSONUseNumber(raw["existed"], &existed); err != nil {
 			return err
 		}
 		if existed {
@@ -642,7 +662,7 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 	}
 	type alias Command
 	var next alias
-	if err := json.Unmarshal(data, &next); err != nil {
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
 		return err
 	}
 	*c = Command(next)

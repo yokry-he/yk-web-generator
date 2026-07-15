@@ -30,17 +30,26 @@ func (s *mySQLBuilderStore) ReserveReceipt(ctx context.Context, request buildera
 	if strings.TrimSpace(request.ID) == "" || strings.TrimSpace(request.DocumentID) == "" || strings.TrimSpace(request.IdempotencyKey) == "" || len(request.RequestFingerprint) != 64 || len(request.ProcessingToken) != 64 || !jsonValid(request.RequestJSON) || request.CreatedAt.IsZero() || !request.ProcessingExpiresAt.After(request.CreatedAt) || request.ExpiresAt.Before(request.ProcessingExpiresAt) {
 		return builderapp.ReceiptReservationResult{}, fmt.Errorf("receipt reservation is invalid: %w", builderapp.ErrValidation)
 	}
-	// 先锁定同 key 的历史回执，使终态重放不依赖诊断页面继续存在；只有新建
-	// processing 行才要求页面当前仍属于文档。
-	if existing, err := s.LockReceipt(ctx, request.DocumentID, request.IdempotencyKey); err == nil {
-		return s.resolveExistingReceipt(ctx, request, existing)
-	} else if !errors.Is(err, builderapp.ErrNotFound) {
+	// 先做非锁定点查。对不存在的唯一键执行 SELECT FOR UPDATE 会持有 gap
+	// lock；两个首次请求随后同时升级到 INSERT 时可能死锁。唯一约束负责原子
+	// 仲裁首次写入，只有确认已有行或命中精确 business-key duplicate 后才锁行。
+	exists, err := s.receiptBusinessKeyExists(ctx, request.DocumentID, request.IdempotencyKey)
+	if err != nil {
 		return builderapp.ReceiptReservationResult{}, err
+	}
+	if exists {
+		existing, err := s.LockReceipt(ctx, request.DocumentID, request.IdempotencyKey)
+		if err == nil {
+			return s.resolveExistingReceipt(ctx, request, existing)
+		}
+		if !errors.Is(err, builderapp.ErrNotFound) {
+			return builderapp.ReceiptReservationResult{}, err
+		}
 	}
 	if err := s.validateReceiptPage(ctx, request.DocumentID, request.PageID); err != nil {
 		return builderapp.ReceiptReservationResult{}, err
 	}
-	_, err := s.exec.ExecContext(ctx, `INSERT INTO yk_builder_command_receipts (id,document_id,idempotency_key,request_fingerprint,status,base_revision,result_revision,page_id,base_page_revision,result_page_revision,client_session_id,processing_token,processing_expires_at,request_json,response_json,expires_at,created_at,completed_at) VALUES (?,?,?,?, 'processing',?,NULL,?,?,NULL,?,?,?, ?,NULL,?,?,NULL)`, request.ID, request.DocumentID, request.IdempotencyKey, request.RequestFingerprint, request.BaseRevision, nullableString(request.PageID), nullableUint64(request.BasePageRevision), nullableString(request.ClientSessionID), request.ProcessingToken, utcTime(request.ProcessingExpiresAt), request.RequestJSON, utcTime(request.ExpiresAt), utcTime(request.CreatedAt))
+	_, err = s.exec.ExecContext(ctx, `INSERT INTO yk_builder_command_receipts (id,document_id,idempotency_key,request_fingerprint,status,base_revision,result_revision,page_id,base_page_revision,result_page_revision,client_session_id,processing_token,processing_expires_at,request_json,response_json,expires_at,created_at,completed_at) VALUES (?,?,?,?, 'processing',?,NULL,?,?,NULL,?,?,?, ?,NULL,?,?,NULL)`, request.ID, request.DocumentID, request.IdempotencyKey, request.RequestFingerprint, request.BaseRevision, nullableString(request.PageID), nullableUint64(request.BasePageRevision), nullableString(request.ClientSessionID), request.ProcessingToken, utcTime(request.ProcessingExpiresAt), request.RequestJSON, utcTime(request.ExpiresAt), utcTime(request.CreatedAt))
 	if err == nil {
 		result := builderapp.ReceiptReservationResult{Disposition: builderapp.ReceiptReserved, Receipt: receiptFromReservation(request)}
 		return result.Clone(), nil
@@ -58,6 +67,18 @@ func (s *mySQLBuilderStore) ReserveReceipt(ctx context.Context, request buildera
 		return builderapp.ReceiptReservationResult{}, err
 	}
 	return s.resolveExistingReceipt(ctx, request, existing)
+}
+
+func (s *mySQLBuilderStore) receiptBusinessKeyExists(ctx context.Context, documentID, key string) (bool, error) {
+	var id string
+	err := s.exec.QueryRowContext(ctx, `SELECT id FROM yk_builder_command_receipts WHERE document_id=? AND idempotency_key=?`, documentID, key).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, persistenceError("find builder receipt business key", err)
+	}
+	return true, nil
 }
 
 func (s *mySQLBuilderStore) resolveExistingReceipt(ctx context.Context, request builderapp.ReceiptReservation, existing builderapp.CommandReceipt) (builderapp.ReceiptReservationResult, error) {

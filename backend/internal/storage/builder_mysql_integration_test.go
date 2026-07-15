@@ -60,6 +60,54 @@ func snapshotDigest(payload []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func cloneIntegrationPage(t *testing.T, page builder.Page, suffix string) builder.Page {
+	t.Helper()
+	payload, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cloned builder.Page
+	decoder := json.NewDecoder(strings.NewReader(string(payload)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&cloned); err != nil {
+		t.Fatal(err)
+	}
+	cloned.ID += suffix
+	cloned.Key += suffix
+	cloned.RoutePath += suffix
+	cloned.Title += " new"
+	cloned.SortOrder++
+	stack := []*builder.Node{cloned.Root}
+	for len(stack) != 0 {
+		node := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		node.ID += suffix
+		for _, children := range node.Children {
+			stack = append(stack, children...)
+		}
+	}
+	return cloned
+}
+
+func cleanBuilderIntegrationRows(ctx context.Context, db *sql.DB) error {
+	cleanupConn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire dedicated cleanup connection: %w", err)
+	}
+	defer cleanupConn.Close()
+	for _, statement := range []string{
+		`DELETE FROM yk_builder_asset_references`, `DELETE FROM yk_builder_command_receipts`,
+		`DELETE FROM yk_builder_template_versions`, `DELETE FROM yk_builder_templates`,
+		`DELETE FROM yk_builder_versions`, `DELETE FROM yk_builder_pages`,
+		`DELETE FROM yk_builder_documents`, `DELETE FROM yk_media_assets`, `DELETE FROM yk_projects`,
+	} {
+		if _, err := cleanupConn.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("clean dedicated builder database: %w", err)
+		}
+	}
+	return nil
+}
+
 func builderIntegrationDB(t *testing.T) *sql.DB {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("BUILDER_MYSQL_TEST_DSN"))
@@ -88,21 +136,16 @@ func builderIntegrationDB(t *testing.T) *sql.DB {
 	if err := runner.Up(t.Context(), "002"); err != nil {
 		t.Fatalf("apply builder migrations: %v", err)
 	}
-	cleanupConn, err := db.Conn(t.Context())
-	if err != nil {
-		t.Fatalf("acquire dedicated cleanup connection: %v", err)
+	if err := cleanBuilderIntegrationRows(t.Context(), db); err != nil {
+		t.Fatal(err)
 	}
-	defer cleanupConn.Close()
-	for _, statement := range []string{
-		`DELETE FROM yk_builder_asset_references`, `DELETE FROM yk_builder_command_receipts`,
-		`DELETE FROM yk_builder_template_versions`, `DELETE FROM yk_builder_templates`,
-		`DELETE FROM yk_builder_versions`, `DELETE FROM yk_builder_pages`,
-		`DELETE FROM yk_builder_documents`, `DELETE FROM yk_media_assets`, `DELETE FROM yk_projects`,
-	} {
-		if _, err := cleanupConn.ExecContext(t.Context(), statement); err != nil {
-			t.Fatalf("clean dedicated builder database: %v", err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := cleanBuilderIntegrationRows(ctx, db); err != nil {
+			t.Errorf("cleanup builder integration rows: %v", err)
 		}
-	}
+	})
 	return db
 }
 
@@ -119,6 +162,8 @@ func TestMySQLBuilderRepositoryRoundTripsCanonicalDocument(t *testing.T) {
 	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
 	now := time.Date(2026, 7, 15, 2, 3, 4, 123456000, time.UTC)
 	document := builder.FixtureDocument()
+	document.DataSources["largeInteger"] = json.Number("9007199254740993")
+	document.Pages[0].Root.Props["preciseDecimal"] = json.Number("0.123456789012345678901")
 	stored := builderapp.StoredDocument{Document: document, Revision: 0, Status: builderapp.DocumentDraft, PageRevisions: map[string]uint64{}, CreatedBy: "user_test", UpdatedBy: "user_test", CreatedAt: now, UpdatedAt: now}
 	for _, page := range document.Pages {
 		stored.PageRevisions[page.ID] = 0
@@ -135,6 +180,9 @@ func TestMySQLBuilderRepositoryRoundTripsCanonicalDocument(t *testing.T) {
 	got, err := transactions.ReadStore().GetDocument(t.Context(), document.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got.Document.DataSources["largeInteger"] != document.DataSources["largeInteger"] || got.Document.Pages[0].Root.Props["preciseDecimal"] != document.Pages[0].Root.Props["preciseDecimal"] {
+		t.Fatalf("dynamic number round trip mismatch: got data=%#v props=%#v want data=%#v props=%#v", got.Document.DataSources, got.Document.Pages[0].Root.Props, document.DataSources, document.Pages[0].Root.Props)
 	}
 	if !reflect.DeepEqual(got, stored) {
 		t.Fatalf("canonical round trip mismatch\n got=%#v\nwant=%#v", got, stored)
@@ -271,6 +319,57 @@ func TestMySQLBuilderRepositoryValidatesReceiptPageOwnership(t *testing.T) {
 	}
 }
 
+func TestMySQLBuilderRepositoryConcurrentFirstReceiptReservationHasBusinessOutcome(t *testing.T) {
+	db := builderIntegrationDB(t)
+	db.SetMaxOpenConns(8)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "receipt_concurrent")
+	now := time.Date(2026, 7, 15, 3, 30, 0, 0, time.UTC)
+	base := builderapp.ReceiptReservation{DocumentID: stored.Document.ID, IdempotencyKey: "first-key", RequestFingerprint: strings.Repeat("c", 64), ProcessingExpiresAt: now.Add(time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: now.Add(time.Hour), CreatedAt: now}
+
+	type reservationOutcome struct {
+		result builderapp.ReceiptReservationResult
+		err    error
+	}
+	start := make(chan struct{})
+	outcomes := make(chan reservationOutcome, 2)
+	var ready sync.WaitGroup
+	ready.Add(2)
+	for index := 0; index < 2; index++ {
+		index := index
+		go func() {
+			request := base
+			request.ID = fmt.Sprintf("receipt_concurrent_%d", index)
+			request.ProcessingToken = strings.Repeat(fmt.Sprintf("%d", index+1), 64)
+			ready.Done()
+			<-start
+			var result builderapp.ReceiptReservationResult
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			err := transactions.WithinTransaction(ctx, func(store builderapp.Store) error {
+				var err error
+				result, err = store.ReserveReceipt(ctx, request)
+				return err
+			})
+			outcomes <- reservationOutcome{result: result, err: err}
+		}()
+	}
+	ready.Wait()
+	close(start)
+
+	dispositions := map[builderapp.ReceiptReservationDisposition]int{}
+	for index := 0; index < 2; index++ {
+		outcome := <-outcomes
+		if outcome.err != nil {
+			t.Fatalf("concurrent first reservation escaped business semantics: %v", outcome.err)
+		}
+		dispositions[outcome.result.Disposition]++
+	}
+	if dispositions[builderapp.ReceiptReserved] != 1 || dispositions[builderapp.ReceiptBusy]+dispositions[builderapp.ReceiptReplay] != 1 {
+		t.Fatalf("unexpected concurrent dispositions: %v", dispositions)
+	}
+}
+
 func TestMySQLBuilderRepositoryRejectsCrossDocumentPageReference(t *testing.T) {
 	db := builderIntegrationDB(t)
 	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
@@ -360,10 +459,29 @@ func TestMySQLBuilderRepositoryRejectsMalformedPersistedPageJSON(t *testing.T) {
 	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
 	stored := createIntegrationDocument(t, transactions, "malformed")
 	pageID := stored.Document.Pages[0].ID
-	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_pages SET page_json=JSON_SET(page_json,'$.unknownField',true) WHERE id=?`, pageID); err != nil {
+	pagePayload, err := json.Marshal(stored.Document.Pages[0])
+	if err != nil {
 		t.Fatal(err)
 	}
-	_, err := transactions.ReadStore().GetDocument(t.Context(), stored.Document.ID)
+	var malformed map[string]any
+	decoder := json.NewDecoder(strings.NewReader(string(pagePayload)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&malformed); err != nil {
+		t.Fatal(err)
+	}
+	malformed["unknownField"] = true
+	pagePayload, err = json.Marshal(malformed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pagePayload, err = encodeLosslessJSON(pagePayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_pages SET page_json=? WHERE id=?`, pagePayload, pageID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = transactions.ReadStore().GetDocument(t.Context(), stored.Document.ID)
 	if !errors.Is(err, builderapp.ErrValidation) {
 		t.Fatalf("expected strict JSON validation error, got %v", err)
 	}
@@ -497,6 +615,8 @@ func TestMySQLBuilderRepositoryVersionsRoundTripAndPage(t *testing.T) {
 	version1 := makeVersion("version_1", 1, stored.Document)
 	document2 := stored.Document
 	document2.GlobalSettings.SEODefaults.Description = "second snapshot"
+	document2.DataSources["largeInteger"] = json.Number("9007199254740993")
+	document2.Pages[0].Root.Props["preciseDecimal"] = json.Number("0.123456789012345678901")
 	version2 := makeVersion("version_2", 2, document2)
 	for _, version := range []builderapp.StoredVersion{version1, version2} {
 		version := version
@@ -522,6 +642,17 @@ func TestMySQLBuilderRepositoryVersionsRoundTripAndPage(t *testing.T) {
 	if err != nil || reflect.DeepEqual(got.DocumentJSON, again.DocumentJSON) {
 		t.Fatalf("version bytes are not independently owned: err=%v", err)
 	}
+	preciseVersion, err := transactions.ReadStore().GetVersion(t.Context(), stored.Document.ID, version2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var preciseDocument builder.Document
+	if err := json.Unmarshal(preciseVersion.DocumentJSON, &preciseDocument); err != nil {
+		t.Fatal(err)
+	}
+	if preciseDocument.DataSources["largeInteger"] != json.Number("9007199254740993") || preciseDocument.Pages[0].Root.Props["preciseDecimal"] != json.Number("0.123456789012345678901") {
+		t.Fatalf("version snapshot numbers lost precision: data=%#v props=%#v", preciseDocument.DataSources, preciseDocument.Pages[0].Root.Props)
+	}
 	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_versions SET content_sha256=? WHERE id=?`, strings.Repeat("0", 64), version1.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -537,6 +668,8 @@ func TestMySQLBuilderRepositoryTemplatesAppendAndProtectIdentity(t *testing.T) {
 	makeSnapshot := func(revision int) []byte {
 		document := builder.FixtureDocument()
 		document.Revision = revision
+		document.DataSources["largeInteger"] = json.Number("9007199254740993")
+		document.Pages[0].Root.Props["preciseDecimal"] = json.Number("0.123456789012345678901")
 		payload, err := json.Marshal(document)
 		if err != nil {
 			t.Fatal(err)
@@ -587,6 +720,13 @@ func TestMySQLBuilderRepositoryTemplatesAppendAndProtectIdentity(t *testing.T) {
 	explicit, err := transactions.ReadStore().GetTemplateVersion(t.Context(), summary1.ID, &current1)
 	if err != nil || explicit.VersionNumber != 1 || !reflect.DeepEqual(explicit.Template, summary2) {
 		t.Fatalf("explicit template mismatch: %#v err=%v", explicit, err)
+	}
+	var preciseTemplateDocument builder.Document
+	if err := json.Unmarshal(explicit.DocumentJSON, &preciseTemplateDocument); err != nil {
+		t.Fatal(err)
+	}
+	if preciseTemplateDocument.DataSources["largeInteger"] != json.Number("9007199254740993") || preciseTemplateDocument.Pages[0].Root.Props["preciseDecimal"] != json.Number("0.123456789012345678901") {
+		t.Fatalf("template snapshot numbers lost precision: data=%#v props=%#v", preciseTemplateDocument.DataSources, preciseTemplateDocument.Pages[0].Root.Props)
 	}
 	explicit.DocumentJSON[0] = 'x'
 	again, err := transactions.ReadStore().GetTemplateVersion(t.Context(), summary1.ID, &current1)
@@ -692,6 +832,31 @@ func TestMySQLBuilderRepositorySaveModesAndConflicts(t *testing.T) {
 	afterRollback, _ := transactions.ReadStore().GetDocument(t.Context(), original.Document.ID)
 	if afterRollback.Revision != 3 || afterRollback.Document.Pages[0].ID != "replacement_page" {
 		t.Fatalf("replace-all failure partially committed: %#v", afterRollback)
+	}
+}
+
+func TestMySQLBuilderRepositoryChangedPagesInsertNewRevisionZeroPage(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	original := createIntegrationDocument(t, transactions, "changed_insert")
+	changed := original
+	changed.Revision, changed.Document.Revision = 1, 1
+	newPage := cloneIntegrationPage(t, changed.Document.Pages[0], "_new")
+	changed.Document.Pages = append(changed.Document.Pages, newPage)
+	changed.PageRevisions[newPage.ID] = 0
+	changed.UpdatedAt = changed.UpdatedAt.Add(time.Second)
+
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.SaveDocument(t.Context(), changed, builderapp.SaveSet{Pages: builderapp.PageWriteChanged, ChangedPageIDs: []string{newPage.ID}, AssetReferences: []builderapp.AssetReference{}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := transactions.ReadStore().GetDocument(t.Context(), original.Document.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Revision != 1 || len(got.Document.Pages) != 2 || got.PageRevisions[original.Document.Pages[0].ID] != 0 || got.PageRevisions[newPage.ID] != 0 {
+		t.Fatalf("changed-page insert mismatch: revision=%d pages=%d revisions=%v", got.Revision, len(got.Document.Pages), got.PageRevisions)
 	}
 }
 

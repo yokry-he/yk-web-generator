@@ -38,7 +38,11 @@ func (s *mySQLBuilderStore) CreateVersion(ctx context.Context, version builderap
 	if _, err := s.validateVersionSnapshot(version); err != nil {
 		return err
 	}
-	_, err := s.exec.ExecContext(ctx, `INSERT INTO yk_builder_versions (id,document_id,version_number,source_revision,schema_version,label,description,document_json,content_sha256,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, version.ID, version.DocumentID, version.VersionNumber, version.SourceRevision, version.SchemaVersion, nullableString(version.Label), nullableString(version.Description), version.DocumentJSON, version.ContentSHA256, nullableString(version.CreatedBy), utcTime(version.CreatedAt))
+	storedJSON, err := encodeLosslessJSON(version.DocumentJSON)
+	if err != nil {
+		return validationError("encode lossless builder version snapshot", err)
+	}
+	_, err = s.exec.ExecContext(ctx, `INSERT INTO yk_builder_versions (id,document_id,version_number,source_revision,schema_version,label,description,document_json,content_sha256,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, version.ID, version.DocumentID, version.VersionNumber, version.SourceRevision, version.SchemaVersion, nullableString(version.Label), nullableString(version.Description), storedJSON, version.ContentSHA256, nullableString(version.CreatedBy), utcTime(version.CreatedAt))
 	return mapWriteError("create builder version", err, builderapp.ErrValidation)
 }
 
@@ -141,7 +145,11 @@ func (s *mySQLBuilderStore) CreateTemplateVersion(ctx context.Context, template 
 			return err
 		}
 	}
-	_, err = s.exec.ExecContext(ctx, `INSERT INTO yk_builder_template_versions (id,template_id,version_number,schema_version,document_json,content_sha256,release_notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)`, version.ID, version.TemplateID, version.VersionNumber, version.SchemaVersion, version.DocumentJSON, version.ContentSHA256, nullableString(version.ReleaseNotes), nullableString(version.CreatedBy), utcTime(version.CreatedAt))
+	storedJSON, err := encodeLosslessJSON(version.DocumentJSON)
+	if err != nil {
+		return validationError("encode lossless builder template snapshot", err)
+	}
+	_, err = s.exec.ExecContext(ctx, `INSERT INTO yk_builder_template_versions (id,template_id,version_number,schema_version,document_json,content_sha256,release_notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)`, version.ID, version.TemplateID, version.VersionNumber, version.SchemaVersion, storedJSON, version.ContentSHA256, nullableString(version.ReleaseNotes), nullableString(version.CreatedBy), utcTime(version.CreatedAt))
 	return mapWriteError("create builder template version", err, builderapp.ErrValidation)
 }
 
