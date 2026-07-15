@@ -33,6 +33,8 @@ type Store interface {
 	CreateVersion(context.Context, StoredVersion) error
 	ListVersions(context.Context, string, PageRequest) ([]VersionSummary, error)
 	GetVersion(context.Context, string, string) (StoredVersion, error)
+	GetLatestVersionSummary(context.Context, string) (VersionSummary, error)
+	GetVersionByChecksum(context.Context, string, string) (StoredVersion, error)
 	CreateTemplateVersion(context.Context, StoredTemplate, StoredTemplateVersion) error
 	ListTemplates(context.Context, TemplateFilter) ([]TemplateSummary, error)
 	GetTemplateVersion(context.Context, string, *uint64) (StoredTemplateVersion, error)

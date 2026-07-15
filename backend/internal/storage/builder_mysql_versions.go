@@ -50,6 +50,9 @@ func (s *mySQLBuilderStore) CreateVersion(ctx context.Context, version builderap
 // Version cursor is opaque base64url("version_number:id") and denotes the
 // exclusive last row of the previous descending page.
 func (s *mySQLBuilderStore) ListVersions(ctx context.Context, documentID string, page builderapp.PageRequest) ([]builderapp.VersionSummary, error) {
+	if !builderapp.ValidRepositoryID(documentID) {
+		return nil, fmt.Errorf("builder document identity is invalid: %w", builderapp.ErrInvalidArgument)
+	}
 	if err := s.validatePageRequest(page); err != nil {
 		return nil, err
 	}
@@ -77,6 +80,9 @@ func (s *mySQLBuilderStore) ListVersions(ctx context.Context, documentID string,
 			return nil, persistenceError("scan builder version", err)
 		}
 		version.CreatedAt = version.CreatedAt.UTC()
+		if err := validatePersistentVersionSummary(version, documentID); err != nil {
+			return nil, err
+		}
 		result = append(result, version)
 	}
 	if err := rows.Err(); err != nil {
@@ -89,24 +95,68 @@ func (s *mySQLBuilderStore) GetVersion(ctx context.Context, documentID, id strin
 	if !builderapp.ValidRepositoryID(documentID) || !builderapp.ValidRepositoryID(id) {
 		return builderapp.StoredVersion{}, fmt.Errorf("builder version identity is invalid: %w", builderapp.ErrInvalidArgument)
 	}
-	var version builderapp.StoredVersion
-	err := s.exec.QueryRowContext(ctx, `SELECT id,document_id,version_number,source_revision,schema_version,COALESCE(label,''),COALESCE(description,''),content_sha256,COALESCE(created_by,''),created_at,document_json FROM yk_builder_versions WHERE document_id=? AND id=?`, documentID, id).Scan(&version.ID, &version.DocumentID, &version.VersionNumber, &version.SourceRevision, &version.SchemaVersion, &version.Label, &version.Description, &version.ContentSHA256, &version.CreatedBy, &version.CreatedAt, &version.DocumentJSON)
+	version, err := s.scanRawVersion(s.exec.QueryRowContext(ctx, `SELECT id,document_id,version_number,source_revision,schema_version,COALESCE(label,''),COALESCE(description,''),content_sha256,COALESCE(created_by,''),created_at,document_json FROM yk_builder_versions WHERE document_id=? AND id=?`, documentID, id), documentID)
 	if err != nil {
-		return builderapp.StoredVersion{}, mapQueryError("get builder version", err)
+		return builderapp.StoredVersion{}, mapVersionReadError("get builder version", err)
 	}
-	document, err := s.validateSnapshot(version.DocumentJSON)
+	return version.Clone(), nil
+}
+
+func (s *mySQLBuilderStore) GetLatestVersionSummary(ctx context.Context, documentID string) (builderapp.VersionSummary, error) {
+	if err := s.requireTransaction(); err != nil {
+		return builderapp.VersionSummary{}, err
+	}
+	if !builderapp.ValidRepositoryID(documentID) {
+		return builderapp.VersionSummary{}, fmt.Errorf("builder document identity is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	var version builderapp.VersionSummary
+	err := s.exec.QueryRowContext(ctx, `SELECT id,document_id,version_number,source_revision,schema_version,COALESCE(label,''),COALESCE(description,''),content_sha256,COALESCE(created_by,''),created_at FROM yk_builder_versions WHERE document_id=? ORDER BY version_number DESC,id DESC LIMIT 1`, documentID).Scan(&version.ID, &version.DocumentID, &version.VersionNumber, &version.SourceRevision, &version.SchemaVersion, &version.Label, &version.Description, &version.ContentSHA256, &version.CreatedBy, &version.CreatedAt)
 	if err != nil {
-		return builderapp.StoredVersion{}, err
-	}
-	version.DocumentJSON, err = json.Marshal(document)
-	if err != nil {
-		return builderapp.StoredVersion{}, validationError("canonicalize builder version snapshot", err)
-	}
-	if _, err := s.validateVersionSnapshot(version); err != nil {
-		return builderapp.StoredVersion{}, err
+		return builderapp.VersionSummary{}, mapQueryError("get latest builder version", err)
 	}
 	version.CreatedAt = version.CreatedAt.UTC()
+	if err := validatePersistentVersionSummary(version, documentID); err != nil {
+		return builderapp.VersionSummary{}, err
+	}
+	return version, nil
+}
+
+func (s *mySQLBuilderStore) GetVersionByChecksum(ctx context.Context, documentID, checksum string) (builderapp.StoredVersion, error) {
+	if err := s.requireTransaction(); err != nil {
+		return builderapp.StoredVersion{}, err
+	}
+	if !builderapp.ValidRepositoryID(documentID) || !validSnapshotChecksum(checksum) {
+		return builderapp.StoredVersion{}, fmt.Errorf("builder version checksum lookup is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	version, err := s.scanRawVersion(s.exec.QueryRowContext(ctx, `SELECT id,document_id,version_number,source_revision,schema_version,COALESCE(label,''),COALESCE(description,''),content_sha256,COALESCE(created_by,''),created_at,document_json FROM yk_builder_versions WHERE document_id=? AND content_sha256=?`, documentID, checksum), documentID)
+	if err != nil {
+		return builderapp.StoredVersion{}, mapVersionReadError("get builder version by checksum", err)
+	}
+	if version.DocumentID != documentID || version.ContentSHA256 != checksum {
+		return builderapp.StoredVersion{}, validationError("builder checksum lookup returned inconsistent version", nil)
+	}
 	return version.Clone(), nil
+}
+
+func (s *mySQLBuilderStore) scanRawVersion(scanner rowScanner, documentID string) (builderapp.StoredVersion, error) {
+	var version builderapp.StoredVersion
+	if err := scanner.Scan(&version.ID, &version.DocumentID, &version.VersionNumber, &version.SourceRevision, &version.SchemaVersion, &version.Label, &version.Description, &version.ContentSHA256, &version.CreatedBy, &version.CreatedAt, &version.DocumentJSON); err != nil {
+		return builderapp.StoredVersion{}, err
+	}
+	logical, document, err := s.decodeRawSnapshot(version.DocumentJSON)
+	if err != nil {
+		return builderapp.StoredVersion{}, err
+	}
+	version.DocumentJSON = logical
+	version.CreatedAt = version.CreatedAt.UTC()
+	if err := validatePersistentVersionSummary(version.VersionSummary, documentID); err != nil {
+		return builderapp.StoredVersion{}, err
+	}
+	revision, err := builderapp.StorageRevision(document.Revision)
+	if err != nil || document.ID != version.DocumentID || document.SchemaVersion != version.SchemaVersion || revision != version.SourceRevision || !validSnapshotDigest(version.ContentSHA256, logical) {
+		return builderapp.StoredVersion{}, validationError("builder version snapshot mirrors are inconsistent", nil)
+	}
+	return version, nil
 }
 
 func (s *mySQLBuilderStore) CreateTemplateVersion(ctx context.Context, template builderapp.StoredTemplate, version builderapp.StoredTemplateVersion) error {
@@ -248,18 +298,45 @@ func (s *mySQLBuilderStore) getTemplateVersion(ctx context.Context, templateID s
 	version.Template.OwnerID = ownerID.String
 	version.Template.CurrentVersionNumber = nullUint64(current)
 	version.Template.CreatedAt, version.Template.UpdatedAt, version.CreatedAt = version.Template.CreatedAt.UTC(), version.Template.UpdatedAt.UTC(), version.CreatedAt.UTC()
-	document, err := s.validateSnapshot(version.DocumentJSON)
+	logical, document, err := s.decodeRawSnapshot(version.DocumentJSON)
 	if err != nil {
 		return builderapp.StoredTemplateVersion{}, err
 	}
-	version.DocumentJSON, err = json.Marshal(document)
-	if err != nil {
-		return builderapp.StoredTemplateVersion{}, validationError("canonicalize builder template snapshot", err)
-	}
-	if _, err := s.validateTemplateVersionSnapshot(version.Template, version); err != nil {
+	version.DocumentJSON = logical
+	if err := validateRawTemplateVersionSnapshot(version.Template, version, document); err != nil {
 		return builderapp.StoredTemplateVersion{}, err
 	}
 	return version.Clone(), nil
+}
+
+// decodeRawSnapshot verifies the immutable logical bytes without applying any
+// schema migration. Historical rows must remain byte-for-byte addressable; the
+// application layer migrates an independently decoded document only when it is
+// restored into the mutable draft.
+func (s *mySQLBuilderStore) decodeRawSnapshot(snapshot []byte) (json.RawMessage, builder.Document, error) {
+	logical, err := decodeLosslessJSONWithinLimit(snapshot, s.limits.MaxSnapshotJSONBytes)
+	if err != nil {
+		return nil, builder.Document{}, fmt.Errorf("decode builder snapshot storage envelope: %w", err)
+	}
+	var document builder.Document
+	if err := decodeSingleJSON(logical, &document); err != nil {
+		return nil, builder.Document{}, validationError("decode raw builder snapshot", err)
+	}
+	canonical, err := json.Marshal(document)
+	if err != nil {
+		return nil, builder.Document{}, validationError("canonicalize raw builder snapshot", err)
+	}
+	if !bytes.Equal(logical, canonical) {
+		return nil, builder.Document{}, validationError("builder snapshot logical bytes are not canonical", nil)
+	}
+	return append(json.RawMessage(nil), logical...), document, nil
+}
+
+func mapVersionReadError(operation string, err error) error {
+	if errors.Is(err, builderapp.ErrValidation) || errors.Is(err, builderapp.ErrInvalidArgument) || errors.Is(err, builderapp.ErrLimitExceeded) {
+		return err
+	}
+	return mapQueryError(operation, err)
 }
 
 func (s *mySQLBuilderStore) validateSnapshot(snapshot []byte) (builder.Document, error) {
@@ -329,7 +406,7 @@ func (s *mySQLBuilderStore) validateTemplateVersionSnapshot(template builderapp.
 }
 
 func validSnapshotDigest(digest string, payload []byte) bool {
-	if len(digest) != 64 || strings.ToLower(digest) != digest {
+	if !validSnapshotChecksum(digest) {
 		return false
 	}
 	decoded, err := hex.DecodeString(digest)
@@ -338,6 +415,34 @@ func validSnapshotDigest(digest string, payload []byte) bool {
 	}
 	sum := sha256.Sum256(payload)
 	return subtle.ConstantTimeCompare(decoded, sum[:]) == 1
+}
+
+func validSnapshotChecksum(digest string) bool {
+	if len(digest) != sha256.Size*2 || strings.ToLower(digest) != digest {
+		return false
+	}
+	decoded, err := hex.DecodeString(digest)
+	return err == nil && len(decoded) == sha256.Size
+}
+
+func validatePersistentVersionSummary(version builderapp.VersionSummary, documentID string) error {
+	if err := validatePersistentVersionIdentity(version.DocumentID, version.ID, version.VersionNumber); err != nil {
+		return err
+	}
+	if version.DocumentID != documentID || version.SourceRevision > builderapp.MaxJavaScriptSafeInteger || version.SchemaVersion <= 0 || !validSnapshotChecksum(version.ContentSHA256) || version.CreatedAt.IsZero() || version.CreatedAt.Location() != time.UTC || version.CreatedAt.Year() < 1000 || version.CreatedAt.Year() > 9999 || version.CreatedAt.Nanosecond()%1000 != 0 {
+		return validationError("persistent builder version summary is invalid", nil)
+	}
+	return validatePersistentVersionText(version.Label, version.Description)
+}
+
+func validateRawTemplateVersionSnapshot(template builderapp.TemplateSummary, version builderapp.StoredTemplateVersion, document builder.Document) error {
+	if err := validatePersistentVersionIdentity(template.ID, version.ID, version.VersionNumber); err != nil {
+		return err
+	}
+	if template.CurrentVersionNumber == nil || *template.CurrentVersionNumber == 0 || *template.CurrentVersionNumber > builderapp.MaxJavaScriptSafeInteger || version.TemplateID != template.ID || !reflect.DeepEqual(version.Template, template) || version.SchemaVersion <= 0 || version.SchemaVersion != document.SchemaVersion || document.TemplatePackageID != template.TemplatePackageID || !validSnapshotDigest(version.ContentSHA256, version.DocumentJSON) {
+		return validationError("builder template version snapshot mirrors are inconsistent", nil)
+	}
+	return nil
 }
 
 func validateTemplateImmutableIdentity(existing, requested builderapp.TemplateSummary) error {

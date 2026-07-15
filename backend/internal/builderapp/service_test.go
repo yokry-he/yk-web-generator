@@ -1307,6 +1307,12 @@ func (storeFake) ListVersions(context.Context, string, PageRequest) ([]VersionSu
 func (storeFake) GetVersion(context.Context, string, string) (StoredVersion, error) {
 	return StoredVersion{}, nil
 }
+func (storeFake) GetLatestVersionSummary(context.Context, string) (VersionSummary, error) {
+	return VersionSummary{}, ErrNotFound
+}
+func (storeFake) GetVersionByChecksum(context.Context, string, string) (StoredVersion, error) {
+	return StoredVersion{}, ErrNotFound
+}
 func (storeFake) CreateTemplateVersion(context.Context, StoredTemplate, StoredTemplateVersion) error {
 	return nil
 }

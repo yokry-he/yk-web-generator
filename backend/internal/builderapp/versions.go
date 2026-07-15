@@ -12,6 +12,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"yk-web-generator/backend/internal/builder"
@@ -99,6 +100,11 @@ func (service *Service) ListVersions(ctx context.Context, actor Actor, documentI
 			return VersionPage{}, ErrNotFound
 		}
 		return VersionPage{}, err
+	}
+	for _, version := range versions {
+		if err := validateVersionSummary(version, documentID); err != nil {
+			return VersionPage{}, err
+		}
 	}
 	result := VersionPage{Versions: append([]VersionSummary(nil), versions...)}
 	if len(result.Versions) == normalized.Limit {
@@ -313,42 +319,54 @@ func (service *Service) ensureProtectionVersion(ctx context.Context, store Store
 }
 
 func findVersionState(ctx context.Context, store Store, documentID, checksum string) (uint64, *StoredVersion, error) {
-	page := PageRequest{Limit: 100}
 	var latest uint64
-	for {
-		versions, err := store.ListVersions(ctx, documentID, page)
-		if err != nil {
+	summary, err := store.GetLatestVersionSummary(ctx, documentID)
+	if err == nil {
+		if err := validateVersionSummary(summary, documentID); err != nil {
 			return 0, nil, err
 		}
-		if latest == 0 && len(versions) != 0 {
-			latest = versions[0].VersionNumber
-		}
-		for _, summary := range versions {
-			if summary.ContentSHA256 == checksum {
-				version, err := store.GetVersion(ctx, documentID, summary.ID)
-				if err != nil {
-					return 0, nil, err
-				}
-				if _, err := decodeAndVerifyStoredVersion(version, documentID); err != nil || version.ContentSHA256 != checksum {
-					if err != nil {
-						return 0, nil, err
-					}
-					return 0, nil, fmt.Errorf("builder duplicate version checksum changed: %w", ErrValidation)
-				}
-				owned := version.Clone()
-				return latest, &owned, nil
-			}
-		}
-		if len(versions) < page.Limit {
-			return latest, nil, nil
-		}
-		last := versions[len(versions)-1]
-		page.Cursor = encodeVersionCursor(last.VersionNumber, last.ID)
+		latest = summary.VersionNumber
+	} else if !errors.Is(err, ErrNotFound) {
+		return 0, nil, err
 	}
+	version, err := store.GetVersionByChecksum(ctx, documentID, checksum)
+	if errors.Is(err, ErrNotFound) {
+		return latest, nil, nil
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	if _, err := decodeAndVerifyStoredVersion(version, documentID); err != nil {
+		return 0, nil, err
+	}
+	if version.ContentSHA256 != checksum {
+		return 0, nil, fmt.Errorf("builder duplicate version checksum changed: %w", ErrValidation)
+	}
+	owned := version.Clone()
+	return latest, &owned, nil
+}
+
+func validateVersionSummary(summary VersionSummary, documentID string) error {
+	if !ValidRepositoryID(summary.ID) || summary.DocumentID != documentID || !ValidRepositoryID(summary.DocumentID) || summary.VersionNumber == 0 || summary.VersionNumber > MaxJavaScriptSafeInteger || summary.SourceRevision > MaxJavaScriptSafeInteger || summary.SchemaVersion <= 0 || !validVersionChecksum(summary.ContentSHA256) || !validVersionText(summary.Label, summary.Description) || !validVersionTimestamp(summary.CreatedAt) {
+		return fmt.Errorf("builder version summary is invalid: %w", ErrValidation)
+	}
+	return nil
+}
+
+func validVersionTimestamp(value time.Time) bool {
+	return !value.IsZero() && value.Location() == time.UTC && value.Year() >= 1000 && value.Year() <= 9999 && value.Nanosecond()%1000 == 0
+}
+
+func validVersionChecksum(checksum string) bool {
+	if len(checksum) != sha256.Size*2 || strings.ToLower(checksum) != checksum {
+		return false
+	}
+	decoded, err := hex.DecodeString(checksum)
+	return err == nil && len(decoded) == sha256.Size
 }
 
 func decodeAndVerifyStoredVersion(version StoredVersion, documentID string) (builder.Document, error) {
-	if version.DocumentID != documentID || !ValidRepositoryID(version.ID) || version.VersionNumber == 0 || version.VersionNumber > MaxJavaScriptSafeInteger || version.SourceRevision > MaxJavaScriptSafeInteger || len(version.DocumentJSON) == 0 {
+	if err := validateVersionSummary(version.VersionSummary, documentID); err != nil || len(version.DocumentJSON) == 0 {
 		return builder.Document{}, fmt.Errorf("builder version metadata is invalid: %w", ErrValidation)
 	}
 	digest := sha256.Sum256(version.DocumentJSON)

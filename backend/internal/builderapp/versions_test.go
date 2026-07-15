@@ -55,6 +55,7 @@ func TestCreateVersionReturnsExistingVersionForSameChecksum(t *testing.T) {
 
 func TestCreateVersionFindsDuplicateChecksumBeyondFirstHundredVersions(t *testing.T) {
 	fixture := newVersionFixture(t, 4)
+	fixture.transactions.rejectVersionScan = true
 	current := fixture.transactions.state.document.Document
 	fixture.transactions.state.versions = append(fixture.transactions.state.versions, versionForTest(t, "bver_old_duplicate", 1, current, "owner-1", fixture.clock.Now()))
 	for number := uint64(2); number <= 121; number++ {
@@ -63,7 +64,7 @@ func TestCreateVersionFindsDuplicateChecksumBeyondFirstHundredVersions(t *testin
 		fixture.transactions.state.versions = append(fixture.transactions.state.versions, versionForTest(t, fmt.Sprintf("bver_history_%03d", number), number, document, "owner-1", fixture.clock.Now().Add(time.Duration(number)*time.Second)))
 	}
 	result, err := fixture.service.CreateVersion(t.Context(), NewActor("owner-1", nil), fixture.documentID, CreateVersionRequest{BaseRevision: 4})
-	if err != nil || result.ID != "bver_old_duplicate" || fixture.transactions.createCalls != 0 || len(fixture.ids.prefixes) != 0 {
+	if err != nil || result.ID != "bver_old_duplicate" || fixture.transactions.createCalls != 0 || len(fixture.ids.prefixes) != 0 || fixture.transactions.latestCalls != 1 || fixture.transactions.checksumCalls != 1 || fixture.transactions.versionScans != 0 {
 		t.Fatalf("old duplicate lookup: result=%#v err=%v creates=%d ids=%v", result, err, fixture.transactions.createCalls, fixture.ids.prefixes)
 	}
 }
@@ -79,6 +80,17 @@ func TestCreateVersionRejectsUnsafeNextVersionAndStaleBase(t *testing.T) {
 	fixture = newVersionFixture(t, 4)
 	if _, err := fixture.service.CreateVersion(t.Context(), NewActor("owner-1", nil), fixture.documentID, CreateVersionRequest{BaseRevision: 3}); !errors.Is(err, ErrDocumentConflict) || fixture.transactions.createCalls != 0 {
 		t.Fatalf("stale create error=%v creates=%d", err, fixture.transactions.createCalls)
+	}
+}
+
+func TestCreateVersionRejectsMalformedIndexedLatestSummary(t *testing.T) {
+	fixture := newVersionFixture(t, 4)
+	latest := versionForTest(t, "bver_latest", 1, fixture.transactions.state.document.Document, "owner-1", fixture.clock.Now()).VersionSummary
+	latest.ContentSHA256 = strings.ToUpper(latest.ContentSHA256)
+	fixture.transactions.latestOverride = &latest
+	_, err := fixture.service.CreateVersion(t.Context(), NewActor("owner-1", nil), fixture.documentID, CreateVersionRequest{BaseRevision: 4})
+	if !errors.Is(err, ErrValidation) || fixture.transactions.checksumCalls != 0 || fixture.transactions.createCalls != 0 {
+		t.Fatalf("malformed indexed latest accepted: err=%v checksumCalls=%d creates=%d", err, fixture.transactions.checksumCalls, fixture.transactions.createCalls)
 	}
 }
 
@@ -268,6 +280,45 @@ func TestVersionListOmitsDocumentJSONAndUsesStableCursor(t *testing.T) {
 	}
 }
 
+func TestVersionListRejectsMalformedSummaryBeforeCursor(t *testing.T) {
+	base := versionForTest(t, "bver_summary", 1, newVersionFixture(t, 1).transactions.state.document.Document, "owner-1", time.Date(2026, time.July, 15, 8, 0, 0, 0, time.UTC)).VersionSummary
+	tests := map[string]func(*VersionSummary){
+		"id":             func(summary *VersionSummary) { summary.ID = "invalid id" },
+		"document":       func(summary *VersionSummary) { summary.DocumentID = "bdoc_other" },
+		"version zero":   func(summary *VersionSummary) { summary.VersionNumber = 0 },
+		"source unsafe":  func(summary *VersionSummary) { summary.SourceRevision = MaxJavaScriptSafeInteger + 1 },
+		"schema zero":    func(summary *VersionSummary) { summary.SchemaVersion = 0 },
+		"uppercase hash": func(summary *VersionSummary) { summary.ContentSHA256 = strings.ToUpper(summary.ContentSHA256) },
+		"label too long": func(summary *VersionSummary) { summary.Label = strings.Repeat("界", maxVersionLabelRunes+1) },
+		"description utf8": func(summary *VersionSummary) {
+			summary.Description = string([]byte{0xff})
+		},
+		"zero timestamp": func(summary *VersionSummary) { summary.CreatedAt = time.Time{} },
+		"timestamp before mysql range": func(summary *VersionSummary) {
+			summary.CreatedAt = time.Date(999, time.January, 1, 0, 0, 0, 0, time.UTC)
+		},
+		"timestamp submicrosecond": func(summary *VersionSummary) {
+			summary.CreatedAt = summary.CreatedAt.Add(time.Nanosecond)
+		},
+		"non utc timestamp": func(summary *VersionSummary) {
+			summary.CreatedAt = summary.CreatedAt.In(time.FixedZone("offset", 3600))
+		},
+	}
+	for name, corrupt := range tests {
+		t.Run(name, func(t *testing.T) {
+			fixture := newVersionFixture(t, 1)
+			summary := base
+			summary.DocumentID = fixture.documentID
+			corrupt(&summary)
+			fixture.transactions.summaryOverride = []VersionSummary{summary}
+			page, err := fixture.service.ListVersions(t.Context(), NewActor("owner-1", nil), fixture.documentID, PageRequest{Limit: 1})
+			if !errors.Is(err, ErrValidation) || len(page.Versions) != 0 || page.NextCursor != "" {
+				t.Fatalf("malformed summary accepted: page=%#v err=%v", page, err)
+			}
+		})
+	}
+}
+
 func TestVersionAuthorizationIsNonLeakingAndAdminCanRead(t *testing.T) {
 	fixture := newVersionFixture(t, 4)
 	version := versionForTest(t, "bver_private", 1, fixture.transactions.state.document.Document, "owner-1", fixture.clock.Now())
@@ -385,15 +436,21 @@ func (state versionState) clone() (versionState, error) {
 }
 
 type versionTransactionsFake struct {
-	mu           sync.Mutex
-	state        versionState
-	read         *versionReadFake
-	withinCalls  int
-	createCalls  int
-	saveCalls    int
-	versionReads int
-	lockOrder    []string
-	lastSave     SaveSet
+	mu                sync.Mutex
+	state             versionState
+	read              *versionReadFake
+	withinCalls       int
+	createCalls       int
+	saveCalls         int
+	versionReads      int
+	versionScans      int
+	latestCalls       int
+	checksumCalls     int
+	rejectVersionScan bool
+	summaryOverride   []VersionSummary
+	latestOverride    *VersionSummary
+	lockOrder         []string
+	lastSave          SaveSet
 }
 
 func newVersionTransactionsFake(state versionState) *versionTransactionsFake {
@@ -467,7 +524,33 @@ func (store *versionStoreFake) SaveDocument(_ context.Context, document StoredDo
 
 func (store *versionStoreFake) ListVersions(_ context.Context, documentID string, page PageRequest) ([]VersionSummary, error) {
 	store.transactions.versionReads++
+	store.transactions.versionScans++
+	if store.transactions.rejectVersionScan {
+		return nil, errors.New("version history scan is forbidden")
+	}
 	return versionSummariesForTest(store.state.versions, documentID, page)
+}
+
+func (store *versionStoreFake) GetLatestVersionSummary(_ context.Context, documentID string) (VersionSummary, error) {
+	store.transactions.latestCalls++
+	if store.transactions.latestOverride != nil {
+		return *store.transactions.latestOverride, nil
+	}
+	summaries, err := versionSummariesForTest(store.state.versions, documentID, PageRequest{Limit: 1})
+	if err != nil || len(summaries) == 0 {
+		return VersionSummary{}, ErrNotFound
+	}
+	return summaries[0], nil
+}
+
+func (store *versionStoreFake) GetVersionByChecksum(_ context.Context, documentID, checksum string) (StoredVersion, error) {
+	store.transactions.checksumCalls++
+	for _, version := range store.state.versions {
+		if version.DocumentID == documentID && version.ContentSHA256 == checksum {
+			return version.Clone(), nil
+		}
+	}
+	return StoredVersion{}, ErrNotFound
 }
 
 func (store *versionStoreFake) GetVersion(_ context.Context, documentID, id string) (StoredVersion, error) {
@@ -499,6 +582,9 @@ func (read *versionReadFake) ListVersions(_ context.Context, documentID string, 
 	read.transactions.mu.Lock()
 	defer read.transactions.mu.Unlock()
 	read.transactions.versionReads++
+	if read.transactions.summaryOverride != nil {
+		return append([]VersionSummary(nil), read.transactions.summaryOverride...), nil
+	}
 	return versionSummariesForTest(read.transactions.state.versions, documentID, page)
 }
 
