@@ -1,0 +1,463 @@
+import { computed, shallowRef, type ComputedRef } from 'vue'
+
+import { BuilderApiError } from '../api/types'
+import type { BuilderDocumentEnvelope } from '../api/types'
+import {
+  cloneBuilderValue,
+  type BuilderCommand,
+} from '../core/commands'
+import { BuilderHistory } from '../core/history'
+import type { ComponentRegistry } from '../core/registry'
+import type { BuilderDocument } from '../core/types'
+import { validateBuilderDocument } from '../core/validation'
+import { createAutosaveScheduler, RETRY_DELAYS_MS } from './autosave'
+import {
+  clearRecovery,
+  loadRecovery,
+  recoveryBatches,
+  recoveryPayloadFromBatches,
+  saveRecovery,
+  type RecoveryStorage,
+} from './recovery'
+import type {
+  BuilderBatchScope,
+  BuilderConflict,
+  BuilderLogicalBatch,
+  BuilderSessionApi,
+  BuilderSessionState,
+  PublicBuilderCommand,
+} from './types'
+
+export type { BuilderSessionApi } from './types'
+
+const publicCommandTypes = new Set<BuilderCommand['type']>([
+  'AddPage', 'UpdatePage', 'MovePage', 'RemovePage', 'UpdateVisibility',
+  'UpdateEffects', 'InsertNode', 'MoveNode', 'RemoveNode', 'DuplicateNode',
+  'WrapNodes', 'UpdateProps', 'UpdateResponsiveValue', 'BindDataSource',
+  'ApplyTheme',
+])
+const repositoryIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+const builderEtagPattern = /^builder-([A-Za-z0-9][A-Za-z0-9_-]{0,63})-r(0|[1-9][0-9]*)$/
+
+interface CryptoSource {
+  randomUUID?: () => string
+  getRandomValues?: <T extends ArrayBufferView>(array: T) => T
+}
+
+export interface CreateBuilderSessionOptions {
+  api: BuilderSessionApi
+  registry: ComponentRegistry
+  storage: RecoveryStorage
+  debounceMs?: number
+  sleep?: (delayMs: number) => Promise<void>
+  now?: () => number
+  crypto?: CryptoSource
+}
+
+export interface BuilderSession {
+  readonly state: ComputedRef<BuilderSessionState>
+  readonly canUndo: ComputedRef<boolean>
+  readonly canRedo: ComputedRef<boolean>
+  dispatch(command: BuilderCommand): void
+  undo(): void
+  redo(): void
+  flush(): Promise<void>
+  retry(): Promise<void>
+  dispose(): void
+}
+
+function validateEnvelope(
+  envelope: BuilderDocumentEnvelope,
+  registry: ComponentRegistry,
+  expectedDocumentId?: string,
+): BuilderDocumentEnvelope {
+  const owned = cloneBuilderValue(envelope)
+  if (!repositoryIdPattern.test(owned.document.id) || (expectedDocumentId !== undefined && owned.document.id !== expectedDocumentId)) throw new Error('Builder session document identity is invalid')
+  if (!Number.isSafeInteger(owned.revision) || owned.revision < 0 || owned.document.revision !== owned.revision) throw new Error('Builder session revision is invalid')
+  const etag = builderEtagPattern.exec(owned.etag)
+  if (etag === null || etag[1] !== owned.document.id || Number(etag[2]) !== owned.revision) throw new Error('Builder session ETag is inconsistent')
+  if (typeof owned.requestId !== 'string') throw new Error('Builder session request ID is invalid')
+  const pageIds = new Set(owned.document.pages.map((page) => page.id))
+  if (Object.keys(owned.pageRevisions).length !== pageIds.size) throw new Error('Builder session page revisions are inconsistent')
+  for (const [pageId, revision] of Object.entries(owned.pageRevisions)) {
+    if (!pageIds.has(pageId) || !Number.isSafeInteger(revision) || revision < 0) throw new Error('Builder session page revisions are inconsistent')
+  }
+  const errors = validateBuilderDocument(owned.document, registry)
+  if (errors.length > 0) throw new Error(`Builder session document is invalid: ${errors[0]!.message}`)
+  return owned
+}
+
+function pageForNode(document: BuilderDocument, nodeId: string): string {
+  for (const page of document.pages) {
+    const stack = [page.root]
+    while (stack.length > 0) {
+      const node = stack.pop()!
+      if (node.id === nodeId) return page.id
+      for (const children of Object.values(node.children)) stack.push(...children)
+    }
+  }
+  throw new Error(`Builder node ${nodeId} does not exist`)
+}
+
+function pageExists(document: BuilderDocument, pageId: string): void {
+  if (!document.pages.some((page) => page.id === pageId)) throw new Error(`Builder page ${pageId} does not exist`)
+}
+
+function classifyScope(document: BuilderDocument, command: PublicBuilderCommand): BuilderBatchScope {
+  switch (command.type) {
+    case 'ApplyTheme': return { kind: 'theme' }
+    case 'AddPage': return { kind: 'page-set' }
+    case 'MovePage':
+    case 'RemovePage': pageExists(document, command.pageId); return { kind: 'page-set' }
+    case 'UpdatePage':
+      pageExists(document, command.pageId)
+      return document.pages.every((page, index) => page.sortOrder === index)
+        ? { kind: 'page', pageId: command.pageId }
+        : { kind: 'page-set' }
+    case 'InsertNode': return { kind: 'page', pageId: pageForNode(document, command.parentId) }
+    case 'MoveNode': {
+      const source = pageForNode(document, command.nodeId)
+      if (pageForNode(document, command.parentId) !== source) throw new Error('Cross-page MoveNode is not public')
+      return { kind: 'page', pageId: source }
+    }
+    case 'WrapNodes': {
+      const pageId = pageForNode(document, command.parentId)
+      for (const nodeId of command.nodeIds) {
+        if (pageForNode(document, nodeId) !== pageId) throw new Error('Cross-page WrapNodes is not public')
+      }
+      return { kind: 'page', pageId }
+    }
+    default: return { kind: 'page', pageId: pageForNode(document, command.nodeId) }
+  }
+}
+
+function sameScope(left: BuilderBatchScope, right: BuilderBatchScope): boolean {
+  return left.kind === right.kind && (left.kind !== 'page' || right.kind === 'page' && left.pageId === right.pageId)
+}
+
+function pendingCommands(batches: BuilderLogicalBatch[]): PublicBuilderCommand[] {
+  return batches.flatMap((batch) => batch.commands.map((command) => cloneBuilderValue(command)))
+}
+
+function buildHistory(document: BuilderDocument, registry: ComponentRegistry, commands: PublicBuilderCommand[]): BuilderHistory {
+  const history = new BuilderHistory(document, registry)
+  for (const command of commands) history.apply(command)
+  return history
+}
+
+function nodeMetadata(batch: BuilderLogicalBatch): string | undefined {
+  const ids = new Set<string>()
+  for (const command of batch.commands) {
+    if ('nodeId' in command) ids.add(command.nodeId)
+  }
+  return ids.size === 1 ? [...ids][0] : undefined
+}
+
+function isRetryable(error: unknown): boolean {
+  if (error instanceof BuilderApiError) return error.status >= 500 || error.status === 0 && error.code === 'network_error'
+  if (error instanceof TypeError && error.cause !== undefined) return true
+  return false
+}
+
+function asPublicCommand(command: BuilderCommand): PublicBuilderCommand {
+  if (!publicCommandTypes.has(command.type)) throw new Error(`${command.type} is not a public builder command`)
+  return cloneBuilderValue(command) as PublicBuilderCommand
+}
+
+function createSessionId(source: CryptoSource, used: Set<string>): string {
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    let uuid: string
+    if (typeof source.randomUUID === 'function') uuid = source.randomUUID()
+    else if (typeof source.getRandomValues === 'function') {
+      const bytes = source.getRandomValues(new Uint8Array(16)) as Uint8Array
+      bytes[6] = (bytes[6]! & 0x0f) | 0x40
+      bytes[8] = (bytes[8]! & 0x3f) | 0x80
+      const hex = [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('')
+      uuid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+    } else throw new Error('Secure crypto is required for builder session IDs')
+    const id = `bses_${uuid.toLowerCase()}`
+    if (!/^bses_[a-f0-9-]{36}$/.test(id)) throw new Error('Secure crypto returned an invalid UUID')
+    if (!used.has(id)) { used.add(id); return id }
+  }
+  throw new Error('Secure crypto repeatedly generated a duplicate builder session ID')
+}
+
+export function createBuilderSession(options: CreateBuilderSessionOptions): BuilderSession {
+  if (options.api.actorId.trim() === '') throw new Error('Builder session actor ID must not be empty')
+  const initial = validateEnvelope(options.api.initial, options.registry)
+  if (initial.document.pages.length === 0) throw new Error('Builder session requires at least one page')
+  const sleep = options.sleep ?? ((delayMs) => new Promise<void>((resolve) => setTimeout(resolve, delayMs)))
+  const now = options.now ?? Date.now
+  const cryptoSource = options.crypto ?? globalThis.crypto
+  if (cryptoSource === undefined) throw new Error('Secure crypto is required for builder sessions')
+  const usedIds = new Set<string>()
+  let sessionId = createSessionId(cryptoSource, usedIds)
+  let batches: BuilderLogicalBatch[] = []
+  let recoveredHistory: BuilderHistory | undefined
+  const recovered = loadRecovery(options.storage, { actorId: options.api.actorId, documentId: initial.document.id, now: now() })
+  if (recovered !== null) {
+    sessionId = recovered.sessionId
+    usedIds.clear()
+    usedIds.add(sessionId)
+    batches = recoveryBatches(recovered)
+    for (const batch of batches) {
+      if (usedIds.has(batch.idempotencyKey)) throw new Error('Builder recovery contains duplicate session IDs')
+      usedIds.add(batch.idempotencyKey)
+    }
+    recoveredHistory = new BuilderHistory(initial.document, options.registry)
+    for (const batch of batches) {
+      for (const command of batch.commands) {
+        const actualScope = classifyScope(recoveredHistory.document, command)
+        if (!sameScope(actualScope, batch.scope)) throw new Error('Builder recovery command scope does not match its logical batch')
+        recoveredHistory.apply(command)
+      }
+    }
+  }
+  let history = recoveredHistory ?? buildHistory(initial.document, options.registry, pendingCommands(batches))
+  const internalState = shallowRef<BuilderSessionState>({
+    acknowledged: cloneBuilderValue(initial.document),
+    optimistic: history.document,
+    acknowledgedRevision: initial.revision,
+    pageRevisions: cloneBuilderValue(initial.pageRevisions),
+    etag: initial.etag,
+    status: batches.length === 0 ? 'saved' : 'error',
+    selectedPageId: initial.document.pages[0]!.id,
+    selectedNodeId: null,
+    conflict: null,
+  })
+  const queueVersion = shallowRef(0)
+  let redoCommands: PublicBuilderCommand[] = []
+  let activeFlush: Promise<void> | null = null
+  let disposed = false
+  let terminalError: unknown
+  const scheduler = createAutosaveScheduler(options.debounceMs ?? 500)
+
+  const state = computed(() => cloneBuilderValue(internalState.value))
+  const canUndo = computed(() => {
+    void queueVersion.value
+    return batches.length > 0 && batches.at(-1)!.frozen === false
+  })
+  const canRedo = computed(() => {
+    void queueVersion.value
+    return redoCommands.length > 0 && !batches.some((batch) => batch.frozen)
+  })
+
+  function setState(patch: Partial<BuilderSessionState>): void {
+    internalState.value = { ...internalState.value, ...patch }
+  }
+
+  function payloadFor(queue: BuilderLogicalBatch[]): ReturnType<typeof recoveryPayloadFromBatches> {
+    return recoveryPayloadFromBatches({
+      actorId: options.api.actorId,
+      documentId: internalState.value.acknowledged.id,
+      sessionId,
+      baseRevision: internalState.value.acknowledgedRevision,
+      pageRevisions: internalState.value.pageRevisions,
+      batches: queue,
+      timestamp: now(),
+    })
+  }
+
+  function persist(queue = batches): void {
+    if (queue.length === 0) clearRecovery(options.storage, options.api.actorId, initial.document.id)
+    else saveRecovery(options.storage, payloadFor(queue))
+  }
+
+  function appendToQueue(queue: BuilderLogicalBatch[], scope: BuilderBatchScope, command: PublicBuilderCommand): BuilderLogicalBatch[] {
+    const candidate = queue.slice()
+    const last = candidate.at(-1)
+    if (last !== undefined && !last.frozen && last.commands.length < 100 && sameScope(last.scope, scope)) {
+      const editable = cloneBuilderValue(last)
+      editable.commands.push(command)
+      candidate[candidate.length - 1] = editable
+    }
+    else candidate.push({ idempotencyKey: createSessionId(cryptoSource, usedIds), scope, frozen: false, commands: [command] })
+    return candidate
+  }
+
+  function dispatch(command: BuilderCommand): void {
+    if (disposed) throw new Error('Builder session is disposed')
+    const publicCommand = asPublicCommand(command)
+    const scope = classifyScope(internalState.value.optimistic, publicCommand)
+    const candidateBatches = appendToQueue(batches, scope, publicCommand)
+    const candidateHistory = buildHistory(internalState.value.acknowledged, options.registry, pendingCommands(candidateBatches))
+    try { persist(candidateBatches) } catch (error) { terminalError = error; setState({ status: 'error' }); throw error }
+    batches = candidateBatches
+    history = candidateHistory
+    redoCommands = []
+    queueVersion.value += 1
+    setState({ optimistic: history.document, conflict: internalState.value.conflict })
+    scheduler.schedule(flush)
+  }
+
+  function undo(): void {
+    if (!canUndo.value) return
+    const candidateBatches = batches.slice()
+    const last = cloneBuilderValue(candidateBatches.at(-1)!)
+    candidateBatches[candidateBatches.length - 1] = last
+    const command = last.commands.pop()!
+    if (last.commands.length === 0) candidateBatches.pop()
+    const candidateHistory = buildHistory(internalState.value.acknowledged, options.registry, pendingCommands(candidateBatches))
+    persist(candidateBatches)
+    batches = candidateBatches
+    history = candidateHistory
+    redoCommands.push(command)
+    queueVersion.value += 1
+    setState({ optimistic: history.document })
+    scheduler.schedule(flush)
+  }
+
+  function redo(): void {
+    if (!canRedo.value) return
+    const command = cloneBuilderValue(redoCommands.at(-1)!)
+    const scope = classifyScope(internalState.value.optimistic, command)
+    const candidateBatches = appendToQueue(batches, scope, command)
+    const candidateHistory = buildHistory(internalState.value.acknowledged, options.registry, pendingCommands(candidateBatches))
+    persist(candidateBatches)
+    batches = candidateBatches
+    history = candidateHistory
+    redoCommands.pop()
+    queueVersion.value += 1
+    setState({ optimistic: history.document })
+    scheduler.schedule(flush)
+  }
+
+  function freeze(batch: BuilderLogicalBatch): void {
+    if (batch.frozen) return
+    const payload: NonNullable<BuilderLogicalBatch['payload']> = {
+      baseRevision: internalState.value.acknowledgedRevision,
+      clientSessionId: sessionId,
+      commands: cloneBuilderValue(batch.commands),
+    }
+    if (batch.scope.kind === 'page') {
+      const pageRevision = internalState.value.pageRevisions[batch.scope.pageId]
+      if (pageRevision === undefined) throw new Error(`Page revision for ${batch.scope.pageId} is missing`)
+      payload.pageId = batch.scope.pageId
+      payload.basePageRevision = pageRevision
+    }
+    batch.payload = payload
+    batch.etag = internalState.value.etag
+    batch.frozen = true
+    try {
+      persist()
+    } catch (error) {
+      batch.payload = undefined
+      batch.etag = undefined
+      batch.frozen = false
+      throw error
+    }
+    queueVersion.value += 1
+  }
+
+  async function conflictFor(error: BuilderApiError, batch: BuilderLogicalBatch): Promise<BuilderConflict> {
+    let serverRevision = internalState.value.acknowledgedRevision
+    try {
+      const metadata = await options.api.getDocument(initial.document.id)
+      if (Number.isSafeInteger(metadata.revision) && metadata.revision >= 0) serverRevision = metadata.revision
+    } catch { /* Metadata is best effort and never replaces local state. */ }
+    return {
+      code: error.code as BuilderConflict['code'],
+      requestId: error.requestId,
+      serverRevision,
+      ...(batch.scope.kind === 'page' ? { pageId: batch.scope.pageId } : {}),
+      ...(nodeMetadata(batch) === undefined ? {} : { nodeId: nodeMetadata(batch) }),
+    }
+  }
+
+  function adoptAcknowledgement(response: BuilderDocumentEnvelope, batch: BuilderLogicalBatch): void {
+    const canonical = validateEnvelope(response, options.registry, initial.document.id)
+    if (batches[0] !== batch) throw new Error('Builder autosave queue changed during acknowledgement')
+    const later = batches.slice(1)
+    batches = later
+    const acknowledged = cloneBuilderValue(canonical.document)
+    setState({
+      acknowledged,
+      acknowledgedRevision: canonical.revision,
+      pageRevisions: cloneBuilderValue(canonical.pageRevisions),
+      etag: canonical.etag,
+      conflict: null,
+    })
+    let rebased: BuilderHistory
+    try {
+      rebased = buildHistory(acknowledged, options.registry, pendingCommands(later))
+    } catch (error) {
+      persist(later)
+      setState({ status: 'error' })
+      queueVersion.value += 1
+      throw new Error('Pending builder commands could not be rebased after acknowledgement', { cause: error })
+    }
+    history = rebased
+    setState({ optimistic: history.document })
+    persist(later)
+    redoCommands = []
+    queueVersion.value += 1
+  }
+
+  async function runFlush(): Promise<void> {
+    if (internalState.value.status === 'conflict') throw terminalError ?? new Error('Builder session has an unresolved conflict')
+    while (batches.length > 0) {
+      const batch = batches[0]!
+      try { freeze(batch) } catch (error) { setState({ status: 'error' }); terminalError = error; throw error }
+      setState({ status: 'saving', conflict: null })
+      let response: BuilderDocumentEnvelope | undefined
+      let finalError: unknown
+      for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+        try {
+          response = await options.api.applyCommands(initial.document.id, cloneBuilderValue(batch.payload!), batch.etag!, batch.idempotencyKey)
+          break
+        } catch (error) {
+          finalError = error
+          if (error instanceof BuilderApiError && error.status === 409 && (error.code === 'document_revision_conflict' || error.code === 'page_revision_conflict')) {
+            const conflict = await conflictFor(error, batch)
+            setState({ status: 'conflict', conflict })
+            terminalError = error
+            persist()
+            throw error
+          }
+          if (!isRetryable(error) || attempt === RETRY_DELAYS_MS.length) {
+            setState({ status: 'error' })
+            terminalError = error
+            persist()
+            throw error
+          }
+          setState({ status: 'retrying' })
+          await sleep(RETRY_DELAYS_MS[attempt]!)
+        }
+      }
+      if (response === undefined) throw finalError
+      try { adoptAcknowledgement(response, batch) } catch (error) { terminalError = error; throw error }
+    }
+    clearRecovery(options.storage, options.api.actorId, initial.document.id)
+    terminalError = undefined
+    setState({ status: 'saved', conflict: null })
+  }
+
+  function flush(): Promise<void> {
+    scheduler.cancel()
+    if (disposed) return Promise.reject(new Error('Builder session is disposed'))
+    if (activeFlush !== null) return activeFlush
+    if (internalState.value.status === 'error' || internalState.value.status === 'conflict') {
+      return Promise.reject(terminalError ?? new Error(`Builder session cannot flush while ${internalState.value.status}`))
+    }
+    const operation = runFlush()
+    activeFlush = operation.finally(() => { activeFlush = null })
+    return activeFlush
+  }
+
+  function retry(): Promise<void> {
+    scheduler.cancel()
+    if (disposed) return Promise.reject(new Error('Builder session is disposed'))
+    if (activeFlush !== null) return activeFlush
+    if (internalState.value.status === 'conflict') return Promise.reject(terminalError ?? new Error('Builder session has an unresolved conflict'))
+    const operation = runFlush()
+    activeFlush = operation.finally(() => { activeFlush = null })
+    return activeFlush
+  }
+
+  function dispose(): void {
+    disposed = true
+    scheduler.cancel()
+  }
+
+  return { state, canUndo, canRedo, dispatch, undo, redo, flush, retry, dispose }
+}
