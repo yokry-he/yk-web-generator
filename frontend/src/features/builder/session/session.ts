@@ -40,6 +40,7 @@ const publicCommandTypes = new Set<BuilderCommand['type']>([
 ])
 const repositoryIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const builderEtagPattern = /^builder-([A-Za-z0-9][A-Za-z0-9_-]{0,63})-r(0|[1-9][0-9]*)$/
+const uuidV4Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 interface CryptoSource {
   randomUUID?: () => string
@@ -99,6 +100,15 @@ function pageForNode(document: BuilderDocument, nodeId: string): string {
     }
   }
   throw new Error(`Builder node ${nodeId} does not exist`)
+}
+
+function documentHasNode(document: BuilderDocument, nodeId: string): boolean {
+  try {
+    pageForNode(document, nodeId)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function pageExists(document: BuilderDocument, pageId: string): void {
@@ -173,17 +183,22 @@ function asPublicCommand(command: BuilderCommand): PublicBuilderCommand {
 
 function createSessionId(source: CryptoSource, used: Set<string>): string {
   for (let attempt = 0; attempt < 16; attempt += 1) {
-    let uuid: string
-    if (typeof source.randomUUID === 'function') uuid = source.randomUUID()
-    else if (typeof source.getRandomValues === 'function') {
-      const bytes = source.getRandomValues(new Uint8Array(16)) as Uint8Array
-      bytes[6] = (bytes[6]! & 0x0f) | 0x40
-      bytes[8] = (bytes[8]! & 0x3f) | 0x80
-      const hex = [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('')
-      uuid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-    } else throw new Error('Secure crypto is required for builder session IDs')
-    const id = `bses_${uuid.toLowerCase()}`
-    if (!/^bses_[a-f0-9-]{36}$/.test(id)) throw new Error('Secure crypto returned an invalid UUID')
+    let uuid: string | undefined
+    try {
+      if (typeof source.randomUUID === 'function') uuid = source.randomUUID()
+      else if (typeof source.getRandomValues === 'function') {
+        const bytes = new Uint8Array(16)
+        source.getRandomValues(bytes)
+        bytes[6] = (bytes[6]! & 0x0f) | 0x40
+        bytes[8] = (bytes[8]! & 0x3f) | 0x80
+        const hex = [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('')
+        uuid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+      } else throw new Error('Secure crypto is required for builder session IDs')
+    } catch {
+      continue
+    }
+    if (!uuidV4Pattern.test(uuid)) continue
+    const id = `bses_${uuid}`
     if (!used.has(id)) { used.add(id); return id }
   }
   throw new BuilderSessionError('builder_session_id_generation_failed')
@@ -243,13 +258,15 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
     selectedPageId: initial.document.pages[0]!.id,
     selectedNodeId: null,
     conflict: null,
+    rebaseBlocked: false,
   })
   const queueVersion = shallowRef(0)
-  let redoCommands: PublicBuilderCommand[] = []
+  let redoCommands: Array<{ command: PublicBuilderCommand; scope: BuilderBatchScope }> = []
   let activeFlush: Promise<void> | null = null
   let disposed = false
   let cleanupPending = false
   let terminalError: unknown
+  let rebaseBlocked = false
   const scheduler = createAutosaveScheduler(options.debounceMs ?? 500)
 
   const state = computed(() => cloneBuilderValue(internalState.value))
@@ -297,6 +314,7 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
 
   function dispatch(command: BuilderCommand): void {
     if (disposed) throw new BuilderSessionError('session_disposed')
+    if (rebaseBlocked) throw terminalError ?? new BuilderSessionError('builder_session_rebase_failed')
     let publicCommand: PublicBuilderCommand
     let scope: BuilderBatchScope
     let candidateBatches: BuilderLogicalBatch[]
@@ -326,28 +344,52 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
     candidateBatches[candidateBatches.length - 1] = last
     const command = last.commands.pop()!
     if (last.commands.length === 0) candidateBatches.pop()
-    const candidateHistory = buildHistory(internalState.value.acknowledged, options.registry, pendingCommands(candidateBatches))
+    let candidateHistory: BuilderHistory | undefined
+    try {
+      candidateHistory = buildHistory(internalState.value.acknowledged, options.registry, pendingCommands(candidateBatches))
+    } catch { /* Removing one command may leave an earlier blocked command. */ }
     persist(candidateBatches)
     batches = candidateBatches
-    history = candidateHistory
-    redoCommands.push(command)
+    redoCommands.push({ command, scope: last.scope })
     queueVersion.value += 1
-    setState({ optimistic: history.document })
-    scheduler.schedule(flush)
+    if (candidateHistory === undefined) {
+      history = new BuilderHistory(internalState.value.acknowledged, options.registry)
+      rebaseBlocked = true
+      terminalError = new BuilderSessionError('builder_session_rebase_failed')
+      setState({ optimistic: history.document, status: 'error', rebaseBlocked: true })
+      return
+    }
+    history = candidateHistory
+    rebaseBlocked = false
+    terminalError = undefined
+    setState({ optimistic: history.document, status: candidateBatches.length === 0 ? 'saved' : internalState.value.status === 'error' ? 'saved' : internalState.value.status, rebaseBlocked: false })
+    if (candidateBatches.length > 0) scheduler.schedule(flush)
   }
 
   function redo(): void {
     if (!canRedo.value) return
-    const command = cloneBuilderValue(redoCommands.at(-1)!)
-    const scope = classifyScope(internalState.value.optimistic, command)
+    const entry = cloneBuilderValue(redoCommands.at(-1)!)
+    const { command, scope } = entry
     const candidateBatches = appendToQueue(batches, scope, command)
-    const candidateHistory = buildHistory(internalState.value.acknowledged, options.registry, pendingCommands(candidateBatches))
+    let candidateHistory: BuilderHistory | undefined
+    try {
+      candidateHistory = buildHistory(internalState.value.acknowledged, options.registry, pendingCommands(candidateBatches))
+    } catch { /* Redo may restore the command that caused a blocked rebase. */ }
     persist(candidateBatches)
     batches = candidateBatches
-    history = candidateHistory
     redoCommands.pop()
     queueVersion.value += 1
-    setState({ optimistic: history.document })
+    if (candidateHistory === undefined) {
+      history = new BuilderHistory(internalState.value.acknowledged, options.registry)
+      rebaseBlocked = true
+      terminalError = new BuilderSessionError('builder_session_rebase_failed')
+      setState({ optimistic: history.document, status: 'error', rebaseBlocked: true })
+      return
+    }
+    history = candidateHistory
+    rebaseBlocked = false
+    terminalError = undefined
+    setState({ optimistic: history.document, rebaseBlocked: false })
     scheduler.schedule(flush)
   }
 
@@ -397,31 +439,59 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
     let canonical: BuilderDocumentEnvelope
     try {
       canonical = validateEnvelope(response, options.registry, initial.document.id)
+      if (canonical.document.pages.length === 0) throw new Error('Acknowledgement cannot remove every page')
+      if (batches[0] !== batch || !batch.frozen || batch.payload === undefined) throw new Error('Acknowledgement does not match the active request')
+      if (canonical.revision <= batch.payload.baseRevision) throw new Error('Acknowledgement did not advance the document revision')
+      if (batch.scope.kind === 'page') {
+        const pageRevision = canonical.pageRevisions[batch.scope.pageId]
+        if (pageRevision === undefined || batch.payload.basePageRevision === undefined || pageRevision <= batch.payload.basePageRevision) {
+          throw new Error('Acknowledgement did not advance the target page revision')
+        }
+      }
     } catch {
-      throw new BuilderSessionError('builder_session_invalid_response')
+      const error = new BuilderSessionError('builder_session_invalid_response')
+      terminalError = error
+      setState({ status: 'error' })
+      throw error
     }
-    if (batches[0] !== batch) throw new BuilderSessionError('builder_session_invalid_response')
     const later = batches.slice(1)
-    batches = later
     const acknowledged = cloneBuilderValue(canonical.document)
-    setState({
+    const acknowledgedPatch: Partial<BuilderSessionState> = {
       acknowledged,
       acknowledgedRevision: canonical.revision,
       pageRevisions: cloneBuilderValue(canonical.pageRevisions),
       etag: canonical.etag,
       conflict: null,
-    })
+      selectedPageId: acknowledged.pages.some((page) => page.id === internalState.value.selectedPageId)
+        ? internalState.value.selectedPageId
+        : acknowledged.pages[0]!.id,
+      selectedNodeId: internalState.value.selectedNodeId !== null && documentHasNode(acknowledged, internalState.value.selectedNodeId)
+        ? internalState.value.selectedNodeId
+        : null,
+    }
     let rebased: BuilderHistory
     try {
       rebased = buildHistory(acknowledged, options.registry, pendingCommands(later))
-    } catch (error) {
-      persist(later)
-      setState({ status: 'error' })
+    } catch {
+      batches = later
+      history = new BuilderHistory(acknowledged, options.registry)
+      rebaseBlocked = true
+      const error = new BuilderSessionError('builder_session_rebase_failed')
+      terminalError = error
+      setState({ ...acknowledgedPatch, optimistic: history.document, status: 'error', rebaseBlocked: true })
       queueVersion.value += 1
-      throw new BuilderSessionError('builder_session_rebase_failed')
+      try {
+        persist(later)
+      } catch (persistenceError) {
+        terminalError = persistenceError
+        throw persistenceError
+      }
+      throw error
     }
+    batches = later
     history = rebased
-    setState({ optimistic: history.document })
+    rebaseBlocked = false
+    setState({ ...acknowledgedPatch, optimistic: history.document, rebaseBlocked: false })
     redoCommands = []
     queueVersion.value += 1
     try {
@@ -535,6 +605,21 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
     if (disposed && activeFlush === null) return Promise.reject(new BuilderSessionError('session_disposed'))
     if (activeFlush !== null) return activeFlush
     if (internalState.value.status === 'conflict') return Promise.reject(terminalError ?? new Error('Builder session has an unresolved conflict'))
+    if (rebaseBlocked) {
+      let rebuilt: BuilderHistory
+      try {
+        rebuilt = buildHistory(internalState.value.acknowledged, options.registry, pendingCommands(batches))
+      } catch {
+        const error = new BuilderSessionError('builder_session_rebase_failed')
+        terminalError = error
+        setState({ status: 'error', rebaseBlocked: true })
+        return Promise.reject(error)
+      }
+      history = rebuilt
+      rebaseBlocked = false
+      terminalError = undefined
+      setState({ optimistic: history.document, rebaseBlocked: false })
+    }
     const operation = runFlush()
     activeFlush = operation.finally(() => { activeFlush = null })
     return activeFlush

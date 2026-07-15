@@ -36,7 +36,7 @@ export class BuilderRecoveryError extends Error {
 }
 
 const repositoryIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
-const sessionIdPattern = /^bses_[a-f0-9-]{36}$/
+const sessionIdPattern = /^bses_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const magicKeys = new Set(['__proto__', 'prototype', 'constructor'])
 const publicCommandTypes = new Set([
   'AddPage', 'UpdatePage', 'MovePage', 'RemovePage', 'UpdateVisibility',

@@ -288,6 +288,74 @@ describe('builder session', () => {
     expect(findBuilderNode(session.state.value.optimistic, 'hero-main')!.props).toMatchObject({ heading: 'A', subheading: 'B' })
   })
 
+  it.each([
+    ['stale document revision', 0, { 'home-page': 1 }],
+    ['stale page revision', 1, { 'home-page': 0 }],
+    ['missing page revision', 1, {}],
+  ])('rejects a structurally valid %s acknowledgement without consuming its frozen batch', async (_label, revision, pageRevisions) => {
+    const storage = memoryRecoveryStorage()
+    const api = new FakeBuilderApi(createBuilderFixture())
+    const first = deferred<BuilderDocumentEnvelope>()
+    api.deferredResponses.push(first)
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'pending' } })
+    const before = session.state.value
+    const flushing = session.flush()
+    await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
+    const document = cloneBuilderValue(before.optimistic)
+    document.revision = revision
+    first.resolve({
+      document,
+      revision,
+      pageRevisions,
+      etag: `builder-builder-fixture-v1-r${revision}`,
+      requestId: 'req_SECRET_invalid_ack',
+    })
+
+    await expect(flushing).rejects.toMatchObject({
+      code: 'builder_session_invalid_response',
+      cause: undefined,
+      message: expect.not.stringContaining('SECRET'),
+    })
+    expect(session.state.value).toMatchObject({
+      status: 'error',
+      rebaseBlocked: false,
+      acknowledgedRevision: before.acknowledgedRevision,
+      acknowledged: before.acknowledged,
+      optimistic: before.optimistic,
+    })
+    const recovered = loadRecovery(storage, { actorId: api.actorId, documentId: api.initial.document.id })!
+    expect(recovered.batches[0]).toMatchObject({ frozen: true, payload: { baseRevision: 0, basePageRevision: 0 } })
+    await expect(session.flush()).rejects.toMatchObject({ code: 'builder_session_invalid_response' })
+    expect(api.commandCalls).toHaveLength(1)
+
+    const retryResponse = deferred<BuilderDocumentEnvelope>()
+    api.deferredResponses.push(retryResponse)
+    const retrying = session.retry()
+    await vi.waitFor(() => expect(api.commandCalls).toHaveLength(2))
+    const accepted = cloneBuilderValue(before.optimistic)
+    accepted.revision = 3
+    retryResponse.resolve({ document: accepted, revision: 3, pageRevisions: { 'home-page': 2 }, etag: 'builder-builder-fixture-v1-r3', requestId: 'req_recovered' })
+    await retrying
+    expect(api.commandCalls[1]).toEqual(api.commandCalls[0])
+    expect(session.state.value).toMatchObject({ status: 'saved', acknowledgedRevision: 3, pageRevisions: { 'home-page': 2 } })
+  })
+
+  it('accepts an acknowledgement that advances beyond the frozen document and page baselines', async () => {
+    const api = new FakeBuilderApi(createBuilderFixture())
+    const waiting = deferred<BuilderDocumentEnvelope>()
+    api.deferredResponses.push(waiting)
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage: memoryRecoveryStorage(), debounceMs: 60_000 })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'merged' } })
+    const flushing = session.flush()
+    await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
+    const document = cloneBuilderValue(session.state.value.optimistic)
+    document.revision = 7
+    waiting.resolve({ document, revision: 7, pageRevisions: { 'home-page': 4 }, etag: 'builder-builder-fixture-v1-r7', requestId: 'req_merged' })
+    await flushing
+    expect(session.state.value).toMatchObject({ status: 'saved', acknowledgedRevision: 7, pageRevisions: { 'home-page': 4 } })
+  })
+
   it('coalesces concurrent flushes and does not merge into an attempted batch', async () => {
     const api = new FakeBuilderApi(createBuilderFixture())
     const first = deferred<BuilderDocumentEnvelope>()
@@ -389,6 +457,46 @@ describe('builder session', () => {
     expect(session.state.value.optimistic).toEqual(api.initial.document)
   })
 
+  it.each([
+    '11111111111141118111111111111111',
+    '11111111-1111-1111-8111-111111111111',
+    '11111111-1111-4111-7111-111111111111',
+    '11111111-1111-4111-8111-11111111111-',
+    '------------------------------------',
+    'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+  ])('rejects malformed randomUUID output without accepting it as a session ID: %s', (uuid) => {
+    const api = new FakeBuilderApi(createBuilderFixture())
+    expect(() => createBuilderSession({
+      api,
+      registry: createFixtureRegistry(),
+      storage: memoryRecoveryStorage(),
+      crypto: { randomUUID: () => uuid },
+    })).toThrowError(expect.objectContaining({ code: 'builder_session_id_generation_failed', cause: undefined }))
+  })
+
+  it('sets UUID v4 and RFC variant bits when getRandomValues is used', () => {
+    const api = new FakeBuilderApi(createBuilderFixture())
+    const storage = memoryRecoveryStorage()
+    let fill = 0
+    const session = createBuilderSession({
+      api,
+      registry: createFixtureRegistry(),
+      storage,
+      debounceMs: 60_000,
+      crypto: {
+        getRandomValues: (array) => {
+          new Uint8Array(array.buffer, array.byteOffset, array.byteLength).fill(fill)
+          fill += 1
+          return array
+        },
+      },
+    })
+    session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })
+    const recovered = loadRecovery(storage, { actorId: api.actorId, documentId: api.initial.document.id })!
+    expect(recovered.sessionId).toMatch(/^bses_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    expect(recovered.batches[0]!.idempotencyKey).toMatch(/^bses_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  })
+
   it('rejects inconsistent bootstrap metadata before sending requests', () => {
     const api = new FakeBuilderApi(createBuilderFixture())
     delete api.initial.pageRevisions['home-page']
@@ -418,7 +526,7 @@ describe('builder session', () => {
     expect(() => createBuilderSession({ api: new FakeBuilderApi(createBuilderFixture()), registry: createFixtureRegistry(), storage })).toThrowError(expect.objectContaining({ code: 'recovery_invalid_stored_payload', cause: undefined }))
   })
 
-  it('removes the acknowledged batch but retains a later command when rebase fails', async () => {
+  it('publishes only the canonical acknowledgement when later replay fails and undo clears the blocked command', async () => {
     const storage = memoryRecoveryStorage()
     const api = new FakeBuilderApi(createBuilderFixture())
     const first = deferred<BuilderDocumentEnvelope>()
@@ -432,10 +540,58 @@ describe('builder session', () => {
     canonical.revision = 1
     first.resolve({ document: canonical, revision: 1, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r1', requestId: 'req_rebase' })
     await expect(flushing).rejects.toMatchObject({ code: 'builder_session_rebase_failed', cause: undefined })
+    expect(session.state.value).toMatchObject({ status: 'error', rebaseBlocked: true, acknowledgedRevision: 1 })
+    expect(findBuilderNode(session.state.value.acknowledged, 'hero-main')).toBeUndefined()
+    expect(findBuilderNode(session.state.value.optimistic, 'hero-main')).toBeUndefined()
     const saved = loadRecovery(storage, { actorId: api.actorId, documentId: api.initial.document.id })!
     expect(saved.baseRevision).toBe(1)
     expect(saved.batches).toHaveLength(1)
+    expect(saved.batches[0]).toMatchObject({ frozen: false })
     expect(saved.batches[0]!.commands[0]).toMatchObject({ type: 'UpdateProps', patch: { subheading: 'B' } })
+    expect(() => session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })).toThrowError(expect.objectContaining({ code: 'builder_session_rebase_failed', cause: undefined }))
+    await expect(session.retry()).rejects.toMatchObject({ code: 'builder_session_rebase_failed', cause: undefined })
+    expect(api.commandCalls).toHaveLength(1)
+    expect(api.getCalls).toBe(0)
+
+    expect(session.canUndo.value).toBe(true)
+    session.undo()
+    expect(session.state.value).toMatchObject({ status: 'saved', rebaseBlocked: false, acknowledgedRevision: 1 })
+    expect(storage.entries.size).toBe(0)
+    session.redo()
+    expect(session.state.value).toMatchObject({ status: 'error', rebaseBlocked: true })
+    expect(findBuilderNode(session.state.value.optimistic, 'hero-main')).toBeUndefined()
+    session.undo()
+    expect(session.state.value).toMatchObject({ status: 'saved', rebaseBlocked: false })
+    expect(storage.entries.size).toBe(0)
+    expect(() => session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })).not.toThrow()
+  })
+
+  it('never publishes a partial optimistic projection when a later pending command blocks rebase', async () => {
+    const storage = memoryRecoveryStorage()
+    const api = new FakeBuilderApi(createBuilderFixture())
+    const first = deferred<BuilderDocumentEnvelope>()
+    api.deferredResponses.push(first)
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    const initialTheme = session.state.value.acknowledged.globalSettings.defaultThemeId
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'A' } })
+    const flushing = session.flush()
+    await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
+    session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { subheading: 'blocked' } })
+    const canonical = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), { type: 'RemoveNode', nodeId: 'hero-main' }).document
+    canonical.revision = 1
+    first.resolve({ document: canonical, revision: 1, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r1', requestId: 'req_partial' })
+
+    await expect(flushing).rejects.toMatchObject({ code: 'builder_session_rebase_failed' })
+    expect(session.state.value).toMatchObject({ status: 'error', rebaseBlocked: true })
+    expect(session.state.value.optimistic.globalSettings.defaultThemeId).toBe(initialTheme)
+    expect(loadRecovery(storage, { actorId: api.actorId, documentId: api.initial.document.id })!.batches).toHaveLength(2)
+    session.undo()
+    expect(session.state.value).toMatchObject({ status: 'saved', rebaseBlocked: false })
+    expect(session.state.value.optimistic.globalSettings.defaultThemeId).toBe('mint')
+    await session.retry()
+    expect(api.commandCalls).toHaveLength(2)
+    expect(api.commandCalls[1]!.commands).toEqual([{ type: 'ApplyTheme', themeId: 'mint' }])
   })
 
   it('accepts in-flight acknowledgement after dispose but never sends the later batch', async () => {
@@ -818,6 +974,20 @@ describe('builder recovery', () => {
     storage.setItem(key, JSON.stringify(secondFrozen))
     expect(() => loadRecovery(storage, { actorId: 'actor_fixture', documentId: 'builder-fixture-v1' })).toThrowError(expect.objectContaining({ code: 'recovery_invalid_stored_payload', cause: undefined }))
     expect(storage.entries.size).toBe(0)
+  })
+
+  it.each([
+    ['sessionId', 'bses_11111111-1111-1111-8111-111111111111'],
+    ['sessionId', 'bses_11111111-1111-4111-7111-111111111111'],
+    ['sessionId', 'bses_AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'],
+    ['sessionId', 'bses_------------------------------------'],
+    ['batchId', 'bses_22222222-2222-2222-8222-222222222222'],
+    ['batchId', 'bses_22222222-2222-4222-7222-222222222222'],
+  ])('rejects recovery with a non-v4 or non-RFC %s', (field, invalidId) => {
+    const payload = baseRecovery()
+    if (field === 'sessionId') payload.sessionId = invalidId
+    else payload.batches[0]!.idempotencyKey = invalidId
+    expect(() => exportRecovery(payload)).toThrowError(expect.objectContaining({ code: 'recovery_invalid_payload', cause: undefined }))
   })
 
   it('returns stable recovery errors without leaking storage, parse, schema, or serialization causes', () => {

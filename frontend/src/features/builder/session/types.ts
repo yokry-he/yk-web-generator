@@ -15,7 +15,7 @@ export type BuilderSessionErrorCode =
 const builderSessionErrorMessages: Record<BuilderSessionErrorCode, string> = {
   builder_session_invalid_initial: 'Builder session initial state is invalid.',
   builder_session_invalid_command: 'Builder session command is invalid.',
-  builder_session_id_generation_failed: 'Secure crypto generated duplicate builder session identifiers.',
+  builder_session_id_generation_failed: 'Secure crypto generated duplicate or invalid builder session identifiers.',
   builder_session_invalid_response: 'Builder session received an invalid acknowledgement.',
   builder_session_rebase_failed: 'Builder session could not rebase pending commands.',
   session_disposed: 'Builder session is disposed.',
@@ -61,6 +61,7 @@ export interface BuilderSessionState {
   selectedPageId: string
   selectedNodeId: string | null
   conflict: BuilderConflict | null
+  rebaseBlocked: boolean
 }
 
 export type PublicBuilderCommand = Exclude<BuilderCommand,
