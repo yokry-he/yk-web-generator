@@ -1,0 +1,302 @@
+package builderapp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+
+	"yk-web-generator/backend/internal/builder"
+)
+
+func TestPublicCommandScopeMatrix(t *testing.T) {
+	document := twoPageCommandDocument(t)
+	snapshot := document
+	tests := []struct {
+		name    string
+		command builder.Command
+		global  bool
+		pageID  string
+	}{
+		{"insert", builder.Command{Type: builder.CommandInsertNode, ParentID: "home-hero-container"}, false, "home-page"},
+		{"move", builder.Command{Type: builder.CommandMoveNode, NodeID: "hero-main", ParentID: "home-hero-container"}, false, "home-page"},
+		{"remove", builder.Command{Type: builder.CommandRemoveNode, NodeID: "hero-main"}, false, "home-page"},
+		{"duplicate", builder.Command{Type: builder.CommandDuplicateNode, NodeID: "hero-main"}, false, "home-page"},
+		{"wrap", builder.Command{Type: builder.CommandWrapNodes, NodeIDs: []string{"hero-main"}, ParentID: "home-hero-container"}, false, "home-page"},
+		{"props", builder.Command{Type: builder.CommandUpdateProps, NodeID: "hero-main"}, false, "home-page"},
+		{"responsive", builder.Command{Type: builder.CommandUpdateResponsiveValue, NodeID: "hero-main"}, false, "home-page"},
+		{"binding", builder.Command{Type: builder.CommandBindDataSource, NodeID: "hero-main"}, false, "home-page"},
+		{"theme", builder.Command{Type: builder.CommandApplyTheme}, true, ""},
+		{"restore", builder.Command{Type: builder.CommandRestoreSnapshot, Document: &snapshot}, true, ""},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			scope, err := classifyCommandScope(document, []builder.Command{test.command})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scope.Global != test.global || scope.PageID != test.pageID {
+				t.Fatalf("scope = %+v", scope)
+			}
+		})
+	}
+}
+
+func TestCommandScopeRejectsCrossPageMoveInverseAndClaimMismatch(t *testing.T) {
+	document := twoPageCommandDocument(t)
+	if _, err := classifyCommandScope(document, []builder.Command{{Type: builder.CommandMoveNode, NodeID: "hero-main", ParentID: "home-hero-container-p2"}}); !errors.Is(err, ErrCommandScope) {
+		t.Fatalf("cross-page move error = %v", err)
+	}
+	for _, commandType := range []builder.CommandType{builder.CommandRestoreProps, builder.CommandRestoreResponsiveProperty, builder.CommandRestoreBindingProperty, builder.CommandUnwrapNodes} {
+		if _, err := classifyCommandScope(document, []builder.Command{{Type: commandType, NodeID: "hero-main", ParentID: "home-hero-container"}}); !errors.Is(err, ErrCommandScope) {
+			t.Fatalf("inverse %s error = %v", commandType, err)
+		}
+	}
+	scope, err := classifyCommandScope(document, []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	basePage := uint64(0)
+	if err := validateClaimedCommandScope(CommandBatch{PageID: "second-page", BasePageRevision: &basePage}, scope); !errors.Is(err, ErrCommandScope) {
+		t.Fatalf("claimed page mismatch error = %v", err)
+	}
+	if _, err := classifyCommandScope(document, []builder.Command{{Type: builder.CommandApplyTheme}, {Type: builder.CommandUpdateProps, NodeID: "hero-main"}}); !errors.Is(err, ErrCommandScope) {
+		t.Fatalf("mixed scope error = %v", err)
+	}
+}
+
+func TestPageBatchMergesWhenGlobalRevisionChangedButPageRevisionMatches(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 8, 2)
+	basePage := uint64(2)
+	result, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 7, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "Merged latest"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Revision != 9 || result.Document.Revision != 9 || result.PageRevisions["home-page"] != 3 || fixture.store.saved.Document.Pages[0].Root == nil {
+		t.Fatalf("merged result = %+v saved=%+v", result, fixture.store.saved)
+	}
+	if fixture.store.saveSet.Global || fixture.store.saveSet.Pages != PageWriteChanged || fmt.Sprint(fixture.store.saveSet.ChangedPageIDs) != "[home-page]" {
+		t.Fatalf("page save set = %+v", fixture.store.saveSet)
+	}
+}
+
+func TestPageBatchConflictsWhenPageRevisionChanged(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 8, 3)
+	basePage := uint64(2)
+	_, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 7, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "stale"}}}})
+	if !errors.Is(err, ErrPageConflict) || fixture.store.saveCalls != 0 {
+		t.Fatalf("page conflict=%v saveCalls=%d", err, fixture.store.saveCalls)
+	}
+}
+
+func TestGlobalBatchConflictsWhenDocumentRevisionChanged(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 8, 2)
+	_, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 7, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "new-theme"}}})
+	if !errors.Is(err, ErrDocumentConflict) || fixture.store.saveCalls != 0 {
+		t.Fatalf("global conflict=%v saveCalls=%d", err, fixture.store.saveCalls)
+	}
+}
+
+func TestFailedBatchDoesNotSaveDocumentOrRevision(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 8, 2)
+	basePage := uint64(2)
+	_, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 8, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{
+		{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "first effect"}},
+		{Type: builder.CommandUpdateResponsiveValue, NodeID: "hero-main", Property: "gap", Breakpoint: builder.BreakpointID("invalid"), Value: 1},
+	}})
+	if !errors.Is(err, ErrValidation) || fixture.store.saveCalls != 0 || fixture.store.document.Revision != 8 || fixture.store.document.Document.Revision != 8 {
+		t.Fatalf("failed batch error=%v saveCalls=%d stored=%+v", err, fixture.store.saveCalls, fixture.store.document)
+	}
+}
+
+func TestBatchAcceptsHundredPublicCommandsAndIncrementsOnce(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 4, 6)
+	basePage := uint64(6)
+	commands := make([]builder.Command, 100)
+	for index := range commands {
+		commands[index] = builder.Command{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": fmt.Sprintf("heading-%d", index)}}
+	}
+	result, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, PageID: "home-page", BasePageRevision: &basePage, Commands: commands})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Revision != 5 || result.PageRevisions["home-page"] != 7 || fixture.store.saveCalls != 1 {
+		t.Fatalf("100-command result=%+v saves=%d", result, fixture.store.saveCalls)
+	}
+}
+
+func TestBatchRejectsUnsafeRevisionIncrementAndWrongOwner(t *testing.T) {
+	global := newCommandServiceFixture(t, MaxJavaScriptSafeInteger, 2)
+	_, err := global.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: global.documentID, BaseRevision: MaxJavaScriptSafeInteger, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "theme"}}})
+	if !errors.Is(err, ErrRevisionOutOfRange) || global.store.saveCalls != 0 {
+		t.Fatalf("global overflow=%v saves=%d", err, global.store.saveCalls)
+	}
+	page := newCommandServiceFixture(t, 8, MaxJavaScriptSafeInteger)
+	basePage := uint64(MaxJavaScriptSafeInteger)
+	_, err = page.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: page.documentID, BaseRevision: 8, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
+	if !errors.Is(err, ErrRevisionOutOfRange) || page.store.saveCalls != 0 {
+		t.Fatalf("page overflow=%v saves=%d", err, page.store.saveCalls)
+	}
+	unsafeUnchangedPage := newCommandServiceFixture(t, 8, MaxJavaScriptSafeInteger+1)
+	_, err = unsafeUnchangedPage.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: unsafeUnchangedPage.documentID, BaseRevision: 8, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "theme"}}})
+	if !errors.Is(err, ErrRevisionOutOfRange) || unsafeUnchangedPage.store.saveCalls != 0 {
+		t.Fatalf("unsafe unchanged page revision=%v saves=%d", err, unsafeUnchangedPage.store.saveCalls)
+	}
+	owner := newCommandServiceFixture(t, 1, 1)
+	basePage = 1
+	_, err = owner.service.ApplyCommandBatch(t.Context(), NewActor("other", nil), CommandBatch{DocumentID: owner.documentID, BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
+	if !errors.Is(err, ErrNotFound) || owner.store.saveCalls != 0 {
+		t.Fatalf("wrong owner=%v saves=%d", err, owner.store.saveCalls)
+	}
+}
+
+func TestGlobalAndRestoreBatchesUseMinimalSaveSets(t *testing.T) {
+	theme := newCommandServiceFixture(t, 3, 2)
+	if _, err := theme.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: theme.documentID, BaseRevision: 3, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "theme-new"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !theme.store.saveSet.Global || theme.store.saveSet.Pages != PageWriteNone || len(theme.store.saveSet.ChangedPageIDs) != 0 {
+		t.Fatalf("theme save set = %+v", theme.store.saveSet)
+	}
+	restore := newCommandServiceFixture(t, 3, 2)
+	snapshot, err := cloneBuilderDocument(restore.store.document.Document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Pages[0].Title = "Restored"
+	if _, err := restore.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: restore.documentID, BaseRevision: 3, Commands: []builder.Command{{Type: builder.CommandRestoreSnapshot, Document: &snapshot}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !restore.store.saveSet.Global || restore.store.saveSet.Pages != PageWriteReplaceAll || len(restore.store.saveSet.ChangedPageIDs) != 0 {
+		t.Fatalf("restore save set = %+v", restore.store.saveSet)
+	}
+}
+
+func TestSuccessfulBatchIncrementsGlobalAndAffectedPageOnce(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 8, 2)
+	basePage := uint64(2)
+	result, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 8, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{
+		{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "one"}},
+		{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"eyebrow": "two"}},
+		{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"ctaLabel": "three"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Revision != 9 || result.PageRevisions["home-page"] != 3 || fixture.store.saveCalls != 1 {
+		t.Fatalf("successful batch result=%+v saves=%d", result, fixture.store.saveCalls)
+	}
+	result.Document.Pages[0].Title = "mutated result"
+	result.PageRevisions["home-page"] = 99
+	if fixture.store.saved.Document.Pages[0].Title == "mutated result" || fixture.store.saved.PageRevisions["home-page"] != 3 {
+		t.Fatal("batch result shares saved aggregate")
+	}
+}
+
+func TestBatchRequiresValidCountAndRevisionShape(t *testing.T) {
+	fixture := newCommandServiceFixture(t, 0, 0)
+	pageRevision := uint64(0)
+	pageCommand := builder.Command{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}
+	for name, batch := range map[string]CommandBatch{
+		"empty":                 {DocumentID: fixture.documentID},
+		"too many":              {DocumentID: fixture.documentID, PageID: "home-page", BasePageRevision: &pageRevision, Commands: make([]builder.Command, 101)},
+		"page missing base":     {DocumentID: fixture.documentID, PageID: "home-page", Commands: []builder.Command{pageCommand}},
+		"global with page base": {DocumentID: fixture.documentID, BasePageRevision: &pageRevision, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "x"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), batch); !errors.Is(err, ErrCommandScope) && !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("batch error = %v", err)
+			}
+		})
+	}
+}
+
+func twoPageCommandDocument(t *testing.T) builder.Document {
+	t.Helper()
+	document := builder.FixtureDocument()
+	owned, err := cloneBuilderDocument(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := owned.Pages[0]
+	page.ID, page.Key, page.Title, page.RoutePath, page.SortOrder = "second-page", "second", "Second", "/second", 1
+	stack := []*builder.Node{page.Root}
+	for len(stack) != 0 {
+		node := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		node.ID += "-p2"
+		for _, children := range node.Children {
+			stack = append(stack, children...)
+		}
+	}
+	document.Pages = append(document.Pages, page)
+	return document
+}
+
+type commandServiceFixture struct {
+	service    *Service
+	store      *commandStoreFake
+	documentID string
+}
+
+func newCommandServiceFixture(t *testing.T, revision, pageRevision uint64) commandServiceFixture {
+	t.Helper()
+	document := builder.FixtureDocument()
+	document.ID, document.ProjectID = "bdoc_commands", "project-commands"
+	builderRevision, err := BuilderRevision(revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document.Revision = builderRevision
+	stored := storedDocumentForTest(document, revision, "actor-1")
+	stored.PageRevisions[document.Pages[0].ID] = pageRevision
+	store := &commandStoreFake{project: StoredProject{ID: document.ProjectID, CreatedBy: "actor-1"}, document: stored}
+	transactions := &commandTransactionsFake{store: store}
+	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
+	return commandServiceFixture{service: service, store: store, documentID: document.ID}
+}
+
+type commandStoreFake struct {
+	storeFake
+	project   StoredProject
+	document  StoredDocument
+	saved     StoredDocument
+	saveSet   SaveSet
+	saveCalls int
+	saveErr   error
+}
+
+func (store *commandStoreFake) GetProject(_ context.Context, id string, lock LockMode) (StoredProject, error) {
+	if id != store.project.ID || lock != LockUpdate {
+		return StoredProject{}, ErrNotFound
+	}
+	return store.project.Clone(), nil
+}
+
+func (store *commandStoreFake) GetDocument(_ context.Context, id string, lock LockMode) (StoredDocument, error) {
+	if id != store.document.Document.ID || lock != LockUpdate {
+		return StoredDocument{}, ErrNotFound
+	}
+	return store.document.Clone()
+}
+
+func (store *commandStoreFake) SaveDocument(_ context.Context, document StoredDocument, save SaveSet) error {
+	store.saveCalls++
+	if store.saveErr != nil {
+		return store.saveErr
+	}
+	owned, err := document.Clone()
+	if err != nil {
+		return err
+	}
+	store.saved, store.document, store.saveSet = owned, owned, save.Clone()
+	return nil
+}
+
+type commandTransactionsFake struct{ store *commandStoreFake }
+
+func (transactions *commandTransactionsFake) WithinTransaction(ctx context.Context, callback func(Store) error) error {
+	return callback(transactions.store)
+}
+
+func (transactions *commandTransactionsFake) ReadStore() ReadStore { return readStoreFake{} }
