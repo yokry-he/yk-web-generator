@@ -576,6 +576,82 @@ describe('builder session', () => {
     expect(api.commandCalls).toHaveLength(1)
   })
 
+  it('keeps A acknowledged and retries only B after recovery write storage returns', async () => {
+    const backing = memoryRecoveryStorage()
+    let writes = 0
+    let failWrites = true
+    const storage: RecoveryStorage = {
+      getItem: backing.getItem,
+      setItem(key, value) {
+        writes += 1
+        if (failWrites && writes >= 4) throw new Error('LATER SECRET')
+        backing.setItem(key, value)
+      },
+      removeItem: backing.removeItem,
+    }
+    const api = new FakeBuilderApi(createBuilderFixture())
+    const first = deferred<BuilderDocumentEnvelope>()
+    api.deferredResponses.push(first)
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'A' } })
+    const flushing = session.flush()
+    await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { subheading: 'B' } })
+    const canonical = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), api.commandCalls[0]!.commands[0]!).document
+    canonical.revision = 1
+    first.resolve({ document: canonical, revision: 1, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r1', requestId: 'req_A_storage' })
+
+    await expect(flushing).rejects.toMatchObject({ code: 'recovery_storage_failed', cause: undefined })
+    expect(session.state.value).toMatchObject({ status: 'error', acknowledgedRevision: 1, etag: 'builder-builder-fixture-v1-r1', pageRevisions: { 'home-page': 1 } })
+    expect(findBuilderNode(session.state.value.optimistic, 'hero-main')!.props).toMatchObject({ heading: 'A', subheading: 'B' })
+    expect(api.commandCalls).toHaveLength(1)
+    await expect(session.flush()).rejects.toMatchObject({ code: 'recovery_storage_failed' })
+
+    failWrites = false
+    await session.retry()
+    expect(api.commandCalls).toHaveLength(2)
+    expect(api.commandCalls[1]).toMatchObject({
+      baseRevision: 1,
+      basePageRevision: 1,
+      etag: 'builder-builder-fixture-v1-r1',
+      commands: [{ type: 'UpdateProps', nodeId: 'hero-main', patch: { subheading: 'B' } }],
+    })
+    expect(session.state.value).toMatchObject({ status: 'saved', acknowledgedRevision: 2 })
+    expect(backing.entries.size).toBe(0)
+  })
+
+  it('does not send B while post-ack recovery writes keep failing', async () => {
+    const backing = memoryRecoveryStorage()
+    let writes = 0
+    const storage: RecoveryStorage = {
+      getItem: backing.getItem,
+      setItem(key, value) {
+        writes += 1
+        if (writes >= 4) throw new Error('PERMANENT LATER SECRET')
+        backing.setItem(key, value)
+      },
+      removeItem: backing.removeItem,
+    }
+    const api = new FakeBuilderApi(createBuilderFixture())
+    const first = deferred<BuilderDocumentEnvelope>()
+    api.deferredResponses.push(first)
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'A' } })
+    const flushing = session.flush()
+    await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { subheading: 'B' } })
+    const canonical = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), api.commandCalls[0]!.commands[0]!).document
+    canonical.revision = 1
+    first.resolve({ document: canonical, revision: 1, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r1', requestId: 'req_A_permanent' })
+
+    await expect(flushing).rejects.toMatchObject({ code: 'recovery_storage_failed' })
+    expect(session.state.value.status).toBe('error')
+    await expect(session.retry()).rejects.toMatchObject({ code: 'recovery_storage_failed', cause: undefined })
+    expect(api.commandCalls).toHaveLength(1)
+    expect(session.state.value).toMatchObject({ status: 'error', acknowledgedRevision: 1 })
+    expect(findBuilderNode(session.state.value.optimistic, 'hero-main')!.props.subheading).toBe('B')
+  })
+
   it('owns the exact API response object after resolution', async () => {
     const initial = envelope(createBuilderFixture())
     let response!: BuilderDocumentEnvelope

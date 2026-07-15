@@ -428,10 +428,12 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
       persist(later)
       cleanupPending = false
     } catch (error) {
+      cleanupPending = false
       if (later.length === 0 && error instanceof BuilderRecoveryError && error.code === 'recovery_cleanup_failed') {
         cleanupPending = true
-        setState({ status: 'error' })
       }
+      terminalError = error
+      setState({ status: 'error' })
       throw error
     }
   }
