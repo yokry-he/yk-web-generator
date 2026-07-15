@@ -68,7 +68,7 @@ func TestCommandScopeRejectsCrossPageMoveInverseAndClaimMismatch(t *testing.T) {
 func TestPageBatchMergesWhenGlobalRevisionChangedButPageRevisionMatches(t *testing.T) {
 	fixture := newCommandServiceFixture(t, 8, 2)
 	basePage := uint64(2)
-	result, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 7, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "Merged latest"}}}})
+	result, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 7, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "Merged latest"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestPageBatchMergesWhenGlobalRevisionChangedButPageRevisionMatches(t *testi
 func TestPageBatchConflictsWhenPageRevisionChanged(t *testing.T) {
 	fixture := newCommandServiceFixture(t, 8, 3)
 	basePage := uint64(2)
-	_, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 7, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "stale"}}}})
+	_, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 7, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "stale"}}}})
 	if !errors.Is(err, ErrPageConflict) || fixture.store.saveCalls != 0 {
 		t.Fatalf("page conflict=%v saveCalls=%d", err, fixture.store.saveCalls)
 	}
@@ -91,7 +91,7 @@ func TestPageBatchConflictsWhenPageRevisionChanged(t *testing.T) {
 
 func TestGlobalBatchConflictsWhenDocumentRevisionChanged(t *testing.T) {
 	fixture := newCommandServiceFixture(t, 8, 2)
-	_, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 7, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "new-theme"}}})
+	_, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 7, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "new-theme"}}})
 	if !errors.Is(err, ErrDocumentConflict) || fixture.store.saveCalls != 0 {
 		t.Fatalf("global conflict=%v saveCalls=%d", err, fixture.store.saveCalls)
 	}
@@ -100,7 +100,7 @@ func TestGlobalBatchConflictsWhenDocumentRevisionChanged(t *testing.T) {
 func TestFailedBatchDoesNotSaveDocumentOrRevision(t *testing.T) {
 	fixture := newCommandServiceFixture(t, 8, 2)
 	basePage := uint64(2)
-	_, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 8, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{
+	_, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 8, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{
 		{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "first effect"}},
 		{Type: builder.CommandUpdateResponsiveValue, NodeID: "hero-main", Property: "gap", Breakpoint: builder.BreakpointID("invalid"), Value: 1},
 	}})
@@ -116,7 +116,7 @@ func TestBatchAcceptsHundredPublicCommandsAndIncrementsOnce(t *testing.T) {
 	for index := range commands {
 		commands[index] = builder.Command{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": fmt.Sprintf("heading-%d", index)}}
 	}
-	result, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, PageID: "home-page", BasePageRevision: &basePage, Commands: commands})
+	result, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 4, PageID: "home-page", BasePageRevision: &basePage, Commands: commands})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,24 +127,24 @@ func TestBatchAcceptsHundredPublicCommandsAndIncrementsOnce(t *testing.T) {
 
 func TestBatchRejectsUnsafeRevisionIncrementAndWrongOwner(t *testing.T) {
 	global := newCommandServiceFixture(t, MaxJavaScriptSafeInteger, 2)
-	_, err := global.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: global.documentID, BaseRevision: MaxJavaScriptSafeInteger, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "theme"}}})
+	_, err := global.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: global.documentID, BaseRevision: MaxJavaScriptSafeInteger, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "theme"}}})
 	if !errors.Is(err, ErrRevisionOutOfRange) || global.store.saveCalls != 0 {
 		t.Fatalf("global overflow=%v saves=%d", err, global.store.saveCalls)
 	}
 	page := newCommandServiceFixture(t, 8, MaxJavaScriptSafeInteger)
 	basePage := uint64(MaxJavaScriptSafeInteger)
-	_, err = page.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: page.documentID, BaseRevision: 8, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
+	_, err = page.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: page.documentID, BaseRevision: 8, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
 	if !errors.Is(err, ErrRevisionOutOfRange) || page.store.saveCalls != 0 {
 		t.Fatalf("page overflow=%v saves=%d", err, page.store.saveCalls)
 	}
 	unsafeUnchangedPage := newCommandServiceFixture(t, 8, MaxJavaScriptSafeInteger+1)
-	_, err = unsafeUnchangedPage.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: unsafeUnchangedPage.documentID, BaseRevision: 8, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "theme"}}})
+	_, err = unsafeUnchangedPage.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: unsafeUnchangedPage.documentID, BaseRevision: 8, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "theme"}}})
 	if !errors.Is(err, ErrRevisionOutOfRange) || unsafeUnchangedPage.store.saveCalls != 0 {
 		t.Fatalf("unsafe unchanged page revision=%v saves=%d", err, unsafeUnchangedPage.store.saveCalls)
 	}
 	owner := newCommandServiceFixture(t, 1, 1)
 	basePage = 1
-	_, err = owner.service.ApplyCommandBatch(t.Context(), NewActor("other", nil), CommandBatch{DocumentID: owner.documentID, BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
+	_, err = owner.service.applyCommandBatchOnce(t.Context(), NewActor("other", nil), CommandBatch{DocumentID: owner.documentID, BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
 	if !errors.Is(err, ErrNotFound) || owner.store.saveCalls != 0 {
 		t.Fatalf("wrong owner=%v saves=%d", err, owner.store.saveCalls)
 	}
@@ -152,7 +152,7 @@ func TestBatchRejectsUnsafeRevisionIncrementAndWrongOwner(t *testing.T) {
 
 func TestGlobalAndRestoreBatchesUseMinimalSaveSets(t *testing.T) {
 	theme := newCommandServiceFixture(t, 3, 2)
-	if _, err := theme.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: theme.documentID, BaseRevision: 3, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "theme-new"}}}); err != nil {
+	if _, err := theme.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: theme.documentID, BaseRevision: 3, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "theme-new"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if !theme.store.saveSet.Global || theme.store.saveSet.Pages != PageWriteNone || len(theme.store.saveSet.ChangedPageIDs) != 0 {
@@ -164,7 +164,7 @@ func TestGlobalAndRestoreBatchesUseMinimalSaveSets(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot.Pages[0].Title = "Restored"
-	if _, err := restore.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: restore.documentID, BaseRevision: 3, Commands: []builder.Command{{Type: builder.CommandRestoreSnapshot, Document: &snapshot}}}); err != nil {
+	if _, err := restore.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: restore.documentID, BaseRevision: 3, Commands: []builder.Command{{Type: builder.CommandRestoreSnapshot, Document: &snapshot}}}); err != nil {
 		t.Fatal(err)
 	}
 	if !restore.store.saveSet.Global || restore.store.saveSet.Pages != PageWriteReplaceAll || len(restore.store.saveSet.ChangedPageIDs) != 0 {
@@ -177,9 +177,9 @@ func TestApplyCommandBatchAuthorizesProjectionBeforeAggregateLock(t *testing.T) 
 	fixture.transactions.read.projection.ProjectCreatedBy = "owner"
 	fixture.store.documentErr = ErrValidation
 	basePage := uint64(1)
-	_, unauthorizedErr := fixture.service.ApplyCommandBatch(t.Context(), NewActor("other", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
+	_, unauthorizedErr := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("other", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
 	fixture.transactions.read.missing = true
-	_, missingErr := fixture.service.ApplyCommandBatch(t.Context(), NewActor("other", nil), CommandBatch{DocumentID: "bdoc_missing_commands", BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
+	_, missingErr := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("other", nil), CommandBatch{DocumentID: "bdoc_missing_commands", BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
 	if !errors.Is(unauthorizedErr, ErrNotFound) || unauthorizedErr.Error() != missingErr.Error() || fixture.transactions.withinCalls != 0 || fixture.store.documentCalls != 0 {
 		t.Fatalf("private corruption leaked: unauthorized=%v missing=%v tx=%d documentCalls=%d", unauthorizedErr, missingErr, fixture.transactions.withinCalls, fixture.store.documentCalls)
 	}
@@ -188,7 +188,7 @@ func TestApplyCommandBatchAuthorizesProjectionBeforeAggregateLock(t *testing.T) 
 func TestApplyCommandBatchLocksProjectBeforeDocument(t *testing.T) {
 	fixture := newCommandServiceFixture(t, 1, 1)
 	basePage := uint64(1)
-	if _, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}}); err != nil {
+	if _, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	if fmt.Sprint(fixture.store.lockOrder) != "[project document]" {
@@ -232,7 +232,7 @@ func TestBatchPlansCommandsAgainstEvolvingTree(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newCommandServiceFixture(t, 2, 3)
 			basePage := uint64(3)
-			result, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 2, PageID: "home-page", BasePageRevision: &basePage, Commands: test.commands(fixture.store.document.Document)})
+			result, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 2, PageID: "home-page", BasePageRevision: &basePage, Commands: test.commands(fixture.store.document.Document)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -251,12 +251,12 @@ func TestBatchEvolvingScopeRejectsCrossPageAndRemovedNodeReferences(t *testing.T
 	fixture.store.document.PageRevisions["home-page"], fixture.store.document.PageRevisions["second-page"] = 3, 0
 	basePage := uint64(3)
 	inserted := commandNodeClone(t, document, "hero-main", "hero-new-cross-page")
-	_, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 2, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandInsertNode, ParentID: "home-hero-container", Slot: "default", Index: 1, Node: inserted}, {Type: builder.CommandMoveNode, NodeID: "hero-new-cross-page", ParentID: "home-hero-container-p2", Slot: "default", Index: 0}}})
+	_, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 2, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandInsertNode, ParentID: "home-hero-container", Slot: "default", Index: 1, Node: inserted}, {Type: builder.CommandMoveNode, NodeID: "hero-new-cross-page", ParentID: "home-hero-container-p2", Slot: "default", Index: 0}}})
 	if !errors.Is(err, ErrCommandScope) || fixture.store.saveCalls != 0 {
 		t.Fatalf("new node cross-page error=%v saves=%d", err, fixture.store.saveCalls)
 	}
 	fixture = newCommandServiceFixture(t, 2, 3)
-	_, err = fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 2, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandRemoveNode, NodeID: "hero-main"}, {Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "removed"}}}})
+	_, err = fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 2, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandRemoveNode, NodeID: "hero-main"}, {Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "removed"}}}})
 	if !errors.Is(err, ErrValidation) || fixture.store.saveCalls != 0 {
 		t.Fatalf("removed node reference error=%v saves=%d", err, fixture.store.saveCalls)
 	}
@@ -268,7 +268,7 @@ func TestArchivedDocumentRejectsOwnerAndAdminBatches(t *testing.T) {
 			fixture := newCommandServiceFixture(t, 1, 1)
 			fixture.store.document.Status = DocumentArchived
 			basePage := uint64(1)
-			_, err := fixture.service.ApplyCommandBatch(t.Context(), actor, CommandBatch{DocumentID: fixture.documentID, BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
+			_, err := fixture.service.applyCommandBatchOnce(t.Context(), actor, CommandBatch{DocumentID: fixture.documentID, BaseRevision: 1, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "x"}}}})
 			if !errors.Is(err, ErrValidation) || fixture.store.saveCalls != 0 {
 				t.Fatalf("archived batch error=%v saves=%d", err, fixture.store.saveCalls)
 			}
@@ -279,7 +279,7 @@ func TestArchivedDocumentRejectsOwnerAndAdminBatches(t *testing.T) {
 func TestSuccessfulBatchIncrementsGlobalAndAffectedPageOnce(t *testing.T) {
 	fixture := newCommandServiceFixture(t, 8, 2)
 	basePage := uint64(2)
-	result, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 8, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{
+	result, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 8, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{
 		{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "one"}},
 		{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"eyebrow": "two"}},
 		{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"ctaLabel": "three"}},
@@ -308,7 +308,7 @@ func TestBatchRequiresValidCountAndRevisionShape(t *testing.T) {
 		"global with page base": {DocumentID: fixture.documentID, BasePageRevision: &pageRevision, Commands: []builder.Command{{Type: builder.CommandApplyTheme, ThemeID: "x"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := fixture.service.ApplyCommandBatch(t.Context(), NewActor("actor-1", nil), batch); !errors.Is(err, ErrCommandScope) && !errors.Is(err, ErrLimitExceeded) {
+			if _, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), batch); !errors.Is(err, ErrCommandScope) && !errors.Is(err, ErrLimitExceeded) {
 				t.Fatalf("batch error = %v", err)
 			}
 		})

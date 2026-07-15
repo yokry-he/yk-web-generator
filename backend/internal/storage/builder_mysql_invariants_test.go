@@ -15,6 +15,12 @@ import (
 	"yk-web-generator/backend/internal/builderapp"
 )
 
+func TestReceiptPageOwnershipQueryDoesNotTakeWriteLock(t *testing.T) {
+	if strings.Contains(strings.ToUpper(receiptPageOwnershipQuery), "FOR UPDATE") {
+		t.Fatalf("transaction A page ownership query reverses document-page lock order: %s", receiptPageOwnershipQuery)
+	}
+}
+
 func TestReceiptStateValidationRejectsMalformedCombinations(t *testing.T) {
 	now := time.Date(2026, 7, 15, 1, 0, 0, 0, time.UTC)
 	lease := now.Add(time.Minute)

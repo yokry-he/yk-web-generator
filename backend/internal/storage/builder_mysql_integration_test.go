@@ -140,6 +140,40 @@ type integrationAuditSink struct{}
 
 func (integrationAuditSink) Record(context.Context, builderapp.AuditEvent) error { return nil }
 
+// postCommitBarrierTransactions pauses one service after transaction A has
+// committed its processing receipt. A second service can then observe the
+// active lease through an independent database pool before transaction B runs.
+type postCommitBarrierTransactions struct {
+	inner   *MySQLTransactions
+	mu      sync.Mutex
+	calls   int
+	reached chan struct{}
+	release <-chan struct{}
+}
+
+func (transactions *postCommitBarrierTransactions) WithinTransaction(ctx context.Context, callback func(builderapp.Store) error) error {
+	transactions.mu.Lock()
+	transactions.calls++
+	first := transactions.calls == 1
+	transactions.mu.Unlock()
+	if err := transactions.inner.WithinTransaction(ctx, callback); err != nil {
+		return err
+	}
+	if first {
+		close(transactions.reached)
+		select {
+		case <-transactions.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (transactions *postCommitBarrierTransactions) ReadStore() builderapp.ReadStore {
+	return transactions.inner.ReadStore()
+}
+
 func builderIntegrationDB(t *testing.T) *sql.DB {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("BUILDER_MYSQL_TEST_DSN"))
@@ -459,7 +493,7 @@ func TestMySQLBuilderCommandProjectDocumentLockOrderAvoidsDeadlock(t *testing.T)
 	basePage := uint64(0)
 	applyDone := make(chan error, 1)
 	go func() {
-		_, err := service.ApplyCommandBatch(ctx, builderapp.NewActor("user_test", nil), builderapp.CommandBatch{DocumentID: stored.Document.ID, BaseRevision: 0, PageID: stored.Document.Pages[0].ID, BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "lock ordered"}}}})
+		_, err := service.ApplyCommandBatch(ctx, builderapp.NewActor("user_test", nil), builderapp.CommandBatch{DocumentID: stored.Document.ID, BaseRevision: 0, PageID: stored.Document.Pages[0].ID, BasePageRevision: &basePage, IdempotencyKey: "lock-order-key", Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "lock ordered"}}}})
 		applyDone <- err
 	}()
 	var earlyApply bool
@@ -500,6 +534,95 @@ func TestMySQLBuilderCommandProjectDocumentLockOrderAvoidsDeadlock(t *testing.T)
 	}
 	if applyErr != nil {
 		t.Fatalf("ordered apply: %v", applyErr)
+	}
+}
+
+func TestMySQLBuilderCommandIdempotencyConcurrentDuplicateIncrementsOnce(t *testing.T) {
+	db := builderIntegrationDB(t)
+	db.SetMaxOpenConns(1)
+	firstInner := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, firstInner, "command_idempotency")
+
+	secondDB, err := sql.Open("mysql", strings.TrimSpace(os.Getenv("BUILDER_MYSQL_TEST_DSN")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = secondDB.Close() })
+	if err := secondDB.PingContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	secondTransactions := NewMySQLTransactions(secondDB, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+
+	reached, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFirst := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseFirst()
+	firstTransactions := &postCommitBarrierTransactions{inner: firstInner, reached: reached, release: release}
+	now := stored.UpdatedAt.Add(time.Second)
+	firstService, err := builderapp.NewService(firstTransactions, integrationClock{now}, &integrationIDGenerator{values: []string{"brec_command_first", "brec_command_token_first"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondService, err := builderapp.NewService(secondTransactions, integrationClock{now}, &integrationIDGenerator{values: []string{"brec_command_second", "brec_command_token_second", "brec_command_replay", "brec_command_token_replay"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	basePage := uint64(0)
+	batch := builderapp.CommandBatch{DocumentID: stored.Document.ID, BaseRevision: 0, PageID: stored.Document.Pages[0].ID, BasePageRevision: &basePage, ClientSessionID: "mysql-barrier", IdempotencyKey: "concurrent-command-key", Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "only once"}}}}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	type applyOutcome struct {
+		result builderapp.CommandBatchResult
+		err    error
+	}
+	firstDone := make(chan applyOutcome, 1)
+	go func() {
+		result, err := firstService.ApplyCommandBatch(ctx, builderapp.NewActor("user_test", nil), batch)
+		firstDone <- applyOutcome{result: result, err: err}
+	}()
+	select {
+	case <-reached:
+	case outcome := <-firstDone:
+		t.Fatalf("first request ended before reservation barrier: result=%#v err=%v", outcome.result, outcome.err)
+	case <-ctx.Done():
+		t.Fatalf("first reservation barrier timeout: %v", ctx.Err())
+	}
+
+	secondDone := make(chan applyOutcome, 1)
+	go func() {
+		result, err := secondService.ApplyCommandBatch(ctx, builderapp.NewActor("user_test", nil), batch)
+		secondDone <- applyOutcome{result: result, err: err}
+	}()
+	select {
+	case outcome := <-secondDone:
+		if !errors.Is(outcome.err, builderapp.ErrRequestInProgress) {
+			t.Fatalf("concurrent duplicate result=%#v err=%v", outcome.result, outcome.err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("concurrent duplicate timeout: %v", ctx.Err())
+	}
+	releaseFirst()
+	var first applyOutcome
+	select {
+	case first = <-firstDone:
+		if first.err != nil || first.result.Revision != 1 {
+			t.Fatalf("first command completion: result=%#v err=%v", first.result, first.err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("first command completion timeout: %v", ctx.Err())
+	}
+
+	replay, err := secondService.ApplyCommandBatch(ctx, builderapp.NewActor("user_test", nil), batch)
+	if err != nil || !replay.Replay || replay.Revision != 1 || replay.Response.ETag != first.result.Response.ETag || !reflect.DeepEqual(replay.Response.JSON, first.result.Response.JSON) {
+		t.Fatalf("completed duplicate replay: result=%#v err=%v", replay, err)
+	}
+	current, err := secondTransactions.ReadStore().GetDocument(ctx, stored.Document.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Revision != 1 || current.Document.Revision != 1 || current.PageRevisions[stored.Document.Pages[0].ID] != 1 {
+		t.Fatalf("duplicate incremented more than once: revision=%d builder=%d pages=%v", current.Revision, current.Document.Revision, current.PageRevisions)
 	}
 }
 
@@ -749,6 +872,95 @@ func TestMySQLBuilderRepositoryValidatesReceiptPageOwnership(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestMySQLBuilderReceiptReservationDoesNotReverseDocumentPageLocks(t *testing.T) {
+	db := builderIntegrationDB(t)
+	db.SetMaxOpenConns(6)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "receipt_lock_order")
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+
+	blocker, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockerOpen := true
+	defer func() {
+		if blockerOpen {
+			_ = blocker.Rollback()
+		}
+	}()
+	var lockedDocument string
+	if err := blocker.QueryRowContext(ctx, `SELECT id FROM yk_builder_documents WHERE id=? FOR UPDATE`, stored.Document.ID).Scan(&lockedDocument); err != nil {
+		t.Fatal(err)
+	}
+
+	secondDB, err := sql.Open("mysql", strings.TrimSpace(os.Getenv("BUILDER_MYSQL_TEST_DSN")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = secondDB.Close() })
+	secondTransactions := NewMySQLTransactions(secondDB, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	now := stored.UpdatedAt.Add(time.Second)
+	request := builderapp.ReceiptReservation{ID: "receipt_lock_order", DocumentID: stored.Document.ID, IdempotencyKey: "lock-order-new-key", RequestFingerprint: strings.Repeat("d", 64), PageID: stored.Document.Pages[0].ID, ProcessingToken: strings.Repeat("e", 64), ProcessingExpiresAt: now.Add(time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: now.Add(time.Hour), CreatedAt: now}
+	reserveDone := make(chan error, 1)
+	go func() {
+		reserveDone <- secondTransactions.WithinTransaction(ctx, func(store builderapp.Store) error {
+			_, err := store.ReserveReceipt(ctx, request)
+			return err
+		})
+	}()
+
+	insertObserved := false
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for !insertObserved {
+		select {
+		case err := <-reserveDone:
+			_ = blocker.Rollback()
+			blockerOpen = false
+			t.Fatalf("reservation ended before document lock released: %v", err)
+		case <-poll.C:
+			var count int
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE DB=DATABASE() AND INFO LIKE 'INSERT INTO yk_builder_command_receipts%'`).Scan(&count); err != nil {
+				_ = blocker.Rollback()
+				blockerOpen = false
+				t.Fatalf("inspect reservation wait: %v", err)
+			}
+			insertObserved = count > 0
+		case <-ctx.Done():
+			_ = blocker.Rollback()
+			blockerOpen = false
+			t.Fatalf("reservation insert was not observed: %v", ctx.Err())
+		}
+	}
+
+	probe, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lockedPage string
+	probeErr := probe.QueryRowContext(ctx, `SELECT id FROM yk_builder_pages WHERE document_id=? AND id=? FOR UPDATE NOWAIT`, stored.Document.ID, stored.Document.Pages[0].ID).Scan(&lockedPage)
+	_ = probe.Rollback()
+	if err := blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	blockerOpen = false
+	var reserveErr error
+	select {
+	case reserveErr = <-reserveDone:
+	case <-ctx.Done():
+		reserveErr = ctx.Err()
+	}
+	if probeErr != nil {
+		t.Fatalf("transaction A held page write lock while waiting for document: %v", probeErr)
+	}
+	if reserveErr != nil {
+		t.Fatalf("reservation after document release: %v", reserveErr)
 	}
 }
 

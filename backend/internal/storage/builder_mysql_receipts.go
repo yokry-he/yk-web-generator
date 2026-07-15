@@ -23,6 +23,12 @@ type receiptResponseEnvelope struct {
 
 var stableReceiptErrorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
+// Transaction A only validates diagnostic ownership before inserting a new
+// receipt. It must not take a page write lock: transaction B locks the receipt,
+// project, document, and then pages, and repeats the ownership check against
+// that locked aggregate before mutation.
+const receiptPageOwnershipQuery = `SELECT id FROM yk_builder_pages WHERE document_id=? AND id=?`
+
 func (s *mySQLBuilderStore) ReserveReceipt(ctx context.Context, request builderapp.ReceiptReservation) (builderapp.ReceiptReservationResult, error) {
 	if err := s.requireTransaction(); err != nil {
 		return builderapp.ReceiptReservationResult{}, err
@@ -166,7 +172,7 @@ func (s *mySQLBuilderStore) validateReceiptPage(ctx context.Context, documentID,
 		return nil
 	}
 	var found string
-	err := s.exec.QueryRowContext(ctx, `SELECT id FROM yk_builder_pages WHERE document_id=? AND id=? FOR UPDATE`, documentID, pageID).Scan(&found)
+	err := s.exec.QueryRowContext(ctx, receiptPageOwnershipQuery, documentID, pageID).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("receipt page does not belong to document: %w", builderapp.ErrValidation)
 	}

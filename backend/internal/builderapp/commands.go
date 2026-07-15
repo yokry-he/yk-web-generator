@@ -159,150 +159,277 @@ func planCommandBatch(document builder.Document, registry *builder.Registry, com
 	return working, scope, nil
 }
 
-// ApplyCommandBatch executes a public batch against the latest locked
-// aggregate. Idempotency reservation and replay are intentionally Task 8.
+// ApplyCommandBatch reserves a short processing lease before entering the
+// aggregate transaction. Public callers cannot bypass idempotency: transport
+// validation is defense in depth, not the application boundary.
 func (service *Service) ApplyCommandBatch(ctx context.Context, actor Actor, request CommandBatch) (CommandBatchResult, error) {
-	if service == nil || strings.TrimSpace(actor.ID) == "" || !ValidRepositoryID(request.DocumentID) {
-		return CommandBatchResult{}, fmt.Errorf("builder command batch arguments: %w", ErrInvalidArgument)
-	}
-	if len(request.Commands) < 1 || len(request.Commands) > service.limits.MaxCommands || len(request.Commands) > 100 {
-		return CommandBatchResult{}, fmt.Errorf("builder command count is outside 1..100: %w", ErrLimitExceeded)
-	}
-	if request.BaseRevision > MaxJavaScriptSafeInteger || request.BasePageRevision != nil && *request.BasePageRevision > MaxJavaScriptSafeInteger {
-		return CommandBatchResult{}, ErrRevisionOutOfRange
-	}
-	batch, err := request.Clone()
+	batch, projection, err := service.prepareCommandBatch(ctx, actor, request)
 	if err != nil {
 		return CommandBatchResult{}, err
 	}
+	if err := validateIdempotencyKey(batch.IdempotencyKey); err != nil {
+		return CommandBatchResult{}, err
+	}
+	canonical, fingerprint, err := commandBatchFingerprint(batch)
+	if err != nil {
+		return CommandBatchResult{}, err
+	}
+	batch.RequestFingerprint = fingerprint
+	reservation, err := service.newReceiptReservation(batch, canonical, fingerprint)
+	if err != nil {
+		return CommandBatchResult{}, err
+	}
+	var reserved ReceiptReservationResult
+	if err := service.transactions.WithinTransaction(ctx, func(store Store) error {
+		var reserveErr error
+		reserved, reserveErr = store.ReserveReceipt(ctx, reservation)
+		return reserveErr
+	}); err != nil {
+		return CommandBatchResult{}, err
+	}
+	switch reserved.Disposition {
+	case ReceiptReplay:
+		return replayCommandReceipt(reserved.Receipt)
+	case ReceiptBusy:
+		return CommandBatchResult{}, ErrRequestInProgress
+	case ReceiptReserved:
+	default:
+		return CommandBatchResult{}, fmt.Errorf("builder receipt disposition is invalid: %w", ErrPersistenceUnavailable)
+	}
+
+	var result CommandBatchResult
+	var domainErr error
+	err = service.transactions.WithinTransaction(ctx, func(store Store) error {
+		receipt, err := store.LockReceipt(ctx, batch.DocumentID, batch.IdempotencyKey)
+		if err != nil {
+			return err
+		}
+		if receipt.Status != ReceiptProcessing || receipt.RequestFingerprint != fingerprint || receipt.ProcessingToken != reservation.ProcessingToken {
+			return ErrProcessingTokenLost
+		}
+		result, err = service.applyCommandBatchInStore(ctx, actor, projection, batch, store)
+		if err != nil {
+			if !replayableCommandError(err) {
+				return err
+			}
+			domainErr = err
+			response, responseErr := commandFailureResponse(err)
+			if responseErr != nil {
+				return responseErr
+			}
+			result = CommandBatchResult{Response: response}
+			completedAt := service.clock.Now().UTC()
+			receipt.Status = ReceiptFailed
+			receipt.ResponseOutcome = response.Outcome
+			receipt.ResponseErrorCode = response.ErrorCode
+			receipt.ResponseETag = response.ETag
+			receipt.ResponseJSON = append([]byte(nil), response.JSON...)
+			receipt.ExpiresAt = completedAt.Add(service.limits.ReceiptRetention)
+			receipt.CompletedAt = &completedAt
+			return store.CompleteReceipt(ctx, receipt)
+		}
+		response, err := commandSuccessResponse(result)
+		if err != nil {
+			return err
+		}
+		result.Response = response
+		completedAt := service.clock.Now().UTC()
+		receipt.Status = ReceiptCompleted
+		receipt.ResultRevision = cloneUint64Pointer(&result.Revision)
+		if receipt.PageID != "" {
+			pageRevision, ok := result.PageRevisions[receipt.PageID]
+			if !ok {
+				return fmt.Errorf("builder command result page revision is missing: %w", ErrValidation)
+			}
+			receipt.ResultPageRevision = cloneUint64Pointer(&pageRevision)
+		}
+		receipt.ResponseOutcome = response.Outcome
+		receipt.ResponseErrorCode = response.ErrorCode
+		receipt.ResponseETag = response.ETag
+		receipt.ResponseJSON = append([]byte(nil), response.JSON...)
+		receipt.ExpiresAt = completedAt.Add(service.limits.ReceiptRetention)
+		receipt.CompletedAt = &completedAt
+		return store.CompleteReceipt(ctx, receipt)
+	})
+	if err != nil {
+		return CommandBatchResult{}, err
+	}
+	if domainErr != nil {
+		return result, domainErr
+	}
+	return result.Clone()
+}
+
+// applyCommandBatchOnce is the private non-idempotent core harness retained
+// for focused command-planning tests. Production entry points use
+// ApplyCommandBatch; the idempotent transaction B calls applyCommandBatchInStore.
+func (service *Service) applyCommandBatchOnce(ctx context.Context, actor Actor, request CommandBatch) (CommandBatchResult, error) {
+	batch, projection, err := service.prepareCommandBatch(ctx, actor, request)
+	if err != nil {
+		return CommandBatchResult{}, err
+	}
+	var result CommandBatchResult
+	err = service.transactions.WithinTransaction(ctx, func(store Store) error {
+		var applyErr error
+		result, applyErr = service.applyCommandBatchInStore(ctx, actor, projection, batch, store)
+		return applyErr
+	})
+	if err != nil {
+		return CommandBatchResult{}, err
+	}
+	return result.Clone()
+}
+
+func (service *Service) prepareCommandBatch(ctx context.Context, actor Actor, request CommandBatch) (CommandBatch, DocumentProjectAccess, error) {
+	if service == nil || strings.TrimSpace(actor.ID) == "" || !ValidRepositoryID(request.DocumentID) {
+		return CommandBatch{}, DocumentProjectAccess{}, fmt.Errorf("builder command batch arguments: %w", ErrInvalidArgument)
+	}
+	if len(request.Commands) < 1 || len(request.Commands) > service.limits.MaxCommands || len(request.Commands) > 100 {
+		return CommandBatch{}, DocumentProjectAccess{}, fmt.Errorf("builder command count is outside 1..100: %w", ErrLimitExceeded)
+	}
+	if request.BaseRevision > MaxJavaScriptSafeInteger || request.BasePageRevision != nil && *request.BasePageRevision > MaxJavaScriptSafeInteger {
+		return CommandBatch{}, DocumentProjectAccess{}, ErrRevisionOutOfRange
+	}
+	batch, err := request.Clone()
+	if err != nil {
+		return CommandBatch{}, DocumentProjectAccess{}, err
+	}
 	projection, err := service.read.GetDocumentProject(ctx, batch.DocumentID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return CommandBatch{}, DocumentProjectAccess{}, ErrNotFound
+		}
+		return CommandBatch{}, DocumentProjectAccess{}, err
+	}
+	if projection.DocumentID != batch.DocumentID || !ValidRepositoryID(projection.ProjectID) || projection.ProjectCreatedBy != actor.ID && !actor.HasPermission(adminPermission) {
+		return CommandBatch{}, DocumentProjectAccess{}, ErrNotFound
+	}
+	return batch, projection, nil
+}
+
+func (service *Service) applyCommandBatchInStore(ctx context.Context, actor Actor, projection DocumentProjectAccess, batch CommandBatch, store Store) (CommandBatchResult, error) {
+	project, err := store.GetProject(ctx, projection.ProjectID, LockUpdate)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return CommandBatchResult{}, ErrNotFound
 		}
 		return CommandBatchResult{}, err
 	}
-	if projection.DocumentID != batch.DocumentID || !ValidRepositoryID(projection.ProjectID) || projection.ProjectCreatedBy != actor.ID && !actor.HasPermission(adminPermission) {
+	if project.ID != projection.ProjectID || !service.actorCanAccessProject(actor, project) {
 		return CommandBatchResult{}, ErrNotFound
 	}
-	var result CommandBatchResult
-	err = service.transactions.WithinTransaction(ctx, func(store Store) error {
-		project, err := store.GetProject(ctx, projection.ProjectID, LockUpdate)
-		if err != nil {
-			if errors.Is(err, ErrNotFound) {
-				return ErrNotFound
-			}
-			return err
+	current, err := store.GetDocument(ctx, batch.DocumentID, LockUpdate)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return CommandBatchResult{}, ErrNotFound
 		}
-		if project.ID != projection.ProjectID || !service.actorCanAccessProject(actor, project) {
-			return ErrNotFound
-		}
-		current, err := store.GetDocument(ctx, batch.DocumentID, LockUpdate)
-		if err != nil {
-			if errors.Is(err, ErrNotFound) {
-				return ErrNotFound
-			}
-			return err
-		}
-		if current.Document.ID != projection.DocumentID || current.Document.ProjectID != projection.ProjectID {
-			return ErrNotFound
-		}
-		if current.Status != DocumentDraft {
-			return fmt.Errorf("builder document is not editable: %w", ErrValidation)
-		}
-		expectedBuilderRevision, err := BuilderRevision(current.Revision)
-		if err != nil || current.Document.Revision != expectedBuilderRevision {
-			return ErrRevisionOutOfRange
-		}
-		for _, pageRevision := range current.PageRevisions {
-			if pageRevision > MaxJavaScriptSafeInteger {
-				return ErrRevisionOutOfRange
+		return CommandBatchResult{}, err
+	}
+	if current.Document.ID != projection.DocumentID || current.Document.ProjectID != projection.ProjectID {
+		return CommandBatchResult{}, ErrNotFound
+	}
+	if current.Status != DocumentDraft {
+		return CommandBatchResult{}, fmt.Errorf("builder document is not editable: %w", ErrValidation)
+	}
+	if batch.PageID != "" {
+		belongs := false
+		for _, page := range current.Document.Pages {
+			if page.ID == batch.PageID {
+				belongs = true
+				break
 			}
 		}
-		registry, err := service.registry.RegistryFor(current.Document.TemplatePackageID)
-		if err != nil {
-			return err
+		if !belongs {
+			return CommandBatchResult{}, fmt.Errorf("command page does not belong to locked document: %w", ErrValidation)
 		}
-		working, scope, err := planCommandBatch(current.Document, registry, batch.Commands)
-		if err != nil {
-			return err
+	}
+	expectedBuilderRevision, err := BuilderRevision(current.Revision)
+	if err != nil || current.Document.Revision != expectedBuilderRevision {
+		return CommandBatchResult{}, ErrRevisionOutOfRange
+	}
+	for _, pageRevision := range current.PageRevisions {
+		if pageRevision > MaxJavaScriptSafeInteger {
+			return CommandBatchResult{}, ErrRevisionOutOfRange
 		}
-		if err := validateClaimedCommandScope(batch, scope); err != nil {
-			return err
-		}
-		if scope.Global {
-			if current.Revision != batch.BaseRevision {
-				return ErrDocumentConflict
-			}
-		} else {
-			pageRevision, ok := current.PageRevisions[scope.PageID]
-			if !ok {
-				return ErrNotFound
-			}
-			if pageRevision != *batch.BasePageRevision {
-				return ErrPageConflict
-			}
-			if pageRevision >= MaxJavaScriptSafeInteger {
-				return ErrRevisionOutOfRange
-			}
-		}
-		if current.Revision >= MaxJavaScriptSafeInteger {
-			return ErrRevisionOutOfRange
-		}
-		working.ID = current.Document.ID
-		working.ProjectID = current.Document.ProjectID
-		working.TemplatePackageID = current.Document.TemplatePackageID
-		working.Revision = expectedBuilderRevision + 1
-		if problems := builder.ValidateDocument(working, registry); len(problems) != 0 {
-			return fmt.Errorf("validate builder command result %s at %s: %w", problems[0].Code, problems[0].Path, ErrValidation)
-		}
-		if err := validateCreateDocumentPageCount(working, service.limits); err != nil {
-			return err
-		}
-		if err := validatePersistentDocumentPages(working); err != nil {
-			return err
-		}
-		if err := validateCanonicalPageSizes(working, service.limits); err != nil {
-			return err
-		}
-		next := current
-		next.Document = working
-		next.Revision++
-		next.UpdatedBy = actor.ID
-		next.UpdatedAt = service.clock.Now().UTC()
-		save := SaveSet{Global: scope.Global, Pages: PageWriteNone}
-		if scope.Restore {
-			revisions := make(map[string]uint64, len(working.Pages))
-			for _, page := range working.Pages {
-				if prior, ok := current.PageRevisions[page.ID]; ok {
-					if prior >= MaxJavaScriptSafeInteger {
-						return ErrRevisionOutOfRange
-					}
-					revisions[page.ID] = prior + 1
-				} else {
-					revisions[page.ID] = 0
-				}
-			}
-			next.PageRevisions = revisions
-			save.Pages = PageWriteReplaceAll
-		} else if !scope.Global {
-			next.PageRevisions = cloneRevisionMap(current.PageRevisions)
-			next.PageRevisions[scope.PageID]++
-			save.Pages = PageWriteChanged
-			save.ChangedPageIDs = []string{scope.PageID}
-		}
-		if err := store.SaveDocument(ctx, next, save); err != nil {
-			return err
-		}
-		owned, err := next.Clone()
-		if err != nil {
-			return err
-		}
-		result = CommandBatchResult{Document: owned.Document, Revision: owned.Revision, PageRevisions: owned.PageRevisions}
-		return nil
-	})
+	}
+	registry, err := service.registry.RegistryFor(current.Document.TemplatePackageID)
 	if err != nil {
 		return CommandBatchResult{}, err
 	}
-	return result.Clone()
+	working, scope, err := planCommandBatch(current.Document, registry, batch.Commands)
+	if err != nil {
+		return CommandBatchResult{}, err
+	}
+	if err := validateClaimedCommandScope(batch, scope); err != nil {
+		return CommandBatchResult{}, err
+	}
+	if scope.Global {
+		if current.Revision != batch.BaseRevision {
+			return CommandBatchResult{}, ErrDocumentConflict
+		}
+	} else {
+		pageRevision, ok := current.PageRevisions[scope.PageID]
+		if !ok {
+			return CommandBatchResult{}, ErrNotFound
+		}
+		if pageRevision != *batch.BasePageRevision {
+			return CommandBatchResult{}, ErrPageConflict
+		}
+		if pageRevision >= MaxJavaScriptSafeInteger {
+			return CommandBatchResult{}, ErrRevisionOutOfRange
+		}
+	}
+	if current.Revision >= MaxJavaScriptSafeInteger {
+		return CommandBatchResult{}, ErrRevisionOutOfRange
+	}
+	working.ID = current.Document.ID
+	working.ProjectID = current.Document.ProjectID
+	working.TemplatePackageID = current.Document.TemplatePackageID
+	working.Revision = expectedBuilderRevision + 1
+	if problems := builder.ValidateDocument(working, registry); len(problems) != 0 {
+		return CommandBatchResult{}, fmt.Errorf("validate builder command result %s at %s: %w", problems[0].Code, problems[0].Path, ErrValidation)
+	}
+	if err := validateCreateDocumentPageCount(working, service.limits); err != nil {
+		return CommandBatchResult{}, err
+	}
+	if err := validatePersistentDocumentPages(working); err != nil {
+		return CommandBatchResult{}, err
+	}
+	if err := validateCanonicalPageSizes(working, service.limits); err != nil {
+		return CommandBatchResult{}, err
+	}
+	next := current
+	next.Document = working
+	next.Revision++
+	next.UpdatedBy = actor.ID
+	next.UpdatedAt = service.clock.Now().UTC()
+	save := SaveSet{Global: scope.Global, Pages: PageWriteNone}
+	if scope.Restore {
+		revisions := make(map[string]uint64, len(working.Pages))
+		for _, page := range working.Pages {
+			if prior, ok := current.PageRevisions[page.ID]; ok {
+				if prior >= MaxJavaScriptSafeInteger {
+					return CommandBatchResult{}, ErrRevisionOutOfRange
+				}
+				revisions[page.ID] = prior + 1
+			} else {
+				revisions[page.ID] = 0
+			}
+		}
+		next.PageRevisions = revisions
+		save.Pages = PageWriteReplaceAll
+	} else if !scope.Global {
+		next.PageRevisions = cloneRevisionMap(current.PageRevisions)
+		next.PageRevisions[scope.PageID]++
+		save.Pages = PageWriteChanged
+		save.ChangedPageIDs = []string{scope.PageID}
+	}
+	if err := store.SaveDocument(ctx, next, save); err != nil {
+		return CommandBatchResult{}, err
+	}
+	owned, err := next.Clone()
+	if err != nil {
+		return CommandBatchResult{}, err
+	}
+	return CommandBatchResult{Document: owned.Document, Revision: owned.Revision, PageRevisions: owned.PageRevisions}, nil
 }
