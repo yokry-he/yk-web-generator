@@ -1833,6 +1833,191 @@ func TestMySQLBuilderRepositoryTemplatesAppendAndProtectIdentity(t *testing.T) {
 	}
 }
 
+func TestMySQLBuilderServiceSavesAndClonesPersonalTemplateAtomically(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "task10_personal")
+	now := stored.UpdatedAt.Add(time.Minute)
+	saveService, err := builderapp.NewService(transactions, integrationClock{now}, &integrationIDGenerator{values: []string{"btpl_task10_personal", "btplv_task10_v1"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveRequest := builderapp.SavePersonalTemplateRequest{DocumentID: stored.Document.ID, BaseRevision: 0, Name: "Personal", Slug: "task10-personal", Description: "saved", ReleaseNotes: "v1"}
+	first, err := saveService.SavePersonalTemplate(t.Context(), builderapp.NewActor("user_test", nil), saveRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveRequest.TemplateID = first.TemplateID
+	duplicate, err := saveService.SavePersonalTemplate(t.Context(), builderapp.NewActor("user_test", nil), saveRequest)
+	if err != nil || duplicate.ID != first.ID {
+		t.Fatalf("template checksum reuse=%#v err=%v", duplicate, err)
+	}
+	var versionCount int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM yk_builder_template_versions WHERE template_id=?`, first.TemplateID).Scan(&versionCount); err != nil || versionCount != 1 {
+		t.Fatalf("template versions=%d err=%v", versionCount, err)
+	}
+
+	cloneIDs := []string{"project_task10_clone", "bdoc_task10_clone", "bpage_task10_clone", "bnode_task10_root", "bnode_task10_section", "bnode_task10_container", "bnode_task10_hero"}
+	cloneService, err := builderapp.NewService(transactions, integrationClock{now.Add(time.Minute)}, &integrationIDGenerator{values: cloneIDs}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := uint64(1)
+	cloneRequest := builderapp.CloneTemplateRequest{TemplateID: first.TemplateID, TemplateVersion: &version, ProjectName: "Clone", ProjectDescription: "exact", StackJSON: json.RawMessage(`{"runtime":"vue"}`), FeaturesJSON: json.RawMessage(`{"cms":true}`), VariablesJSON: json.RawMessage(`{"brand":"blue"}`), ProjectStatus: "draft"}
+	clone, err := cloneService.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), cloneRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted, err := transactions.ReadStore().GetDocument(t.Context(), clone.Document.Document.ID)
+	if err != nil || persisted.SourceTemplateID != first.TemplateID || persisted.SourceTemplateVersionNumber == nil || *persisted.SourceTemplateVersionNumber != 1 || persisted.Revision != 0 || persisted.Document.Pages[0].ID == stored.Document.Pages[0].ID || persisted.Document.Pages[0].Root.ID == stored.Document.Pages[0].Root.ID {
+		t.Fatalf("persisted clone=%#v err=%v", persisted, err)
+	}
+
+	rollbackIDs := []string{"project_task10_rollback", clone.Document.Document.ID, "bpage_task10_rollback", "bnode_task10_rollback_root", "bnode_task10_rollback_section", "bnode_task10_rollback_container", "bnode_task10_rollback_hero"}
+	rollbackService, err := builderapp.NewService(transactions, integrationClock{now.Add(2 * time.Minute)}, &integrationIDGenerator{values: rollbackIDs}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rollbackService.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), cloneRequest); err == nil {
+		t.Fatal("clone collision unexpectedly succeeded")
+	}
+	var rollbackProjects int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM yk_projects WHERE id='project_task10_rollback'`).Scan(&rollbackProjects); err != nil || rollbackProjects != 0 {
+		t.Fatalf("failed clone left project=%d err=%v", rollbackProjects, err)
+	}
+}
+
+func TestMySQLBuilderCloneRejectsLegacyRawWithoutMutatingTemplateSnapshot(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "task10_legacy_template")
+	now := stored.UpdatedAt.Add(time.Minute)
+	service, err := builderapp.NewService(transactions, integrationClock{now}, &integrationIDGenerator{values: []string{"btpl_task10_legacy", "btplv_task10_legacy_v1"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := service.SavePersonalTemplate(t.Context(), builderapp.NewActor("user_test", nil), builderapp.SavePersonalTemplateRequest{DocumentID: stored.Document.ID, BaseRevision: 0, Name: "Legacy", Slug: "task10-legacy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(version.DocumentJSON))
+	decoder.UseNumber()
+	if err := decoder.Decode(&raw); err != nil {
+		t.Fatal(err)
+	}
+	raw["legacyUnknown"] = map[string]any{"kept": true}
+	legacy, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyHash := snapshotDigest(legacy)
+	legacyEnvelope, err := encodeLosslessJSONWithinLimit(legacy, builderapp.DefaultLimits().MaxSnapshotJSONBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_template_versions SET document_json=?,content_sha256=? WHERE id=?`, legacyEnvelope, legacyHash, version.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	requested := uint64(1)
+	_, err = service.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), builderapp.CloneTemplateRequest{TemplateID: version.TemplateID, TemplateVersion: &requested, ProjectName: "Rejected", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft"})
+	if !errors.Is(err, builderapp.ErrValidation) || !strings.Contains(err.Error(), "migrate raw template version") {
+		t.Fatalf("legacy template did not reach raw migration boundary: %v", err)
+	}
+	var afterEnvelope []byte
+	var afterHash string
+	if err := db.QueryRowContext(t.Context(), `SELECT document_json,content_sha256 FROM yk_builder_template_versions WHERE id=?`, version.ID).Scan(&afterEnvelope, &afterHash); err != nil || !bytes.Equal(afterEnvelope, legacyEnvelope) || afterHash != legacyHash {
+		t.Fatalf("rejected clone mutated template snapshot: bytesEqual=%v hash=%s err=%v", bytes.Equal(afterEnvelope, legacyEnvelope), afterHash, err)
+	}
+	var projectCount int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM yk_projects WHERE name='Rejected'`).Scan(&projectCount); err != nil || projectCount != 0 {
+		t.Fatalf("rejected clone persisted project=%d err=%v", projectCount, err)
+	}
+}
+
+func TestMySQLBuilderServiceConcurrentPersonalTemplateSaveAllocatesOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db := builderIntegrationDB(t)
+	db.SetMaxOpenConns(2)
+	firstTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, firstTransactions, "task10_concurrent")
+	now := stored.UpdatedAt.Add(time.Minute)
+	seedService, err := builderapp.NewService(firstTransactions, integrationClock{now}, &integrationIDGenerator{values: []string{"btpl_task10_concurrent", "btplv_task10_concurrent_v1"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := seedService.SavePersonalTemplate(ctx, builderapp.NewActor("user_test", nil), builderapp.SavePersonalTemplateRequest{DocumentID: stored.Document.ID, BaseRevision: 0, Name: "Concurrent", Slug: "task10-concurrent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := firstTransactions.ReadStore().GetDocument(ctx, stored.Document.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Revision, current.Document.Revision = 1, 1
+	current.PageRevisions[current.Document.Pages[0].ID] = 1
+	current.Document.Pages[0].Root.Props["concurrent"] = true
+	current.UpdatedAt = now.Add(time.Second)
+	if err := firstTransactions.WithinTransaction(ctx, func(store builderapp.Store) error {
+		return store.SaveDocument(ctx, current, builderapp.SaveSet{Pages: builderapp.PageWriteChanged, ChangedPageIDs: []string{current.Document.Pages[0].ID}, AssetReferences: []builderapp.AssetReference{}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	secondDB, err := sql.Open("mysql", strings.TrimSpace(os.Getenv("BUILDER_MYSQL_TEST_DSN")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondDB.SetMaxOpenConns(2)
+	t.Cleanup(func() { _ = secondDB.Close() })
+	if err := secondDB.PingContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	secondTransactions := NewMySQLTransactions(secondDB, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	ready, release := make(chan struct{}, 2), make(chan struct{})
+	firstBarrier := transactionEntryBarrier{inner: firstTransactions, ready: ready, release: release}
+	secondBarrier := transactionEntryBarrier{inner: secondTransactions, ready: ready, release: release}
+	firstService, _ := builderapp.NewService(firstBarrier, integrationClock{now.Add(2 * time.Second)}, &integrationIDGenerator{values: []string{"btplv_task10_concurrent_a"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	secondService, _ := builderapp.NewService(secondBarrier, integrationClock{now.Add(2 * time.Second)}, &integrationIDGenerator{values: []string{"btplv_task10_concurrent_b"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	type outcome struct {
+		version builderapp.StoredTemplateVersion
+		err     error
+	}
+	results := make(chan outcome, 2)
+	request := builderapp.SavePersonalTemplateRequest{DocumentID: stored.Document.ID, TemplateID: seed.TemplateID, BaseRevision: 1, Name: "Concurrent", Slug: "task10-concurrent"}
+	for _, service := range []*builderapp.Service{firstService, secondService} {
+		service := service
+		go func() {
+			version, err := service.SavePersonalTemplate(ctx, builderapp.NewActor("user_test", nil), request)
+			results <- outcome{version, err}
+		}()
+	}
+	for reached := 0; reached < 2; reached++ {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			t.Fatalf("template saves did not reach transaction boundary: %v", ctx.Err())
+		}
+	}
+	close(release)
+	var outcomes [2]outcome
+	for index := range outcomes {
+		select {
+		case outcomes[index] = <-results:
+		case <-ctx.Done():
+			t.Fatalf("template save did not finish: %v", ctx.Err())
+		}
+	}
+	if outcomes[0].err != nil || outcomes[1].err != nil || outcomes[0].version.ID != outcomes[1].version.ID || outcomes[0].version.VersionNumber != 2 || outcomes[1].version.VersionNumber != 2 {
+		t.Fatalf("concurrent template saves=%#v", outcomes)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM yk_builder_template_versions WHERE template_id=?`, seed.TemplateID).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("concurrent template version count=%d err=%v", count, err)
+	}
+}
+
 func TestMySQLBuilderRepositorySaveModesAndConflicts(t *testing.T) {
 	db := builderIntegrationDB(t)
 	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())

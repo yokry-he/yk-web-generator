@@ -1,0 +1,281 @@
+package builderapp
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"yk-web-generator/backend/internal/builder"
+)
+
+func snapshotSHAForTest(payload []byte) string {
+	digest := sha256.Sum256(payload)
+	return hex.EncodeToString(digest[:])
+}
+
+func TestSavePersonalTemplateCreatesImmutableVersionAndReusesChecksum(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	document := builder.FixtureDocument()
+	document.ID, document.ProjectID, document.Revision = "bdoc_personal_save", "project_personal_save", 3
+	transactions.store.projects[document.ProjectID] = StoredProject{ID: document.ProjectID, CreatedBy: "owner"}
+	transactions.store.documents[document.ID] = storedDocumentForTest(document, 3, "owner")
+	ids := &recordingIDGenerator{values: []string{"btpl_personal", "btplv_personal_v1"}}
+	service := mustService(t, transactions, ids, DefaultLimits())
+	request := SavePersonalTemplateRequest{DocumentID: document.ID, BaseRevision: 3, Name: "Portfolio", Slug: "my-portfolio", Description: "Personal template", ReleaseNotes: "First"}
+
+	first, err := service.SavePersonalTemplate(t.Context(), NewActor("owner", nil), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Template.Kind != TemplatePersonal || first.Template.OwnerID != "owner" || first.Template.Slug != request.Slug || first.VersionNumber != 1 || first.CreatedBy != "owner" || first.SchemaVersion != builder.BuilderSchemaVersion || len(first.DocumentJSON) == 0 {
+		t.Fatalf("saved personal version=%#v", first)
+	}
+	if !reflect.DeepEqual(transactions.store.lockOrder, []string{"project", "document"}) {
+		t.Fatalf("save lock order=%v", transactions.store.lockOrder)
+	}
+	request.TemplateID = first.TemplateID
+	second, err := service.SavePersonalTemplate(t.Context(), NewActor("owner", nil), request)
+	if err != nil || !reflect.DeepEqual(first, second) || transactions.store.templateCreateCalls != 1 || len(ids.prefixes) != 2 {
+		t.Fatalf("checksum reuse first=%#v second=%#v err=%v creates=%d ids=%v", first, second, err, transactions.store.templateCreateCalls, ids.prefixes)
+	}
+}
+
+func TestSavePersonalTemplateProjectionAndIdentityAreFailClosed(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	document := builder.FixtureDocument()
+	document.ID, document.ProjectID = "bdoc_personal_projection", "project_personal_projection"
+	transactions.store.projects[document.ProjectID] = StoredProject{ID: document.ProjectID, CreatedBy: "owner"}
+	transactions.store.documents[document.ID] = storedDocumentForTest(document, 0, "owner")
+	transactions.read.documentProjects[document.ID] = DocumentProjectAccess{DocumentID: document.ID, ProjectID: document.ProjectID, ProjectCreatedBy: "other"}
+	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
+	request := SavePersonalTemplateRequest{DocumentID: document.ID, BaseRevision: 0, Name: "Private", Slug: "private"}
+	if _, err := service.SavePersonalTemplate(t.Context(), NewActor("owner", []string{adminPermission}), request); !errors.Is(err, ErrNotFound) || transactions.withinCalls != 0 {
+		t.Fatalf("projection leak err=%v transactions=%d", err, transactions.withinCalls)
+	}
+
+	transactions.read.documentProjects[document.ID] = DocumentProjectAccess{DocumentID: document.ID, ProjectID: document.ProjectID, ProjectCreatedBy: "owner"}
+	number := uint64(1)
+	payload, _ := json.Marshal(document)
+	version := StoredTemplateVersion{Template: TemplateSummary{ID: "btpl_identity", TemplatePackageID: "personal-site", OwnerID: "owner", Kind: TemplatePersonal, Slug: "stable-slug", Status: TemplateDraft, CurrentVersionNumber: &number}, ID: "btplv_identity", TemplateID: "btpl_identity", VersionNumber: 1, SchemaVersion: 1, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)}
+	transactions.store.templateVersions[serviceTemplateKey(version.TemplateID, 1)] = version
+	request.TemplateID, request.Slug = version.TemplateID, "changed-slug"
+	if _, err := service.SavePersonalTemplate(t.Context(), NewActor("owner", nil), request); !errors.Is(err, ErrTemplateImmutable) {
+		t.Fatalf("personal identity mutation error=%v", err)
+	}
+}
+
+func TestSavePersonalTemplateRejectsVersionOverflowWithoutAllocatingID(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	document := builder.FixtureDocument()
+	document.ID, document.ProjectID = "bdoc_personal_max", "project_personal_max"
+	document.Pages[0].Root.Props["changed"] = true
+	transactions.store.projects[document.ProjectID] = StoredProject{ID: document.ProjectID, CreatedBy: "owner"}
+	transactions.store.documents[document.ID] = storedDocumentForTest(document, 1, "owner")
+	old := document
+	old.Pages[0].Root.Props["changed"] = false
+	payload, _ := json.Marshal(old)
+	latest := uint64(MaxJavaScriptSafeInteger)
+	version := StoredTemplateVersion{Template: TemplateSummary{ID: "btpl_max", TemplatePackageID: "personal-site", OwnerID: "owner", Kind: TemplatePersonal, Name: "Max", Slug: "max", Status: TemplateDraft, CurrentVersionNumber: &latest}, ID: "btplv_max", TemplateID: "btpl_max", VersionNumber: latest, SchemaVersion: 1, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)}
+	transactions.store.templateVersions[serviceTemplateKey(version.TemplateID, latest)] = version
+	ids := &recordingIDGenerator{}
+	service := mustService(t, transactions, ids, DefaultLimits())
+	_, err := service.SavePersonalTemplate(t.Context(), NewActor("owner", nil), SavePersonalTemplateRequest{DocumentID: document.ID, TemplateID: version.TemplateID, BaseRevision: 1, Name: "Max", Slug: "max"})
+	if !errors.Is(err, ErrRevisionOutOfRange) || len(ids.prefixes) != 0 {
+		t.Fatalf("overflow save err=%v ids=%v", err, ids.prefixes)
+	}
+}
+
+func TestSavePersonalTemplateHidesOfficialAndRejectsInvalidSlug(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	document := builder.FixtureDocument()
+	document.ID, document.ProjectID = "bdoc_personal_hidden", "project_personal_hidden"
+	transactions.store.projects[document.ProjectID] = StoredProject{ID: document.ProjectID, CreatedBy: "owner"}
+	transactions.store.documents[document.ID] = storedDocumentForTest(document, 0, "owner")
+	payload, _ := json.Marshal(document)
+	number := uint64(1)
+	official := StoredTemplateVersion{Template: TemplateSummary{ID: "btpl_official", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Status: TemplatePublished, CurrentVersionNumber: &number}, ID: "btplv_official", TemplateID: "btpl_official", VersionNumber: 1, SchemaVersion: 1, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)}
+	transactions.store.templateVersions[serviceTemplateKey(official.TemplateID, 1)] = official
+	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
+	base := SavePersonalTemplateRequest{DocumentID: document.ID, TemplateID: official.TemplateID, BaseRevision: 0, Name: "No", Slug: "valid-slug"}
+	if _, err := service.SavePersonalTemplate(t.Context(), NewActor("owner", []string{templatesWritePermission}), base); !errors.Is(err, ErrTemplateImmutable) {
+		t.Fatalf("official template mutation error: %v", err)
+	}
+	base.TemplateID = ""
+	for _, slug := range []string{"Upper", "under_score", "-leading", "trailing-", strings.Repeat("a", 81)} {
+		base.Slug = slug
+		if _, err := service.SavePersonalTemplate(t.Context(), NewActor("owner", nil), base); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("invalid slug %q error=%v", slug, err)
+		}
+	}
+}
+
+func TestCloneTemplateCreatesNewProjectAndRemapsEveryStructuralID(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	document := builder.FixtureDocument()
+	document.Pages = append(document.Pages, clonePageWithIdentity(t, document.Pages[0], "second"))
+	document.DataSources = map[string]any{"catalog": map[string]any{"id": "home-hero-container"}}
+	document.Pages[0].Root.Bindings["title"] = builder.DataBinding{SourceID: "catalog", Path: "title"}
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := uint64(2)
+	now := time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)
+	template := TemplateSummary{ID: "btpl_clone", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Name: "Clone", Slug: "clone", Status: TemplatePublished, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}
+	old := StoredTemplateVersion{Template: template, ID: "btplv_clone_v1", TemplateID: template.ID, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: now}
+	transactions.store.templateVersions[serviceTemplateKey(template.ID, 1)] = old
+	transactions.read.templates[serviceTemplateKey(template.ID, 1)] = old
+	version := uint64(1)
+	values := append([]string{"project_clone_a", "bdoc_clone_a", "bpage_clone_a1", "bnode_clone_a1", "bnode_clone_a2", "bnode_clone_a3", "bnode_clone_a4", "bpage_clone_a2", "bnode_clone_a5", "bnode_clone_a6", "bnode_clone_a7", "bnode_clone_a8"}, []string{"project_clone_b", "bdoc_clone_b", "bpage_clone_b1", "bnode_clone_b1", "bnode_clone_b2", "bnode_clone_b3", "bnode_clone_b4", "bpage_clone_b2", "bnode_clone_b5", "bnode_clone_b6", "bnode_clone_b7", "bnode_clone_b8"}...)
+	service := mustService(t, transactions, &recordingIDGenerator{values: values}, DefaultLimits())
+	request := CloneTemplateRequest{TemplateID: template.ID, TemplateVersion: &version, ProjectName: "Cloned", ProjectDescription: "Exact", StackJSON: json.RawMessage(`{"runtime":"vue"}`), FeaturesJSON: json.RawMessage(`{"cms":true}`), VariablesJSON: json.RawMessage(`{"brand":"blue"}`), ProjectStatus: "draft"}
+
+	first, err := service.CloneTemplate(t.Context(), NewActor("reader", nil), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := service.CloneTemplate(t.Context(), NewActor("reader", nil), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Project.CreatedBy != "reader" || !reflect.DeepEqual(first.Project.StackJSON, request.StackJSON) || first.Project.Status != request.ProjectStatus {
+		t.Fatalf("cloned project=%#v", first.Project)
+	}
+	firstStored := transactions.store.documents[first.Document.Document.ID]
+	if firstStored.SourceTemplateID != template.ID || firstStored.SourceTemplateVersionNumber == nil || *firstStored.SourceTemplateVersionNumber != 1 {
+		t.Fatalf("requested old-version provenance=%#v", firstStored)
+	}
+	assertCloneStructuralIDsDisjoint(t, document, first.Document.Document, second.Document.Document)
+	if first.Document.Document.Pages[0].Root.Bindings["title"].SourceID != "catalog" || first.Document.Document.DataSources["catalog"].(map[string]any)["id"] != "home-hero-container" {
+		t.Fatalf("data binding or arbitrary data string was rewritten: %#v %#v", first.Document.Document.Pages[0].Root.Bindings, first.Document.Document.DataSources)
+	}
+	if first.Document.Revision != 0 || firstStored.Revision != 0 || firstStored.PageRevisions[first.Document.Document.Pages[0].ID] != 0 {
+		t.Fatalf("clone revisions=%#v stored=%#v", first.Document, firstStored)
+	}
+	archived := old
+	archived.Template.Kind, archived.Template.OwnerID, archived.Template.Status = TemplatePersonal, "reader", TemplateArchived
+	transactions.read.templates[serviceTemplateKey(template.ID, 1)] = archived
+	transactions.store.templateVersions[serviceTemplateKey(template.ID, 1)] = archived
+	if _, err := service.CloneTemplate(t.Context(), NewActor("reader", nil), request); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("archived personal template clone error=%v", err)
+	}
+}
+
+func TestCloneTemplateRejectsGeneratedIDCollidingWithUnvisitedSource(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	document := builder.FixtureDocument()
+	document.ID, document.ProjectID, document.Pages[0].ID = "bdoc_source_collision", "project_source_collision", "bpage_source_collision"
+	nodeIndex := 0
+	var oldDescendantID string
+	var assignNodeIDs func(*builder.Node)
+	assignNodeIDs = func(node *builder.Node) {
+		if node == nil {
+			return
+		}
+		nodeIndex++
+		node.ID = fmt.Sprintf("bnode_source_collision_%d", nodeIndex)
+		for _, children := range node.Children {
+			for _, child := range children {
+				assignNodeIDs(child)
+				if oldDescendantID == "" {
+					oldDescendantID = child.ID
+				}
+			}
+		}
+	}
+	assignNodeIDs(document.Pages[0].Root)
+	payload, _ := json.Marshal(document)
+	number := uint64(1)
+	now := time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)
+	template := TemplateSummary{ID: "btpl_collision", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Name: "Collision", Slug: "collision", Status: TemplatePublished, CurrentVersionNumber: &number, CreatedAt: now, UpdatedAt: now}
+	version := StoredTemplateVersion{Template: template, ID: "btplv_collision", TemplateID: template.ID, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: now}
+	transactions.read.templates[serviceTemplateKey(template.ID, 1)] = version
+	transactions.store.templateVersions[serviceTemplateKey(template.ID, 1)] = version
+	request := CloneTemplateRequest{TemplateID: template.ID, TemplateVersion: &number, ProjectName: "Collision", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft"}
+	for name, values := range map[string][]string{
+		"unvisited node":  {"project_collision", "bdoc_collision", "bpage_collision", oldDescendantID},
+		"source document": {"project_collision", document.ID},
+		"source project":  {document.ProjectID, "bdoc_collision"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			transactions.withinCalls = 0
+			service := mustService(t, transactions, &recordingIDGenerator{values: values}, DefaultLimits())
+			_, err := service.CloneTemplate(t.Context(), NewActor("reader", nil), request)
+			if err == nil || !strings.Contains(err.Error(), "structural identity") || transactions.withinCalls != 0 {
+				t.Fatalf("source ID collision err=%v transactions=%d", err, transactions.withinCalls)
+			}
+		})
+	}
+}
+
+func TestTemplateListAndReadAreVisibilityFailClosed(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	document := builder.FixtureDocument()
+	payload, _ := json.Marshal(document)
+	now := time.Date(2026, 7, 15, 1, 0, 0, 0, time.UTC)
+	number := uint64(1)
+	makeVersion := func(id, owner string, kind TemplateKind, status TemplateStatus) StoredTemplateVersion {
+		summary := TemplateSummary{ID: id, TemplatePackageID: "personal-site", OwnerID: owner, Kind: kind, Name: id, Slug: strings.ReplaceAll(strings.TrimPrefix(id, "btpl_"), "_", "-"), Status: status, CurrentVersionNumber: &number, CreatedAt: now, UpdatedAt: now}
+		return StoredTemplateVersion{Template: summary, ID: "btplv_" + strings.TrimPrefix(id, "btpl_"), TemplateID: id, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: now}
+	}
+	for _, version := range []StoredTemplateVersion{makeVersion("btpl_official_public", "", TemplateOfficial, TemplatePublished), makeVersion("btpl_official_draft", "", TemplateOfficial, TemplateDraft), makeVersion("btpl_personal_owner", "owner", TemplatePersonal, TemplateDraft), makeVersion("btpl_personal_other", "other", TemplatePersonal, TemplatePublished)} {
+		transactions.read.templates[serviceTemplateKey(version.TemplateID, 1)] = version
+		transactions.store.templateVersions[serviceTemplateKey(version.TemplateID, 1)] = version
+	}
+	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
+	page, err := service.ListTemplates(t.Context(), NewActor("owner", nil), TemplateFilter{Page: PageRequest{Limit: 10}})
+	if err != nil || len(page.Templates) != 2 {
+		t.Fatalf("visible templates=%#v err=%v", page, err)
+	}
+	if _, err := service.GetTemplateVersion(t.Context(), NewActor("owner", nil), "btpl_personal_other", &number); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other personal leaked: %v", err)
+	}
+	if _, err := service.GetTemplateVersion(t.Context(), NewActor("admin", []string{adminPermission}), "btpl_official_draft", &number); err != nil {
+		t.Fatalf("admin draft read: %v", err)
+	}
+	corrupt := transactions.read.templates[serviceTemplateKey("btpl_official_public", 1)]
+	corrupt.Template.Name = ""
+	transactions.read.templates[serviceTemplateKey("btpl_official_public", 1)] = corrupt
+	if _, err := service.GetTemplateVersion(t.Context(), NewActor("owner", nil), "btpl_official_public", &number); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("invalid single-version summary leaked: %v", err)
+	}
+	if _, err := service.ListTemplates(t.Context(), NewActor("owner", nil), TemplateFilter{Page: PageRequest{Limit: 10}}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("invalid indexed summary error=%v", err)
+	}
+}
+
+func assertCloneStructuralIDsDisjoint(t *testing.T, original, first, second builder.Document) {
+	t.Helper()
+	collect := func(document builder.Document) map[string]bool {
+		ids := map[string]bool{document.ID: true}
+		var walk func(*builder.Node)
+		walk = func(node *builder.Node) {
+			if node == nil {
+				return
+			}
+			ids[node.ID] = true
+			for _, children := range node.Children {
+				for _, child := range children {
+					walk(child)
+				}
+			}
+		}
+		for _, page := range document.Pages {
+			ids[page.ID] = true
+			walk(page.Root)
+		}
+		return ids
+	}
+	originalIDs, firstIDs, secondIDs := collect(original), collect(first), collect(second)
+	for id := range firstIDs {
+		if originalIDs[id] || secondIDs[id] {
+			t.Fatalf("clone structural ID reused: %s", id)
+		}
+	}
+}

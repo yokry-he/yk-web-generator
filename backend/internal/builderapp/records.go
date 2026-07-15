@@ -287,11 +287,14 @@ func (v StoredTemplateVersion) Clone() StoredTemplateVersion {
 // TemplateFilter 是应用语义过滤器；空字段表示不过滤。Page 控制稳定分页，
 // 不允许仓储自行采用不同默认值。
 type TemplateFilter struct {
-	OwnerID           string
-	Kind              TemplateKind
-	Status            TemplateStatus
-	TemplatePackageID string
-	Page              PageRequest
+	OwnerID                  string
+	Kind                     TemplateKind
+	Status                   TemplateStatus
+	TemplatePackageID        string
+	Page                     PageRequest
+	VisibilityOwnerID        string
+	PublishedOfficialOrOwner bool
+	VisibilityAll            bool
 }
 
 // AssetReference 是 Builder 聚合到媒体资产的权威引用。Phase 2 的文档级引用将

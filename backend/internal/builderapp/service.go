@@ -1,6 +1,7 @@
 package builderapp
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -14,12 +15,17 @@ import (
 )
 
 const (
-	documentIDPrefix = "bdoc_"
-	versionIDPrefix  = "bver_"
-	templateIDPrefix = "btpl_"
-	receiptIDPrefix  = "brec_"
+	documentIDPrefix        = "bdoc_"
+	versionIDPrefix         = "bver_"
+	templateIDPrefix        = "btpl_"
+	templateVersionIDPrefix = "btplv_"
+	projectIDPrefix         = "project_"
+	pageIDPrefix            = "bpage_"
+	nodeIDPrefix            = "bnode_"
+	receiptIDPrefix         = "brec_"
 
-	adminPermission = "settings.manage"
+	adminPermission          = "settings.manage"
+	templatesWritePermission = "templates.write"
 )
 
 // CreateDocumentRequest contains exactly one document source: an owned initial
@@ -226,8 +232,14 @@ func hideTemplateReadError(err error) bool {
 func sameTemplateVersionIdentity(preflight, locked StoredTemplateVersion) bool {
 	return preflight.ID == locked.ID && preflight.TemplateID == locked.TemplateID && preflight.VersionNumber == locked.VersionNumber &&
 		preflight.SchemaVersion == locked.SchemaVersion && preflight.ContentSHA256 == locked.ContentSHA256 &&
+		bytes.Equal(preflight.DocumentJSON, locked.DocumentJSON) &&
 		preflight.Template.ID == locked.Template.ID && preflight.Template.TemplatePackageID == locked.Template.TemplatePackageID &&
-		preflight.Template.OwnerID == locked.Template.OwnerID && preflight.Template.Kind == locked.Template.Kind
+		preflight.Template.OwnerID == locked.Template.OwnerID && preflight.Template.Kind == locked.Template.Kind &&
+		preflight.Template.Status == locked.Template.Status && equalOptionalUint64(preflight.Template.CurrentVersionNumber, locked.Template.CurrentVersionNumber)
+}
+
+func equalOptionalUint64(left, right *uint64) bool {
+	return left == nil && right == nil || left != nil && right != nil && *left == *right
 }
 
 func templateVersionVisibleToActor(version StoredTemplateVersion, actor Actor, request CreateDocumentRequest) bool {
@@ -364,7 +376,7 @@ func (service *Service) actorCanAccessProject(actor Actor, project StoredProject
 
 func (service *Service) newID(prefix string) (string, error) {
 	switch prefix {
-	case documentIDPrefix, versionIDPrefix, templateIDPrefix, receiptIDPrefix:
+	case documentIDPrefix, versionIDPrefix, templateIDPrefix, templateVersionIDPrefix, projectIDPrefix, pageIDPrefix, nodeIDPrefix, receiptIDPrefix:
 	default:
 		return "", fmt.Errorf("unsupported builder ID prefix %q: %w", prefix, ErrInvalidArgument)
 	}

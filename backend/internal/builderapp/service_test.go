@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -1140,9 +1141,14 @@ type serviceStoreFake struct {
 	lockedTemplateCalls int
 	lockedTemplateErr   error
 	createCalls         int
+	templateCreateCalls int
+	lockOrder           []string
 }
 
-func (store *serviceStoreFake) GetProject(_ context.Context, id string, _ LockMode) (StoredProject, error) {
+func (store *serviceStoreFake) GetProject(_ context.Context, id string, lock LockMode) (StoredProject, error) {
+	if lock == LockUpdate {
+		store.lockOrder = append(store.lockOrder, "project")
+	}
 	project, ok := store.projects[id]
 	if !ok {
 		return StoredProject{}, ErrNotFound
@@ -1150,7 +1156,10 @@ func (store *serviceStoreFake) GetProject(_ context.Context, id string, _ LockMo
 	return project.Clone(), nil
 }
 
-func (store *serviceStoreFake) GetDocument(_ context.Context, id string, _ LockMode) (StoredDocument, error) {
+func (store *serviceStoreFake) GetDocument(_ context.Context, id string, lock LockMode) (StoredDocument, error) {
+	if lock == LockUpdate {
+		store.lockOrder = append(store.lockOrder, "document")
+	}
 	document, ok := store.documents[id]
 	if !ok {
 		return StoredDocument{}, ErrNotFound
@@ -1176,12 +1185,40 @@ func (store *serviceStoreFake) CreateDocument(_ context.Context, document Stored
 	return nil
 }
 
+func (store *serviceStoreFake) CreateProject(_ context.Context, project StoredProject) error {
+	if _, exists := store.projects[project.ID]; exists {
+		return ErrRepositoryConflict
+	}
+	store.projects[project.ID] = project.Clone()
+	return nil
+}
+
+func (store *serviceStoreFake) CreateTemplateVersion(_ context.Context, template StoredTemplate, version StoredTemplateVersion) error {
+	store.templateCreateCalls++
+	store.templateVersions[serviceTemplateKey(template.ID, version.VersionNumber)] = version.Clone()
+	return nil
+}
+
+func (store *serviceStoreFake) GetTemplateVersionByChecksum(_ context.Context, id, checksum string) (StoredTemplateVersion, error) {
+	for _, version := range store.templateVersions {
+		if version.TemplateID == id && version.ContentSHA256 == checksum {
+			return version.Clone(), nil
+		}
+	}
+	return StoredTemplateVersion{}, ErrNotFound
+}
+
 func (store *serviceStoreFake) GetTemplateVersionForUpdate(_ context.Context, id string, version *uint64) (StoredTemplateVersion, error) {
 	store.lockedTemplateCalls++
 	if store.lockedTemplateErr != nil {
 		return StoredTemplateVersion{}, store.lockedTemplateErr
 	}
 	if version == nil {
+		for _, stored := range store.templateVersions {
+			if stored.TemplateID == id && stored.Template.CurrentVersionNumber != nil && *stored.Template.CurrentVersionNumber == stored.VersionNumber {
+				return stored.Clone(), nil
+			}
+		}
 		return StoredTemplateVersion{}, ErrNotFound
 	}
 	key := serviceTemplateKey(id, *version)
@@ -1231,6 +1268,11 @@ func (read *serviceReadStoreFake) GetDocumentProject(_ context.Context, id strin
 }
 func (read *serviceReadStoreFake) GetTemplateVersion(_ context.Context, id string, version *uint64) (StoredTemplateVersion, error) {
 	if version == nil {
+		for _, template := range read.templates {
+			if template.TemplateID == id && template.Template.CurrentVersionNumber != nil && *template.Template.CurrentVersionNumber == template.VersionNumber {
+				return template.Clone(), nil
+			}
+		}
 		return StoredTemplateVersion{}, ErrNotFound
 	}
 	if err := read.templateErrors[serviceTemplateKey(id, *version)]; err != nil {
@@ -1241,6 +1283,34 @@ func (read *serviceReadStoreFake) GetTemplateVersion(_ context.Context, id strin
 		return StoredTemplateVersion{}, ErrNotFound
 	}
 	return template.Clone(), nil
+}
+
+func (read *serviceReadStoreFake) ListTemplates(_ context.Context, filter TemplateFilter) ([]TemplateSummary, error) {
+	byID := map[string]TemplateSummary{}
+	for _, version := range read.templates {
+		template := version.Template
+		if template.CurrentVersionNumber == nil || *template.CurrentVersionNumber != version.VersionNumber {
+			continue
+		}
+		if filter.PublishedOfficialOrOwner && !((template.Kind == TemplateOfficial && template.Status == TemplatePublished) || (template.Kind == TemplatePersonal && template.OwnerID == filter.VisibilityOwnerID)) {
+			continue
+		}
+		byID[template.ID] = template
+	}
+	result := make([]TemplateSummary, 0, len(byID))
+	for _, template := range byID {
+		result = append(result, template)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].UpdatedAt.Equal(result[j].UpdatedAt) {
+			return result[i].ID > result[j].ID
+		}
+		return result[i].UpdatedAt.After(result[j].UpdatedAt)
+	})
+	if len(result) > filter.Page.Limit {
+		result = result[:filter.Page.Limit]
+	}
+	return result, nil
 }
 
 type serviceTransactionsFake struct {
@@ -1324,6 +1394,9 @@ func (storeFake) GetTemplateVersion(context.Context, string, *uint64) (StoredTem
 }
 func (storeFake) GetTemplateVersionForUpdate(context.Context, string, *uint64) (StoredTemplateVersion, error) {
 	return StoredTemplateVersion{}, nil
+}
+func (storeFake) GetTemplateVersionByChecksum(context.Context, string, string) (StoredTemplateVersion, error) {
+	return StoredTemplateVersion{}, ErrNotFound
 }
 func (storeFake) DeleteExpiredReceipts(context.Context, time.Time, int) (int, error) {
 	return 0, nil

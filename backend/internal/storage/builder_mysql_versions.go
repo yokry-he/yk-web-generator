@@ -215,6 +215,15 @@ func (s *mySQLBuilderStore) ListTemplates(ctx context.Context, filter builderapp
 	}
 	query := `SELECT id,template_package_id,owner_id,kind,name,slug,COALESCE(description,''),status,current_version_number,created_at,updated_at FROM yk_builder_templates WHERE 1=1`
 	args := []any{}
+	if filter.PublishedOfficialOrOwner {
+		if !builderapp.ValidRepositoryID(filter.VisibilityOwnerID) {
+			return nil, fmt.Errorf("template visibility owner is invalid: %w", builderapp.ErrInvalidArgument)
+		}
+		query += ` AND ((kind='official' AND status='published' AND owner_id IS NULL) OR (kind='personal' AND owner_id=?))`
+		args = append(args, filter.VisibilityOwnerID)
+	} else if !filter.VisibilityAll && filter.VisibilityOwnerID != "" {
+		return nil, fmt.Errorf("template visibility filter is invalid: %w", builderapp.ErrInvalidArgument)
+	}
 	if filter.OwnerID != "" {
 		query += ` AND owner_id=?`
 		args = append(args, filter.OwnerID)
@@ -288,16 +297,44 @@ func (s *mySQLBuilderStore) getTemplateVersion(ctx context.Context, templateID s
 		// row and the selected immutable version until document creation commits.
 		query += ` FOR UPDATE`
 	}
+	version, err := s.scanRawTemplateVersion(s.exec.QueryRowContext(ctx, query, args...))
+	if err != nil {
+		return builderapp.StoredTemplateVersion{}, mapVersionReadError("get builder template version", err)
+	}
+	return version.Clone(), nil
+}
+
+func (s *mySQLBuilderStore) GetTemplateVersionByChecksum(ctx context.Context, templateID, checksum string) (builderapp.StoredTemplateVersion, error) {
+	if err := s.requireTransaction(); err != nil {
+		return builderapp.StoredTemplateVersion{}, err
+	}
+	if !builderapp.ValidRepositoryID(templateID) || !validSnapshotChecksum(checksum) {
+		return builderapp.StoredTemplateVersion{}, fmt.Errorf("template checksum lookup is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	query := `SELECT t.id,t.template_package_id,t.owner_id,t.kind,t.name,t.slug,COALESCE(t.description,''),t.status,t.current_version_number,t.created_at,t.updated_at,v.id,v.template_id,v.version_number,v.schema_version,v.document_json,v.content_sha256,COALESCE(v.release_notes,''),COALESCE(v.created_by,''),v.created_at FROM yk_builder_templates t JOIN yk_builder_template_versions v ON v.template_id=t.id WHERE t.id=? AND v.content_sha256=?`
+	version, err := s.scanRawTemplateVersion(s.exec.QueryRowContext(ctx, query, templateID, checksum))
+	if err != nil {
+		return builderapp.StoredTemplateVersion{}, mapVersionReadError("get builder template version by checksum", err)
+	}
+	if version.TemplateID != templateID || version.ContentSHA256 != checksum {
+		return builderapp.StoredTemplateVersion{}, validationError("template checksum lookup returned inconsistent version", nil)
+	}
+	return version.Clone(), nil
+}
+
+func (s *mySQLBuilderStore) scanRawTemplateVersion(scanner rowScanner) (builderapp.StoredTemplateVersion, error) {
 	var version builderapp.StoredTemplateVersion
 	var ownerID sql.NullString
 	var current sql.NullInt64
-	err := s.exec.QueryRowContext(ctx, query, args...).Scan(&version.Template.ID, &version.Template.TemplatePackageID, &ownerID, &version.Template.Kind, &version.Template.Name, &version.Template.Slug, &version.Template.Description, &version.Template.Status, &current, &version.Template.CreatedAt, &version.Template.UpdatedAt, &version.ID, &version.TemplateID, &version.VersionNumber, &version.SchemaVersion, &version.DocumentJSON, &version.ContentSHA256, &version.ReleaseNotes, &version.CreatedBy, &version.CreatedAt)
-	if err != nil {
-		return builderapp.StoredTemplateVersion{}, mapQueryError("get builder template version", err)
+	if err := scanner.Scan(&version.Template.ID, &version.Template.TemplatePackageID, &ownerID, &version.Template.Kind, &version.Template.Name, &version.Template.Slug, &version.Template.Description, &version.Template.Status, &current, &version.Template.CreatedAt, &version.Template.UpdatedAt, &version.ID, &version.TemplateID, &version.VersionNumber, &version.SchemaVersion, &version.DocumentJSON, &version.ContentSHA256, &version.ReleaseNotes, &version.CreatedBy, &version.CreatedAt); err != nil {
+		return builderapp.StoredTemplateVersion{}, err
 	}
 	version.Template.OwnerID = ownerID.String
 	version.Template.CurrentVersionNumber = nullUint64(current)
 	version.Template.CreatedAt, version.Template.UpdatedAt, version.CreatedAt = version.Template.CreatedAt.UTC(), version.Template.UpdatedAt.UTC(), version.CreatedAt.UTC()
+	if err := validatePersistentTemplateSummary(version.Template); err != nil {
+		return builderapp.StoredTemplateVersion{}, err
+	}
 	logical, metadata, err := s.decodeRawSnapshot(version.DocumentJSON)
 	if err != nil {
 		return builderapp.StoredTemplateVersion{}, err
@@ -306,7 +343,7 @@ func (s *mySQLBuilderStore) getTemplateVersion(ctx context.Context, templateID s
 	if err := validateRawTemplateVersionSnapshot(version.Template, version, metadata); err != nil {
 		return builderapp.StoredTemplateVersion{}, err
 	}
-	return version.Clone(), nil
+	return version, nil
 }
 
 // decodeRawSnapshot verifies the immutable logical bytes without applying any
@@ -480,7 +517,42 @@ func scanTemplateSummary(scanner rowScanner) (builderapp.TemplateSummary, error)
 	template.OwnerID = ownerID.String
 	template.CurrentVersionNumber = nullUint64(current)
 	template.CreatedAt, template.UpdatedAt = template.CreatedAt.UTC(), template.UpdatedAt.UTC()
+	if err := validatePersistentTemplateSummary(template); err != nil {
+		return builderapp.TemplateSummary{}, err
+	}
 	return template, nil
+}
+
+func validatePersistentTemplateSummary(template builderapp.TemplateSummary) error {
+	ownerValid := template.Kind == builderapp.TemplateOfficial && template.OwnerID == "" || template.Kind == builderapp.TemplatePersonal && builderapp.ValidRepositoryID(template.OwnerID)
+	currentValid := template.CurrentVersionNumber == nil || *template.CurrentVersionNumber > 0 && *template.CurrentVersionNumber <= builderapp.MaxJavaScriptSafeInteger
+	if !builderapp.ValidRepositoryID(template.ID) || strings.TrimSpace(template.TemplatePackageID) == "" || !template.Kind.Valid() || !template.Status.Valid() || !ownerValid || strings.TrimSpace(template.Name) == "" || !utf8.ValidString(template.Name) || utf8.RuneCountInString(template.Name) > 190 || !validPersistentTemplateSlug(template.Slug) || !utf8.ValidString(template.Description) || len(template.Description) > 65535 || !currentValid || template.CreatedAt.IsZero() || template.UpdatedAt.IsZero() || template.CreatedAt.Location() != time.UTC || template.UpdatedAt.Location() != time.UTC || template.CreatedAt.Year() < 1000 || template.UpdatedAt.Year() > 9999 || template.CreatedAt.Nanosecond()%1000 != 0 || template.UpdatedAt.Nanosecond()%1000 != 0 || template.UpdatedAt.Before(template.CreatedAt) {
+		return validationError("persistent builder template summary is invalid", nil)
+	}
+	return nil
+}
+
+func validPersistentTemplateSlug(slug string) bool {
+	if len(slug) == 0 || len(slug) > 190 {
+		return false
+	}
+	previousHyphen := false
+	for index, char := range []byte(slug) {
+		if char == '-' {
+			if index == 0 || index == len(slug)-1 || previousHyphen {
+				return false
+			}
+			previousHyphen = true
+			continue
+		}
+		previousHyphen = false
+		if char < 'a' || char > 'z' {
+			if char < '0' || char > '9' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func decodeVersionCursor(cursor string) (uint64, string, error) {
