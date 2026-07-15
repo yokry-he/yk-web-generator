@@ -422,37 +422,84 @@ func TestMySQLBuilderCommandProjectDocumentLockOrderAvoidsDeadlock(t *testing.T)
 		t.Fatal(err)
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	projectLocked, allowDocument := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseDocument := func() { releaseOnce.Do(func() { close(allowDocument) }) }
+	defer releaseDocument()
 	lockerDone := make(chan error, 1)
 	go func() {
-		lockerDone <- transactions.WithinTransaction(context.Background(), func(store builderapp.Store) error {
-			if _, err := store.GetProject(context.Background(), stored.Document.ProjectID, builderapp.LockUpdate); err != nil {
+		lockerDone <- transactions.WithinTransaction(ctx, func(store builderapp.Store) error {
+			if _, err := store.GetProject(ctx, stored.Document.ProjectID, builderapp.LockUpdate); err != nil {
 				return err
 			}
 			close(projectLocked)
-			<-allowDocument
-			_, err := store.GetDocument(context.Background(), stored.Document.ID, builderapp.LockUpdate)
+			select {
+			case <-allowDocument:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			_, err := store.GetDocument(ctx, stored.Document.ID, builderapp.LockUpdate)
 			return err
 		})
 	}()
-	<-projectLocked
+	select {
+	case <-projectLocked:
+	case err := <-lockerDone:
+		t.Fatalf("locker failed before acquiring project: %v", err)
+	case <-ctx.Done():
+		releaseDocument()
+		select {
+		case <-lockerDone:
+		case <-time.After(time.Second):
+		}
+		t.Fatalf("timed out waiting for project lock: %v", ctx.Err())
+	}
 	basePage := uint64(0)
 	applyDone := make(chan error, 1)
 	go func() {
-		_, err := service.ApplyCommandBatch(context.Background(), builderapp.NewActor("user_test", nil), builderapp.CommandBatch{DocumentID: stored.Document.ID, BaseRevision: 0, PageID: stored.Document.Pages[0].ID, BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "lock ordered"}}}})
+		_, err := service.ApplyCommandBatch(ctx, builderapp.NewActor("user_test", nil), builderapp.CommandBatch{DocumentID: stored.Document.ID, BaseRevision: 0, PageID: stored.Document.Pages[0].ID, BasePageRevision: &basePage, Commands: []builder.Command{{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "lock ordered"}}}})
 		applyDone <- err
 	}()
+	var earlyApply bool
+	var applyErr error
+	timer := time.NewTimer(150 * time.Millisecond)
 	select {
-	case err := <-applyDone:
-		t.Fatalf("apply bypassed held project lock: %v", err)
-	case <-time.After(150 * time.Millisecond):
+	case applyErr = <-applyDone:
+		earlyApply = true
+	case <-timer.C:
+	case <-ctx.Done():
+		applyErr, earlyApply = ctx.Err(), true
 	}
-	close(allowDocument)
-	if err := <-lockerDone; err != nil {
-		t.Fatalf("project-document locker: %v", err)
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
 	}
-	if err := <-applyDone; err != nil {
-		t.Fatalf("ordered apply: %v", err)
+	releaseDocument()
+	var lockerErr error
+	select {
+	case lockerErr = <-lockerDone:
+	case <-ctx.Done():
+		lockerErr = ctx.Err()
+	}
+	if !earlyApply {
+		select {
+		case applyErr = <-applyDone:
+		case <-ctx.Done():
+			applyErr = ctx.Err()
+		}
+	}
+	if lockerErr != nil {
+		t.Fatalf("project-document locker: %v", lockerErr)
+	}
+	if earlyApply {
+		t.Fatalf("apply bypassed held project lock: %v", applyErr)
+	}
+	if applyErr != nil {
+		t.Fatalf("ordered apply: %v", applyErr)
 	}
 }
 
