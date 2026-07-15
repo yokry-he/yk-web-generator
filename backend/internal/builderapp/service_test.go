@@ -708,6 +708,52 @@ func TestCreateDocumentRejectsMoreThan32PagesAndOversizedPage(t *testing.T) {
 	}
 }
 
+func TestCreateDocumentRejectsDuplicateSortOrderBeforeTransaction(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	transactions.store.projects["project-sort"] = StoredProject{ID: "project-sort", CreatedBy: "actor-1"}
+	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_sort"}}, DefaultLimits())
+	document := builder.FixtureDocument()
+	owned, err := cloneBuilderDocument(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate := owned.Pages[0]
+	duplicate.ID = "page_duplicate_sort"
+	duplicate.Key = "duplicate-sort"
+	duplicate.RoutePath = "/duplicate-sort"
+	stack := []*builder.Node{duplicate.Root}
+	for len(stack) != 0 {
+		node := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		node.ID += "_duplicate_sort"
+		for _, children := range node.Children {
+			stack = append(stack, children...)
+		}
+	}
+	document.Pages = append(document.Pages, duplicate)
+
+	_, err = service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-sort", TemplatePackageID: "personal-site", InitialDocument: &document})
+	if !errors.Is(err, ErrValidation) {
+		t.Fatalf("duplicate sort order error = %v", err)
+	}
+	if transactions.withinCalls != 0 {
+		t.Fatalf("duplicate sort order entered transaction %d times", transactions.withinCalls)
+	}
+}
+
+func TestCreateDocumentPreservesRepositoryConflict(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	transactions.store.projects["project-conflict"] = StoredProject{ID: "project-conflict", CreatedBy: "actor-1"}
+	transactions.store.createErr = ErrRepositoryConflict
+	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_conflict"}}, DefaultLimits())
+	document := builder.FixtureDocument()
+
+	_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-conflict", TemplatePackageID: "personal-site", InitialDocument: &document})
+	if !errors.Is(err, ErrRepositoryConflict) || errors.Is(err, ErrProjectBuilderExists) {
+		t.Fatalf("repository conflict was reclassified: %v", err)
+	}
+}
+
 func TestCreateDocumentRequiresExactlyOneSourceAndNormalizesTemplateReference(t *testing.T) {
 	transactions := newServiceTransactionsFake()
 	transactions.store.projects["project-template"] = StoredProject{ID: "project-template", CreatedBy: "actor-1"}
@@ -792,6 +838,7 @@ type serviceStoreFake struct {
 	storeFake
 	projects  map[string]StoredProject
 	documents map[string]StoredDocument
+	createErr error
 }
 
 func (store *serviceStoreFake) GetProject(_ context.Context, id string, _ LockMode) (StoredProject, error) {
@@ -811,6 +858,9 @@ func (store *serviceStoreFake) GetDocument(_ context.Context, id string, _ LockM
 }
 
 func (store *serviceStoreFake) CreateDocument(_ context.Context, document StoredDocument) error {
+	if store.createErr != nil {
+		return store.createErr
+	}
 	for _, existing := range store.documents {
 		if existing.Document.ProjectID == document.Document.ProjectID {
 			return ErrProjectBuilderExists

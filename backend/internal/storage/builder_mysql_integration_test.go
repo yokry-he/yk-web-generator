@@ -198,6 +198,47 @@ func TestMySQLBuilderRepositoryRoundTripsCanonicalDocument(t *testing.T) {
 	}
 }
 
+func TestMySQLBuilderRepositoryClassifiesDocumentCreationConflicts(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "create_conflicts")
+
+	projectDuplicate, err := stored.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDuplicate.Document.ID = "doc_same_project"
+	for index := range projectDuplicate.Document.Pages {
+		oldID := projectDuplicate.Document.Pages[index].ID
+		newID := oldID + "_project_duplicate"
+		projectDuplicate.Document.Pages[index].ID = newID
+		delete(projectDuplicate.PageRevisions, oldID)
+		projectDuplicate.PageRevisions[newID] = 0
+	}
+	err = transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.CreateDocument(t.Context(), projectDuplicate)
+	})
+	if !errors.Is(err, builderapp.ErrProjectBuilderExists) || errors.Is(err, builderapp.ErrRepositoryConflict) {
+		t.Fatalf("project unique conflict = %v", err)
+	}
+
+	primaryDuplicate, err := stored.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	primaryDuplicate.Document.ProjectID = "project_primary_conflict"
+	project := builderapp.StoredProject{ID: primaryDuplicate.Document.ProjectID, Name: "primary conflict", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), Status: "draft", CreatedBy: "user_test", CreatedAt: stored.CreatedAt, UpdatedAt: stored.UpdatedAt}
+	err = transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		if err := store.CreateProject(t.Context(), project); err != nil {
+			return err
+		}
+		return store.CreateDocument(t.Context(), primaryDuplicate)
+	})
+	if !errors.Is(err, builderapp.ErrRepositoryConflict) || errors.Is(err, builderapp.ErrProjectBuilderExists) {
+		t.Fatalf("document primary conflict = %v", err)
+	}
+}
+
 func TestMySQLBuilderRepositoryEnforcesLogicalPageJSONLimit(t *testing.T) {
 	db := builderIntegrationDB(t)
 	defaultTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())

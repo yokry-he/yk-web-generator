@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"yk-web-generator/backend/internal/builderapp"
 )
 
@@ -23,7 +25,7 @@ func (s *mySQLBuilderStore) CreateDocument(ctx context.Context, stored builderap
 	}
 	row := encoded.document
 	_, err = s.exec.ExecContext(ctx, `INSERT INTO yk_builder_documents (id,project_id,template_package_id,source_template_id,source_template_version_number,schema_version,revision,status,default_theme_id,global_settings_json,data_sources_json,asset_ids_json,created_by,updated_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, row.id, row.projectID, row.templatePackageID, nullableString(row.sourceTemplateID), nullableUint64(row.sourceTemplateVersion), row.schemaVersion, row.revision, row.status, nullableString(row.defaultThemeID), row.globalSettingsJSON, row.dataSourcesJSON, row.assetIDsJSON, nullableString(row.createdBy), nullableString(row.updatedBy), row.createdAt, row.updatedAt)
-	if err := mapWriteError("create builder document", err, builderapp.ErrRepositoryConflict); err != nil {
+	if err := mapCreateDocumentWriteError(err); err != nil {
 		return err
 	}
 	for _, page := range encoded.pages {
@@ -32,6 +34,30 @@ func (s *mySQLBuilderStore) CreateDocument(ctx context.Context, stored builderap
 		}
 	}
 	return s.replaceAssetReferences(ctx, stored.Document.ID, derivedAssetReferences(stored), stored.UpdatedAt)
+}
+
+func mapCreateDocumentWriteError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var mysqlError *mysql.MySQLError
+	if errors.As(err, &mysqlError) && mysqlError.Number == 1062 && duplicateKeyName(mysqlError.Message) == "uq_builder_documents_project" {
+		return fmt.Errorf("create builder document: %w", errors.Join(builderapp.ErrProjectBuilderExists, err))
+	}
+	return mapWriteError("create builder document", err, builderapp.ErrRepositoryConflict)
+}
+
+func duplicateKeyName(message string) string {
+	const marker = " for key "
+	index := strings.LastIndex(message, marker)
+	if index < 0 {
+		return ""
+	}
+	key := strings.Trim(strings.TrimSpace(message[index+len(marker):]), "'`")
+	if separator := strings.LastIndexByte(key, '.'); separator >= 0 {
+		key = key[separator+1:]
+	}
+	return key
 }
 
 func (s *mySQLBuilderStore) SaveDocument(ctx context.Context, stored builderapp.StoredDocument, save builderapp.SaveSet) error {

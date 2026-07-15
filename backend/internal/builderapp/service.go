@@ -105,6 +105,9 @@ func (service *Service) CreateDocument(ctx context.Context, actor Actor, request
 	if err := validateCreateDocumentLimits(document, service.limits); err != nil {
 		return DocumentResult{}, err
 	}
+	if err := validateCreateDocumentSortOrders(document); err != nil {
+		return DocumentResult{}, err
+	}
 	registry, err := service.registry.RegistryFor(request.TemplatePackageID)
 	if err != nil {
 		return DocumentResult{}, err
@@ -147,7 +150,7 @@ func (service *Service) CreateDocument(ctx context.Context, actor Actor, request
 			return ErrNotFound
 		}
 		if err := store.CreateDocument(ctx, stored); err != nil {
-			if errors.Is(err, ErrProjectBuilderExists) || errors.Is(err, ErrRepositoryConflict) {
+			if errors.Is(err, ErrProjectBuilderExists) {
 				return ErrProjectBuilderExists
 			}
 			return err
@@ -194,6 +197,17 @@ func validateCreateDocumentLimits(document builder.Document, limits Limits) erro
 		if len(payload) > limits.MaxPageJSONBytes {
 			return fmt.Errorf("builder page %d exceeds %d bytes: %w", index, limits.MaxPageJSONBytes, ErrLimitExceeded)
 		}
+	}
+	return nil
+}
+
+func validateCreateDocumentSortOrders(document builder.Document) error {
+	seen := make(map[int]struct{}, len(document.Pages))
+	for _, page := range document.Pages {
+		if _, duplicate := seen[page.SortOrder]; duplicate {
+			return fmt.Errorf("builder page sort order %d is duplicated: %w", page.SortOrder, ErrValidation)
+		}
+		seen[page.SortOrder] = struct{}{}
 	}
 	return nil
 }
