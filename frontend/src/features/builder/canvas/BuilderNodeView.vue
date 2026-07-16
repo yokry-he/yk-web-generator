@@ -45,14 +45,15 @@ import BuilderNodeBoundary from './BuilderNodeBoundary.vue'
 
 defineOptions({ name: 'BuilderNodeView' })
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   node: BuilderNode
   templatePackage: TemplatePackage
   renderPlan: {
     allowedNodeIds: Set<string>
     truncatedSlots: Map<string, Set<string>>
   }
-}>()
+  interactive?: boolean
+}>(), { interactive: true })
 
 const emit = defineEmits<{ select: [nodeId: string] }>()
 
@@ -106,13 +107,17 @@ function visibleChildren(slotName: string): BuilderNode[] {
 function isTruncated(slotName: string): boolean {
   return props.renderPlan.truncatedSlots.get(props.node.id)?.has(slotName) ?? false
 }
+
+function selectCurrentNode(): void {
+  if (props.interactive) emit('select', props.node.id)
+}
 </script>
 
 <template>
   <div
     class="builder-node-view"
     :data-builder-node-id="node.id"
-    @click.stop="emit('select', node.id)"
+    @click.stop="selectCurrentNode"
   >
     <BuilderNodeBoundary
       :component-type="node.componentType"
@@ -134,6 +139,7 @@ function isTruncated(slotName: string): boolean {
               :node="child"
               :template-package="templatePackage"
               :render-plan="renderPlan"
+              :interactive="interactive"
               @select="emit('select', $event)"
             />
             <div

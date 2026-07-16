@@ -1,19 +1,20 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick, ref } from 'vue'
+import { defineComponent, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NButton, NDrawer, NInputNumber, NSelect } from 'naive-ui'
 
 import type { BuilderApiClient, BuilderDocumentEnvelope } from '../api/types'
 import { BuilderApiError } from '../api/types'
 import { createBuilderFixture } from '../core/fixtures'
+import type { BuilderDocument, BuilderNode } from '../core/types'
 import BuilderCanvas from '../canvas/BuilderCanvas.vue'
 import BuilderPagesPanel from '../canvas/BuilderPagesPanel.vue'
 import BuilderInspector from '../inspector/BuilderInspector.vue'
 import { validateBuilderDocument } from '../core/validation'
 import { TemplatePackageProvider } from '../packages/provider'
 import { createTestTemplatePackage } from '../packages/testPackage'
-import { memoryRecoveryStorage } from '../session/recovery'
+import { memoryRecoveryStorage, type RecoveryStorage } from '../session/recovery'
 import { workspaceContextKey, type WorkspaceContext } from '../../workspace/workspaceContext'
 import BuilderEditorView, { type BuilderEditorRuntime } from './BuilderEditorView.vue'
 import BuilderMobileActions from './BuilderMobileActions.vue'
@@ -83,11 +84,11 @@ function apiClient(initial = envelope()): BuilderApiClient {
   } as unknown as BuilderApiClient
 }
 
-function runtime(api: BuilderApiClient, featureEnabled = true): BuilderEditorRuntime {
+function runtime(api: BuilderApiClient, featureEnabled = true, storage: RecoveryStorage = memoryRecoveryStorage()): BuilderEditorRuntime {
   return {
     createApiClient: vi.fn(() => api),
     packageProvider: new TemplatePackageProvider([createTestTemplatePackage()]),
-    storage: memoryRecoveryStorage(),
+    storage,
     featureEnabled,
   }
 }
@@ -151,6 +152,67 @@ describe('responsive builder workspace', () => {
     await flushPromises()
     expect(context.router.replace).toHaveBeenCalledWith('/templates')
     expect(api.getDocument).not.toHaveBeenCalled()
+  })
+
+  it('redirects safely when the localStorage getter is blocked', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage')
+    Object.defineProperty(window, 'localStorage', { configurable: true, get: () => { throw new DOMException('blocked', 'SecurityError') } })
+    try {
+      const api = apiClient()
+      const context = workspace()
+      mountView({ runtime: runtime(api, false), workspace: context })
+      await flushPromises()
+      expect(context.router.replace).toHaveBeenCalledWith('/templates')
+      expect(api.getDocument).not.toHaveBeenCalled()
+    } finally {
+      if (descriptor !== undefined) Object.defineProperty(window, 'localStorage', descriptor)
+    }
+  })
+
+  it('falls back to memory recovery with a visible notice when persistent storage is blocked', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage')
+    Object.defineProperty(window, 'localStorage', { configurable: true, get: () => { throw new DOMException('blocked', 'SecurityError') } })
+    try {
+      const selectedRuntime = { ...runtime(apiClient()), storage: undefined }
+      const wrapper = mountView({ runtime: selectedRuntime })
+      await flushPromises()
+      expect(wrapper.get('[data-testid="builder-workspace"]').attributes('aria-label')).toBe('页面搭建器')
+      expect(wrapper.get('[role="alert"]').text()).toContain('持久存储不可用')
+    } finally {
+      if (descriptor !== undefined) Object.defineProperty(window, 'localStorage', descriptor)
+    }
+  })
+
+  it('keeps one session and its recovery queue across a nonempty token rotation', async () => {
+    const initial = envelope()
+    const api = apiClient(initial)
+    let resolveApply!: (value: BuilderDocumentEnvelope) => void
+    vi.mocked(api.applyCommands).mockReturnValueOnce(new Promise((resolve) => { resolveApply = resolve }))
+    const storage = memoryRecoveryStorage()
+    const context = workspace('token-a', 'actor-1')
+    const selectedRuntime = runtime(api, true, storage)
+    const wrapper = mountView({ runtime: selectedRuntime, workspace: context })
+    await flushPromises()
+    wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', { type: 'UpdatePage', pageId: 'home-page', patch: { title: 'A' } })
+    wrapper.findComponent(BuilderTopbar).vm.$emit('save')
+    await nextTick()
+    context.platformToken.value = 'token-b'
+    await nextTick()
+    wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', { type: 'UpdatePage', pageId: 'home-page', patch: { title: 'B' } })
+    const acknowledgement = envelope()
+    acknowledgement.document.pages[0]!.title = 'A'
+    acknowledgement.document.revision = 1
+    acknowledgement.revision = 1
+    acknowledgement.pageRevisions['home-page'] = 1
+    acknowledgement.etag = 'builder-bdoc_view_test-r1'
+    resolveApply(acknowledgement)
+    await flushPromises()
+    expect(selectedRuntime.createApiClient).toHaveBeenCalledTimes(1)
+    expect(api.getDocument).toHaveBeenCalledTimes(1)
+    expect([...storage.entries.values()].join('')).toContain('B')
+    const tokenProvider = vi.mocked(selectedRuntime.createApiClient).mock.calls[0]![0]
+    expect(tokenProvider()).toBe('token-b')
+    wrapper.unmount()
   })
 
   it('rejects invalid document IDs before fetching', async () => {
@@ -227,6 +289,79 @@ describe('responsive builder workspace', () => {
     expect(mobile.get('[aria-label="移动编辑操作"]').findAll('button').map((button) => button.text())).toEqual(['内容', '主题', '版本', '保存'])
   })
 
+  it('keeps the complete desktop workspace when the optional drag provider fails', async () => {
+    const loadDragProvider = vi.fn(async () => { throw new Error('chunk unavailable') })
+    const selectedRuntime = { ...runtime(apiClient()), loadDragProvider }
+    const wrapper = mountView({ runtime: selectedRuntime })
+    await flushPromises()
+    expect(loadDragProvider).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.builder-editor__body').exists()).toBe(true)
+    expect(wrapper.findComponent(BuilderCanvas).exists()).toBe(true)
+    expect(wrapper.text()).toContain('拖拽不可用，可继续使用图层或键盘操作')
+  })
+
+  it('does not load the drag provider on mobile and mounts an injected provider on desktop', async () => {
+    const Provider = defineComponent({
+      name: 'InjectedDragProvider',
+      setup(_props, { slots }) { return () => slots.default?.() },
+    })
+    const mobileLoader = vi.fn(async () => Provider)
+    const mobile = mountView({ width: 390, runtime: { ...runtime(apiClient()), loadDragProvider: mobileLoader } })
+    await flushPromises()
+    expect(mobileLoader).not.toHaveBeenCalled()
+    const desktopLoader = vi.fn(async () => Provider)
+    const desktop = mountView({ runtime: { ...runtime(apiClient()), loadDragProvider: desktopLoader } })
+    await flushPromises()
+    expect(desktopLoader).toHaveBeenCalledTimes(1)
+    expect(desktop.findComponent(Provider).exists()).toBe(true)
+  })
+
+  it('applies a real preview width and fails closed while previewing', async () => {
+    const wrapper = mountView({ runtime: runtime(apiClient()) })
+    await flushPromises()
+    const resource = wrapper.findComponent(BuilderResourcePanel)
+    wrapper.findComponent(BuilderTopbar).vm.$emit('update:breakpoint', 'mobile')
+    await nextTick()
+    const previewViewport = wrapper.get('[data-preview-breakpoint="mobile"]')
+    expect(previewViewport.attributes('style')).toContain('390px')
+
+    wrapper.findComponent(BuilderTopbar).vm.$emit('update:previewing', true)
+    await flushPromises()
+    expect(wrapper.find('[data-builder-drag-provider]').exists()).toBe(false)
+    expect(wrapper.findComponent(BuilderResourcePanel).exists()).toBe(false)
+    expect(wrapper.find('.builder-tool-rail').exists()).toBe(false)
+    expect(wrapper.find('.builder-editor__inspector').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="移动编辑操作"]').exists()).toBe(false)
+    const canvas = wrapper.findComponent(BuilderCanvas)
+    expect(canvas.props('interactive')).toBe(false)
+    expect(canvas.props('selectedNodeId')).toBeNull()
+    await canvas.get('[data-builder-node-id]').trigger('click')
+    expect(canvas.emitted('select')).toBeUndefined()
+    resource.vm.$emit('dispatch', { type: 'UpdatePage', pageId: 'home-page', patch: { title: '不应写入' } })
+    canvas.vm.$emit('select', 'hero-main')
+    await nextTick()
+    expect(wrapper.findComponent(BuilderTopbar).props('pageTitle')).toBe('Home')
+    expect(canvas.props('selectedNodeId')).toBeNull()
+    expect(wrapper.findComponent(BuilderTopbar).find('button[aria-label="撤销"]').exists()).toBe(false)
+
+    wrapper.findComponent(BuilderTopbar).vm.$emit('update:previewing', false)
+    await flushPromises()
+    expect(wrapper.findComponent(BuilderResourcePanel).exists()).toBe(true)
+    expect(wrapper.find('[data-builder-drag-provider]').exists()).toBe(true)
+  })
+
+  it('keeps device controls and exit preview available on mobile', async () => {
+    const wrapper = mountView({ width: 390, runtime: runtime(apiClient()) })
+    await flushPromises()
+    wrapper.findComponent(BuilderTopbar).vm.$emit('update:previewing', true)
+    await nextTick()
+    const topbar = wrapper.findComponent(BuilderTopbar)
+    expect(topbar.find('#builder-preview-breakpoint').exists()).toBe(true)
+    expect(topbar.find('#builder-canvas-zoom').exists()).toBe(true)
+    expect(topbar.findAll('button').some((button) => button.text() === '退出预览')).toBe(true)
+    expect(wrapper.find('[aria-label="移动编辑操作"]').exists()).toBe(false)
+  })
+
   it('ignores stale document responses and keeps fetched documents immutable', async () => {
     const resolvers = new Map<string, (value: BuilderDocumentEnvelope) => void>()
     const api = apiClient()
@@ -290,6 +425,68 @@ describe('responsive builder workspace', () => {
     expect(ids(updated.pages[1].root).every((id) => !originalIds.has(id))).toBe(true)
   })
 
+  it.each([
+    ['more than 1000 nodes', (document: BuilderDocument) => {
+      const source = document.pages[0]!.root.children.default[0]!
+      document.pages[0]!.root.children.default = Array.from({ length: 1000 }, (_, index) => ({
+        ...source,
+        id: `wide-node-${index}`,
+        props: { ...source.props },
+        styles: { ...source.styles },
+        responsive: { ...source.responsive },
+        effects: [...source.effects],
+        bindings: { ...source.bindings },
+        visibility: { ...source.visibility },
+        editor: { ...source.editor },
+        children: {},
+      }))
+    }],
+    ['a node deeper than 64 levels', (document: BuilderDocument) => {
+      let parent = document.pages[0]!.root
+      const source = parent.children.default[0]!
+      parent.children = {}
+      for (let depth = 1; depth <= 65; depth += 1) {
+        const child: BuilderNode = {
+          ...source,
+          id: `deep-node-${depth}`,
+          props: { ...source.props },
+          styles: { ...source.styles },
+          responsive: { ...source.responsive },
+          effects: [...source.effects],
+          bindings: { ...source.bindings },
+          visibility: { ...source.visibility },
+          editor: { ...source.editor },
+          children: {},
+        }
+        parent.children.default = [child]
+        parent = child
+      }
+    }],
+    ['serialized page data above the byte budget', (document: BuilderDocument) => {
+      document.pages[0]!.root.props.oversized = 'x'.repeat(193 * 1024)
+    }],
+  ])('rejects cloning %s before crypto or dispatch', async (_label, makeUnsafe) => {
+    const initial = envelope()
+    const api = apiClient(initial)
+    const wrapper = mountView({ runtime: runtime(api) })
+    await flushPromises()
+    const current = wrapper.findComponent(BuilderResourcePanel).props('document') as BuilderDocument
+    makeUnsafe(current)
+    const sourceSnapshot = JSON.stringify(current)
+    const randomUuid = vi.spyOn(globalThis.crypto, 'randomUUID')
+    randomUuid.mockClear()
+
+    await wrapper.findComponent(BuilderPagesPanel).findAll('button').find((button) => button.text() === '添加页面')!.trigger('click')
+    await nextTick()
+
+    expect(randomUuid).not.toHaveBeenCalled()
+    expect(api.applyCommands).not.toHaveBeenCalled()
+    expect(wrapper.findComponent(BuilderResourcePanel).props('document').pages).toHaveLength(1)
+    expect(JSON.stringify(current)).toBe(sourceSnapshot)
+    expect(wrapper.findComponent(BuilderPagesPanel).text()).toContain('无法应用页面操作')
+    expect(wrapper.findAll('[role="alert"]').some((notice) => notice.text() === '当前页面内容过大，无法复制。')).toBe(true)
+  })
+
   it('keeps mobile history unavailable after a content edit', async () => {
     const wrapper = mountView({ width: 390, runtime: runtime(apiClient()) })
     await flushPromises()
@@ -313,8 +510,11 @@ describe('responsive builder workspace', () => {
 
   it('exposes an explicit mobile retry action after a save error', async () => {
     const api = apiClient()
-    vi.mocked(api.applyCommands).mockRejectedValue(new BuilderApiError(400, 'invalid_command', 'internal details', 'request-mobile-retry'))
-    const wrapper = mountView({ width: 390, runtime: runtime(api) })
+    vi.mocked(api.applyCommands)
+      .mockRejectedValueOnce(new BuilderApiError(400, 'invalid_command', 'internal details', 'request-mobile-retry'))
+      .mockRejectedValueOnce(new BuilderApiError(401, 'token_expired', 'server secret', 'request-mobile-auth'))
+    const storage = memoryRecoveryStorage()
+    const wrapper = mountView({ width: 390, runtime: runtime(api, true, storage) })
     await flushPromises()
     document.body.appendChild(wrapper.element)
     wrapper.findComponent(BuilderCanvas).vm.$emit('select', 'hero-main')
@@ -334,6 +534,10 @@ describe('responsive builder workspace', () => {
     await retry.trigger('click')
     await flushPromises()
     expect(api.applyCommands).toHaveBeenCalledTimes(2)
+    const state = wrapper.get('[data-builder-state="read-only"]')
+    expect(state.text()).toContain('request-mobile-auth')
+    expect(state.text()).not.toContain('server secret')
+    expect([...storage.entries.values()].join('')).toContain('待重试内容')
     wrapper.unmount()
   })
 
@@ -406,6 +610,49 @@ describe('responsive builder workspace', () => {
     wrapper.findComponent(BuilderTopbar).vm.$emit('version')
     await flushPromises()
     expect(api.createVersion).toHaveBeenCalledWith('bdoc_view_test', { baseRevision: 0 }, 'builder-bdoc_view_test-r0')
+  })
+
+  it('maps a post-load version permission error to a sanitized reloadable state', async () => {
+    const api = apiClient()
+    vi.mocked(api.createVersion).mockRejectedValueOnce(new BuilderApiError(403, 'permission_denied', 'server secret', 'request-version-403'))
+    const context = workspace('token-a')
+    const selectedRuntime = runtime(api)
+    const wrapper = mountView({ runtime: selectedRuntime, workspace: context })
+    await flushPromises()
+    wrapper.findComponent(BuilderTopbar).vm.$emit('version')
+    await flushPromises()
+    const state = wrapper.get('[data-builder-state="read-only"]')
+    expect(state.text()).toContain('没有编辑权限')
+    expect(state.text()).toContain('request-version-403')
+    expect(state.text()).not.toContain('server secret')
+    context.platformToken.value = 'token-b'
+    await state.get('button').trigger('click')
+    await flushPromises()
+    expect(api.getDocument).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(selectedRuntime.createApiClient).mock.calls[1]![0]()).toBe('token-b')
+  })
+
+  it('preserves recovery and stops editing after an autosave authentication error', async () => {
+    vi.useFakeTimers()
+    try {
+      const api = apiClient()
+      vi.mocked(api.applyCommands).mockRejectedValueOnce(new BuilderApiError(401, 'token_expired', 'server secret', 'request-autosave-401'))
+      const storage = memoryRecoveryStorage()
+      const wrapper = mountView({ runtime: runtime(api, true, storage) })
+      await vi.runAllTimersAsync()
+      await flushPromises()
+      wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', { type: 'UpdatePage', pageId: 'home-page', patch: { title: '离线草稿' } })
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+      const state = wrapper.get('[data-builder-state="read-only"]')
+      expect(state.text()).toContain('重新登录')
+      expect(state.text()).toContain('request-autosave-401')
+      expect(state.text()).not.toContain('server secret')
+      expect([...storage.entries.values()].join('')).toContain('离线草稿')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows a sanitized notice for invalid drops', async () => {

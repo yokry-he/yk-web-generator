@@ -15,11 +15,16 @@ import type { BuilderNode, BuilderPage } from '../core/types'
 import type { TemplatePackage } from '../packages/types'
 import BuilderNodeView from './BuilderNodeView.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   page: BuilderPage
   templatePackage: TemplatePackage
   selectedNodeId: string | null
-}>()
+  scale?: number
+  interactive?: boolean
+}>(), {
+  scale: 1,
+  interactive: true,
+})
 
 const emit = defineEmits<{ select: [nodeId: string | null] }>()
 
@@ -86,6 +91,9 @@ const renderPlan = computed(() => createRenderPlan(props.page.root))
 const viewport = ref<HTMLElement | null>(null)
 const output = ref<HTMLElement | null>(null)
 const selection = reactive({ visible: false, left: 0, top: 0, width: 0, height: 0 })
+const measurementScale = computed(() =>
+  Number.isFinite(props.scale) && props.scale > 0 ? props.scale : 1,
+)
 let resizeObserver: ResizeObserver | undefined
 let mutationObserver: MutationObserver | undefined
 let animationFrame: number | undefined
@@ -116,10 +124,11 @@ function measureSelection(): void {
   }
   const hostRect = host.getBoundingClientRect()
   const targetRect = target.getBoundingClientRect()
-  selection.left = targetRect.left - hostRect.left + host.scrollLeft
-  selection.top = targetRect.top - hostRect.top + host.scrollTop
-  selection.width = targetRect.width
-  selection.height = targetRect.height
+  const scale = measurementScale.value
+  selection.left = (targetRect.left - hostRect.left) / scale + host.scrollLeft
+  selection.top = (targetRect.top - hostRect.top) / scale + host.scrollTop
+  selection.width = targetRect.width / scale
+  selection.height = targetRect.height / scale
   selection.visible = true
 }
 
@@ -131,7 +140,7 @@ function scheduleSelectionUpdate(): void {
 }
 
 function handleViewportClick(event: MouseEvent): void {
-  if (event.target === output.value) emit('select', null)
+  if (props.interactive && event.target === output.value) emit('select', null)
 }
 
 watch(
@@ -177,6 +186,7 @@ onBeforeUnmount(() => {
         :node="page.root"
         :template-package="templatePackage"
         :render-plan="renderPlan"
+        :interactive="interactive"
         @select="emit('select', $event)"
       />
     </main>

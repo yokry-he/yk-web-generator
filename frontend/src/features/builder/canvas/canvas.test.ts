@@ -152,6 +152,25 @@ function appendWorkPage(document: BuilderDocument): BuilderPage {
   return page
 }
 
+function domRect(
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+): DOMRect {
+  return {
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    x: left,
+    y: top,
+    toJSON: () => ({}),
+  }
+}
+
 describe('BuilderCanvas', () => {
   it('selects by node ID without editor chrome in output markup', async () => {
     const props = canvasFixture()
@@ -441,6 +460,88 @@ describe('BuilderCanvas', () => {
     expect(chrome.attributes('style')).toContain('top: 50px')
     wrapper.unmount()
   })
+
+  it.each([
+    {
+      scale: 0.5,
+      host: domRect(10, 20, 500, 500),
+      target: domRect(30, 45, 60, 40),
+      expectedLeft: 47,
+      expectedTop: 61,
+    },
+    {
+      scale: 1.5,
+      host: domRect(10, 20, 750, 750),
+      target: domRect(55, 80, 180, 120),
+      expectedLeft: 37,
+      expectedTop: 51,
+    },
+  ])(
+    'converts physical selection geometry to unscaled canvas coordinates at $scale scale',
+    async ({ scale, host, target, expectedLeft, expectedTop }) => {
+      const props = nonFailingCanvasFixture()
+      props.selectedNodeId = 'hero-main'
+      const wrapper = mount(BuilderCanvas, { props: { ...props, scale } })
+      await flushPromises()
+
+      const viewport = wrapper.element as HTMLElement
+      const selected = wrapper.get(
+        '[data-builder-node-id="hero-main"]',
+      ).element as HTMLElement
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(host)
+      vi.spyOn(selected, 'getBoundingClientRect').mockReturnValue(target)
+      Object.defineProperty(viewport, 'scrollLeft', {
+        configurable: true,
+        value: 7,
+      })
+      Object.defineProperty(viewport, 'scrollTop', {
+        configurable: true,
+        value: 11,
+      })
+
+      window.dispatchEvent(new Event('scroll'))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      const chrome = wrapper.get('[data-editor-chrome]')
+      expect(chrome.attributes('style')).toContain(`left: ${expectedLeft}px`)
+      expect(chrome.attributes('style')).toContain(`top: ${expectedTop}px`)
+      expect(chrome.attributes('style')).toContain('width: 120px')
+      expect(chrome.attributes('style')).toContain('height: 80px')
+      expect((chrome.element as HTMLElement).style.transform).toBe('')
+      wrapper.unmount()
+    },
+  )
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])(
+    'falls back to unscaled geometry for invalid scale %s',
+    async (scale) => {
+      const props = nonFailingCanvasFixture()
+      props.selectedNodeId = 'hero-main'
+      const wrapper = mount(BuilderCanvas, { props: { ...props, scale } })
+      await flushPromises()
+
+      const viewport = wrapper.element as HTMLElement
+      const selected = wrapper.get(
+        '[data-builder-node-id="hero-main"]',
+      ).element as HTMLElement
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(
+        domRect(10, 20, 500, 500),
+      )
+      vi.spyOn(selected, 'getBoundingClientRect').mockReturnValue(
+        domRect(40, 70, 120, 80),
+      )
+
+      window.dispatchEvent(new Event('scroll'))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      const style = wrapper.get('[data-editor-chrome]').attributes('style')
+      expect(style).toContain('left: 30px')
+      expect(style).toContain('top: 50px')
+      expect(style).toContain('width: 120px')
+      expect(style).toContain('height: 80px')
+      wrapper.unmount()
+    },
+  )
 
   it('bounds 6000-deep and 6000-wide canvas trees without recursive overflow', async () => {
     const deep = nonFailingCanvasFixture()

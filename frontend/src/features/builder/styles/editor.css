@@ -84,8 +84,10 @@
 .builder-editor__inspector { border-right: 0; border-left: 1px solid var(--builder-muted-border); }
 .builder-resource-panel__label { display: block; margin-bottom: 0.375rem; font-size: 0.75rem; font-weight: 650; }
 .builder-resource-panel__empty { color: var(--builder-muted-text); font-size: 0.8125rem; }
-.builder-editor__canvas { min-width: 0; min-height: 0; overflow: hidden; }
-.builder-editor__canvas-scale { width: calc(100% / var(--builder-zoom)); min-height: 100%; transform: scale(var(--builder-zoom)); transform-origin: top left; }
+.builder-editor__canvas { min-width: 0; min-height: 0; overflow: auto; padding: 1rem; }
+.builder-editor__canvas-viewport { width: var(--builder-preview-width); max-width: 100%; min-height: 100%; margin-inline: auto; overflow: auto; }
+.builder-editor__canvas-scale { width: 100%; min-height: 100%; transform: scale(var(--builder-zoom)); transform-origin: top left; }
+.builder-editor__body--preview { grid-template-columns: minmax(0, 1fr); }
 .builder-editor__notice {
   position: absolute;
   top: 4rem;
@@ -97,6 +99,7 @@
   color: #7a4211;
   background: #fff4dc;
 }
+.builder-editor__dnd-notice { top: 7.5rem; }
 .builder-editor__state { display: grid; place-content: center; gap: 0.75rem; min-height: 100dvh; padding: 2rem; text-align: center; }
 .builder-editor__state-title { margin: 0; font-size: 1.25rem; }
 .builder-editor__state-message { max-width: 36rem; margin: 0; color: var(--builder-muted-text); }
@@ -114,6 +117,8 @@
   .builder-editor { grid-template-rows: auto minmax(0, 1fr) auto; }
   .builder-topbar { min-height: 3.5rem; overflow-x: auto; }
   .builder-topbar__breakpoint, .builder-topbar__zoom { display: none; }
+  .builder-editor[data-previewing] .builder-topbar__breakpoint,
+  .builder-editor[data-previewing] .builder-topbar__zoom { display: block; flex: 0 0 7rem; }
   .builder-editor__body { display: block; padding-bottom: calc(4.25rem + env(safe-area-inset-bottom)); }
   .builder-tool-rail, .builder-editor__inspector, .builder-resource-panel { display: none; }
   .builder-mobile-actions {

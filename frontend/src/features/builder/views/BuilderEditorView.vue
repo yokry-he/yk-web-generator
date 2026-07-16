@@ -2,19 +2,20 @@
 import type { BuilderApiClient as RuntimeBuilderApiClient } from '../api/types'
 import type { TemplatePackageProvider as RuntimeTemplatePackageProvider } from '../packages/provider'
 import type { RecoveryStorage } from '../session/recovery'
+import type { Component, ShallowRef } from 'vue'
 
 export interface BuilderEditorRuntime {
   createApiClient: (tokenProvider: () => string) => RuntimeBuilderApiClient
   packageProvider: RuntimeTemplatePackageProvider
-  storage: RecoveryStorage
+  storage?: RecoveryStorage
   featureEnabled?: boolean
+  loadDragProvider?: () => Promise<Component>
 }
 </script>
 
 <script setup lang="ts">
 import {
   computed,
-  defineAsyncComponent,
   defineComponent,
   markRaw,
   nextTick,
@@ -39,6 +40,7 @@ import type { TemplatePackage } from '../packages/types'
 import { memoryRecoveryStorage } from '../session/recovery'
 import { capabilityFor } from '../session/capabilities'
 import { createBuilderSession, type BuilderSession } from '../session/session'
+import { BuilderSessionTransportError } from '../session/types'
 import { useWorkspaceContext } from '../../workspace/workspaceContext'
 import BuilderMobileActions from './BuilderMobileActions.vue'
 import BuilderResourcePanel, { type BuilderResourceKind } from './BuilderResourcePanel.vue'
@@ -47,16 +49,10 @@ import BuilderTopbar from './BuilderTopbar.vue'
 import { useBuilderViewport } from './useBuilderViewport'
 import '../styles/editor.css'
 
-const BuilderDndLoading = defineComponent({
-  name: 'BuilderDndLoading',
+const BuilderDndPassthrough = defineComponent({
+  name: 'BuilderDndPassthrough',
   emits: ['drop'],
   setup(_props, { slots }) { return () => slots.default?.() },
-})
-const BuilderDragProvider = defineAsyncComponent({
-  loader: () => import('../dnd/BuilderDragProvider.vue'),
-  loadingComponent: BuilderDndLoading,
-  delay: 0,
-  suspensible: false,
 })
 
 const props = defineProps<{ documentId: string; runtime?: BuilderEditorRuntime }>()
@@ -65,6 +61,9 @@ const viewport = useBuilderViewport()
 const repositoryIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const safeRequestIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const emptyProvider = new TemplatePackageProvider([])
+const MAX_CLONED_PAGE_NODES = 1000
+const MAX_CLONED_PAGE_DEPTH = 64
+const MAX_CLONED_PAGE_BYTES = 192 * 1024
 
 type ViewState = 'redirecting' | 'loading' | 'ready' | 'read-only' | 'not-found' | 'unavailable'
 const viewState = ref<ViewState>('loading')
@@ -83,19 +82,33 @@ const previewing = ref(false)
 const previewBreakpoint = ref<BreakpointId>(viewport.mode.value)
 const zoom = ref(100)
 const transientNotice = ref('')
+const dragProvider: ShallowRef<Component | null> = shallowRef(null)
+const dragProviderFailed = ref(false)
 const resourceTrigger = ref<HTMLElement | null>(null)
 const inspectorTrigger = ref<HTMLElement | null>(null)
 let loadGeneration = 0
+let dragProviderGeneration = 0
 
 const token = computed(() => workspace.platformToken.value.trim())
 const actorId = computed(() => workspace.platformSession.value?.user.id?.trim() ?? '')
 const featureEnabled = computed(() =>
   props.runtime?.featureEnabled ?? import.meta.env.VITE_BUILDER_EDITOR_ENABLED !== 'false',
 )
+
+function defaultRecoveryStorage(): { storage: RecoveryStorage; persistent: boolean } {
+  if (typeof window === 'undefined') return { storage: memoryRecoveryStorage(), persistent: false }
+  try {
+    return { storage: window.localStorage, persistent: true }
+  } catch {
+    return { storage: memoryRecoveryStorage(), persistent: false }
+  }
+}
+
+const defaultRecovery = defaultRecoveryStorage()
 const defaultRuntime = markRaw<BuilderEditorRuntime>({
   createApiClient: createBuilderApiClient,
   packageProvider: emptyProvider,
-  storage: typeof window === 'undefined' ? memoryRecoveryStorage() : window.localStorage,
+  storage: defaultRecovery.storage,
 })
 const activeRuntime = computed<BuilderEditorRuntime>(() => props.runtime === undefined ? defaultRuntime : toRaw(props.runtime))
 const sessionState = computed(() => session.value?.state.value)
@@ -105,9 +118,43 @@ const selectedPage = computed(() =>
 )
 const activeRailAction = computed<BuilderRailAction | null>(() => resourceKind.value)
 const historyAvailable = computed(() => capabilityFor(viewport.mode.value).history)
+const previewViewportWidth = computed(() => previewBreakpoint.value === 'mobile'
+  ? '390px'
+  : previewBreakpoint.value === 'tablet'
+    ? '768px'
+    : 'min(100%, 1200px)')
+
+async function loadDragProvider(): Promise<void> {
+  const generation = ++dragProviderGeneration
+  if (viewState.value !== 'ready' || viewport.isMobile.value || previewing.value || dragProvider.value !== null) return
+  dragProviderFailed.value = false
+  const loader = activeRuntime.value.loadDragProvider
+    ?? (async () => (await import('../dnd/BuilderDragProvider.vue')).default)
+  try {
+    const loaded = await loader()
+    if (generation !== dragProviderGeneration || viewport.isMobile.value || previewing.value) return
+    dragProvider.value = markRaw(loaded)
+  } catch {
+    if (generation !== dragProviderGeneration || viewport.isMobile.value || previewing.value) return
+    dragProviderFailed.value = true
+  }
+}
 
 function safeRequestId(value: string): string {
   return safeRequestIdPattern.test(value) ? value : ''
+}
+
+function mapOperationAuthorizationError(error: unknown): boolean {
+  if (!(error instanceof BuilderApiError || error instanceof BuilderSessionTransportError)) return false
+  const unauthorized = error.status === 401 || error.code === 'unauthorized' || error.code === 'token_expired'
+  const forbidden = error.status === 403 || error.code === 'permission_denied' || error.code === 'forbidden'
+  if (!unauthorized && !forbidden) return false
+  viewState.value = 'read-only'
+  stateMessage.value = unauthorized
+    ? '登录已失效，本地编辑内容已保留。请重新登录后重新加载。'
+    : '当前账号没有编辑权限，本地编辑内容已保留。'
+  requestId.value = safeRequestId(error.requestId)
+  return true
 }
 
 function disposeSession(): void {
@@ -160,7 +207,10 @@ async function loadDocument(): Promise<void> {
     const nextSession = createBuilderSession({
       api: sessionTransport(client, envelope, actorId.value),
       registry: loadedPackage.components,
-      storage: runtime.storage,
+      storage: runtime.storage ?? defaultRecovery.storage,
+      onOperationError: (error) => {
+        if (generation === loadGeneration) mapOperationAuthorizationError(error)
+      },
     })
     if (generation !== loadGeneration) {
       nextSession.dispose()
@@ -172,6 +222,9 @@ async function loadDocument(): Promise<void> {
     selectedPageId.value = nextSession.state.value.selectedPageId
     selectedNodeId.value = nextSession.state.value.selectedNodeId
     viewState.value = 'ready'
+    if ((props.runtime === undefined || runtime.storage === undefined) && !defaultRecovery.persistent) {
+      transientNotice.value = '浏览器持久存储不可用；本次编辑仅在当前页面中保留。'
+    }
   } catch (error) {
     if (generation !== loadGeneration) return
     if (error instanceof BuilderApiError && (error.status === 401 || error.code === 'unauthorized' || error.code === 'token_expired')) {
@@ -196,9 +249,25 @@ async function loadDocument(): Promise<void> {
   }
 }
 
+const authAvailable = computed(() => token.value !== '' && actorId.value !== '')
+
 watch(
-  [() => props.documentId, token, actorId, featureEnabled, () => props.runtime],
+  [() => props.documentId, actorId, authAvailable, featureEnabled, () => props.runtime],
   () => { void loadDocument() },
+  { immediate: true },
+)
+
+watch(
+  [viewport.isMobile, previewing, () => props.runtime, viewState],
+  ([mobile, preview, , state], previous) => {
+    const runtimeChanged = previous !== undefined && previous[2] !== props.runtime
+    if (runtimeChanged) dragProvider.value = null
+    if (mobile || preview || state !== 'ready') {
+      dragProviderGeneration += 1
+      return
+    }
+    void loadDragProvider()
+  },
   { immediate: true },
 )
 
@@ -219,6 +288,7 @@ watch(document, (current) => {
 })
 
 function dispatch(command: PublicBuilderCommand): void {
+  if (viewState.value !== 'ready' || previewing.value) return
   try {
     session.value?.dispatch(command)
     transientNotice.value = ''
@@ -228,12 +298,14 @@ function dispatch(command: PublicBuilderCommand): void {
 }
 
 function selectPage(pageId: string): void {
+  if (viewState.value !== 'ready' || previewing.value) return
   if (!document.value?.pages.some((page) => page.id === pageId)) return
   selectedPageId.value = pageId
   selectedNodeId.value = null
 }
 
 function selectNode(nodeId: string | null): void {
+  if (viewState.value !== 'ready' || previewing.value) return
   if (nodeId !== null && document.value !== undefined && findBuilderNode(document.value, nodeId) === undefined) return
   selectedNodeId.value = nodeId
 }
@@ -250,10 +322,37 @@ function secureId(prefix: 'bpage' | 'bnode', used: Set<string>): string {
   throw new Error('secure_id_collision')
 }
 
+function rejectPageClone(): never {
+  transientNotice.value = '当前页面内容过大，无法复制。'
+  throw new Error('page_clone_budget_exceeded')
+}
+
+function assertPageCloneBudget(root: BuilderPage['root']): void {
+  let nodeCount = 0
+  const pending = [{ node: root, depth: 0 }]
+  while (pending.length > 0) {
+    const { node, depth } = pending.pop()!
+    nodeCount += 1
+    if (nodeCount > MAX_CLONED_PAGE_NODES || depth > MAX_CLONED_PAGE_DEPTH) rejectPageClone()
+    for (const children of Object.values(node.children)) {
+      for (const child of children) pending.push({ node: child, depth: depth + 1 })
+    }
+  }
+
+  try {
+    const serialized = JSON.stringify(root)
+    if (new TextEncoder().encode(serialized).byteLength > MAX_CLONED_PAGE_BYTES) rejectPageClone()
+  } catch (error) {
+    if (error instanceof Error && error.message === 'page_clone_budget_exceeded') throw error
+    rejectPageClone()
+  }
+}
+
 function createPage(sortOrder: number): BuilderPage {
   const current = document.value
   const source = selectedPage.value ?? current?.pages[0]
   if (current === undefined || source === undefined) throw new Error('page_context_unavailable')
+  assertPageCloneBudget(source.root)
   const used = new Set<string>()
   for (const page of current.pages) {
     used.add(page.id)
@@ -302,7 +401,7 @@ function restoreInspectorFocus(): void { void nextTick(() => inspectorTrigger.va
 function handleDrop(operation: BuilderDropOperation): void {
   const current = document.value
   const pkg = templatePackage.value
-  if (current === undefined || pkg === null || viewport.isMobile.value) return
+  if (current === undefined || pkg === null || viewport.isMobile.value || previewing.value || viewState.value !== 'ready') return
   try {
     dispatch(planDrop(current, pkg.components, viewport.mode.value, operation) as PublicBuilderCommand)
   } catch {
@@ -311,10 +410,14 @@ function handleDrop(operation: BuilderDropOperation): void {
 }
 
 async function save(): Promise<void> {
-  try { await session.value?.flush() } catch { transientNotice.value = '保存失败，请重试。' }
+  try { await session.value?.flush() } catch (error) {
+    if (!mapOperationAuthorizationError(error)) transientNotice.value = '保存失败，请重试。'
+  }
 }
 async function retry(): Promise<void> {
-  try { await session.value?.retry() } catch { transientNotice.value = '重试失败，请稍后再试。' }
+  try { await session.value?.retry() } catch (error) {
+    if (!mapOperationAuthorizationError(error)) transientNotice.value = '重试失败，请稍后再试。'
+  }
 }
 async function createVersion(): Promise<void> {
   const generation = loadGeneration
@@ -331,9 +434,9 @@ async function createVersion(): Promise<void> {
     await capturedApi.createVersion(documentId, { baseRevision: fresh.acknowledgedRevision }, fresh.etag)
     if (stale()) return
     transientNotice.value = '版本已创建。'
-  } catch {
+  } catch (error) {
     if (stale()) return
-    transientNotice.value = '创建版本失败，请稍后再试。'
+    if (!mapOperationAuthorizationError(error)) transientNotice.value = '创建版本失败，请稍后再试。'
   }
 }
 
@@ -356,7 +459,8 @@ onBeforeUnmount(() => {
     </h1>
     <p class="builder-editor__state-message">{{ stateMessage }}</p>
     <p v-if="requestId" class="builder-editor__state-message">请求编号：{{ requestId }}</p>
-    <NButton v-if="viewState === 'not-found' || viewState === 'unavailable'" @click="workspace.router.push('/templates')">返回模板库</NButton>
+    <NButton v-if="viewState === 'read-only'" @click="loadDocument">重新加载</NButton>
+    <NButton v-else-if="viewState === 'not-found' || viewState === 'unavailable'" @click="workspace.router.push('/templates')">返回模板库</NButton>
   </section>
   <section
     v-else-if="document && templatePackage && selectedPage"
@@ -364,6 +468,7 @@ onBeforeUnmount(() => {
     data-testid="builder-workspace"
     aria-label="页面搭建器"
     :data-editor-mode="viewport.mode.value"
+    :data-previewing="previewing ? '' : undefined"
   >
     <BuilderTopbar
       :page-title="selectedPage.title"
@@ -385,9 +490,23 @@ onBeforeUnmount(() => {
       @version="createVersion"
     />
     <p v-if="transientNotice" class="builder-editor__notice" role="alert">{{ transientNotice }}</p>
+    <div v-if="dragProviderFailed && !previewing && !viewport.isMobile.value" class="builder-editor__notice builder-editor__dnd-notice" role="status">
+      拖拽不可用，可继续使用图层或键盘操作。
+      <NButton size="small" @click="loadDragProvider">重试拖拽</NButton>
+    </div>
 
-    <div v-if="!viewport.isMobile.value" class="builder-editor__dnd" data-builder-drag-provider>
-    <BuilderDragProvider @drop="handleDrop">
+    <div v-if="previewing" class="builder-editor__body builder-editor__body--preview" data-preview-workspace>
+      <div class="builder-editor__canvas">
+        <div class="builder-editor__canvas-viewport" :data-preview-breakpoint="previewBreakpoint" :style="{ '--builder-preview-width': previewViewportWidth }">
+          <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
+            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="null" :interactive="false" :scale="zoom / 100" @select="selectNode" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-else-if="!viewport.isMobile.value" class="builder-editor__dnd" data-builder-drag-provider>
+    <component :is="dragProvider ?? BuilderDndPassthrough" @drop="handleDrop">
       <div
         class="builder-editor__body"
         :data-compact-navigation="viewport.isDesktop.value ? undefined : ''"
@@ -419,27 +538,31 @@ onBeforeUnmount(() => {
           @unavailable="transientNotice = $event"
         />
         <div class="builder-editor__canvas">
+          <div class="builder-editor__canvas-viewport" :data-preview-breakpoint="previewBreakpoint" :style="{ '--builder-preview-width': previewViewportWidth }">
           <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
-            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="previewing ? null : selectedNodeId" @select="selectNode" />
+            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" :scale="zoom / 100" @select="selectNode" />
+          </div>
           </div>
         </div>
         <div v-if="viewport.isDesktop.value && inspectorExpanded" id="builder-inspector-panel" class="builder-editor__inspector" data-permanent-inspector>
           <BuilderInspector :document="document" :template-package="templatePackage" :selected-node-id="selectedNodeId ?? undefined" :breakpoint="previewBreakpoint" @dispatch="dispatch" />
         </div>
       </div>
-    </BuilderDragProvider>
+    </component>
     </div>
 
     <div v-else class="builder-editor__body" data-compact-navigation>
       <div class="builder-editor__canvas">
+        <div class="builder-editor__canvas-viewport" :data-preview-breakpoint="previewBreakpoint" :style="{ '--builder-preview-width': previewViewportWidth }">
         <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
-          <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="previewing ? null : selectedNodeId" @select="selectNode" />
+          <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" :scale="zoom / 100" @select="selectNode" />
+        </div>
         </div>
       </div>
     </div>
 
     <NDrawer
-      v-if="!viewport.isDesktop.value"
+      v-if="!previewing && !viewport.isDesktop.value"
       :show="resourceDrawerOpen"
       placement="left"
       :width="viewport.isMobile.value ? 'min(92vw, 24rem)' : 'min(24rem, 80vw)'"
@@ -463,7 +586,7 @@ onBeforeUnmount(() => {
       </NDrawerContent>
     </NDrawer>
     <NDrawer
-      v-if="!viewport.isDesktop.value"
+      v-if="!previewing && !viewport.isDesktop.value"
       :show="inspectorDrawerOpen"
       placement="right"
       :width="viewport.isMobile.value ? 'min(92vw, 24rem)' : 'min(24rem, 80vw)'"
@@ -478,7 +601,7 @@ onBeforeUnmount(() => {
     </NDrawer>
 
     <BuilderMobileActions
-      v-if="viewport.isMobile.value"
+      v-if="viewport.isMobile.value && !previewing"
       :active="inspectorDrawerOpen ? 'content' : undefined"
       :save-status="sessionState!.status"
       @content="mobileContent"

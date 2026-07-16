@@ -54,11 +54,13 @@ function updateZoom(value: number | null): void {
     <span class="builder-topbar__status" role="status" aria-live="polite" :data-save-status="saveStatus">
       {{ statusLabels[saveStatus] }}
     </span>
-    <template v-if="!compact">
+    <template v-if="!compact && !previewing">
     <NButtonGroup>
       <NButton :disabled="readOnly || !canUndo" aria-label="撤销" @click="emit('undo')">撤销</NButton>
       <NButton :disabled="readOnly || !canRedo" aria-label="重做" @click="emit('redo')">重做</NButton>
     </NButtonGroup>
+    </template>
+    <template v-if="!compact || previewing">
     <NSelect
       class="builder-topbar__breakpoint"
       :value="breakpoint"
@@ -79,6 +81,8 @@ function updateZoom(value: number | null): void {
     <NButton :type="previewing ? 'primary' : 'default'" :aria-pressed="previewing" @click="emit('update:previewing', !previewing)">
       {{ previewing ? '退出预览' : '预览' }}
     </NButton>
+    </template>
+    <template v-if="!compact && !previewing">
     <NButton :disabled="readOnly" @click="emit('version')">创建版本</NButton>
     <span id="builder-generation-help" class="builder-visually-hidden">生成功能尚未接入当前编辑器。</span>
     <NButton disabled title="暂不可用" aria-describedby="builder-generation-help">生成 暂不可用</NButton>
