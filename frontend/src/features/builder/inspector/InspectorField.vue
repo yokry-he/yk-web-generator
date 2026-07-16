@@ -107,7 +107,8 @@ function commitImmediate(value: unknown): void {
 watch(
   () => props.modelValue,
   (value) => {
-    if (dirty.value || focused.value) return
+    clearTimer()
+    dirty.value = false
     hasPendingAcknowledgement = false
     lastEmittedValue = undefined
     draft.value = formatInspectorValue(props.field, value)

@@ -566,7 +566,7 @@ describe('TemplatePackageProvider', () => {
           } as never]
         }),
       ]),
-    ).toThrow('group is invalid')
+    ).toThrow('field.group is required')
 
     expect(
       () => new TemplatePackageProvider([
@@ -622,6 +622,97 @@ describe('TemplatePackageProvider', () => {
     expect(firstTarget).not.toBe(secondTarget)
     ;(firstTarget as Extract<typeof firstTarget, { type: 'UpdateProps' }>).property = 'changed'
     expect((secondTarget as Extract<typeof secondTarget, { type: 'UpdateProps' }>).property).toBe('heading')
+  })
+
+  it('rejects inherited inspector fields, targets, and select options', () => {
+    const validField = createTestTemplatePackage().editorComponents.get('content.hero')!.inspector[0]!
+    const inheritedField = Object.create(validField) as typeof validField
+    expect(() => new TemplatePackageProvider([createPackage((value) => {
+      value.editorComponents.get('content.hero')!.inspector = [inheritedField]
+    })])).toThrow(/plain object/)
+
+    const inheritedTarget = Object.create(validField.target) as typeof validField.target
+    expect(() => new TemplatePackageProvider([createPackage((value) => {
+      value.editorComponents.get('content.hero')!.inspector[0]!.target = inheritedTarget
+    })])).toThrow(/target.*plain object/)
+
+    const inheritedOption = Object.create({ label: 'Inherited', value: 'inherited' })
+    expect(() => new TemplatePackageProvider([createPackage((value) => {
+      const field = value.editorComponents.get('content.hero')!.inspector[1]!
+      if (field.kind === 'select') field.options = [inheritedOption]
+    })])).toThrow(/option.*plain object/)
+  })
+
+  it('never invokes inspector accessors while rejecting unsafe descriptors', () => {
+    let getterCalls = 0
+    const accessorField: Record<string, unknown> = {
+      key: 'safe-key', label: 'Safe label', group: 'content', capability: 'content',
+      target: { type: 'UpdateProps', property: 'heading' }, required: false, maxLength: 20,
+    }
+    Object.defineProperty(accessorField, 'kind', {
+      enumerable: true,
+      get() { getterCalls += 1; return 'text' },
+    })
+    expect(() => new TemplatePackageProvider([createPackage((value) => {
+      value.editorComponents.get('content.hero')!.inspector = [accessorField as never]
+    })])).toThrow(/data property/)
+    expect(getterCalls).toBe(0)
+
+    const targetAccessor = { type: 'UpdateProps' }
+    Object.defineProperty(targetAccessor, 'property', {
+      enumerable: true,
+      get() { getterCalls += 1; return 'heading' },
+    })
+    expect(() => new TemplatePackageProvider([createPackage((value) => {
+      value.editorComponents.get('content.hero')!.inspector[0]!.target = targetAccessor as never
+    })])).toThrow(/target.*data property/)
+    expect(getterCalls).toBe(0)
+
+    const optionAccessor = { value: 'safe' }
+    Object.defineProperty(optionAccessor, 'label', {
+      enumerable: true,
+      get() { getterCalls += 1; return 'Secret option' },
+    })
+    expect(() => new TemplatePackageProvider([createPackage((value) => {
+      const field = value.editorComponents.get('content.hero')!.inspector[1]!
+      if (field.kind === 'select') field.options = [optionAccessor as never]
+    })])).toThrow(/option.*data property/)
+    expect(getterCalls).toBe(0)
+  })
+
+  it.each([
+    ['field non-enumerable', 'field', 'label', { enumerable: false, writable: true }],
+    ['field non-writable', 'field', 'label', { enumerable: true, writable: false }],
+    ['target non-enumerable', 'target', 'property', { enumerable: false, writable: true }],
+    ['target non-writable', 'target', 'property', { enumerable: true, writable: false }],
+    ['option non-enumerable', 'option', 'label', { enumerable: false, writable: true }],
+    ['option non-writable', 'option', 'label', { enumerable: true, writable: false }],
+  ] as const)('rejects %s inspector descriptors', (_name, location, property, flags) => {
+    expect(() => new TemplatePackageProvider([createPackage((value) => {
+      const field = value.editorComponents.get('content.hero')!.inspector[location === 'option' ? 1 : 0]!
+      const target = location === 'field'
+        ? field as unknown as Record<string, unknown>
+        : location === 'target'
+          ? field.target as unknown as Record<string, unknown>
+          : (field.kind === 'select' ? field.options[0]! : {}) as Record<string, unknown>
+      const current = target[property]
+      Object.defineProperty(target, property, { ...flags, configurable: true, value: current })
+    })])).toThrow(/own enumerable writable data property/)
+  })
+
+  it('accepts null-prototype inspector records and returns ordinary independent clones', () => {
+    const option = Object.assign(Object.create(null), { label: 'Calm', value: 'calm' })
+    const target = Object.assign(Object.create(null), { type: 'UpdateProps', property: 'tone' })
+    const field = Object.assign(Object.create(null), {
+      kind: 'select', key: 'tone', label: 'Tone', group: 'content', capability: 'content', target, options: [option],
+    })
+    const provider = new TemplatePackageProvider([createPackage((value) => {
+      value.editorComponents.get('content.hero')!.inspector = [field]
+    })])
+    const output = provider.require('test-package').editorComponents.get('content.hero')!.inspector[0]!
+    expect(Object.getPrototypeOf(output)).toBe(Object.prototype)
+    expect(Object.getPrototypeOf(output.target)).toBe(Object.prototype)
+    expect(output.kind === 'select' && Object.getPrototypeOf(output.options[0]!)).toBe(Object.prototype)
   })
 
   it('validates theme IDs', () => {

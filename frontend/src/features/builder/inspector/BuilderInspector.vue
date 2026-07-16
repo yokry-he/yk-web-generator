@@ -258,7 +258,7 @@ function clearResponsive(field: InspectorField, breakpoint: Exclude<BreakpointId
         <div class="builder-inspector__fields">
           <ResponsiveField
             v-for="field in group.fields.filter((candidate) => candidate.target.type === 'UpdateResponsiveValue')"
-            :key="field.key"
+            :key="`${selectedNode!.id}:${breakpoint}:${field.key}`"
             :field="field"
             :breakpoint="breakpoint"
             :value="responsiveValue(field, selectedNode!)"
@@ -269,7 +269,7 @@ function clearResponsive(field: InspectorField, breakpoint: Exclude<BreakpointId
           />
           <InspectorFieldControl
             v-for="field in group.fields.filter((candidate) => candidate.target.type !== 'UpdateResponsiveValue')"
-            :key="field.key"
+            :key="`${selectedNode!.id}:${field.key}`"
             :field="field"
             :model-value="fieldValue(field, selectedNode!)"
             :disabled="capabilityReason(field) !== ''"

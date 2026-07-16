@@ -161,13 +161,37 @@ describe('InspectorField', () => {
     expect(toggle.emitted('commit')).toEqual([[false]])
   })
 
-  it('syncs external values only while the draft is clean', async () => {
+  it('uses external updates to safely resolve dirty draft conflicts', async () => {
     const wrapper = mount(InspectorFieldControl, { props: { field: textField, modelValue: '一' } })
     await wrapper.setProps({ modelValue: '二' })
     expect((wrapper.get('input').element as HTMLInputElement).value).toBe('二')
     await wrapper.get('input').setValue('本地无效'.repeat(20))
     await wrapper.setProps({ modelValue: '三' })
-    expect((wrapper.get('input').element as HTMLInputElement).value).toContain('本地无效')
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe('三')
+    await wrapper.get('input').trigger('blur')
+    expect(wrapper.emitted('commit')).toBeUndefined()
+  })
+
+  it('cancels a valid dirty draft when an external value wins the conflict', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(InspectorFieldControl, { props: { field: textField, modelValue: '当前' } })
+    const input = wrapper.get('input')
+    await input.setValue('待提交')
+    await wrapper.setProps({ modelValue: '外部撤销值' })
+    expect((input.element as HTMLInputElement).value).toBe('外部撤销值')
+    await vi.runAllTimersAsync()
+    await input.trigger('blur')
+    expect(wrapper.emitted('commit')).toBeUndefined()
+  })
+
+  it('syncs focused clean drafts to external undo values without committing on blur', async () => {
+    const wrapper = mount(InspectorFieldControl, { props: { field: textField, modelValue: '当前' } })
+    const input = wrapper.get('input')
+    await input.trigger('focus')
+    await wrapper.setProps({ modelValue: '撤销后' })
+    expect((input.element as HTMLInputElement).value).toBe('撤销后')
+    await input.trigger('blur')
+    expect(wrapper.emitted('commit')).toBeUndefined()
   })
 
   it('clears pending timers on unmount', async () => {
@@ -208,6 +232,46 @@ function packageWithInspector(fields: InspectorField[]): TemplatePackage {
 }
 
 describe('BuilderInspector', () => {
+  it('does not carry dirty drafts or timers across selected node identities', async () => {
+    vi.useFakeTimers()
+    const document = createBuilderFixture()
+    const hero = findBuilderNode(document, 'hero-main')!
+    const second = structuredClone(hero)
+    second.id = 'hero-second'
+    second.props.heading = '第二个标题'
+    document.pages[0]!.root.children.default![0]!.children.default![0]!.children.default!.push(second)
+    const wrapper = mount(BuilderInspector, {
+      props: { document, templatePackage: packageWithInspector([textField]), selectedNodeId: 'hero-main', breakpoint: 'desktop' },
+    })
+    await wrapper.get('input').setValue('第一个草稿')
+    await wrapper.setProps({ selectedNodeId: 'hero-second' })
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe('第二个标题')
+    await vi.runAllTimersAsync()
+    expect(wrapper.emitted('dispatch')).toBeUndefined()
+
+    await wrapper.get('input').setValue('无效'.repeat(100))
+    await wrapper.setProps({ selectedNodeId: 'hero-main' })
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe(hero.props.heading)
+    await wrapper.get('input').trigger('blur')
+    expect(wrapper.emitted('dispatch')).toBeUndefined()
+  })
+
+  it('resets responsive drafts when breakpoint identity changes', async () => {
+    vi.useFakeTimers()
+    const document = createBuilderFixture()
+    findBuilderNode(document, 'hero-main')!.responsive.gap = { base: 8, tablet: 10, desktop: 20 }
+    const responsive = { ...numberField, key: 'responsive-gap', group: 'responsive', target: { type: 'UpdateResponsiveValue', property: 'gap' } } as const satisfies InspectorField
+    const wrapper = mount(BuilderInspector, {
+      props: { document, templatePackage: packageWithInspector([responsive]), selectedNodeId: 'hero-main', breakpoint: 'tablet' },
+    })
+    await wrapper.get('input').setValue('11')
+    await wrapper.setProps({ breakpoint: 'desktop' })
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe('20')
+    await vi.runAllTimersAsync()
+    await wrapper.get('input').trigger('blur')
+    expect(wrapper.emitted('dispatch')).toBeUndefined()
+  })
+
   it('groups fields and emits only prevalidated UpdateProps commands', async () => {
     const document = createBuilderFixture()
     const original = structuredClone(document)

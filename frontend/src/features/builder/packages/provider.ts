@@ -35,35 +35,156 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-function assertOnlyKeys(
-  value: Record<string, unknown>,
+function inspectDataRecord(
+  value: unknown,
+  label: string,
   allowed: ReadonlySet<string>,
+  required: readonly string[],
   onInvalid: (reason: string) => never,
-): void {
-  for (const key of Reflect.ownKeys(value)) {
-    if (typeof key !== 'string' || !allowed.has(key)) {
-      onInvalid(`unknown field ${String(key)}`)
-    }
+): Record<string, unknown> {
+  if (!isRecord(value)) onInvalid(`${label} must be a plain object`)
+  let prototype: object | null
+  let descriptors: PropertyDescriptorMap
+  try {
+    prototype = Object.getPrototypeOf(value)
+    descriptors = Object.getOwnPropertyDescriptors(value) as unknown as PropertyDescriptorMap
+  } catch {
+    onInvalid(`${label} cannot be inspected safely`)
   }
+  if (prototype !== Object.prototype && prototype !== null) {
+    onInvalid(`${label} must be a plain object`)
+  }
+  const output = Object.create(null) as Record<string, unknown>
+  for (const key of Reflect.ownKeys(descriptors)) {
+    if (typeof key !== 'string' || !allowed.has(key)) {
+      onInvalid(`${label} has unknown field ${String(key)}`)
+    }
+    const descriptor = descriptors[key]!
+    if (
+      !Object.hasOwn(descriptor, 'value') ||
+      descriptor.enumerable !== true ||
+      descriptor.writable !== true
+    ) {
+      onInvalid(`${label}.${key} must be an own enumerable writable data property`)
+    }
+    output[key] = descriptor.value
+  }
+  for (const key of required) {
+    if (!Object.hasOwn(output, key)) onInvalid(`${label}.${key} is required`)
+  }
+  return output
+}
+
+function inspectDenseArray(
+  value: unknown,
+  label: string,
+  onInvalid: (reason: string) => never,
+): unknown[] {
+  if (!Array.isArray(value)) onInvalid(`${label} must be an array`)
+  let descriptors: PropertyDescriptorMap
+  let prototype: object | null
+  try {
+    descriptors = Object.getOwnPropertyDescriptors(value) as unknown as PropertyDescriptorMap
+    prototype = Object.getPrototypeOf(value)
+  } catch {
+    onInvalid(`${label} cannot be inspected safely`)
+  }
+  if (prototype !== Array.prototype) onInvalid(`${label} must be a plain array`)
+  const lengthDescriptor = descriptors.length
+  if (
+    lengthDescriptor === undefined ||
+    !Object.hasOwn(lengthDescriptor, 'value') ||
+    !Number.isSafeInteger(lengthDescriptor.value) ||
+    lengthDescriptor.value < 0
+  ) {
+    onInvalid(`${label}.length is invalid`)
+  }
+  const length = lengthDescriptor.value as number
+  const output = new Array<unknown>(length)
+  for (const key of Reflect.ownKeys(descriptors)) {
+    if (key === 'length') continue
+    if (
+      typeof key !== 'string' ||
+      !/^(0|[1-9]\d*)$/.test(key) ||
+      Number(key) >= length
+    ) {
+      onInvalid(`${label} has an invalid index`)
+    }
+    const descriptor = descriptors[key]!
+    if (
+      !Object.hasOwn(descriptor, 'value') ||
+      descriptor.enumerable !== true ||
+      descriptor.writable !== true
+    ) {
+      onInvalid(`${label}[${key}] must be an own enumerable writable data property`)
+    }
+    output[Number(key)] = descriptor.value
+  }
+  if (Object.keys(output).length !== length) onInvalid(`${label} must be dense`)
+  return output
 }
 
 function cloneEditorDescriptor(
   descriptor: EditorComponentDescriptor,
 ): EditorComponentDescriptor {
   const core = cloneComponentDescriptor(descriptor)
+  const inspector = inspectDenseArray(
+    descriptor.inspector,
+    'inspector',
+    () => { throw new Error('Invalid validated inspector fields.') },
+  )
   return {
     ...descriptor,
     ...core,
-    inspector: descriptor.inspector.map((field) =>
-      field.kind === 'select'
-        ? {
-            ...field,
-            target: { ...field.target },
-            options: field.options.map((option) => ({ ...option })),
-          }
-        : { ...field, target: { ...field.target } },
-    ),
+    inspector: inspector.map((field) => cloneValidatedInspectorField(field as InspectorField)),
   }
+}
+
+function cloneValidatedRecord(
+  value: object,
+  label: string,
+): Record<string, unknown> {
+  let descriptors: PropertyDescriptorMap
+  try {
+    descriptors = Object.getOwnPropertyDescriptors(value)
+  } catch {
+    throw new Error(`Invalid validated inspector ${label}.`)
+  }
+  const output: Record<string, unknown> = {}
+  for (const key of Reflect.ownKeys(descriptors)) {
+    const descriptor = descriptors[key as keyof PropertyDescriptorMap]!
+    if (
+      typeof key !== 'string' ||
+      !Object.hasOwn(descriptor, 'value') ||
+      descriptor.enumerable !== true ||
+      descriptor.writable !== true
+    ) {
+      throw new Error(`Invalid validated inspector ${label}.`)
+    }
+    output[key] = descriptor.value
+  }
+  return output
+}
+
+function cloneValidatedInspectorField(field: InspectorField): InspectorField {
+  const cloned = cloneValidatedRecord(field, 'field')
+  cloned.target = cloneValidatedRecord(cloned.target as object, 'target')
+  if (cloned.kind === 'select') {
+    const sourceOptions = inspectDenseArray(
+      cloned.options,
+      'options',
+      () => { throw new Error('Invalid validated inspector options.') },
+    )
+    const options: Array<{ label: string; value: string }> = []
+    for (let index = 0; index < sourceOptions.length; index += 1) {
+      options.push(cloneValidatedRecord(sourceOptions[index] as object, `option[${index}]`) as {
+        label: string
+        value: string
+      })
+    }
+    cloned.options = options
+  }
+  return cloned as unknown as InspectorField
 }
 
 function invalidInspector(
@@ -81,141 +202,182 @@ function validateInspectorField(
   field: InspectorField,
   packageId: string,
   componentId: string,
-): void {
-  if (!isRecord(field)) {
-    invalidInspector(packageId, componentId, '<unknown>', 'expected an object')
-  }
+): string {
+  const allKeys = new Set([
+    'kind', 'key', 'label', 'group', 'capability', 'target', 'helperText',
+    'required', 'maxLength', 'min', 'max', 'step', 'options',
+  ])
+  const data = inspectDataRecord(
+    field,
+    'field',
+    allKeys,
+    ['kind', 'key', 'label', 'group', 'capability', 'target'],
+    (reason) => invalidInspector(packageId, componentId, '<unknown>', reason),
+  )
+  const fieldKey = data.key
   const kindKeys: Record<string, string[]> = {
     text: ['required', 'maxLength'],
     number: ['min', 'max', 'step'],
     select: ['options'],
     boolean: [],
   }
-  const extras = kindKeys[String(field.kind)]
+  const extras = kindKeys[String(data.kind)]
   if (extras === undefined) {
-    invalidInspector(packageId, componentId, (field as { key?: unknown }).key, `unsupported kind ${String((field as { kind?: unknown }).kind)}`)
+    invalidInspector(packageId, componentId, fieldKey, `unsupported kind ${String(data.kind)}`)
   }
-  assertOnlyKeys(
+  const exactData = inspectDataRecord(
     field,
+    'field',
     new Set(['kind', 'key', 'label', 'group', 'capability', 'target', 'helperText', ...extras]),
-    (reason) => invalidInspector(packageId, componentId, field.key, reason),
+    ['kind', 'key', 'label', 'group', 'capability', 'target', ...extras],
+    (reason) => invalidInspector(packageId, componentId, fieldKey, reason),
   )
-  if (!isNonEmptyString(field.key)) {
-    invalidInspector(packageId, componentId, field.key, 'key must be non-empty')
+  if (!isNonEmptyString(exactData.key)) {
+    invalidInspector(packageId, componentId, fieldKey, 'key must be non-empty')
   }
-  if (!isNonEmptyString(field.label)) {
-    invalidInspector(packageId, componentId, field.key, 'label must be non-empty')
+  const key = exactData.key
+  if (!isNonEmptyString(exactData.label)) {
+    invalidInspector(packageId, componentId, key, 'label must be non-empty')
   }
-  if (!INSPECTOR_GROUPS.has(field.group)) {
-    invalidInspector(packageId, componentId, field.key, 'group is invalid')
+  if (!INSPECTOR_GROUPS.has(exactData.group)) {
+    invalidInspector(packageId, componentId, key, 'group is invalid')
   }
-  if (!INSPECTOR_CAPABILITIES.has(field.capability)) {
-    invalidInspector(packageId, componentId, field.key, 'capability is invalid')
+  if (!INSPECTOR_CAPABILITIES.has(exactData.capability)) {
+    invalidInspector(packageId, componentId, key, 'capability is invalid')
   }
-  if (field.helperText !== undefined && typeof field.helperText !== 'string') {
-    invalidInspector(packageId, componentId, field.key, 'helper text is invalid')
+  if (Object.hasOwn(exactData, 'helperText') && typeof exactData.helperText !== 'string') {
+    invalidInspector(packageId, componentId, key, 'helper text is invalid')
   }
-  validateInspectorTarget(field, packageId, componentId)
-
-  switch (field.kind) {
+  switch (exactData.kind) {
     case 'text':
       if (
-        typeof field.required !== 'boolean' ||
-        !Number.isSafeInteger(field.maxLength) ||
-        field.maxLength <= 0
+        typeof exactData.required !== 'boolean' ||
+        !Number.isSafeInteger(exactData.maxLength) ||
+        (exactData.maxLength as number) <= 0
       ) {
         invalidInspector(
           packageId,
           componentId,
-          field.key,
+          key,
           'text requirements are invalid',
         )
       }
-      return
+      break
     case 'number':
       if (
-        !Number.isFinite(field.min) ||
-        !Number.isFinite(field.max) ||
-        !Number.isFinite(field.step) ||
-        field.max < field.min ||
-        field.step <= 0
+        !Number.isFinite(exactData.min) ||
+        !Number.isFinite(exactData.max) ||
+        !Number.isFinite(exactData.step) ||
+        (exactData.max as number) < (exactData.min as number) ||
+        (exactData.step as number) <= 0
       ) {
         invalidInspector(
           packageId,
           componentId,
-          field.key,
+          key,
           'number range or step is invalid',
         )
       }
-      return
+      break
     case 'select': {
-      if (!Array.isArray(field.options) || field.options.length === 0) {
+      const rawOptions = inspectDenseArray(
+        exactData.options,
+        'options',
+        (reason) => invalidInspector(packageId, componentId, key, reason),
+      )
+      if (rawOptions.length === 0) {
         invalidInspector(
           packageId,
           componentId,
-          field.key,
+          key,
           'select options must be a non-empty array',
         )
       }
       const values = new Set<string>()
-      for (const option of field.options) {
+      const safeOptions: Array<{ label: string; value: string }> = []
+      for (const [index, option] of rawOptions.entries()) {
+        const optionData = inspectDataRecord(
+          option,
+          `option[${index}]`,
+          new Set(['label', 'value']),
+          ['label', 'value'],
+          (reason) => invalidInspector(packageId, componentId, key, reason),
+        )
         if (
-          !isRecord(option) ||
-          !isNonEmptyString(option.label) ||
-          !isNonEmptyString(option.value)
+          !isNonEmptyString(optionData.label) ||
+          !isNonEmptyString(optionData.value)
         ) {
           invalidInspector(
             packageId,
             componentId,
-            field.key,
+            key,
             'select options must have non-empty labels and values',
           )
         }
-        if (values.has(option.value)) {
+        if (values.has(optionData.value)) {
           invalidInspector(
             packageId,
             componentId,
-            field.key,
+            key,
             'select option values must be unique',
           )
         }
-        values.add(option.value)
+        values.add(optionData.value)
+        safeOptions.push({ label: optionData.label, value: optionData.value })
       }
-      return
+      exactData.options = safeOptions
+      break
     }
     case 'boolean':
-      return
+      break
     default:
       invalidInspector(
         packageId,
         componentId,
-        (field as { key?: unknown }).key,
-        `unsupported kind ${String((field as { kind?: unknown }).kind)}`,
+        key,
+        `unsupported kind ${String(exactData.kind)}`,
       )
   }
+  validateInspectorTarget(
+    exactData.target,
+    String(exactData.kind),
+    key,
+    exactData,
+    packageId,
+    componentId,
+  )
+  return key
 }
 
 function requireSafeTargetValue(
   value: unknown,
   name: string,
-  field: InspectorField,
+  fieldKey: string,
   packageId: string,
   componentId: string,
 ): asserts value is string {
   if (typeof value !== 'string' || !SAFE_PROPERTY.test(value)) {
-    invalidInspector(packageId, componentId, field.key, `${name} is invalid`)
+    invalidInspector(packageId, componentId, fieldKey, `${name} is invalid`)
   }
 }
 
 function validateInspectorTarget(
-  field: InspectorField,
+  targetInput: unknown,
+  fieldKind: string,
+  fieldKey: string,
+  fieldData: Record<string, unknown>,
   packageId: string,
   componentId: string,
 ): void {
-  const target = field.target
-  if (!isRecord(target) || !isNonEmptyString(target.type)) {
-    invalidInspector(packageId, componentId, field.key, 'target is required')
-  }
+  const allTargetKeys = new Set(['type', 'property', 'sourceId', 'effectId', 'option'])
+  const broad = inspectDataRecord(
+    targetInput,
+    'target',
+    allTargetKeys,
+    ['type'],
+    (reason) => invalidInspector(packageId, componentId, fieldKey, reason),
+  )
+  if (!isNonEmptyString(broad.type)) invalidInspector(packageId, componentId, fieldKey, 'target type is invalid')
   const allowedTargetKeys: Record<string, string[]> = {
     UpdateProps: ['type', 'property'],
     UpdateResponsiveValue: ['type', 'property'],
@@ -223,56 +385,60 @@ function validateInspectorTarget(
     UpdateVisibility: ['type'],
     UpdateEffects: ['type', 'effectId', 'property', 'option'],
   }
-  const keys = allowedTargetKeys[target.type]
+  const keys = allowedTargetKeys[broad.type]
   if (keys === undefined) {
-    invalidInspector(packageId, componentId, field.key, `unsupported target ${String(target.type)}`)
+    invalidInspector(packageId, componentId, fieldKey, `unsupported target ${String(broad.type)}`)
   }
-  assertOnlyKeys(target, new Set(keys), (reason) =>
-    invalidInspector(packageId, componentId, field.key, `target ${reason}`),
+  const target = inspectDataRecord(
+    targetInput,
+    'target',
+    new Set(keys),
+    keys.filter((key) => key !== 'option'),
+    (reason) => invalidInspector(packageId, componentId, fieldKey, reason),
   )
   switch (target.type) {
     case 'UpdateProps':
     case 'UpdateResponsiveValue':
-      requireSafeTargetValue(target.property, 'target property', field, packageId, componentId)
+      requireSafeTargetValue(target.property, 'target property', fieldKey, packageId, componentId)
       return
     case 'BindDataSource':
-      if (field.kind !== 'text') {
-        invalidInspector(packageId, componentId, field.key, 'data binding target requires a text field')
+      if (fieldKind !== 'text') {
+        invalidInspector(packageId, componentId, fieldKey, 'data binding target requires a text field')
       }
-      requireSafeTargetValue(target.property, 'target property', field, packageId, componentId)
-      requireSafeTargetValue(target.sourceId, 'target source ID', field, packageId, componentId)
+      requireSafeTargetValue(target.property, 'target property', fieldKey, packageId, componentId)
+      requireSafeTargetValue(target.sourceId, 'target source ID', fieldKey, packageId, componentId)
       return
     case 'UpdateVisibility':
-      if (field.kind !== 'boolean') {
-        invalidInspector(packageId, componentId, field.key, 'visibility target requires a boolean field')
+      if (fieldKind !== 'boolean') {
+        invalidInspector(packageId, componentId, fieldKey, 'visibility target requires a boolean field')
       }
       return
     case 'UpdateEffects':
-      requireSafeTargetValue(target.effectId, 'target effect ID', field, packageId, componentId)
-      if (!new Set(['enabled', 'intensity', 'option']).has(target.property)) {
-        invalidInspector(packageId, componentId, field.key, 'effect target property is invalid')
+      requireSafeTargetValue(target.effectId, 'target effect ID', fieldKey, packageId, componentId)
+      if (!new Set<unknown>(['enabled', 'intensity', 'option']).has(target.property)) {
+        invalidInspector(packageId, componentId, fieldKey, 'effect target property is invalid')
       }
-      if (target.property === 'enabled' && field.kind !== 'boolean') {
-        invalidInspector(packageId, componentId, field.key, 'effect enabled target requires a boolean field')
+      if (target.property === 'enabled' && fieldKind !== 'boolean') {
+        invalidInspector(packageId, componentId, fieldKey, 'effect enabled target requires a boolean field')
       }
-      if (target.property === 'intensity' && field.kind !== 'select') {
-        invalidInspector(packageId, componentId, field.key, 'effect intensity target requires a select field')
+      if (target.property === 'intensity' && fieldKind !== 'select') {
+        invalidInspector(packageId, componentId, fieldKey, 'effect intensity target requires a select field')
       }
       if (
         target.property === 'intensity' &&
-        field.kind === 'select' &&
-        field.options.some((option) => !['low', 'medium', 'high'].includes(option.value))
+        fieldKind === 'select' &&
+        (fieldData.options as Array<{ value: string }>).some((option) => !['low', 'medium', 'high'].includes(option.value))
       ) {
-        invalidInspector(packageId, componentId, field.key, 'effect intensity options are invalid')
+        invalidInspector(packageId, componentId, fieldKey, 'effect intensity options are invalid')
       }
       if (target.property === 'option') {
-        requireSafeTargetValue(target.option, 'effect option', field, packageId, componentId)
+        requireSafeTargetValue(target.option, 'effect option', fieldKey, packageId, componentId)
       } else if (target.option !== undefined) {
-        invalidInspector(packageId, componentId, field.key, 'effect option is not allowed')
+        invalidInspector(packageId, componentId, fieldKey, 'effect option is not allowed')
       }
       return
     default:
-      invalidInspector(packageId, componentId, field.key, `unsupported target ${String((target as { type?: unknown }).type)}`)
+      invalidInspector(packageId, componentId, fieldKey, `unsupported target ${String(target.type)}`)
   }
 }
 
@@ -315,15 +481,20 @@ function validateEditorDescriptor(
     )
   }
 
+  const inspector = inspectDenseArray(
+    descriptor.inspector,
+    'inspector',
+    (reason) => { throw new Error(`Invalid inspector for package ${packageId}: ${reason}`) },
+  )
   const keys = new Set<string>()
-  for (const field of descriptor.inspector) {
-    validateInspectorField(field, packageId, componentId)
-    if (keys.has(field.key)) {
+  for (const field of inspector) {
+    const key = validateInspectorField(field as InspectorField, packageId, componentId)
+    if (keys.has(key)) {
       throw new Error(
-        `Duplicate inspector field key ${field.key} for package ${packageId} component ${componentId}`,
+        `Duplicate inspector field key ${key} for package ${packageId} component ${componentId}`,
       )
     }
-    keys.add(field.key)
+    keys.add(key)
   }
 }
 
