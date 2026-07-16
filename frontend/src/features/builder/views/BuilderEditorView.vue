@@ -30,13 +30,14 @@ import { createBuilderApiClient } from '../api/client'
 import { BuilderApiError, type BuilderApiClient, type BuilderDocumentEnvelope } from '../api/types'
 import BuilderCanvas from '../canvas/BuilderCanvas.vue'
 import { cloneBuilderValue, findBuilderNode, type PublicBuilderCommand } from '../core/commands'
-import type { BreakpointId, BuilderJsonValue, BuilderNode, BuilderPage } from '../core/types'
+import type { BreakpointId, BuilderPage } from '../core/types'
 import { planDrop } from '../dnd/planner'
 import type { BuilderDropOperation } from '../dnd/types'
 import BuilderInspector from '../inspector/BuilderInspector.vue'
 import { TemplatePackageProvider } from '../packages/provider'
 import type { TemplatePackage } from '../packages/types'
 import { memoryRecoveryStorage } from '../session/recovery'
+import { capabilityFor } from '../session/capabilities'
 import { createBuilderSession, type BuilderSession } from '../session/session'
 import { useWorkspaceContext } from '../../workspace/workspaceContext'
 import BuilderMobileActions from './BuilderMobileActions.vue'
@@ -79,7 +80,7 @@ const inspectorExpanded = ref(true)
 const resourceDrawerOpen = ref(false)
 const inspectorDrawerOpen = ref(false)
 const previewing = ref(false)
-const previewBreakpoint = ref<BreakpointId>('desktop')
+const previewBreakpoint = ref<BreakpointId>(viewport.mode.value)
 const zoom = ref(100)
 const transientNotice = ref('')
 const resourceTrigger = ref<HTMLElement | null>(null)
@@ -103,6 +104,7 @@ const selectedPage = computed(() =>
   document.value?.pages.find((page) => page.id === selectedPageId.value) ?? document.value?.pages[0],
 )
 const activeRailAction = computed<BuilderRailAction | null>(() => resourceKind.value)
+const historyAvailable = computed(() => capabilityFor(viewport.mode.value).history)
 
 function safeRequestId(value: string): string {
   return safeRequestIdPattern.test(value) ? value : ''
@@ -172,7 +174,15 @@ async function loadDocument(): Promise<void> {
     viewState.value = 'ready'
   } catch (error) {
     if (generation !== loadGeneration) return
-    if (error instanceof BuilderApiError && (error.status === 404 || error.code === 'document_not_found')) {
+    if (error instanceof BuilderApiError && (error.status === 401 || error.code === 'unauthorized' || error.code === 'token_expired')) {
+      viewState.value = 'read-only'
+      stateMessage.value = '登录已失效，请重新登录后继续。'
+      requestId.value = safeRequestId(error.requestId)
+    } else if (error instanceof BuilderApiError && (error.status === 403 || error.code === 'permission_denied' || error.code === 'forbidden')) {
+      viewState.value = 'read-only'
+      stateMessage.value = '当前账号没有编辑权限。'
+      requestId.value = safeRequestId(error.requestId)
+    } else if (error instanceof BuilderApiError && (error.status === 404 || error.code === 'document_not_found')) {
       viewState.value = 'not-found'
       stateMessage.value = '找不到此页面文档。'
       requestId.value = safeRequestId(error.requestId)
@@ -200,7 +210,7 @@ watch(viewport.mode, async (mode, previous) => {
     inspectorDrawerOpen.value = false
     if (focusTarget !== null) await nextTick(() => focusTarget.focus())
   }
-})
+}, { immediate: true })
 
 watch(document, (current) => {
   if (current === undefined || current.pages.length === 0) return
@@ -228,31 +238,46 @@ function selectNode(nodeId: string | null): void {
   selectedNodeId.value = nodeId
 }
 
-function secureId(prefix: 'bpage' | 'bnode'): string {
+function secureId(prefix: 'bpage' | 'bnode', used: Set<string>): string {
   if (typeof globalThis.crypto?.randomUUID !== 'function') throw new Error('secure_id_unavailable')
-  return `${prefix}_${globalThis.crypto.randomUUID()}`
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const candidate = `${prefix}_${globalThis.crypto.randomUUID()}`
+    if (!used.has(candidate)) {
+      used.add(candidate)
+      return candidate
+    }
+  }
+  throw new Error('secure_id_collision')
 }
 
 function createPage(sortOrder: number): BuilderPage {
   const current = document.value
-  const pkg = templatePackage.value
-  if (current === undefined || pkg === null) throw new Error('page_context_unavailable')
-  const descriptor = pkg.components.list().find((candidate) => candidate.nodeKind === 'page-root')
-  if (descriptor === undefined) throw new Error('page_root_unavailable')
-  const children: BuilderNode['children'] = {}
-  for (const slot of Object.keys(descriptor.slots)) children[slot] = []
+  const source = selectedPage.value ?? current?.pages[0]
+  if (current === undefined || source === undefined) throw new Error('page_context_unavailable')
+  const used = new Set<string>()
+  for (const page of current.pages) {
+    used.add(page.id)
+    const pending = [page.root]
+    while (pending.length > 0) {
+      const node = pending.pop()!
+      used.add(node.id)
+      for (const children of Object.values(node.children)) pending.push(...children)
+    }
+  }
+  const root = cloneBuilderValue(source.root)
+  const pending = [root]
+  while (pending.length > 0) {
+    const node = pending.pop()!
+    node.id = secureId('bnode', used)
+    for (const children of Object.values(node.children)) pending.push(...children)
+  }
   let suffix = sortOrder + 1
   while (current.pages.some((page) => page.routePath === `/page-${suffix}` || page.key === `page-${suffix}`)) suffix += 1
   return {
-    id: secureId('bpage'), key: `page-${suffix}`, title: `页面 ${suffix}`,
+    id: secureId('bpage', used), key: `page-${suffix}`, title: `页面 ${suffix}`,
     routePath: `/page-${suffix}`, sortOrder,
     seo: { title: `页面 ${suffix}`, description: '' },
-    root: {
-      id: secureId('bnode'), kind: descriptor.nodeKind,
-      componentType: descriptor.type, componentVersion: descriptor.version,
-      props: cloneBuilderValue(descriptor.defaultProps) as Record<string, BuilderJsonValue>, styles: {}, responsive: {}, effects: [], bindings: {},
-      visibility: { base: true }, editor: { locked: false, label: `页面 ${suffix}` }, children,
-    },
+    root,
   }
 }
 
@@ -292,16 +317,24 @@ async function retry(): Promise<void> {
   try { await session.value?.retry() } catch { transientNotice.value = '重试失败，请稍后再试。' }
 }
 async function createVersion(): Promise<void> {
-  const currentApi = api.value
-  const state = sessionState.value
-  if (currentApi === null || state === undefined) return
+  const generation = loadGeneration
+  const documentId = props.documentId
+  const capturedApi = api.value
+  const capturedSession = session.value
+  if (capturedApi === null || capturedSession === null) return
+  const stale = () => generation !== loadGeneration || props.documentId !== documentId || api.value !== capturedApi || session.value !== capturedSession
   try {
-    await save()
-    const fresh = session.value?.state.value
+    await capturedSession.flush()
+    if (stale()) return
+    const fresh = capturedSession.state.value
     if (fresh === undefined || fresh.status !== 'saved') return
-    await currentApi.createVersion(props.documentId, { baseRevision: fresh.acknowledgedRevision }, fresh.etag)
+    await capturedApi.createVersion(documentId, { baseRevision: fresh.acknowledgedRevision }, fresh.etag)
+    if (stale()) return
     transientNotice.value = '版本已创建。'
-  } catch { transientNotice.value = '创建版本失败，请稍后再试。' }
+  } catch {
+    if (stale()) return
+    transientNotice.value = '创建版本失败，请稍后再试。'
+  }
 }
 
 function mobileContent(trigger: HTMLElement): void {
@@ -335,11 +368,12 @@ onBeforeUnmount(() => {
     <BuilderTopbar
       :page-title="selectedPage.title"
       :save-status="sessionState!.status"
-      :can-undo="session!.canUndo.value"
-      :can-redo="session!.canRedo.value"
+      :can-undo="historyAvailable && session!.canUndo.value"
+      :can-redo="historyAvailable && session!.canRedo.value"
       :breakpoint="previewBreakpoint"
       :zoom="zoom"
       :previewing="previewing"
+      :compact="viewport.isMobile.value"
       @back="workspace.router.push('/templates')"
       @save="save"
       @retry="retry"
@@ -362,7 +396,14 @@ onBeforeUnmount(() => {
           'builder-editor__body--inspector-collapsed': !inspectorExpanded,
         }"
       >
-        <BuilderToolRail :active-action="activeRailAction" :inspector-expanded="inspectorExpanded" @activate="activateRail" />
+        <BuilderToolRail
+          :active-action="activeRailAction"
+          :resource-expanded="viewport.isDesktop.value ? resourceKind !== null : resourceDrawerOpen"
+          :inspector-expanded="viewport.isDesktop.value ? inspectorExpanded : inspectorDrawerOpen"
+          :resource-controls="viewport.isDesktop.value || resourceDrawerOpen ? 'builder-resource-panel' : undefined"
+          :inspector-controls="viewport.isDesktop.value ? 'builder-inspector-panel' : inspectorDrawerOpen ? 'builder-inspector-drawer-panel' : undefined"
+          @activate="activateRail"
+        />
         <BuilderResourcePanel
           v-if="viewport.isDesktop.value && resourceKind !== null"
           data-permanent-resource
@@ -430,7 +471,9 @@ onBeforeUnmount(() => {
       @after-leave="restoreInspectorFocus"
     >
       <NDrawerContent title="属性" closable>
+        <div id="builder-inspector-drawer-panel">
         <BuilderInspector :document="document" :template-package="templatePackage" :selected-node-id="selectedNodeId ?? undefined" :breakpoint="previewBreakpoint" @dispatch="dispatch" />
+        </div>
       </NDrawerContent>
     </NDrawer>
 

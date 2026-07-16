@@ -3,7 +3,13 @@ import { NButton } from 'naive-ui'
 
 export type BuilderRailAction = 'pages' | 'components' | 'layers' | 'inspector'
 
-defineProps<{ activeAction: BuilderRailAction | null; inspectorExpanded: boolean }>()
+const props = defineProps<{
+  activeAction: BuilderRailAction | null
+  resourceExpanded: boolean
+  inspectorExpanded: boolean
+  resourceControls?: string
+  inspectorControls?: string
+}>()
 const emit = defineEmits<{ activate: [action: BuilderRailAction, trigger: HTMLElement] }>()
 
 const actions: Array<{ id: BuilderRailAction; label: string }> = [
@@ -16,6 +22,17 @@ const actions: Array<{ id: BuilderRailAction; label: string }> = [
 function activate(action: BuilderRailAction, event: MouseEvent): void {
   emit('activate', action, event.currentTarget as HTMLElement)
 }
+
+function expanded(action: BuilderRailAction): boolean {
+  return action === 'inspector'
+    ? props.inspectorExpanded
+    : props.resourceExpanded && props.activeAction === action
+}
+
+function controls(action: BuilderRailAction): string | undefined {
+  if (!expanded(action)) return undefined
+  return action === 'inspector' ? props.inspectorControls : props.resourceControls
+}
 </script>
 
 <template>
@@ -25,9 +42,9 @@ function activate(action: BuilderRailAction, event: MouseEvent): void {
       :key="action.id"
       class="builder-tool-rail__button"
       quaternary
-      :type="activeAction === action.id || action.id === 'inspector' && inspectorExpanded ? 'primary' : 'default'"
-      :aria-pressed="activeAction === action.id || action.id === 'inspector' && inspectorExpanded"
-      :aria-controls="action.id === 'inspector' ? 'builder-inspector-panel' : 'builder-resource-panel'"
+      :type="expanded(action.id) ? 'primary' : 'default'"
+      :aria-pressed="expanded(action.id)"
+      :aria-controls="controls(action.id)"
       @click="activate(action.id, $event)"
     >
       {{ action.label }}

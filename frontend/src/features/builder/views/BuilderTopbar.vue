@@ -4,7 +4,7 @@ import { NButton, NButtonGroup, NInputNumber, NSelect } from 'naive-ui'
 import type { BreakpointId } from '../core/types'
 import type { SaveStatus } from '../session/types'
 
-defineProps<{
+withDefaults(defineProps<{
   pageTitle: string
   saveStatus: SaveStatus
   canUndo: boolean
@@ -13,7 +13,8 @@ defineProps<{
   zoom: number
   previewing: boolean
   readOnly?: boolean
-}>()
+  compact?: boolean
+}>(), { readOnly: false, compact: false })
 
 const emit = defineEmits<{
   back: []
@@ -53,6 +54,7 @@ function updateZoom(value: number | null): void {
     <span class="builder-topbar__status" role="status" aria-live="polite" :data-save-status="saveStatus">
       {{ statusLabels[saveStatus] }}
     </span>
+    <template v-if="!compact">
     <NButtonGroup>
       <NButton :disabled="readOnly || !canUndo" aria-label="撤销" @click="emit('undo')">撤销</NButton>
       <NButton :disabled="readOnly || !canRedo" aria-label="重做" @click="emit('redo')">重做</NButton>
@@ -61,7 +63,8 @@ function updateZoom(value: number | null): void {
       class="builder-topbar__breakpoint"
       :value="breakpoint"
       :options="breakpointOptions"
-      aria-label="预览断点"
+      filterable
+      :input-props="{ id: 'builder-preview-breakpoint', 'aria-label': '预览断点' }"
       @update:value="emit('update:breakpoint', $event as BreakpointId)"
     />
     <NInputNumber
@@ -70,7 +73,7 @@ function updateZoom(value: number | null): void {
       :min="50"
       :max="150"
       :step="10"
-      aria-label="画布缩放百分比"
+      :input-props="{ id: 'builder-canvas-zoom', 'aria-label': '画布缩放百分比' }"
       @update:value="updateZoom"
     />
     <NButton :type="previewing ? 'primary' : 'default'" :aria-pressed="previewing" @click="emit('update:previewing', !previewing)">
@@ -90,5 +93,6 @@ function updateZoom(value: number | null): void {
     <NButton v-else type="primary" :loading="saveStatus === 'saving' || saveStatus === 'retrying'" :disabled="readOnly" @click="emit('save')">
       保存
     </NButton>
+    </template>
   </header>
 </template>

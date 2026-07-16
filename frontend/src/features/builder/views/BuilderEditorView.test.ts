@@ -8,7 +8,9 @@ import type { BuilderApiClient, BuilderDocumentEnvelope } from '../api/types'
 import { BuilderApiError } from '../api/types'
 import { createBuilderFixture } from '../core/fixtures'
 import BuilderCanvas from '../canvas/BuilderCanvas.vue'
+import BuilderPagesPanel from '../canvas/BuilderPagesPanel.vue'
 import BuilderInspector from '../inspector/BuilderInspector.vue'
+import { validateBuilderDocument } from '../core/validation'
 import { TemplatePackageProvider } from '../packages/provider'
 import { createTestTemplatePackage } from '../packages/testPackage'
 import { memoryRecoveryStorage } from '../session/recovery'
@@ -137,6 +139,7 @@ describe('responsive builder workspace', () => {
     expect(wrapper.find('[data-permanent-inspector]').exists()).toBe(permanentInspector)
     expect(wrapper.find('[data-compact-navigation]').exists()).toBe(compactNav)
     expect(wrapper.find('[data-builder-drag-provider]').exists()).toBe(dnd)
+    expect(wrapper.findComponent(BuilderTopbar).props('breakpoint')).toBe(mode)
     wrapper.unmount()
   })
 
@@ -171,6 +174,20 @@ describe('responsive builder workspace', () => {
     await flushPromises()
     expect(unavailable.get('[data-builder-state="read-only"]').text()).toContain('重新登录')
     expect(missingActorApi.getDocument).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [401, 'token_expired', '登录已失效，请重新登录'],
+    [403, 'permission_denied', '没有编辑权限'],
+  ] as const)('maps %d to a sanitized read-only state', async (status, code, message) => {
+    const api = apiClient()
+    vi.mocked(api.getDocument).mockRejectedValueOnce(new BuilderApiError(status, code, 'Bearer secret-token', 'request-auth-safe'))
+    const wrapper = mountView({ runtime: runtime(api) })
+    await flushPromises()
+    const state = wrapper.get('[data-builder-state="read-only"]')
+    expect(state.text()).toContain(message)
+    expect(state.text()).toContain('request-auth-safe')
+    expect(state.text()).not.toContain('secret-token')
   })
 
   it('shows loading, not-found and unavailable states without leaking details', async () => {
@@ -246,12 +263,60 @@ describe('responsive builder workspace', () => {
     expect(updated.pages[0].root.children.default[0].children.default[0].children.default[0].props.heading).toBe('已更新标题')
   })
 
+  it('adds a valid cloned page with fresh iterative IDs and no source mutation', async () => {
+    const initial = envelope()
+    const sourceSnapshot = JSON.stringify(initial.document.pages[0])
+    const selectedRuntime = runtime(apiClient(initial))
+    const wrapper = mountView({ runtime: selectedRuntime })
+    await flushPromises()
+    await wrapper.findComponent(BuilderPagesPanel).findAll('button').find((button) => button.text() === '添加页面')!.trigger('click')
+    await nextTick()
+    const updated = wrapper.findComponent(BuilderResourcePanel).props('document')
+    expect(updated.pages).toHaveLength(2)
+    expect(validateBuilderDocument(updated, selectedRuntime.packageProvider.require('test-package').components)).toEqual([])
+    expect(JSON.stringify(initial.document.pages[0])).toBe(sourceSnapshot)
+    const ids = (root: typeof updated.pages[0]['root']) => {
+      const result: string[] = []
+      const pending = [root]
+      while (pending.length > 0) {
+        const node = pending.pop()!
+        result.push(node.id)
+        for (const children of Object.values(node.children)) pending.push(...children)
+      }
+      return result
+    }
+    const originalIds = new Set(ids(updated.pages[0].root))
+    expect(ids(updated.pages[1].root).every((id) => !originalIds.has(id))).toBe(true)
+  })
+
+  it('keeps mobile history unavailable after a content edit', async () => {
+    const wrapper = mountView({ width: 390, runtime: runtime(apiClient()) })
+    await flushPromises()
+    document.body.appendChild(wrapper.element)
+    wrapper.findComponent(BuilderCanvas).vm.$emit('select', 'hero-main')
+    await nextTick()
+    await wrapper.get('[aria-label="移动编辑操作"]').findAll('button').find((button) => button.text() === '内容')!.trigger('click')
+    await flushPromises()
+    const input = [...document.body.querySelectorAll<HTMLInputElement>('.builder-inspector-field input')].find((candidate) => candidate.value.includes('Build a memorable'))!
+    input.value = '手机内容'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+    await flushPromises()
+    const topbar = wrapper.findComponent(BuilderTopbar)
+    expect(topbar.props('compact')).toBe(true)
+    expect(topbar.props('canUndo')).toBe(false)
+    expect(topbar.find('button[aria-label="撤销"]').exists()).toBe(false)
+    expect(wrapper.findComponent(BuilderCanvas).props('page').root.children.default[0].children.default[0].children.default[0].props.heading).toBe('手机内容')
+    wrapper.unmount()
+  })
+
   it('restores focus after a tablet drawer closes', async () => {
     const wrapper = mountView({ width: 900, runtime: runtime(apiClient()) })
     await flushPromises()
     document.body.appendChild(wrapper.element)
-    const pages = wrapper.get('button[aria-controls="builder-resource-panel"]')
+    const pages = wrapper.findAll('button.builder-tool-rail__button').find((button) => button.text() === '页面')!
     await pages.trigger('click')
+    expect(pages.attributes('aria-controls')).toBe('builder-resource-panel')
     const drawer = wrapper.findAllComponents(NDrawer)[0]!
     expect(drawer.props('show')).toBe(true)
     drawer.vm.$emit('update:show', false)
@@ -262,6 +327,58 @@ describe('responsive builder workspace', () => {
     await flushPromises()
     expect(document.activeElement).toBe(pages.element)
     wrapper.unmount()
+  })
+
+  it('reflects actual rail expansion and only references mounted panels', async () => {
+    const tablet = mountView({ width: 900, runtime: runtime(apiClient()) })
+    await flushPromises()
+    const pages = tablet.get('button[aria-controls], button.builder-tool-rail__button')
+    expect(pages.attributes('aria-pressed')).toBe('false')
+    expect(pages.attributes('aria-controls')).toBeUndefined()
+    await pages.trigger('click')
+    expect(pages.attributes('aria-pressed')).toBe('true')
+    expect(tablet.find(`#${pages.attributes('aria-controls')}`).exists() || document.getElementById(pages.attributes('aria-controls')!)).toBeTruthy()
+    const drawer = tablet.findAllComponents(NDrawer)[0]!
+    drawer.vm.$emit('update:show', false)
+    await nextTick()
+    expect(pages.attributes('aria-pressed')).toBe('false')
+    expect(pages.attributes('aria-controls')).toBeUndefined()
+  })
+
+  it('does not create a version from a stale document session', async () => {
+    let resolveApply!: (value: BuilderDocumentEnvelope) => void
+    const apiA = apiClient(envelope('bdoc_version_a'))
+    vi.mocked(apiA.applyCommands).mockReturnValueOnce(new Promise((resolve) => { resolveApply = resolve }))
+    const runtimeA = runtime(apiA)
+    const apiB = apiClient(envelope('bdoc_version_b'))
+    const runtimeB = runtime(apiB)
+    const wrapper = mountView({ documentId: 'bdoc_version_a', runtime: runtimeA })
+    await flushPromises()
+    wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', { type: 'UpdatePage', pageId: 'home-page', patch: { title: 'A pending' } })
+    wrapper.findComponent(BuilderTopbar).vm.$emit('version')
+    await nextTick()
+    await wrapper.setProps({ documentId: 'bdoc_version_b', runtime: runtimeB })
+    await flushPromises()
+    const acknowledgement = envelope('bdoc_version_a')
+    acknowledgement.document.pages[0]!.title = 'A pending'
+    acknowledgement.document.revision = 1
+    acknowledgement.revision = 1
+    acknowledgement.pageRevisions['home-page'] = 1
+    acknowledgement.etag = 'builder-bdoc_version_a-r1'
+    resolveApply(acknowledgement)
+    await flushPromises()
+    expect(apiA.createVersion).not.toHaveBeenCalled()
+    expect(apiB.createVersion).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('创建版本失败')
+  })
+
+  it('creates a version with the active session revision and ETag', async () => {
+    const api = apiClient()
+    const wrapper = mountView({ runtime: runtime(api) })
+    await flushPromises()
+    wrapper.findComponent(BuilderTopbar).vm.$emit('version')
+    await flushPromises()
+    expect(api.createVersion).toHaveBeenCalledWith('bdoc_view_test', { baseRevision: 0 }, 'builder-bdoc_view_test-r0')
   })
 
   it('shows a sanitized notice for invalid drops', async () => {
@@ -303,6 +420,8 @@ describe('BuilderTopbar', () => {
     expect(generation.attributes('disabled')).toBeDefined()
     expect(generation.attributes('title')).toBe('暂不可用')
     expect(wrapper.text()).toContain('保存失败')
+    expect(wrapper.get('#builder-preview-breakpoint').attributes('aria-label')).toBe('预览断点')
+    expect(wrapper.get('#builder-canvas-zoom').attributes('aria-label')).toBe('画布缩放百分比')
     await wrapper.get('button[aria-label="返回模板库"]').trigger('click')
     await wrapper.get('button[aria-pressed="false"]').trigger('click')
     await wrapper.findAll('button').find((button) => button.text() === '创建版本')!.trigger('click')
