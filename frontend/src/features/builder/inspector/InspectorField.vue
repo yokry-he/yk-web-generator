@@ -22,6 +22,7 @@ const emit = defineEmits<{
 
 const uid = getCurrentInstance()?.uid ?? 0
 const controlId = `builder-inspector-field-${uid}`
+const labelId = `${controlId}-label`
 const helperId = `${controlId}-helper`
 const errorId = `${controlId}-error`
 const draft = ref(formatInspectorValue(props.field, props.modelValue))
@@ -56,10 +57,8 @@ function commitDraft(): void {
   if (props.disabled || composing.value) return
   const parsed = parseInspectorDraft(props.field, draft.value)
   if (!parsed.ok) return
-  if (
-    !inspectorValuesEqual(parsed.value, props.modelValue) &&
-    (!hasPendingAcknowledgement || !inspectorValuesEqual(parsed.value, lastEmittedValue))
-  ) {
+  const baseline = hasPendingAcknowledgement ? lastEmittedValue : props.modelValue
+  if (!inspectorValuesEqual(parsed.value, baseline)) {
     emit('commit', parsed.value)
     hasPendingAcknowledgement = true
     lastEmittedValue = parsed.value
@@ -131,17 +130,20 @@ onBeforeUnmount(clearTimer)
 
 <template>
   <div class="builder-inspector-field" :class="{ 'builder-inspector-field--disabled': disabled }">
-    <label class="builder-inspector-field__label" :for="controlId">
+    <label v-if="field.kind !== 'boolean'" class="builder-inspector-field__label" :for="controlId">
       {{ field.label }}
     </label>
+    <span v-else :id="labelId" class="builder-inspector-field__label">
+      {{ field.label }}
+    </span>
 
     <NInput
       v-if="field.kind === 'text' || field.kind === 'number'"
-      :id="controlId"
       class="builder-inspector-field__control"
       :value="draft"
       :disabled="disabled"
       :input-props="{
+        id: controlId,
         'aria-invalid': errorMessage ? 'true' : 'false',
         'aria-describedby': describedBy,
         inputmode: field.kind === 'number' ? 'decimal' : 'text',
@@ -154,20 +156,20 @@ onBeforeUnmount(clearTimer)
     />
     <NSelect
       v-else-if="field.kind === 'select'"
-      :id="controlId"
       class="builder-inspector-field__control"
       :value="typeof modelValue === 'string' ? modelValue : null"
       :options="field.options"
+      filterable
       :disabled="disabled"
       :input-props="{ id: controlId, 'aria-describedby': describedBy }"
       @update:value="commitImmediate"
     />
     <NSwitch
       v-else
-      :id="controlId"
       class="builder-inspector-field__control"
       :value="modelValue === true"
       :disabled="disabled"
+      :aria-labelledby="labelId"
       :aria-describedby="describedBy"
       @update:value="commitImmediate"
     />

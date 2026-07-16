@@ -118,6 +118,61 @@ describe('InspectorField', () => {
     expect(wrapper.emitted('commit')).toHaveLength(1)
   })
 
+  it('compares new drafts with the last emitted value while acknowledgement is pending', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(InspectorFieldControl, { props: { field: textField, modelValue: 'X' } })
+    const input = wrapper.get('input')
+    await input.setValue('Y')
+    await vi.advanceTimersByTimeAsync(300)
+    await input.setValue('X')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(wrapper.emitted('commit')).toEqual([['Y'], ['X']])
+    await input.trigger('blur')
+    expect(wrapper.emitted('commit')).toHaveLength(2)
+  })
+
+  it('associates labels and descriptions with the actual interactive elements', () => {
+    const text = mount(InspectorFieldControl, {
+      props: { field: { ...textField, helperText: '请输入标题' }, modelValue: '标题' },
+    })
+    const input = text.get('input').element as HTMLInputElement
+    expect(input.id).not.toBe('')
+    expect(text.findAll(`#${input.id}`)).toHaveLength(1)
+    expect((text.get('label').element as HTMLLabelElement).htmlFor).toBe(input.id)
+    expect(input.getAttribute('aria-describedby')).toBe(text.get('p').attributes('id'))
+
+    const select = mount(InspectorFieldControl, {
+      props: {
+        field: {
+          kind: 'select', key: 'tone', label: '语气', helperText: '选择语气', options: [
+            { label: '平静', value: 'calm' }, { label: '活力', value: 'bold' },
+          ], group: 'content', capability: 'content',
+          target: { type: 'UpdateProps', property: 'tone' },
+        },
+        modelValue: 'calm',
+      },
+    })
+    const selectInput = select.get('input').element as HTMLInputElement
+    expect(selectInput.id).not.toBe('')
+    expect(select.findAll(`#${selectInput.id}`)).toHaveLength(1)
+    expect((select.get('label').element as HTMLLabelElement).htmlFor).toBe(selectInput.id)
+
+    const toggle = mount(InspectorFieldControl, {
+      props: {
+        field: {
+          kind: 'boolean', key: 'visible', label: '可见', helperText: '控制可见性',
+          group: 'accessibility', capability: 'content', target: { type: 'UpdateVisibility' },
+        },
+        modelValue: true,
+      },
+    })
+    const switchElement = toggle.get('[role="switch"]')
+    const labelledBy = switchElement.attributes('aria-labelledby')
+    expect(labelledBy).toBeTruthy()
+    expect(toggle.get(`#${labelledBy}`).text()).toBe('可见')
+    expect(switchElement.attributes('aria-describedby')).toBe(toggle.get('p').attributes('id'))
+  })
+
   it('does not commit during IME composition and commits after composition ends', async () => {
     vi.useFakeTimers()
     const wrapper = mount(InspectorFieldControl, { props: { field: textField, modelValue: '旧' } })
@@ -295,6 +350,7 @@ describe('BuilderInspector', () => {
 
   it('maps all five declared targets and rejects commands that fail prevalidation', async () => {
     const document = createBuilderFixture()
+    document.dataSources.profile = {}
     const hero = findBuilderNode(document, 'hero-main')!
     hero.responsive.gap = { base: 8, tablet: 10 }
     hero.effects = [{ id: 'reveal', enabled: true, intensity: 'low', options: {} }]
@@ -343,11 +399,94 @@ describe('BuilderInspector', () => {
     })
     expect(failed.get('[role="alert"]').text()).toContain('组件版本不可用')
 
+    const tablet = mount(BuilderInspector, {
+      props: { document, templatePackage: packageWithInspector([numberField]), selectedNodeId: 'hero-main', breakpoint: 'tablet' },
+    })
+    expect(tablet.findComponent(InspectorFieldControl).props('disabled')).toBe(false)
+
     const mobile = mount(BuilderInspector, {
       props: { document, templatePackage: packageWithInspector([numberField]), selectedNodeId: 'hero-main', breakpoint: 'mobile' },
     })
     expect(mobile.findComponent(InspectorFieldControl).props('disabled')).toBe(true)
     expect(mobile.text()).toContain('当前设备不支持布局编辑')
+  })
+
+  it('centrally rejects invalid, stale, disabled, and mismatched child events', async () => {
+    const document = createBuilderFixture()
+    const firstPackage = packageWithInspector([numberField])
+    const wrapper = mount(BuilderInspector, {
+      props: { document, templatePackage: firstPackage, selectedNodeId: 'hero-main', breakpoint: 'desktop' },
+    })
+    const staleControl = wrapper.findComponent(InspectorFieldControl)
+    staleControl.vm.$emit('commit', 999)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('dispatch')).toBeUndefined()
+    expect(wrapper.get('[role="alert"]').text()).toContain('无法应用')
+
+    await wrapper.setProps({ templatePackage: packageWithInspector([textField]) })
+    staleControl.vm.$emit('commit', 12)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('dispatch')).toBeUndefined()
+
+    await wrapper.setProps({ templatePackage: firstPackage, breakpoint: 'mobile' })
+    wrapper.findComponent(InspectorFieldControl).vm.$emit('commit', 12)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('dispatch')).toBeUndefined()
+  })
+
+  it('rejects responsive child events outside the current editable breakpoint', async () => {
+    const document = createBuilderFixture()
+    const responsive = {
+      ...numberField, key: 'responsive-gap', group: 'responsive',
+      target: { type: 'UpdateResponsiveValue', property: 'gap' },
+    } as const satisfies InspectorField
+    const wrapper = mount(BuilderInspector, {
+      props: { document, templatePackage: packageWithInspector([responsive]), selectedNodeId: 'hero-main', breakpoint: 'tablet' },
+    })
+    const control = wrapper.findComponent(ResponsiveField)
+    control.vm.$emit('commit', 'desktop', 12)
+    control.vm.$emit('clear', 'desktop')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('dispatch')).toBeUndefined()
+
+    await wrapper.setProps({ breakpoint: 'mobile' })
+    wrapper.findComponent(ResponsiveField).vm.$emit('commit', 'mobile', 12)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('dispatch')).toBeUndefined()
+  })
+
+  it('binds only to data sources owned by the current document', async () => {
+    const field = {
+      ...textField, key: 'binding', label: '绑定路径', group: 'data', required: false,
+      target: { type: 'BindDataSource', property: 'heading', sourceId: 'profile' },
+    } as const satisfies InspectorField
+    const document = createBuilderFixture()
+    document.dataSources = Object.create({ profile: {} }) as typeof document.dataSources
+    const wrapper = mount(BuilderInspector, {
+      props: { document, templatePackage: packageWithInspector([field]), selectedNodeId: 'hero-main', breakpoint: 'desktop' },
+    })
+    wrapper.findComponent(InspectorFieldControl).vm.$emit('commit', 'name')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('dispatch')).toBeUndefined()
+
+    document.dataSources = { profile: {} }
+    wrapper.findComponent(InspectorFieldControl).vm.$emit('commit', 'name')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('dispatch')).toHaveLength(1)
+  })
+
+  it('clears transient dispatch errors when inspector context changes', async () => {
+    const wrapper = mount(BuilderInspector, {
+      props: {
+        document: createBuilderFixture(), templatePackage: packageWithInspector([textField]),
+        selectedNodeId: 'hero-main', breakpoint: 'desktop',
+      },
+    })
+    wrapper.findComponent(InspectorFieldControl).vm.$emit('commit', '')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+    await wrapper.setProps({ breakpoint: 'tablet' })
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
 
   it('renders an accessible empty state when no node is selected', () => {

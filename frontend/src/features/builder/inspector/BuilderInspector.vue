@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRaw } from 'vue'
+import { computed, ref, toRaw, watch } from 'vue'
 
 import {
   assertPublicBuilderCommandShape,
@@ -24,7 +24,7 @@ import type {
 import { capabilityFor } from '../session/capabilities'
 import InspectorFieldControl from './InspectorField.vue'
 import ResponsiveField from './ResponsiveField.vue'
-import { resolveResponsiveValue } from './value'
+import { inspectorValuesEqual, parseInspectorDraft, resolveResponsiveValue } from './value'
 
 const props = defineProps<{
   document: import('../core/types').BuilderDocument
@@ -77,14 +77,20 @@ const descriptorState = computed(() => {
 
 const groups = computed(() => {
   const fields = descriptorState.value.descriptor?.inspector ?? []
+  const fieldsByGroup = new Map<InspectorGroup, InspectorField[]>()
+  for (const field of fields) {
+    const current = fieldsByGroup.get(field.group)
+    if (current === undefined) fieldsByGroup.set(field.group, [field])
+    else current.push(field)
+  }
   return groupOrder
-    .map((group) => ({ group, label: groupLabels[group], fields: fields.filter((field) => field.group === group) }))
+    .map((group) => ({ group, label: groupLabels[group], fields: fieldsByGroup.get(group) ?? [] }))
     .filter((group) => group.fields.length > 0)
 })
 
 function capabilityReason(field: InspectorField): string {
   const capability = capabilityFor(props.breakpoint)[field.capability]
-  if (capability === true) return ''
+  if (capability !== false) return ''
   return field.capability === 'layout'
     ? '当前设备不支持布局编辑。'
     : '当前设备不支持内容编辑。'
@@ -163,6 +169,9 @@ function commandFor(
     case 'UpdateResponsiveValue':
       return { type: 'UpdateResponsiveValue', nodeId: node.id, property: target.property, breakpoint, value }
     case 'BindDataSource':
+      if (!Object.hasOwn(props.document.dataSources, target.sourceId)) {
+        throw new Error('missing_data_source')
+      }
       return {
         type: 'BindDataSource', nodeId: node.id, property: target.property,
         binding: typeof value === 'string' && value.length > 0
@@ -180,6 +189,19 @@ function commandFor(
   }
 }
 
+function currentEditableField(field: InspectorField): InspectorField {
+  const descriptor = descriptorState.value.descriptor
+  if (selectedNode.value === undefined || descriptor === undefined) throw new Error('missing_field_context')
+  const current = descriptor.inspector.find((candidate) => candidate.key === field.key)
+  if (current === undefined || !inspectorValuesEqual(current, field)) throw new Error('stale_field')
+  if (capabilityFor(props.breakpoint)[current.capability] === false) throw new Error('field_disabled')
+  return current
+}
+
+function rejectFieldCommand(): void {
+  errorMessage.value = '无法应用此设置，请检查字段值和组件版本。'
+}
+
 function validateAndDispatch(command: InspectorCommand): void {
   try {
     assertPublicBuilderCommandShape(command)
@@ -193,9 +215,12 @@ function validateAndDispatch(command: InspectorCommand): void {
 
 function commitField(field: InspectorField, value: string | number | boolean): void {
   try {
-    validateAndDispatch(commandFor(field, value))
+    const current = currentEditableField(field)
+    const parsed = parseInspectorDraft(current, value)
+    if (!parsed.ok) throw new Error('invalid_field_value')
+    validateAndDispatch(commandFor(current, parsed.value))
   } catch {
-    errorMessage.value = '无法应用此设置，请检查字段值和组件版本。'
+    rejectFieldCommand()
   }
 }
 
@@ -205,26 +230,46 @@ function commitResponsive(
   value: string | number | boolean,
 ): void {
   try {
-    validateAndDispatch(commandFor(field, value, breakpoint))
+    if (breakpoint !== props.breakpoint) throw new Error('stale_breakpoint')
+    const current = currentEditableField(field)
+    if (current.target.type !== 'UpdateResponsiveValue') throw new Error('invalid_responsive_target')
+    const parsed = parseInspectorDraft(current, value)
+    if (!parsed.ok) throw new Error('invalid_field_value')
+    validateAndDispatch(commandFor(current, parsed.value, breakpoint))
   } catch {
-    errorMessage.value = '无法应用此设置，请检查字段值和组件版本。'
+    rejectFieldCommand()
   }
 }
 
 function clearResponsive(field: InspectorField, breakpoint: Exclude<BreakpointId, 'mobile'>): void {
-  const node = selectedNode.value
-  if (node === undefined || field.target.type !== 'UpdateResponsiveValue') {
-    errorMessage.value = '无法应用此设置，请检查字段值和组件版本。'
-    return
+  try {
+    if (breakpoint !== props.breakpoint) throw new Error('stale_breakpoint')
+    const current = currentEditableField(field)
+    const node = selectedNode.value
+    if (node === undefined || current.target.type !== 'UpdateResponsiveValue') {
+      throw new Error('invalid_responsive_target')
+    }
+    validateAndDispatch({
+      type: 'UpdateResponsiveValue',
+      nodeId: node.id,
+      property: current.target.property,
+      breakpoint,
+      clear: true,
+    })
+  } catch {
+    rejectFieldCommand()
   }
-  validateAndDispatch({
-    type: 'UpdateResponsiveValue',
-    nodeId: node.id,
-    property: field.target.property,
-    breakpoint,
-    clear: true,
-  })
 }
+
+watch(
+  [
+    () => props.selectedNodeId,
+    () => props.breakpoint,
+    () => props.templatePackage,
+    () => descriptorState.value.descriptor,
+  ],
+  () => { errorMessage.value = '' },
+)
 </script>
 
 <template>
