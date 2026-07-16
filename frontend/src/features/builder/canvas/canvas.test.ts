@@ -1,6 +1,13 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h, nextTick, type Component } from 'vue'
+import {
+  createApp,
+  defineComponent,
+  h,
+  markRaw,
+  nextTick,
+  type Component,
+} from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { NDropdown, NInput } from 'naive-ui'
 
@@ -24,7 +31,10 @@ import BuilderCanvas from './BuilderCanvas.vue'
 import BuilderComponentBrowser from './BuilderComponentBrowser.vue'
 import BuilderLayers from './BuilderLayers.vue'
 import BuilderPagesPanel from './BuilderPagesPanel.vue'
-import { buildVisibleLayerEntries } from './layerTree'
+import {
+  BUILDER_LAYER_MAX_INDENT,
+  BUILDER_LAYER_RENDER_LIMIT,
+} from './layerTree'
 
 function slotPreview(name: string): Component {
   return defineComponent({
@@ -509,7 +519,25 @@ describe('BuilderCanvas', () => {
 })
 
 describe('BuilderLayers', () => {
-  it('flattens a 6000-level ARIA tree without recursive overflow', () => {
+  function mountLayerTree(page: BuilderPage) {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const stablePage = markRaw(page)
+    const app = createApp({
+      setup: () => () =>
+        h(BuilderLayers, { page: stablePage, selectedNodeId: null }),
+    })
+    app.mount(host)
+    return {
+      host,
+      unmount: () => {
+        app.unmount()
+        host.remove()
+      },
+    }
+  }
+
+  it('caps a mounted 6000-level tree and clamps visual indentation', async () => {
     const page = createBuilderFixture().pages[0]!
     page.root.children = { default: [] }
     let parent = page.root
@@ -518,9 +546,78 @@ describe('BuilderLayers', () => {
       parent.children.default = [child]
       parent = child
     }
-    const entries = buildVisibleLayerEntries(page.root, new Set())
-    expect(entries).toHaveLength(6000)
-    expect(entries.at(-1)!.level).toBe(6000)
+    const mounted = mountLayerTree(page)
+    await nextTick()
+
+    const items = [...mounted.host.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+    expect(items.length).toBeLessThanOrEqual(BUILDER_LAYER_RENDER_LIMIT)
+    const truncated = mounted.host.querySelector<HTMLElement>(
+      '[data-layer-truncated]',
+    )
+    expect(truncated?.getAttribute('role')).toBe('status')
+    expect(truncated?.textContent).toContain(`前 ${BUILDER_LAYER_RENDER_LIMIT} 项`)
+    const maxIndent = Math.max(
+      ...items.map((item) =>
+        Number(
+          item
+            .querySelector<HTMLElement>('.builder-layers__row')
+            ?.style.getPropertyValue('--builder-layer-indent'),
+        ),
+      ),
+    )
+    expect(maxIndent).toBeLessThanOrEqual(BUILDER_LAYER_MAX_INDENT)
+    mounted.unmount()
+  }, 15_000)
+
+  it('caps a mounted wide tree and clears truncation after collapsing it', async () => {
+    const page = createBuilderFixture().pages[0]!
+    page.root.children = {
+      default: Array.from({ length: 6000 }, (_, index) =>
+        builderNode(`wide-layer-${index}`),
+      ),
+    }
+    const mounted = mountLayerTree(page)
+    await nextTick()
+
+    expect(mounted.host.querySelectorAll('[role="treeitem"]')).toHaveLength(
+      BUILDER_LAYER_RENDER_LIMIT,
+    )
+    expect(mounted.host.querySelector('[data-layer-truncated]')).not.toBeNull()
+
+    mounted.host
+      .querySelector<HTMLButtonElement>('[aria-label="折叠 Home page"]')!
+      .click()
+    await nextTick()
+
+    expect(mounted.host.querySelectorAll('[role="treeitem"]')).toHaveLength(1)
+    expect(mounted.host.querySelector('[data-layer-truncated]')).toBeNull()
+    mounted.unmount()
+  }, 15_000)
+
+  it('exposes logical sibling positions on the flat ARIA tree', () => {
+    const page = createBuilderFixture().pages[0]!
+    const first = builderNode('first')
+    const second = builderNode('second')
+    first.children.default = [builderNode('first-child-1'), builderNode('first-child-2')]
+    page.root.children = { default: [first, second] }
+    const wrapper = mount(BuilderLayers, {
+      props: { page, selectedNodeId: null },
+    })
+
+    const expected = [
+      ['home-page-root', '1', '1', '1'],
+      ['first', '2', '1', '2'],
+      ['first-child-1', '3', '1', '2'],
+      ['first-child-2', '3', '2', '2'],
+      ['second', '2', '2', '2'],
+    ]
+    for (const [id, level, position, setSize] of expected) {
+      const item = wrapper.get(`[data-layer-node-id="${id}"]`)
+      expect(item.attributes('aria-level')).toBe(level)
+      expect(item.attributes('aria-posinset')).toBe(position)
+      expect(item.attributes('aria-setsize')).toBe(setSize)
+    }
+    wrapper.unmount()
   })
 
   it('renders a collapsible semantic tree with keyboard navigation', async () => {

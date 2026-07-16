@@ -4,6 +4,8 @@ import { NButton, NDropdown, type DropdownOption } from 'naive-ui'
 
 import type { BuilderNode, BuilderPage } from '../core/types'
 import {
+  BUILDER_LAYER_MAX_INDENT,
+  BUILDER_LAYER_RENDER_LIMIT,
   buildVisibleLayerEntries,
   layerChildrenOf,
   type VisibleLayerEntry,
@@ -28,19 +30,17 @@ const menuOptions: DropdownOption[] = [
   { label: '删除', key: 'remove' },
 ]
 
-const visibleEntries = computed<VisibleLayerEntry[]>(() =>
+const visibleTree = computed(() =>
   buildVisibleLayerEntries(props.page.root, collapsed.value),
+)
+const visibleEntries = computed<VisibleLayerEntry[]>(
+  () => visibleTree.value.entries,
 )
 
 const parentIds = computed(() => {
   const result = new Map<string, string>()
-  const stack = [props.page.root]
-  while (stack.length > 0) {
-    const node = stack.pop()!
-    for (const child of layerChildrenOf(node)) {
-      result.set(child.id, node.id)
-      stack.push(child)
-    }
+  for (const entry of visibleEntries.value) {
+    if (entry.parentId !== undefined) result.set(entry.node.id, entry.parentId)
   }
   return result
 })
@@ -198,6 +198,8 @@ function stopInternalKeydown(event: KeyboardEvent): void {
         role="treeitem"
         :tabindex="focusedNodeId === entry.node.id ? 0 : -1"
         :aria-level="entry.level"
+        :aria-posinset="entry.positionInSet"
+        :aria-setsize="entry.setSize"
         :aria-selected="selectedNodeId === entry.node.id ? 'true' : 'false'"
         :aria-expanded="entry.hasChildren ? entry.expanded : undefined"
         aria-keyshortcuts="Shift+F10"
@@ -208,7 +210,12 @@ function stopInternalKeydown(event: KeyboardEvent): void {
       >
         <div
           class="builder-layers__row"
-          :style="{ '--builder-layer-level': entry.level }"
+          :style="{
+            '--builder-layer-indent': Math.min(
+              entry.level - 1,
+              BUILDER_LAYER_MAX_INDENT,
+            ),
+          }"
         >
           <NButton
             v-if="entry.hasChildren"
@@ -248,6 +255,14 @@ function stopInternalKeydown(event: KeyboardEvent): void {
         </div>
       </li>
     </ul>
+    <p
+      v-if="visibleTree.hasMore"
+      class="builder-layers__truncated"
+      data-layer-truncated
+      role="status"
+    >
+      图层较多，仅显示前 {{ BUILDER_LAYER_RENDER_LIMIT }} 项。请折叠暂不需要的分支以缩小范围。
+    </p>
   </nav>
 </template>
 
@@ -287,7 +302,7 @@ function stopInternalKeydown(event: KeyboardEvent): void {
   align-items: center;
   min-height: 2rem;
   padding: 0.125rem 0.25rem 0.125rem
-    calc((var(--builder-layer-level) - 1) * 1rem + 0.25rem);
+    calc(var(--builder-layer-indent) * 1rem + 0.25rem);
   border-radius: 0.375rem;
 }
 
@@ -302,5 +317,12 @@ function stopInternalKeydown(event: KeyboardEvent): void {
   font-size: 0.8125rem;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.builder-layers__truncated {
+  margin: 0.5rem 0 0;
+  color: var(--builder-panel-muted, #596579);
+  font-size: 0.75rem;
+  line-height: 1.5;
 }
 </style>
