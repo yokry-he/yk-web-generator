@@ -601,6 +601,26 @@ func TestCommandJSONRequiresEveryUnionFieldIncludingZeroAndNull(t *testing.T) {
 	}
 }
 
+func TestCommandJSONRejectsDuplicateTopLevelKeys(t *testing.T) {
+	secret := "DUPLICATE_VALUE_SECRET"
+	inputs := []string{
+		`{"type":"RemoveNode","type":"UpdateProps","nodeId":"hero-main"}`,
+		`{"type":"UpdateResponsiveValue","nodeId":"hero-main","property":"gap","breakpoint":"tablet","value":1,"value":2}`,
+		`{"type":"UpdateResponsiveValue","nodeId":"hero-main","property":"gap","breakpoint":"tablet","clear":true,"clear":false}`,
+		`{"type":"UpdateResponsiveValue","nodeId":"hero-main","property":"gap","breakpoint":"tablet","value":1,"clear":true,"value":"DUPLICATE_VALUE_SECRET"}`,
+	}
+	for _, input := range inputs {
+		var command Command
+		err := json.Unmarshal([]byte(input), &command)
+		if err == nil {
+			t.Fatalf("duplicate command key accepted: %s", input)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatal("duplicate-key error leaked a command value")
+		}
+	}
+}
+
 func TestUpdateResponsiveValueClearRoundTrip(t *testing.T) {
 	before := FixtureDocument()
 	hero, _ := locate(&before, "hero-main")

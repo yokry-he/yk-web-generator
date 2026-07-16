@@ -29,6 +29,50 @@ func unmarshalJSONUseNumber(data []byte, target any) error {
 	return nil
 }
 
+// rejectDuplicateTopLevelJSONKeys prevents encoding/json's last-value-wins
+// behavior from changing a discriminated command after an earlier field was
+// inspected. Error text intentionally omits keys and values.
+func rejectDuplicateTopLevelJSONKeys(data []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	opening, err := decoder.Token()
+	if err != nil {
+		return fmt.Errorf("decode builder command object: %w", err)
+	}
+	if delimiter, ok := opening.(json.Delim); !ok || delimiter != '{' {
+		return fmt.Errorf("builder command must be a JSON object")
+	}
+	seen := make(map[string]struct{})
+	for decoder.More() {
+		token, tokenErr := decoder.Token()
+		if tokenErr != nil {
+			return fmt.Errorf("decode builder command object: %w", tokenErr)
+		}
+		key, ok := token.(string)
+		if !ok {
+			return fmt.Errorf("builder command contains an invalid JSON field")
+		}
+		if _, exists := seen[key]; exists {
+			return fmt.Errorf("builder command contains a duplicate JSON field")
+		}
+		seen[key] = struct{}{}
+		var value json.RawMessage
+		if err = decoder.Decode(&value); err != nil {
+			return fmt.Errorf("decode builder command object: %w", err)
+		}
+	}
+	if _, err = decoder.Token(); err != nil {
+		return fmt.Errorf("decode builder command object: %w", err)
+	}
+	if _, err = decoder.Token(); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return fmt.Errorf("builder command JSON contains trailing data")
+		}
+		return fmt.Errorf("decode builder command object: %w", err)
+	}
+	return nil
+}
+
 const BuilderSchemaVersion = 1
 
 type NodeKind string
@@ -625,6 +669,9 @@ type Command struct {
 }
 
 func (c *Command) UnmarshalJSON(data []byte) error {
+	if err := rejectDuplicateTopLevelJSONKeys(data); err != nil {
+		return err
+	}
 	var raw map[string]json.RawMessage
 	if err := unmarshalJSONUseNumber(data, &raw); err != nil {
 		return fmt.Errorf("decode builder command object: %w", err)
