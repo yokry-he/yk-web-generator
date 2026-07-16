@@ -480,11 +480,12 @@ onBeforeUnmount(() => {
     <BuilderMobileActions
       v-if="viewport.isMobile.value"
       :active="inspectorDrawerOpen ? 'content' : undefined"
-      :save-loading="sessionState!.status === 'saving' || sessionState!.status === 'retrying'"
+      :save-status="sessionState!.status"
       @content="mobileContent"
       @theme="transientNotice = '主题编辑暂不可用。'"
       @version="createVersion"
       @save="save"
+      @retry="retry"
     />
   </section>
 </template>

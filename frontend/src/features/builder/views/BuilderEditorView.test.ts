@@ -2,7 +2,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { NDrawer, NInputNumber, NSelect } from 'naive-ui'
+import { NButton, NDrawer, NInputNumber, NSelect } from 'naive-ui'
 
 import type { BuilderApiClient, BuilderDocumentEnvelope } from '../api/types'
 import { BuilderApiError } from '../api/types'
@@ -16,6 +16,7 @@ import { createTestTemplatePackage } from '../packages/testPackage'
 import { memoryRecoveryStorage } from '../session/recovery'
 import { workspaceContextKey, type WorkspaceContext } from '../../workspace/workspaceContext'
 import BuilderEditorView, { type BuilderEditorRuntime } from './BuilderEditorView.vue'
+import BuilderMobileActions from './BuilderMobileActions.vue'
 import BuilderResourcePanel from './BuilderResourcePanel.vue'
 import BuilderTopbar from './BuilderTopbar.vue'
 import { useBuilderViewport } from './useBuilderViewport'
@@ -310,6 +311,32 @@ describe('responsive builder workspace', () => {
     wrapper.unmount()
   })
 
+  it('exposes an explicit mobile retry action after a save error', async () => {
+    const api = apiClient()
+    vi.mocked(api.applyCommands).mockRejectedValue(new BuilderApiError(400, 'invalid_command', 'internal details', 'request-mobile-retry'))
+    const wrapper = mountView({ width: 390, runtime: runtime(api) })
+    await flushPromises()
+    document.body.appendChild(wrapper.element)
+    wrapper.findComponent(BuilderCanvas).vm.$emit('select', 'hero-main')
+    await nextTick()
+    await wrapper.get('[aria-label="移动编辑操作"]').findAll('button').find((button) => button.text() === '内容')!.trigger('click')
+    await flushPromises()
+    const inspector = wrapper.findComponent(BuilderInspector)
+    inspector.vm.$emit('dispatch', { type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: '待重试内容' } })
+    await nextTick()
+
+    await wrapper.get('[aria-label="移动编辑操作"]').findAll('button').find((button) => button.text() === '保存')!.trigger('click')
+    await flushPromises()
+    const retry = wrapper.get('[aria-label="移动编辑操作"]').findAll('button').find((button) => button.text() === '重试')!
+    expect(retry.attributes('aria-label')).toBe('重试')
+    expect(api.applyCommands).toHaveBeenCalledTimes(1)
+
+    await retry.trigger('click')
+    await flushPromises()
+    expect(api.applyCommands).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
   it('restores focus after a tablet drawer closes', async () => {
     const wrapper = mountView({ width: 900, runtime: runtime(apiClient()) })
     await flushPromises()
@@ -435,5 +462,25 @@ describe('BuilderTopbar', () => {
     expect(wrapper.emitted('update:zoom')?.[0]).toEqual([150])
     expect(wrapper.emitted('version')).toHaveLength(1)
     expect(wrapper.emitted('retry')).toHaveLength(1)
+  })
+})
+
+describe('BuilderMobileActions', () => {
+  it('emits retry for errors and shows loading while saving or retrying', async () => {
+    const wrapper = mount(BuilderMobileActions, { props: { saveStatus: 'error' } })
+    const action = () => wrapper.findAllComponents(NButton).at(-1)!
+    expect(action().text()).toBe('重试')
+    expect(action().attributes('aria-label')).toBe('重试')
+    await action().trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(1)
+    expect(wrapper.emitted('save')).toBeUndefined()
+
+    await wrapper.setProps({ saveStatus: 'saving' })
+    expect(action().text()).toContain('保存')
+    expect(action().props('loading')).toBe(true)
+    await wrapper.setProps({ saveStatus: 'retrying' })
+    expect(action().props('loading')).toBe(true)
+    await wrapper.setProps({ saveStatus: 'saved' })
+    expect(action().props('loading')).toBe(false)
   })
 })

@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import { NButton } from 'naive-ui'
 
-defineProps<{ active?: 'content' | 'theme' | 'version' | 'save'; saveLoading?: boolean; disabled?: boolean }>()
-const emit = defineEmits<{ content: [trigger: HTMLElement]; theme: []; version: []; save: [] }>()
+import type { SaveStatus } from '../session/types'
+
+const props = defineProps<{ active?: 'content' | 'theme' | 'version' | 'save'; saveStatus: SaveStatus; disabled?: boolean }>()
+const emit = defineEmits<{ content: [trigger: HTMLElement]; theme: []; version: []; save: []; retry: [] }>()
+
+function commitSaveAction(): void {
+  if (props.saveStatus === 'error') emit('retry')
+  else emit('save')
+}
 </script>
 
 <template>
@@ -10,6 +17,15 @@ const emit = defineEmits<{ content: [trigger: HTMLElement]; theme: []; version: 
     <NButton class="builder-mobile-actions__button" :type="active === 'content' ? 'primary' : 'default'" :disabled="disabled" @click="emit('content', $event.currentTarget as HTMLElement)">内容</NButton>
     <NButton class="builder-mobile-actions__button" :type="active === 'theme' ? 'primary' : 'default'" :disabled="disabled" title="主题编辑暂不可用" @click="emit('theme')">主题</NButton>
     <NButton class="builder-mobile-actions__button" :type="active === 'version' ? 'primary' : 'default'" :disabled="disabled" @click="emit('version')">版本</NButton>
-    <NButton class="builder-mobile-actions__button" type="primary" :loading="saveLoading" :disabled="disabled" @click="emit('save')">保存</NButton>
+    <NButton
+      class="builder-mobile-actions__button"
+      :type="saveStatus === 'error' ? 'warning' : 'primary'"
+      :loading="saveStatus === 'saving' || saveStatus === 'retrying'"
+      :disabled="disabled"
+      :aria-label="saveStatus === 'error' ? '重试' : '保存'"
+      @click="commitSaveAction"
+    >
+      {{ saveStatus === 'error' ? '重试' : '保存' }}
+    </NButton>
   </nav>
 </template>
