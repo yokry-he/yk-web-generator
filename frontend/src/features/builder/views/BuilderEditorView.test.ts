@@ -1,10 +1,320 @@
 // @vitest-environment happy-dom
-import { mount } from '@vue/test-utils'
-import { expect, it } from 'vitest'
-import BuilderEditorView from './BuilderEditorView.vue'
+import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NDrawer, NInputNumber, NSelect } from 'naive-ui'
 
-it('labels the standalone workspace with its document', () => {
-  const wrapper = mount(BuilderEditorView, { props: { documentId: 'bdoc_route_test' } })
-  expect(wrapper.get('[data-testid="builder-workspace"]').attributes('aria-label')).toBe('页面搭建器')
-  expect(wrapper.text()).toContain('bdoc_route_test')
+import type { BuilderApiClient, BuilderDocumentEnvelope } from '../api/types'
+import { BuilderApiError } from '../api/types'
+import { createBuilderFixture } from '../core/fixtures'
+import BuilderCanvas from '../canvas/BuilderCanvas.vue'
+import BuilderInspector from '../inspector/BuilderInspector.vue'
+import { TemplatePackageProvider } from '../packages/provider'
+import { createTestTemplatePackage } from '../packages/testPackage'
+import { memoryRecoveryStorage } from '../session/recovery'
+import { workspaceContextKey, type WorkspaceContext } from '../../workspace/workspaceContext'
+import BuilderEditorView, { type BuilderEditorRuntime } from './BuilderEditorView.vue'
+import BuilderResourcePanel from './BuilderResourcePanel.vue'
+import BuilderTopbar from './BuilderTopbar.vue'
+import { useBuilderViewport } from './useBuilderViewport'
+
+interface ControlledMediaQueryList extends Omit<MediaQueryList, 'matches'> {
+  matches: boolean
+  setMatches(value: boolean): void
+  listenerCount(): number
+}
+
+let activeMediaLists: ControlledMediaQueryList[] = []
+
+function installMatchMedia(width: number): ControlledMediaQueryList[] {
+  const lists: ControlledMediaQueryList[] = []
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: vi.fn((query: string) => {
+      const listeners = new Set<(event: MediaQueryListEvent) => void>()
+      const minimum = /min-width:\s*(\d+)px/.exec(query)?.[1]
+      const maximum = /max-width:\s*(\d+)px/.exec(query)?.[1]
+      const list = {
+        media: query,
+        matches: (minimum === undefined || width >= Number(minimum)) && (maximum === undefined || width <= Number(maximum)),
+        onchange: null,
+        addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => listeners.add(listener),
+        removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => listeners.delete(listener),
+        addListener: (listener: (event: MediaQueryListEvent) => void) => listeners.add(listener),
+        removeListener: (listener: (event: MediaQueryListEvent) => void) => listeners.delete(listener),
+        dispatchEvent: () => true,
+        listenerCount: () => listeners.size,
+        setMatches(value: boolean) {
+          this.matches = value
+          const event = { matches: value, media: query } as MediaQueryListEvent
+          for (const listener of listeners) listener(event)
+        },
+      } as ControlledMediaQueryList
+      lists.push(list)
+      return list
+    }),
+  })
+  activeMediaLists = lists
+  return lists
+}
+
+function envelope(documentId = 'bdoc_view_test'): BuilderDocumentEnvelope {
+  const document = createBuilderFixture()
+  document.id = documentId
+  document.templatePackageId = 'test-package'
+  return {
+    document,
+    revision: document.revision,
+    pageRevisions: Object.fromEntries(document.pages.map((page) => [page.id, 0])),
+    etag: `builder-${documentId}-r${document.revision}`,
+    requestId: 'request-view-test',
+  }
+}
+
+function apiClient(initial = envelope()): BuilderApiClient {
+  return {
+    getDocument: vi.fn(async () => initial),
+    applyCommands: vi.fn(async () => initial),
+    listTemplates: vi.fn(), cloneTemplate: vi.fn(), createVersion: vi.fn(),
+    listVersions: vi.fn(), restoreVersion: vi.fn(),
+  } as unknown as BuilderApiClient
+}
+
+function runtime(api: BuilderApiClient, featureEnabled = true): BuilderEditorRuntime {
+  return {
+    createApiClient: vi.fn(() => api),
+    packageProvider: new TemplatePackageProvider([createTestTemplatePackage()]),
+    storage: memoryRecoveryStorage(),
+    featureEnabled,
+  }
+}
+
+function workspace(token = 'platform-token', actor = 'actor-1') {
+  return {
+    platformToken: ref(token),
+    platformSession: ref(actor === '' ? null : { user: { id: actor } }),
+    router: { push: vi.fn(async () => undefined), replace: vi.fn(async () => undefined) },
+  } as unknown as WorkspaceContext
+}
+
+function mountView(options: { width?: number; documentId?: string; runtime?: BuilderEditorRuntime; workspace?: WorkspaceContext } = {}) {
+  installMatchMedia(options.width ?? 1440)
+  return mount(BuilderEditorView, {
+    props: { documentId: options.documentId ?? 'bdoc_view_test', runtime: options.runtime },
+    global: { provide: { [workspaceContextKey as symbol]: options.workspace ?? workspace() } },
+  })
+}
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('builder viewport', () => {
+  it.each([[1440, 'desktop'], [900, 'tablet'], [390, 'mobile']] as const)('classifies %dpx as %s', async (width, expected) => {
+    installMatchMedia(width)
+    const viewport = useBuilderViewport()
+    await nextTick()
+    expect(viewport.mode.value).toBe(expected)
+  })
+})
+
+describe('responsive builder workspace', () => {
+  it.each([
+    [1440, 'desktop', true, false, true],
+    [900, 'tablet', false, true, true],
+    [390, 'mobile', false, true, false],
+  ] as const)('uses capability layout at %dpx', async (width, mode, permanentInspector, compactNav, dnd) => {
+    const wrapper = mountView({ width, runtime: runtime(apiClient()) })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="builder-workspace"]').attributes('data-editor-mode')).toBe(mode)
+    expect(wrapper.find('[data-permanent-inspector]').exists()).toBe(permanentInspector)
+    expect(wrapper.find('[data-compact-navigation]').exists()).toBe(compactNav)
+    expect(wrapper.find('[data-builder-drag-provider]').exists()).toBe(dnd)
+    wrapper.unmount()
+  })
+
+  it('redirects an exact disabled flag without fetching', async () => {
+    const api = apiClient()
+    const context = workspace()
+    mountView({ runtime: runtime(api, false), workspace: context })
+    await flushPromises()
+    expect(context.router.replace).toHaveBeenCalledWith('/templates')
+    expect(api.getDocument).not.toHaveBeenCalled()
+  })
+
+  it('rejects invalid document IDs before fetching', async () => {
+    const api = apiClient()
+    const wrapper = mountView({ documentId: '../secret', runtime: runtime(api) })
+    await flushPromises()
+    expect(api.getDocument).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-builder-state="unavailable"]').text()).toContain('未发起网络请求')
+  })
+
+  it('passes the current workspace token to the API client and requires an actor', async () => {
+    const api = apiClient()
+    const context = workspace('live-token', 'actor-9')
+    const selectedRuntime = runtime(api)
+    mountView({ runtime: selectedRuntime, workspace: context })
+    await flushPromises()
+    const tokenProvider = vi.mocked(selectedRuntime.createApiClient).mock.calls[0]![0]
+    expect(tokenProvider()).toBe('live-token')
+
+    const missingActorApi = apiClient()
+    const unavailable = mountView({ runtime: runtime(missingActorApi), workspace: workspace('live-token', '') })
+    await flushPromises()
+    expect(unavailable.get('[data-builder-state="read-only"]').text()).toContain('重新登录')
+    expect(missingActorApi.getDocument).not.toHaveBeenCalled()
+  })
+
+  it('shows loading, not-found and unavailable states without leaking details', async () => {
+    let resolve!: (value: BuilderDocumentEnvelope) => void
+    const pending = new Promise<BuilderDocumentEnvelope>((done) => { resolve = done })
+    const loadingApi = apiClient()
+    vi.mocked(loadingApi.getDocument).mockReturnValueOnce(pending)
+    const loading = mountView({ runtime: runtime(loadingApi) })
+    expect(loading.get('[data-builder-state="loading"]').text()).toContain('正在加载')
+    resolve(envelope())
+    await flushPromises()
+
+    const missingApi = apiClient()
+    vi.mocked(missingApi.getDocument).mockRejectedValueOnce(new BuilderApiError(404, 'document_not_found', 'internal path /secret', 'request-safe'))
+    const missing = mountView({ runtime: runtime(missingApi) })
+    await flushPromises()
+    expect(missing.get('[data-builder-state="not-found"]').text()).not.toContain('/secret')
+    expect(missing.text()).toContain('request-safe')
+
+    const networkApi = apiClient()
+    vi.mocked(networkApi.getDocument).mockRejectedValueOnce(new Error('token=secret'))
+    const unavailable = mountView({ runtime: runtime(networkApi) })
+    await flushPromises()
+    expect(unavailable.get('[data-builder-state="unavailable"]').text()).not.toContain('secret')
+  })
+
+  it('toggles desktop panels and exposes only the four mobile actions', async () => {
+    const desktop = mountView({ runtime: runtime(apiClient()) })
+    await flushPromises()
+    const pages = desktop.get('button[aria-controls="builder-resource-panel"]')
+    await pages.trigger('click')
+    expect(desktop.find('[data-permanent-resource]').exists()).toBe(false)
+
+    const mobile = mountView({ width: 390, runtime: runtime(apiClient()) })
+    await flushPromises()
+    expect(mobile.get('[aria-label="移动编辑操作"]').findAll('button').map((button) => button.text())).toEqual(['内容', '主题', '版本', '保存'])
+  })
+
+  it('ignores stale document responses and keeps fetched documents immutable', async () => {
+    const resolvers = new Map<string, (value: BuilderDocumentEnvelope) => void>()
+    const api = apiClient()
+    vi.mocked(api.getDocument).mockImplementation((id) => new Promise((resolve) => { resolvers.set(id, resolve) }))
+    const selectedRuntime = runtime(api)
+    const wrapper = mountView({ documentId: 'bdoc_first', runtime: selectedRuntime })
+    await wrapper.setProps({ documentId: 'bdoc_second' })
+    const second = envelope('bdoc_second')
+    second.document.pages[0]!.title = '第二个文档'
+    resolvers.get('bdoc_second')!(second)
+    await flushPromises()
+    expect(wrapper.findComponent(BuilderResourcePanel).props('document').id).toBe('bdoc_second')
+    resolvers.get('bdoc_first')!(envelope('bdoc_first'))
+    await flushPromises()
+    expect(wrapper.findComponent(BuilderResourcePanel).props('document').id).toBe('bdoc_second')
+
+    wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', {
+      type: 'UpdatePage', pageId: 'home-page', patch: { title: '新的首页' },
+    })
+    await nextTick()
+    expect(wrapper.findComponent(BuilderTopbar).props('pageTitle')).toBe('新的首页')
+    expect(second.document.pages[0]!.title).toBe('第二个文档')
+  })
+
+  it('wires canvas selection and inspector commands through the session', async () => {
+    const wrapper = mountView({ runtime: runtime(apiClient()) })
+    await flushPromises()
+    wrapper.findComponent(BuilderCanvas).vm.$emit('select', 'hero-main')
+    await nextTick()
+    const inspector = wrapper.findComponent(BuilderInspector)
+    expect(inspector.props('selectedNodeId')).toBe('hero-main')
+    inspector.vm.$emit('dispatch', { type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: '已更新标题' } })
+    await nextTick()
+    const updated = wrapper.findComponent(BuilderResourcePanel).props('document')
+    expect(updated.pages[0].root.children.default[0].children.default[0].children.default[0].props.heading).toBe('已更新标题')
+  })
+
+  it('restores focus after a tablet drawer closes', async () => {
+    const wrapper = mountView({ width: 900, runtime: runtime(apiClient()) })
+    await flushPromises()
+    document.body.appendChild(wrapper.element)
+    const pages = wrapper.get('button[aria-controls="builder-resource-panel"]')
+    await pages.trigger('click')
+    const drawer = wrapper.findAllComponents(NDrawer)[0]!
+    expect(drawer.props('show')).toBe(true)
+    drawer.vm.$emit('update:show', false)
+    await nextTick()
+    const afterLeave = drawer.vm.$.vnode.props?.onAfterLeave as (() => void) | undefined
+    expect(afterLeave).toBeTypeOf('function')
+    afterLeave!()
+    await flushPromises()
+    expect(document.activeElement).toBe(pages.element)
+    wrapper.unmount()
+  })
+
+  it('shows a sanitized notice for invalid drops', async () => {
+    const wrapper = mountView({ runtime: runtime(apiClient()) })
+    await flushPromises()
+    const provider = wrapper.findComponent({ name: 'BuilderDragProvider' })
+    provider.vm.$emit('drop', { activeNodeId: 'secret/source', targetNodeId: 'missing', targetSlot: null, placement: 'before' })
+    await nextTick()
+    expect(wrapper.get('[role="alert"]').text()).toBe('无法移动组件，请选择当前页面中的有效位置。')
+    expect(wrapper.text()).not.toContain('secret/source')
+  })
+
+  it('cleans media listeners and ignores pending loads after unmount', async () => {
+    let resolve!: (value: BuilderDocumentEnvelope) => void
+    const api = apiClient()
+    vi.mocked(api.getDocument).mockReturnValueOnce(new Promise((done) => { resolve = done }))
+    const wrapper = mountView({ runtime: runtime(api) })
+    await nextTick()
+    expect(activeMediaLists.some((list) => list.listenerCount() > 0)).toBe(true)
+    wrapper.unmount()
+    expect(activeMediaLists.every((list) => list.listenerCount() === 0)).toBe(true)
+    resolve(envelope())
+    await flushPromises()
+    expect(wrapper.find('[data-testid="builder-workspace"]').exists()).toBe(false)
+  })
+})
+
+describe('BuilderTopbar', () => {
+  it('emits all available actions, bounds zoom and explains disabled generation', async () => {
+    const wrapper = mount(BuilderTopbar, { props: {
+      pageTitle: '首页', saveStatus: 'error', canUndo: true, canRedo: true,
+      breakpoint: 'desktop', zoom: 100, previewing: false,
+    } })
+    await wrapper.get('button[aria-label="撤销"]').trigger('click')
+    await wrapper.get('button[aria-label="重做"]').trigger('click')
+    expect(wrapper.emitted('undo')).toHaveLength(1)
+    expect(wrapper.emitted('redo')).toHaveLength(1)
+    const generation = wrapper.get('button[aria-describedby="builder-generation-help"]')
+    expect(generation.attributes('disabled')).toBeDefined()
+    expect(generation.attributes('title')).toBe('暂不可用')
+    expect(wrapper.text()).toContain('保存失败')
+    await wrapper.get('button[aria-label="返回模板库"]').trigger('click')
+    await wrapper.get('button[aria-pressed="false"]').trigger('click')
+    await wrapper.findAll('button').find((button) => button.text() === '创建版本')!.trigger('click')
+    await wrapper.findAll('button').find((button) => button.text() === '重试')!.trigger('click')
+    wrapper.findComponent(NSelect).vm.$emit('update:value', 'tablet')
+    wrapper.findComponent(NInputNumber).vm.$emit('update:value', 999)
+    await nextTick()
+    expect(wrapper.emitted('back')).toHaveLength(1)
+    expect(wrapper.emitted('update:previewing')?.[0]).toEqual([true])
+    expect(wrapper.emitted('update:breakpoint')?.[0]).toEqual(['tablet'])
+    expect(wrapper.emitted('update:zoom')?.[0]).toEqual([150])
+    expect(wrapper.emitted('version')).toHaveLength(1)
+    expect(wrapper.emitted('retry')).toHaveLength(1)
+  })
 })

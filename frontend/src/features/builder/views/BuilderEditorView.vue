@@ -1,7 +1,447 @@
+<script lang="ts">
+import type { BuilderApiClient as RuntimeBuilderApiClient } from '../api/types'
+import type { TemplatePackageProvider as RuntimeTemplatePackageProvider } from '../packages/provider'
+import type { RecoveryStorage } from '../session/recovery'
+
+export interface BuilderEditorRuntime {
+  createApiClient: (tokenProvider: () => string) => RuntimeBuilderApiClient
+  packageProvider: RuntimeTemplatePackageProvider
+  storage: RecoveryStorage
+  featureEnabled?: boolean
+}
+</script>
+
 <script setup lang="ts">
-defineProps<{ documentId: string }>()
+import {
+  computed,
+  defineAsyncComponent,
+  defineComponent,
+  markRaw,
+  nextTick,
+  onBeforeUnmount,
+  ref,
+  shallowRef,
+  toRaw,
+  watch,
+} from 'vue'
+import { NButton, NDrawer, NDrawerContent } from 'naive-ui'
+
+import { createBuilderApiClient } from '../api/client'
+import { BuilderApiError, type BuilderApiClient, type BuilderDocumentEnvelope } from '../api/types'
+import BuilderCanvas from '../canvas/BuilderCanvas.vue'
+import { cloneBuilderValue, findBuilderNode, type PublicBuilderCommand } from '../core/commands'
+import type { BreakpointId, BuilderJsonValue, BuilderNode, BuilderPage } from '../core/types'
+import { planDrop } from '../dnd/planner'
+import type { BuilderDropOperation } from '../dnd/types'
+import BuilderInspector from '../inspector/BuilderInspector.vue'
+import { TemplatePackageProvider } from '../packages/provider'
+import type { TemplatePackage } from '../packages/types'
+import { memoryRecoveryStorage } from '../session/recovery'
+import { createBuilderSession, type BuilderSession } from '../session/session'
+import { useWorkspaceContext } from '../../workspace/workspaceContext'
+import BuilderMobileActions from './BuilderMobileActions.vue'
+import BuilderResourcePanel, { type BuilderResourceKind } from './BuilderResourcePanel.vue'
+import BuilderToolRail, { type BuilderRailAction } from './BuilderToolRail.vue'
+import BuilderTopbar from './BuilderTopbar.vue'
+import { useBuilderViewport } from './useBuilderViewport'
+import '../styles/editor.css'
+
+const BuilderDndLoading = defineComponent({
+  name: 'BuilderDndLoading',
+  emits: ['drop'],
+  setup(_props, { slots }) { return () => slots.default?.() },
+})
+const BuilderDragProvider = defineAsyncComponent({
+  loader: () => import('../dnd/BuilderDragProvider.vue'),
+  loadingComponent: BuilderDndLoading,
+  delay: 0,
+  suspensible: false,
+})
+
+const props = defineProps<{ documentId: string; runtime?: BuilderEditorRuntime }>()
+const workspace = useWorkspaceContext()
+const viewport = useBuilderViewport()
+const repositoryIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+const safeRequestIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+const emptyProvider = new TemplatePackageProvider([])
+
+type ViewState = 'redirecting' | 'loading' | 'ready' | 'read-only' | 'not-found' | 'unavailable'
+const viewState = ref<ViewState>('loading')
+const stateMessage = ref('')
+const requestId = ref('')
+const session = shallowRef<BuilderSession | null>(null)
+const api = shallowRef<BuilderApiClient | null>(null)
+const templatePackage = shallowRef<TemplatePackage | null>(null)
+const selectedPageId = ref('')
+const selectedNodeId = ref<string | null>(null)
+const resourceKind = ref<BuilderResourceKind | null>('pages')
+const inspectorExpanded = ref(true)
+const resourceDrawerOpen = ref(false)
+const inspectorDrawerOpen = ref(false)
+const previewing = ref(false)
+const previewBreakpoint = ref<BreakpointId>('desktop')
+const zoom = ref(100)
+const transientNotice = ref('')
+const resourceTrigger = ref<HTMLElement | null>(null)
+const inspectorTrigger = ref<HTMLElement | null>(null)
+let loadGeneration = 0
+
+const token = computed(() => workspace.platformToken.value.trim())
+const actorId = computed(() => workspace.platformSession.value?.user.id?.trim() ?? '')
+const featureEnabled = computed(() =>
+  props.runtime?.featureEnabled ?? import.meta.env.VITE_BUILDER_EDITOR_ENABLED !== 'false',
+)
+const defaultRuntime = markRaw<BuilderEditorRuntime>({
+  createApiClient: createBuilderApiClient,
+  packageProvider: emptyProvider,
+  storage: typeof window === 'undefined' ? memoryRecoveryStorage() : window.localStorage,
+})
+const activeRuntime = computed<BuilderEditorRuntime>(() => props.runtime === undefined ? defaultRuntime : toRaw(props.runtime))
+const sessionState = computed(() => session.value?.state.value)
+const document = computed(() => sessionState.value?.optimistic)
+const selectedPage = computed(() =>
+  document.value?.pages.find((page) => page.id === selectedPageId.value) ?? document.value?.pages[0],
+)
+const activeRailAction = computed<BuilderRailAction | null>(() => resourceKind.value)
+
+function safeRequestId(value: string): string {
+  return safeRequestIdPattern.test(value) ? value : ''
+}
+
+function disposeSession(): void {
+  session.value?.dispose()
+  session.value = null
+  api.value = null
+  templatePackage.value = null
+}
+
+async function redirectToTemplates(): Promise<void> {
+  viewState.value = 'redirecting'
+  await workspace.router.replace('/templates')
+}
+
+function sessionTransport(client: BuilderApiClient, initial: BuilderDocumentEnvelope, actor: string) {
+  return {
+    initial,
+    actorId: actor,
+    applyCommands: client.applyCommands.bind(client),
+    getDocument: client.getDocument.bind(client),
+  }
+}
+
+async function loadDocument(): Promise<void> {
+  const generation = ++loadGeneration
+  disposeSession()
+  requestId.value = ''
+  stateMessage.value = ''
+  if (!featureEnabled.value) {
+    await redirectToTemplates()
+    return
+  }
+  if (!repositoryIdPattern.test(props.documentId)) {
+    viewState.value = 'unavailable'
+    stateMessage.value = '文档地址无效，未发起网络请求。'
+    return
+  }
+  if (token.value === '' || actorId.value === '') {
+    viewState.value = 'read-only'
+    stateMessage.value = '当前登录信息不可用，编辑器已停止加载。请重新登录后继续。'
+    return
+  }
+  viewState.value = 'loading'
+  const runtime = activeRuntime.value
+  const client = runtime.createApiClient(() => workspace.platformToken.value)
+  try {
+    const envelope = await client.getDocument(props.documentId)
+    if (generation !== loadGeneration) return
+    const loadedPackage = markRaw(toRaw(runtime.packageProvider).require(envelope.document.templatePackageId))
+    const nextSession = createBuilderSession({
+      api: sessionTransport(client, envelope, actorId.value),
+      registry: loadedPackage.components,
+      storage: runtime.storage,
+    })
+    if (generation !== loadGeneration) {
+      nextSession.dispose()
+      return
+    }
+    api.value = client
+    templatePackage.value = loadedPackage
+    session.value = nextSession
+    selectedPageId.value = nextSession.state.value.selectedPageId
+    selectedNodeId.value = nextSession.state.value.selectedNodeId
+    viewState.value = 'ready'
+  } catch (error) {
+    if (generation !== loadGeneration) return
+    if (error instanceof BuilderApiError && (error.status === 404 || error.code === 'document_not_found')) {
+      viewState.value = 'not-found'
+      stateMessage.value = '找不到此页面文档。'
+      requestId.value = safeRequestId(error.requestId)
+    } else {
+      viewState.value = 'unavailable'
+      stateMessage.value = error instanceof Error && error.message.startsWith('Unsupported template package')
+        ? '此文档所需的模板包暂不可用。'
+        : '编辑器暂时不可用，请稍后重试。'
+      requestId.value = error instanceof BuilderApiError ? safeRequestId(error.requestId) : ''
+    }
+  }
+}
+
+watch(
+  [() => props.documentId, token, actorId, featureEnabled, () => props.runtime],
+  () => { void loadDocument() },
+  { immediate: true },
+)
+
+watch(viewport.mode, async (mode, previous) => {
+  previewBreakpoint.value = mode
+  if (previous !== undefined) {
+    const focusTarget = inspectorDrawerOpen.value ? inspectorTrigger.value : resourceDrawerOpen.value ? resourceTrigger.value : null
+    resourceDrawerOpen.value = false
+    inspectorDrawerOpen.value = false
+    if (focusTarget !== null) await nextTick(() => focusTarget.focus())
+  }
+})
+
+watch(document, (current) => {
+  if (current === undefined || current.pages.length === 0) return
+  if (!current.pages.some((page) => page.id === selectedPageId.value)) selectedPageId.value = current.pages[0]!.id
+  if (selectedNodeId.value !== null && findBuilderNode(current, selectedNodeId.value) === undefined) selectedNodeId.value = null
+})
+
+function dispatch(command: PublicBuilderCommand): void {
+  try {
+    session.value?.dispatch(command)
+    transientNotice.value = ''
+  } catch {
+    transientNotice.value = '无法应用此操作，请检查当前选择。'
+  }
+}
+
+function selectPage(pageId: string): void {
+  if (!document.value?.pages.some((page) => page.id === pageId)) return
+  selectedPageId.value = pageId
+  selectedNodeId.value = null
+}
+
+function selectNode(nodeId: string | null): void {
+  if (nodeId !== null && document.value !== undefined && findBuilderNode(document.value, nodeId) === undefined) return
+  selectedNodeId.value = nodeId
+}
+
+function secureId(prefix: 'bpage' | 'bnode'): string {
+  if (typeof globalThis.crypto?.randomUUID !== 'function') throw new Error('secure_id_unavailable')
+  return `${prefix}_${globalThis.crypto.randomUUID()}`
+}
+
+function createPage(sortOrder: number): BuilderPage {
+  const current = document.value
+  const pkg = templatePackage.value
+  if (current === undefined || pkg === null) throw new Error('page_context_unavailable')
+  const descriptor = pkg.components.list().find((candidate) => candidate.nodeKind === 'page-root')
+  if (descriptor === undefined) throw new Error('page_root_unavailable')
+  const children: BuilderNode['children'] = {}
+  for (const slot of Object.keys(descriptor.slots)) children[slot] = []
+  let suffix = sortOrder + 1
+  while (current.pages.some((page) => page.routePath === `/page-${suffix}` || page.key === `page-${suffix}`)) suffix += 1
+  return {
+    id: secureId('bpage'), key: `page-${suffix}`, title: `页面 ${suffix}`,
+    routePath: `/page-${suffix}`, sortOrder,
+    seo: { title: `页面 ${suffix}`, description: '' },
+    root: {
+      id: secureId('bnode'), kind: descriptor.nodeKind,
+      componentType: descriptor.type, componentVersion: descriptor.version,
+      props: cloneBuilderValue(descriptor.defaultProps) as Record<string, BuilderJsonValue>, styles: {}, responsive: {}, effects: [], bindings: {},
+      visibility: { base: true }, editor: { locked: false, label: `页面 ${suffix}` }, children,
+    },
+  }
+}
+
+function activateRail(action: BuilderRailAction, trigger: HTMLElement): void {
+  if (action === 'inspector') {
+    inspectorTrigger.value = trigger
+    if (viewport.isDesktop.value) inspectorExpanded.value = !inspectorExpanded.value
+    else inspectorDrawerOpen.value = true
+    return
+  }
+  resourceTrigger.value = trigger
+  if (viewport.isDesktop.value) resourceKind.value = resourceKind.value === action ? null : action
+  else {
+    resourceKind.value = action
+    resourceDrawerOpen.value = true
+  }
+}
+
+function restoreResourceFocus(): void { void nextTick(() => resourceTrigger.value?.focus()) }
+function restoreInspectorFocus(): void { void nextTick(() => inspectorTrigger.value?.focus()) }
+
+function handleDrop(operation: BuilderDropOperation): void {
+  const current = document.value
+  const pkg = templatePackage.value
+  if (current === undefined || pkg === null || viewport.isMobile.value) return
+  try {
+    dispatch(planDrop(current, pkg.components, viewport.mode.value, operation) as PublicBuilderCommand)
+  } catch {
+    transientNotice.value = '无法移动组件，请选择当前页面中的有效位置。'
+  }
+}
+
+async function save(): Promise<void> {
+  try { await session.value?.flush() } catch { transientNotice.value = '保存失败，请重试。' }
+}
+async function retry(): Promise<void> {
+  try { await session.value?.retry() } catch { transientNotice.value = '重试失败，请稍后再试。' }
+}
+async function createVersion(): Promise<void> {
+  const currentApi = api.value
+  const state = sessionState.value
+  if (currentApi === null || state === undefined) return
+  try {
+    await save()
+    const fresh = session.value?.state.value
+    if (fresh === undefined || fresh.status !== 'saved') return
+    await currentApi.createVersion(props.documentId, { baseRevision: fresh.acknowledgedRevision }, fresh.etag)
+    transientNotice.value = '版本已创建。'
+  } catch { transientNotice.value = '创建版本失败，请稍后再试。' }
+}
+
+function mobileContent(trigger: HTMLElement): void {
+  inspectorTrigger.value = trigger
+  inspectorDrawerOpen.value = true
+}
+
+onBeforeUnmount(() => {
+  loadGeneration += 1
+  disposeSession()
+})
 </script>
 
 <template>
-  <section data-testid="builder-workspace" aria-label="页面搭建器">{{ documentId }}</section>
+  <div v-if="viewState === 'redirecting'" class="builder-editor" aria-hidden="true" />
+  <section v-else-if="viewState !== 'ready'" class="builder-editor__state" :data-builder-state="viewState" aria-live="polite">
+    <h1 class="builder-editor__state-title">
+      {{ viewState === 'loading' ? '正在加载编辑器' : viewState === 'not-found' ? '页面不存在' : viewState === 'read-only' ? '编辑功能不可用' : '编辑器不可用' }}
+    </h1>
+    <p class="builder-editor__state-message">{{ stateMessage }}</p>
+    <p v-if="requestId" class="builder-editor__state-message">请求编号：{{ requestId }}</p>
+    <NButton v-if="viewState === 'not-found' || viewState === 'unavailable'" @click="workspace.router.push('/templates')">返回模板库</NButton>
+  </section>
+  <section
+    v-else-if="document && templatePackage && selectedPage"
+    class="builder-editor"
+    data-testid="builder-workspace"
+    aria-label="页面搭建器"
+    :data-editor-mode="viewport.mode.value"
+  >
+    <BuilderTopbar
+      :page-title="selectedPage.title"
+      :save-status="sessionState!.status"
+      :can-undo="session!.canUndo.value"
+      :can-redo="session!.canRedo.value"
+      :breakpoint="previewBreakpoint"
+      :zoom="zoom"
+      :previewing="previewing"
+      @back="workspace.router.push('/templates')"
+      @save="save"
+      @retry="retry"
+      @undo="session!.undo()"
+      @redo="session!.redo()"
+      @update:breakpoint="previewBreakpoint = $event"
+      @update:zoom="zoom = $event"
+      @update:previewing="previewing = $event"
+      @version="createVersion"
+    />
+    <p v-if="transientNotice" class="builder-editor__notice" role="alert">{{ transientNotice }}</p>
+
+    <div v-if="!viewport.isMobile.value" class="builder-editor__dnd" data-builder-drag-provider>
+    <BuilderDragProvider @drop="handleDrop">
+      <div
+        class="builder-editor__body"
+        :data-compact-navigation="viewport.isDesktop.value ? undefined : ''"
+        :class="{
+          'builder-editor__body--resource-collapsed': resourceKind === null,
+          'builder-editor__body--inspector-collapsed': !inspectorExpanded,
+        }"
+      >
+        <BuilderToolRail :active-action="activeRailAction" :inspector-expanded="inspectorExpanded" @activate="activateRail" />
+        <BuilderResourcePanel
+          v-if="viewport.isDesktop.value && resourceKind !== null"
+          data-permanent-resource
+          :kind="resourceKind"
+          :document="document"
+          :selected-page-id="selectedPageId"
+          :selected-node-id="selectedNodeId"
+          :template-package="templatePackage"
+          :create-page="createPage"
+          @dispatch="dispatch"
+          @select-page="selectPage"
+          @select-node="selectNode"
+          @unavailable="transientNotice = $event"
+        />
+        <div class="builder-editor__canvas">
+          <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
+            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="previewing ? null : selectedNodeId" @select="selectNode" />
+          </div>
+        </div>
+        <div v-if="viewport.isDesktop.value && inspectorExpanded" id="builder-inspector-panel" class="builder-editor__inspector" data-permanent-inspector>
+          <BuilderInspector :document="document" :template-package="templatePackage" :selected-node-id="selectedNodeId ?? undefined" :breakpoint="previewBreakpoint" @dispatch="dispatch" />
+        </div>
+      </div>
+    </BuilderDragProvider>
+    </div>
+
+    <div v-else class="builder-editor__body" data-compact-navigation>
+      <div class="builder-editor__canvas">
+        <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
+          <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="previewing ? null : selectedNodeId" @select="selectNode" />
+        </div>
+      </div>
+    </div>
+
+    <NDrawer
+      v-if="!viewport.isDesktop.value"
+      :show="resourceDrawerOpen"
+      placement="left"
+      :width="viewport.isMobile.value ? 'min(92vw, 24rem)' : 'min(24rem, 80vw)'"
+      @update:show="resourceDrawerOpen = $event"
+      @after-leave="restoreResourceFocus"
+    >
+      <NDrawerContent title="资源" closable>
+        <BuilderResourcePanel
+          v-if="resourceKind !== null"
+          :kind="resourceKind"
+          :document="document"
+          :selected-page-id="selectedPageId"
+          :selected-node-id="selectedNodeId"
+          :template-package="templatePackage"
+          :create-page="createPage"
+          @dispatch="dispatch"
+          @select-page="selectPage"
+          @select-node="selectNode"
+          @unavailable="transientNotice = $event"
+        />
+      </NDrawerContent>
+    </NDrawer>
+    <NDrawer
+      v-if="!viewport.isDesktop.value"
+      :show="inspectorDrawerOpen"
+      placement="right"
+      :width="viewport.isMobile.value ? 'min(92vw, 24rem)' : 'min(24rem, 80vw)'"
+      @update:show="inspectorDrawerOpen = $event"
+      @after-leave="restoreInspectorFocus"
+    >
+      <NDrawerContent title="属性" closable>
+        <BuilderInspector :document="document" :template-package="templatePackage" :selected-node-id="selectedNodeId ?? undefined" :breakpoint="previewBreakpoint" @dispatch="dispatch" />
+      </NDrawerContent>
+    </NDrawer>
+
+    <BuilderMobileActions
+      v-if="viewport.isMobile.value"
+      :active="inspectorDrawerOpen ? 'content' : undefined"
+      :save-loading="sessionState!.status === 'saving' || sessionState!.status === 'retrying'"
+      @content="mobileContent"
+      @theme="transientNotice = '主题编辑暂不可用。'"
+      @version="createVersion"
+      @save="save"
+    />
+  </section>
 </template>
