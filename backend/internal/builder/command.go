@@ -548,6 +548,9 @@ func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, er
 			return Document{}, Command{}, err
 		}
 	case CommandUpdateResponsiveValue:
+		if c.Clear && c.Value != nil {
+			return Document{}, Command{}, fmt.Errorf("UpdateResponsiveValue clear and value are mutually exclusive")
+		}
 		l, ok := locate(&doc, c.NodeID)
 		if !ok {
 			return Document{}, Command{}, fmt.Errorf("builder node %s does not exist", c.NodeID)
@@ -559,17 +562,26 @@ func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, er
 		}
 		inv = Command{Type: CommandRestoreResponsiveProperty, NodeID: c.NodeID, Property: c.Property, Existed: exists, Value: oldOwned, containerWasNil: l.node.Responsive == nil}
 		v := old
-		cv, e := cloneJSONValue(c.Value)
-		if e != nil {
-			return Document{}, Command{}, e
+		if c.Clear {
+			if e = v.Clear(c.Breakpoint); e != nil {
+				return Document{}, Command{}, e
+			}
+			if exists {
+				l.node.Responsive[c.Property] = v
+			}
+		} else {
+			cv, cloneErr := cloneJSONValue(c.Value)
+			if cloneErr != nil {
+				return Document{}, Command{}, cloneErr
+			}
+			if e = v.Set(c.Breakpoint, cv); e != nil {
+				return Document{}, Command{}, e
+			}
+			if l.node.Responsive == nil {
+				l.node.Responsive = map[string]ResponsiveValue{}
+			}
+			l.node.Responsive[c.Property] = v
 		}
-		if e = v.Set(c.Breakpoint, cv); e != nil {
-			return Document{}, Command{}, e
-		}
-		if l.node.Responsive == nil {
-			l.node.Responsive = map[string]ResponsiveValue{}
-		}
-		l.node.Responsive[c.Property] = v
 	case CommandRestoreResponsiveProperty:
 		l, ok := locate(&doc, c.NodeID)
 		if !ok {

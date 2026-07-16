@@ -558,6 +558,7 @@ func TestCommandJSONRequiresEveryUnionFieldIncludingZeroAndNull(t *testing.T) {
 		`{"type":"MoveNode","nodeId":"n","parentId":"p","slot":"default","index":0}`,
 		`{"type":"BindDataSource","nodeId":"n","property":"x","binding":null}`,
 		`{"type":"UpdateResponsiveValue","nodeId":"n","property":"x","breakpoint":"mobile","value":null}`,
+		`{"type":"UpdateResponsiveValue","nodeId":"n","property":"x","breakpoint":"tablet","clear":true}`,
 		`{"type":"RestoreResponsiveProperty","nodeId":"n","property":"x","existed":false}`,
 		`{"type":"RestoreBindingProperty","nodeId":"n","property":"x","existed":false}`,
 		`{"type":"UnwrapNodes","wrapperId":"w","parentId":"p","slot":"default","wrapperIndex":0,"startIndex":0,"nodeIds":[],"wrapperComponentType":"layout.stack","wrapperComponentVersion":1}`,
@@ -585,6 +586,53 @@ func TestCommandJSONRequiresEveryUnionFieldIncludingZeroAndNull(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &c); err == nil {
 			t.Fatalf("missing required union field accepted: %s", raw)
 		}
+	}
+	invalidResponsive := []string{
+		`{"type":"UpdateResponsiveValue","nodeId":"n","property":"x","breakpoint":"tablet","clear":false}`,
+		`{"type":"UpdateResponsiveValue","nodeId":"n","property":"x","breakpoint":"tablet","clear":true,"value":1}`,
+		`{"type":"UpdateResponsiveValue","nodeId":"n","property":"x","breakpoint":"mobile","clear":true}`,
+		`{"type":"UpdateResponsiveValue","nodeId":"n","property":"x","breakpoint":"tablet","clear":true,"unknown":1}`,
+	}
+	for _, raw := range invalidResponsive {
+		var c Command
+		if err := json.Unmarshal([]byte(raw), &c); err == nil {
+			t.Fatalf("invalid responsive clear accepted: %s", raw)
+		}
+	}
+}
+
+func TestUpdateResponsiveValueClearRoundTrip(t *testing.T) {
+	before := FixtureDocument()
+	hero, _ := locate(&before, "hero-main")
+	value := ResponsiveValue{Base: "100%"}
+	_ = value.Set(BreakpointTablet, "80%")
+	_ = value.Set(BreakpointDesktop, "60%")
+	hero.node.Responsive["width"] = value
+
+	command := Command{Type: CommandUpdateResponsiveValue, NodeID: "hero-main", Property: "width", Breakpoint: BreakpointTablet, Clear: true}
+	raw, err := json.Marshal(command)
+	if err != nil || !bytes.Contains(raw, []byte(`"clear":true`)) || bytes.Contains(raw, []byte(`"value"`)) {
+		t.Fatalf("clear wire shape is invalid: %s %v", raw, err)
+	}
+	var decoded Command
+	if err = json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	after, inverse, err := ApplyCommand(before, FixtureRegistry(), decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, _ := locate(&after, "hero-main")
+	if updated.node.Responsive["width"].HasTablet() || !updated.node.Responsive["width"].HasDesktop() {
+		t.Fatalf("wrong override cleared: %#v", updated.node.Responsive["width"])
+	}
+	restored, _, err := ApplyCommand(after, FixtureRegistry(), inverse)
+	if err != nil || !reflect.DeepEqual(restored, before) {
+		t.Fatal("clear inverse did not restore exact override presence")
+	}
+	repeated, _, err := ApplyCommand(after, FixtureRegistry(), decoded)
+	if err != nil || !reflect.DeepEqual(repeated, after) {
+		t.Fatal("repeated clear must be idempotent")
 	}
 }
 

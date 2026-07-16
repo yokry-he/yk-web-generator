@@ -200,6 +200,21 @@ afterEach(() => {
 })
 
 describe('builder session', () => {
+  it('keeps responsive clear commands saveable through optimistic undo and redo', () => {
+    const document = createBuilderFixture()
+    findBuilderNode(document, 'hero-main')!.responsive.gap = { base: 8, tablet: 16 }
+    const storage = memoryRecoveryStorage()
+    const api = new FakeBuilderApi(document)
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    session.dispatch({ type: 'UpdateResponsiveValue', nodeId: 'hero-main', property: 'gap', breakpoint: 'tablet', clear: true })
+    expect(findBuilderNode(session.state.value.optimistic, 'hero-main')!.responsive.gap).toEqual({ base: 8 })
+    session.undo()
+    expect(findBuilderNode(session.state.value.optimistic, 'hero-main')!.responsive.gap).toEqual({ base: 8, tablet: 16 })
+    session.redo()
+    expect(findBuilderNode(session.state.value.optimistic, 'hero-main')!.responsive.gap).toEqual({ base: 8 })
+    session.dispose()
+  })
+
   it('batches commands and acknowledges one revision once', async () => {
     const api = new FakeBuilderApi(createBuilderFixture())
     const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage: memoryRecoveryStorage(), debounceMs: 0 })
@@ -1125,6 +1140,16 @@ describe('builder recovery', () => {
     expect(serialized).not.toContain('acknowledged')
     expect(serialized).not.toContain('optimistic')
     expect(serialized).not.toContain('globalSettings')
+  })
+
+  it('round-trips the discriminated responsive clear wire shape', () => {
+    const storage = memoryRecoveryStorage()
+    const payload = baseRecovery()
+    payload.batches[0]!.commands = [{
+      type: 'UpdateResponsiveValue', nodeId: 'hero-main', property: 'gap', breakpoint: 'tablet', clear: true,
+    }]
+    saveRecovery(storage, payload)
+    expect(loadRecovery(storage, { actorId: payload.actorId, documentId: payload.documentId })!.batches[0]!.commands).toEqual(payload.batches[0]!.commands)
   })
 
   it('rejects other actors, other documents, stale, and future payloads', () => {

@@ -94,6 +94,24 @@ describe('assertPublicBuilderCommandShape', () => {
     expect(() => executeBuilderCommand(createBuilderFixture(), registry, command)).toThrow()
     expect(() => assertPublicBuilderCommandShape({ ...command, value: { columns: 1 } })).not.toThrow()
   })
+
+  it('strictly discriminates responsive override and clear command shapes', () => {
+    const base = { type: 'UpdateResponsiveValue', nodeId: 'hero-main', property: 'gap', breakpoint: 'tablet' }
+    expect(() => assertPublicBuilderCommandShape({ ...base, clear: true })).not.toThrow()
+    for (const command of [
+      base,
+      { ...base, clear: false },
+      { ...base, clear: true, value: 12 },
+      { ...base, clear: true, unknown: true },
+      { ...base, breakpoint: 'mobile', clear: true },
+    ]) expect(() => assertPublicBuilderCommandShape(command)).toThrow()
+
+    let getterCalls = 0
+    const hostile = { ...base }
+    Object.defineProperty(hostile, 'clear', { enumerable: true, get() { getterCalls += 1; return true } })
+    expect(() => assertPublicBuilderCommandShape(hostile)).toThrow()
+    expect(getterCalls).toBe(0)
+  })
 })
 
 function cloneForAssertion<T>(value: T): T {
@@ -841,6 +859,25 @@ describe('executeBuilderCommand', () => {
       tablet: '80%',
       desktop: '60%',
     })
+  })
+
+  it('clears one responsive override idempotently and restores it through the inverse', () => {
+    const before = createBuilderFixture()
+    findBuilderNode(before, 'hero-main')!.responsive.width = {
+      base: '100%', tablet: '80%', desktop: '60%',
+    }
+    const command = {
+      type: 'UpdateResponsiveValue' as const,
+      nodeId: 'hero-main', property: 'width', breakpoint: 'tablet' as const, clear: true as const,
+    }
+    const result = executeBuilderCommand(before, registry, command)
+    expect(findBuilderNode(result.document, 'hero-main')!.responsive.width).toEqual({
+      base: '100%', desktop: '60%',
+    })
+    expect(executeBuilderCommand(result.document, registry, result.inverse).document).toEqual(before)
+
+    const repeated = executeBuilderCommand(result.document, registry, command)
+    expect(repeated.document).toEqual(result.document)
   })
 
   it('binds and unbinds a data source property', () => {

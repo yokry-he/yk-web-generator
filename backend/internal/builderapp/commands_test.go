@@ -259,6 +259,7 @@ func TestNewPageContentCommandsUsePageScopedRevisionAndSave(t *testing.T) {
 		{"page", builder.Command{Type: builder.CommandUpdatePage, PageID: "second-page", PagePatch: &builder.PagePatch{Title: commandStringPointer("Updated")}}},
 		{"visibility", builder.Command{Type: builder.CommandUpdateVisibility, NodeID: "hero-main-p2", Visibility: &builder.ResponsiveValue{Base: false}}},
 		{"effects", builder.Command{Type: builder.CommandUpdateEffects, NodeID: "hero-main-p2", Effects: []builder.EffectConfig{{ID: "reveal", Enabled: true, Intensity: "low", Options: map[string]any{}}}}},
+		{"responsive clear", builder.Command{Type: builder.CommandUpdateResponsiveValue, NodeID: "hero-main-p2", Property: "gap", Breakpoint: builder.BreakpointTablet, Clear: true}},
 	}
 	for _, test := range commands {
 		t.Run(test.name, func(t *testing.T) {

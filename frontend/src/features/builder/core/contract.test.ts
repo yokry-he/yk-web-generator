@@ -31,7 +31,7 @@ describe('builder v1 shared contract', () => {
     expect(second.pages[0]!.root).not.toBe(first.pages[0]!.root)
   })
 
-  it('keeps the six editor command payloads canonical across JSON round trips', () => {
+  it('keeps editor command payloads canonical across JSON round trips', () => {
     const page = structuredClone(createBuilderFixture().pages[0]!)
     page.id = 'page-notes'
     page.key = 'notes'
@@ -52,6 +52,7 @@ describe('builder v1 shared contract', () => {
       { type: 'RemovePage', pageId: 'page-notes' },
       { type: 'UpdateVisibility', nodeId: 'hero-main', visibility: { base: false, tablet: true } },
       { type: 'UpdateEffects', nodeId: 'hero-main', effects: [{ id: 'scroll-reveal', enabled: true, intensity: 'medium', options: { delay: 120, once: true } }] },
+      { type: 'UpdateResponsiveValue', nodeId: 'hero-main', property: 'gap', breakpoint: 'tablet', clear: true },
     ]
     for (const command of commands) expect(JSON.parse(JSON.stringify(command))).toEqual(command)
   })

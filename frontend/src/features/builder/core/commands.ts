@@ -61,8 +61,10 @@ export type BuilderCommand =
       nodeId: string
       property: string
       breakpoint: BreakpointId
-      value: unknown
-    }
+    } & (
+      | { value: unknown; clear?: never }
+      | { clear: true; value?: never }
+    )
   | {
       type: 'BindDataSource'
       nodeId: string
@@ -645,7 +647,7 @@ const PUBLIC_COMMAND_FIELDS: Record<PublicBuilderCommand['type'], readonly strin
   DuplicateNode: ['type', 'nodeId', 'newIds'],
   WrapNodes: ['type', 'nodeIds', 'parentId', 'slot', 'index', 'wrapper'],
   UpdateProps: ['type', 'nodeId', 'patch', 'removeKeys'],
-  UpdateResponsiveValue: ['type', 'nodeId', 'property', 'breakpoint', 'value'],
+  UpdateResponsiveValue: ['type', 'nodeId', 'property', 'breakpoint', 'value', 'clear'],
   BindDataSource: ['type', 'nodeId', 'property', 'binding'],
   ApplyTheme: ['type', 'themeId'],
 }
@@ -775,7 +777,15 @@ export function assertPublicBuilderCommandShape(value: unknown): asserts value i
       assertNonEmptyCommandString(command, 'property', commandType)
       const breakpoint = ownCommandValue(command, 'breakpoint', commandType)
       if (!['mobile', 'tablet', 'desktop'].includes(breakpoint as string)) throw new Error(`${commandType}.breakpoint is invalid`)
-      assertPersistedBuilderShape(ownCommandValue(command, 'value', commandType), 'json')
+      const hasValue = Object.hasOwn(command, 'value')
+      const hasClear = Object.hasOwn(command, 'clear')
+      if (hasValue === hasClear) throw new Error(`${commandType} requires exactly one of value or clear`)
+      if (hasClear) {
+        if (ownCommandValue(command, 'clear', commandType) !== true) throw new Error(`${commandType}.clear must be true`)
+        if (breakpoint === 'mobile') throw new Error(`${commandType} cannot clear the mobile base value`)
+      } else {
+        assertPersistedBuilderShape(ownCommandValue(command, 'value', commandType), 'json')
+      }
       break
     }
     case 'BindDataSource': {
@@ -1107,6 +1117,12 @@ export function executeBuilderCommand(
     case 'UpdateResponsiveValue': {
       const location = requireLocation(document, command.nodeId)
       const key = mapBreakpoint(command.breakpoint)
+      const hasValue = Object.hasOwn(command, 'value')
+      const hasClear = Object.hasOwn(command, 'clear')
+      if (hasValue === hasClear) throw new Error('UpdateResponsiveValue requires exactly one of value or clear')
+      if (hasClear && ownCommandValue(command as unknown as Record<string, unknown>, 'clear', 'UpdateResponsiveValue') !== true)
+        throw new Error('UpdateResponsiveValue clear must be true')
+      if (hasClear && key === 'base') throw new Error('UpdateResponsiveValue cannot clear the mobile base value')
       const existed = Object.hasOwn(location.node.responsive, command.property)
       const previous = existed
         ? location.node.responsive[command.property]
@@ -1118,11 +1134,19 @@ export function executeBuilderCommand(
         existed,
         ...(existed ? { value: cloneBuilderValue(previous!) } : {}),
       }
-      const responsiveValue =
-        previous === undefined ? { base: null } : copyOwnRecord(previous)
-      defineOwn(responsiveValue, key, cloneBuilderValue(command.value))
       const responsive = copyOwnRecord(location.node.responsive)
-      defineOwn(responsive, command.property, responsiveValue)
+      if (hasClear) {
+        if (previous !== undefined) {
+          const responsiveValue = copyOwnRecord(previous)
+          delete responsiveValue[key]
+          defineOwn(responsive, command.property, responsiveValue)
+        }
+      } else {
+        const responsiveValue =
+          previous === undefined ? { base: null } : copyOwnRecord(previous)
+        defineOwn(responsiveValue, key, cloneBuilderValue(command.value))
+        defineOwn(responsive, command.property, responsiveValue)
+      }
       next = replaceAtLocation(document, location, {
         ...location.node,
         responsive,

@@ -98,6 +98,24 @@ func (v *ResponsiveValue) Set(id BreakpointID, value any) error {
 	}
 	return nil
 }
+
+// Clear removes a wider-screen override so resolution falls back through the
+// mobile-first chain. The required mobile/base value cannot be cleared.
+func (v *ResponsiveValue) Clear(id BreakpointID) error {
+	switch id {
+	case BreakpointTablet:
+		v.Tablet = nil
+		v.tabletPresent = false
+	case BreakpointDesktop:
+		v.Desktop = nil
+		v.desktopPresent = false
+	case BreakpointMobile:
+		return fmt.Errorf("mobile breakpoint base cannot be cleared")
+	default:
+		return fmt.Errorf("unsupported breakpoint %s", id)
+	}
+	return nil
+}
 func (v ResponsiveValue) HasTablet() bool  { return v.tabletPresent || v.Tablet != nil }
 func (v ResponsiveValue) HasDesktop() bool { return v.desktopPresent || v.Desktop != nil }
 func (v ResponsiveValue) MarshalJSON() ([]byte, error) {
@@ -592,6 +610,7 @@ type Command struct {
 	Property                string            `json:"property,omitempty"`
 	Breakpoint              BreakpointID      `json:"breakpoint,omitempty"`
 	Value                   any               `json:"value,omitempty"`
+	Clear                   bool              `json:"clear,omitempty"`
 	Binding                 *DataBinding      `json:"binding,omitempty"`
 	ThemeID                 string            `json:"themeId,omitempty"`
 	Document                *Document         `json:"document,omitempty"`
@@ -621,7 +640,7 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 	if err := unmarshalJSONUseNumber(typeRaw, &typ); err != nil {
 		return err
 	}
-	required := map[CommandType][]string{CommandAddPage: {"page"}, CommandUpdatePage: {"pageId", "patch"}, CommandMovePage: {"pageId", "index"}, CommandRemovePage: {"pageId"}, CommandUpdateVisibility: {"nodeId", "visibility"}, CommandUpdateEffects: {"nodeId", "effects"}, CommandInsertNode: {"parentId", "slot", "index", "node"}, CommandMoveNode: {"nodeId", "parentId", "slot", "index"}, CommandRemoveNode: {"nodeId"}, CommandDuplicateNode: {"nodeId", "newIds"}, CommandWrapNodes: {"nodeIds", "parentId", "slot", "index", "wrapper"}, CommandUpdateProps: {"nodeId", "patch"}, CommandUpdateResponsiveValue: {"nodeId", "property", "breakpoint", "value"}, CommandBindDataSource: {"nodeId", "property", "binding"}, CommandApplyTheme: {"themeId"}, CommandRestoreSnapshot: {"document"}, CommandRestoreProps: {"nodeId", "props"}, CommandRestoreResponsiveProperty: {"nodeId", "property", "existed"}, CommandRestoreBindingProperty: {"nodeId", "property", "existed"}, CommandUnwrapNodes: {"wrapperId", "parentId", "slot", "wrapperIndex", "startIndex", "nodeIds", "wrapperComponentType", "wrapperComponentVersion"}}
+	required := map[CommandType][]string{CommandAddPage: {"page"}, CommandUpdatePage: {"pageId", "patch"}, CommandMovePage: {"pageId", "index"}, CommandRemovePage: {"pageId"}, CommandUpdateVisibility: {"nodeId", "visibility"}, CommandUpdateEffects: {"nodeId", "effects"}, CommandInsertNode: {"parentId", "slot", "index", "node"}, CommandMoveNode: {"nodeId", "parentId", "slot", "index"}, CommandRemoveNode: {"nodeId"}, CommandDuplicateNode: {"nodeId", "newIds"}, CommandWrapNodes: {"nodeIds", "parentId", "slot", "index", "wrapper"}, CommandUpdateProps: {"nodeId", "patch"}, CommandUpdateResponsiveValue: {"nodeId", "property", "breakpoint"}, CommandBindDataSource: {"nodeId", "property", "binding"}, CommandApplyTheme: {"themeId"}, CommandRestoreSnapshot: {"document"}, CommandRestoreProps: {"nodeId", "props"}, CommandRestoreResponsiveProperty: {"nodeId", "property", "existed"}, CommandRestoreBindingProperty: {"nodeId", "property", "existed"}, CommandUnwrapNodes: {"wrapperId", "parentId", "slot", "wrapperIndex", "startIndex", "nodeIds", "wrapperComponentType", "wrapperComponentVersion"}}
 	fields, ok := required[typ]
 	if !ok {
 		return fmt.Errorf("unsupported builder command %q", typ)
@@ -629,6 +648,9 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 	allowedFields := append([]string{"type"}, fields...)
 	if typ == CommandUpdateProps {
 		allowedFields = append(allowedFields, "removeKeys")
+	}
+	if typ == CommandUpdateResponsiveValue {
+		allowedFields = append(allowedFields, "value", "clear")
 	}
 	if typ == CommandRestoreResponsiveProperty || typ == CommandRestoreBindingProperty {
 		allowedFields = append(allowedFields, "value")
@@ -645,9 +667,34 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 		if !ok {
 			return fmt.Errorf("%s command requires JSON field %s", typ, field)
 		}
-		nullable := (typ == CommandUpdateResponsiveValue && field == "value") || (typ == CommandBindDataSource && field == "binding")
+		nullable := typ == CommandBindDataSource && field == "binding"
 		if !nullable && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return fmt.Errorf("%s command field %s cannot be null", typ, field)
+		}
+	}
+	if typ == CommandUpdateResponsiveValue {
+		valueRaw, hasValue := raw["value"]
+		clearRaw, hasClear := raw["clear"]
+		if hasValue == hasClear {
+			return fmt.Errorf("UpdateResponsiveValue command requires exactly one of value or clear")
+		}
+		if hasClear {
+			var clear bool
+			if err := unmarshalJSONUseNumber(clearRaw, &clear); err != nil || !clear {
+				return fmt.Errorf("UpdateResponsiveValue command field clear must be true")
+			}
+			var breakpoint BreakpointID
+			if err := unmarshalJSONUseNumber(raw["breakpoint"], &breakpoint); err != nil {
+				return err
+			}
+			if breakpoint == BreakpointMobile {
+				return fmt.Errorf("UpdateResponsiveValue cannot clear the mobile base value")
+			}
+			if breakpoint != BreakpointTablet && breakpoint != BreakpointDesktop {
+				return fmt.Errorf("UpdateResponsiveValue command breakpoint is invalid")
+			}
+		} else {
+			_ = valueRaw // Explicit null is a valid override value.
 		}
 	}
 	if typ == CommandDuplicateNode {
@@ -786,7 +833,12 @@ func (c Command) MarshalJSON() ([]byte, error) {
 			m["removeKeys"] = c.RemoveKeys
 		}
 	case CommandUpdateResponsiveValue:
-		m["nodeId"], m["property"], m["breakpoint"], m["value"] = c.NodeID, c.Property, c.Breakpoint, c.Value
+		m["nodeId"], m["property"], m["breakpoint"] = c.NodeID, c.Property, c.Breakpoint
+		if c.Clear {
+			m["clear"] = true
+		} else {
+			m["value"] = c.Value
+		}
 	case CommandBindDataSource:
 		m["nodeId"], m["property"], m["binding"] = c.NodeID, c.Property, c.Binding
 	case CommandApplyTheme:
