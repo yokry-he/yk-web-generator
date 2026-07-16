@@ -7,7 +7,7 @@ import {
   BUILDER_LAYER_MAX_INDENT,
   BUILDER_LAYER_RENDER_LIMIT,
   buildVisibleLayerEntries,
-  layerChildrenOf,
+  firstLayerChild,
   type VisibleLayerEntry,
 } from './layerTree'
 
@@ -81,11 +81,13 @@ function setCollapsed(nodeId: string, value: boolean): void {
 }
 
 function focusNode(nodeId: string): void {
-  focusedNodeId.value = nodeId
+  if (!visibleEntries.value.some((entry) => entry.node.id === nodeId)) return
   const target = [...(treeRoot.value?.querySelectorAll<HTMLElement>('[data-layer-node-id]') ?? [])].find(
     (element) => element.dataset.layerNodeId === nodeId,
   )
-  target?.focus()
+  if (target === undefined) return
+  focusedNodeId.value = nodeId
+  target.focus()
 }
 
 function handleKeydown(event: KeyboardEvent, entry: VisibleLayerEntry): void {
@@ -102,7 +104,8 @@ function handleKeydown(event: KeyboardEvent, entry: VisibleLayerEntry): void {
   const index = visibleEntries.value.findIndex(
     (candidate) => candidate.node.id === node.id,
   )
-  const children = layerChildrenOf(node)
+  const firstChild = firstLayerChild(node)
+  const hasChildren = firstChild !== undefined
   let target: string | undefined
   switch (event.key) {
     case 'ArrowDown':
@@ -118,14 +121,14 @@ function handleKeydown(event: KeyboardEvent, entry: VisibleLayerEntry): void {
       target = visibleEntries.value.at(-1)?.node.id
       break
     case 'ArrowRight':
-      if (children.length > 0 && collapsed.value.has(node.id)) {
+      if (hasChildren && collapsed.value.has(node.id)) {
         setCollapsed(node.id, false)
       } else {
-        target = children[0]?.id
+        target = firstChild?.id
       }
       break
     case 'ArrowLeft':
-      if (children.length > 0 && !collapsed.value.has(node.id)) {
+      if (hasChildren && !collapsed.value.has(node.id)) {
         setCollapsed(node.id, true)
       } else {
         target = parentIds.value.get(node.id)

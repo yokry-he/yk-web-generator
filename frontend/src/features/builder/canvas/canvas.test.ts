@@ -34,6 +34,7 @@ import BuilderPagesPanel from './BuilderPagesPanel.vue'
 import {
   BUILDER_LAYER_MAX_INDENT,
   BUILDER_LAYER_RENDER_LIMIT,
+  buildVisibleLayerEntries,
 } from './layerTree'
 
 function slotPreview(name: string): Component {
@@ -594,12 +595,53 @@ describe('BuilderLayers', () => {
     mounted.unmount()
   }, 15_000)
 
+  it('keeps one visible roving tab stop at the render budget boundary', async () => {
+    const page = createBuilderFixture().pages[0]!
+    page.root.children = { default: [] }
+    let parent = page.root
+    for (let index = 1; index <= BUILDER_LAYER_RENDER_LIMIT; index += 1) {
+      const child = builderNode(`boundary-layer-${index}`)
+      parent.children.default = [child]
+      parent = child
+    }
+    const mounted = mountLayerTree(page)
+    await nextTick()
+    const items = [
+      ...mounted.host.querySelectorAll<HTMLElement>('[role="treeitem"]'),
+    ]
+    const lastVisible = items.at(-1)!
+    lastVisible.focus()
+    lastVisible.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    )
+    await nextTick()
+
+    const tabbable = mounted.host.querySelectorAll(
+      '[role="treeitem"][tabindex="0"]',
+    )
+    expect(tabbable).toHaveLength(1)
+    expect(tabbable[0]).toBe(lastVisible)
+    mounted.unmount()
+  })
+
+  it('bounds helper allocation for a 200000-item slot', () => {
+    const page = createBuilderFixture().pages[0]!
+    const sharedLeaf = builderNode('shared-wide-layer')
+    page.root.children = {
+      default: Array.from({ length: 200_000 }, () => sharedLeaf),
+    }
+
+    const result = buildVisibleLayerEntries(page.root, new Set())
+    expect(result.entries).toHaveLength(BUILDER_LAYER_RENDER_LIMIT)
+    expect(result.hasMore).toBe(true)
+  })
+
   it('exposes logical sibling positions on the flat ARIA tree', () => {
     const page = createBuilderFixture().pages[0]!
     const first = builderNode('first')
     const second = builderNode('second')
     first.children.default = [builderNode('first-child-1'), builderNode('first-child-2')]
-    page.root.children = { default: [first, second] }
+    page.root.children = { primary: [first], secondary: [second] }
     const wrapper = mount(BuilderLayers, {
       props: { page, selectedNodeId: null },
     })

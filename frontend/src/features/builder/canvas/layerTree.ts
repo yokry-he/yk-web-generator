@@ -18,12 +18,52 @@ export interface VisibleLayerTree {
   hasMore: boolean
 }
 
-export function layerChildrenOf(node: BuilderNode): BuilderNode[] {
-  const children: BuilderNode[] = []
+export function firstLayerChild(node: BuilderNode): BuilderNode | undefined {
   for (const slotChildren of Object.values(node.children)) {
-    children.push(...slotChildren)
+    if (slotChildren.length > 0) return slotChildren[0]
   }
-  return children
+  return undefined
+}
+
+interface LayerChildCursor {
+  slots: BuilderNode[][]
+  slotIndex: number
+  childIndex: number
+  position: number
+  setSize: number
+  remaining: number
+}
+
+function createChildCursor(node: BuilderNode): LayerChildCursor {
+  const slots = Object.values(node.children)
+  let setSize = 0
+  for (const slot of slots) setSize += slot.length
+  return {
+    slots,
+    slotIndex: 0,
+    childIndex: 0,
+    position: 0,
+    setSize,
+    remaining: setSize,
+  }
+}
+
+function takeNextChild(
+  cursor: LayerChildCursor,
+): { node: BuilderNode; positionInSet: number } | undefined {
+  while (cursor.slotIndex < cursor.slots.length) {
+    const slot = cursor.slots[cursor.slotIndex]!
+    const node = slot[cursor.childIndex]
+    if (node !== undefined) {
+      cursor.childIndex += 1
+      cursor.position += 1
+      cursor.remaining -= 1
+      return { node, positionInSet: cursor.position }
+    }
+    cursor.slotIndex += 1
+    cursor.childIndex = 0
+  }
+  return undefined
 }
 
 export function buildVisibleLayerEntries(
@@ -32,34 +72,58 @@ export function buildVisibleLayerEntries(
   limit = BUILDER_LAYER_RENDER_LIMIT,
 ): VisibleLayerTree {
   const result: VisibleLayerEntry[] = []
+  if (limit <= 0) return { entries: result, hasMore: true }
+
+  const rootChildren = createChildCursor(root)
+  const rootExpanded =
+    rootChildren.setSize > 0 && !collapsed.has(root.id)
+  result.push({
+    node: root,
+    level: 1,
+    hasChildren: rootChildren.setSize > 0,
+    expanded: rootExpanded,
+    positionInSet: 1,
+    setSize: 1,
+  })
+
   const stack: Array<{
-    node: BuilderNode
-    level: number
-    parentId?: string
-    positionInSet: number
-    setSize: number
-  }> = [
-    { node: root, level: 1, positionInSet: 1, setSize: 1 },
-  ]
+    parent: BuilderNode
+    parentLevel: number
+    cursor: LayerChildCursor
+  }> = []
+  if (rootExpanded) {
+    stack.push({ parent: root, parentLevel: 1, cursor: rootChildren })
+  }
+
   while (stack.length > 0 && result.length < limit) {
-    const current = stack.pop()!
-    const children = layerChildrenOf(current.node)
-    const expanded = children.length > 0 && !collapsed.has(current.node.id)
+    const frame = stack.at(-1)!
+    const next = takeNextChild(frame.cursor)
+    if (next === undefined) {
+      stack.pop()
+      continue
+    }
+    const childChildren = createChildCursor(next.node)
+    const expanded =
+      childChildren.setSize > 0 && !collapsed.has(next.node.id)
     result.push({
-      ...current,
-      hasChildren: children.length > 0,
+      node: next.node,
+      level: frame.parentLevel + 1,
+      parentId: frame.parent.id,
+      hasChildren: childChildren.setSize > 0,
       expanded,
+      positionInSet: next.positionInSet,
+      setSize: frame.cursor.setSize,
     })
-    if (!expanded) continue
-    for (let index = children.length - 1; index >= 0; index -= 1) {
+    if (expanded) {
       stack.push({
-        node: children[index]!,
-        level: current.level + 1,
-        parentId: current.node.id,
-        positionInSet: index + 1,
-        setSize: children.length,
+        parent: next.node,
+        parentLevel: frame.parentLevel + 1,
+        cursor: childChildren,
       })
     }
   }
-  return { entries: result, hasMore: stack.length > 0 }
+  return {
+    entries: result,
+    hasMore: stack.some((frame) => frame.cursor.remaining > 0),
+  }
 }
