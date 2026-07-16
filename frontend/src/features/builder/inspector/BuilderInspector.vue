@@ -168,16 +168,18 @@ function commandFor(
       return { type: 'UpdateProps', nodeId: node.id, patch: { [target.property]: value } }
     case 'UpdateResponsiveValue':
       return { type: 'UpdateResponsiveValue', nodeId: node.id, property: target.property, breakpoint, value }
-    case 'BindDataSource':
-      if (!Object.hasOwn(props.document.dataSources, target.sourceId)) {
+    case 'BindDataSource': {
+      const hasBindingValue = typeof value === 'string' && value.length > 0
+      if (hasBindingValue && !Object.hasOwn(props.document.dataSources, target.sourceId)) {
         throw new Error('missing_data_source')
       }
       return {
         type: 'BindDataSource', nodeId: node.id, property: target.property,
-        binding: typeof value === 'string' && value.length > 0
+        binding: hasBindingValue
           ? { sourceId: target.sourceId, path: value }
           : null,
       }
+    }
     case 'UpdateVisibility': {
       if (typeof value !== 'boolean') throw new Error('invalid_visibility')
       const visibility = cloneBuilderValue(node.visibility)

@@ -475,6 +475,29 @@ describe('BuilderInspector', () => {
     expect(wrapper.emitted('dispatch')).toHaveLength(1)
   })
 
+  it('allows clearing a stale binding after its data source has been removed', async () => {
+    const field = {
+      ...textField, key: 'binding', label: '绑定路径', group: 'data', required: false,
+      target: { type: 'BindDataSource', property: 'heading', sourceId: 'profile' },
+    } as const satisfies InspectorField
+    const document = createBuilderFixture()
+    const hero = findBuilderNode(document, 'hero-main')!
+    hero.bindings.heading = { sourceId: 'profile', path: 'name' }
+    document.dataSources = {}
+    const wrapper = mount(BuilderInspector, {
+      props: { document, templatePackage: packageWithInspector([field]), selectedNodeId: 'hero-main', breakpoint: 'desktop' },
+    })
+
+    wrapper.findComponent(InspectorFieldControl).vm.$emit('commit', '')
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.emitted('dispatch')).toEqual([[
+      {
+        type: 'BindDataSource', nodeId: 'hero-main', property: 'heading', binding: null,
+      },
+    ]])
+  })
+
   it('clears transient dispatch errors when inspector context changes', async () => {
     const wrapper = mount(BuilderInspector, {
       props: {
