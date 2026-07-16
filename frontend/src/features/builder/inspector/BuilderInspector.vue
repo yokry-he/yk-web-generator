@@ -1,0 +1,337 @@
+<script setup lang="ts">
+import { computed, ref, toRaw } from 'vue'
+
+import {
+  assertPublicBuilderCommandShape,
+  cloneBuilderValue,
+  executeBuilderCommand,
+  findBuilderNode,
+  type PublicBuilderCommand,
+} from '../core/commands'
+import { componentDescriptorsAgree } from '../core/registry'
+import type {
+  BreakpointId,
+  BuilderEffectConfig,
+  BuilderJsonValue,
+  BuilderNode,
+  ResponsiveValue,
+} from '../core/types'
+import type {
+  InspectorField,
+  InspectorGroup,
+  TemplatePackage,
+} from '../packages/types'
+import { capabilityFor } from '../session/capabilities'
+import InspectorFieldControl from './InspectorField.vue'
+import ResponsiveField from './ResponsiveField.vue'
+import { resolveResponsiveValue } from './value'
+
+const props = defineProps<{
+  document: import('../core/types').BuilderDocument
+  templatePackage: TemplatePackage
+  selectedNodeId?: string
+  breakpoint: BreakpointId
+}>()
+
+const emit = defineEmits<{
+  dispatch: [command: Extract<PublicBuilderCommand, {
+    type: 'UpdateProps' | 'UpdateResponsiveValue' | 'BindDataSource' | 'UpdateVisibility' | 'UpdateEffects'
+  }>]
+}>()
+
+type InspectorCommand = Extract<PublicBuilderCommand, {
+  type: 'UpdateProps' | 'UpdateResponsiveValue' | 'BindDataSource' | 'UpdateVisibility' | 'UpdateEffects'
+}>
+
+const errorMessage = ref('')
+const groupOrder: InspectorGroup[] = [
+  'content', 'layout', 'style', 'responsive', 'motion', 'data',
+  'accessibility', 'advanced',
+]
+const groupLabels: Record<InspectorGroup, string> = {
+  content: '内容', layout: '布局', style: '样式', responsive: '响应式',
+  motion: '动效', data: '数据', accessibility: '无障碍', advanced: '高级',
+}
+
+const selectedNode = computed(() =>
+  props.selectedNodeId === undefined
+    ? undefined
+    : findBuilderNode(props.document, props.selectedNodeId),
+)
+
+const descriptorState = computed(() => {
+  const node = selectedNode.value
+  if (node === undefined) return { descriptor: undefined, error: '' }
+  const registry = toRaw(props.templatePackage.components)
+  const registered = registry.get(node.componentType, node.componentVersion)
+  const editor = props.templatePackage.editorComponents.get(node.componentType)
+  if (
+    registered === undefined || editor === undefined ||
+    editor.version !== node.componentVersion ||
+    !componentDescriptorsAgree(registered, toRaw(editor))
+  ) {
+    return { descriptor: undefined, error: '组件版本不可用，无法显示检查器。' }
+  }
+  return { descriptor: editor, error: '' }
+})
+
+const groups = computed(() => {
+  const fields = descriptorState.value.descriptor?.inspector ?? []
+  return groupOrder
+    .map((group) => ({ group, label: groupLabels[group], fields: fields.filter((field) => field.group === group) }))
+    .filter((group) => group.fields.length > 0)
+})
+
+function capabilityReason(field: InspectorField): string {
+  const capability = capabilityFor(props.breakpoint)[field.capability]
+  if (capability === true) return ''
+  return field.capability === 'layout'
+    ? '当前设备不支持布局编辑。'
+    : '当前设备不支持内容编辑。'
+}
+
+function breakpointKey(breakpoint: BreakpointId): 'base' | 'tablet' | 'desktop' {
+  return breakpoint === 'mobile' ? 'base' : breakpoint
+}
+
+function responsiveValue(field: InspectorField, node: BuilderNode): ResponsiveValue<BuilderJsonValue> {
+  if (field.target.type !== 'UpdateResponsiveValue') return { base: null }
+  const current = node.responsive[field.target.property]
+  if (current !== undefined) return current
+  const fallback = node.props[field.target.property]
+  return { base: fallback ?? null }
+}
+
+function fieldValue(field: InspectorField, node: BuilderNode): BuilderJsonValue | undefined {
+  const target = field.target
+  switch (target.type) {
+    case 'UpdateProps':
+      return node.props[target.property]
+    case 'UpdateResponsiveValue':
+      return resolveResponsiveValue(responsiveValue(field, node), props.breakpoint).value
+    case 'BindDataSource':
+      return node.bindings[target.property]?.path ?? ''
+    case 'UpdateVisibility':
+      return resolveResponsiveValue(node.visibility, props.breakpoint).value
+    case 'UpdateEffects': {
+      const effect = node.effects.find((candidate) => candidate.id === target.effectId)
+      if (effect === undefined) return undefined
+      if (target.property === 'enabled') return effect.enabled
+      if (target.property === 'intensity') return effect.intensity
+      return target.option === undefined ? undefined : effect.options[target.option]
+    }
+  }
+}
+
+function withUpdatedEffect(
+  node: BuilderNode,
+  field: InspectorField,
+  value: string | number | boolean,
+): BuilderEffectConfig[] {
+  if (field.target.type !== 'UpdateEffects') throw new Error('unsupported_target')
+  const target = field.target
+  const found = node.effects.some((effect) => effect.id === target.effectId)
+  if (!found) throw new Error('missing_effect')
+  return node.effects.map((effect) => {
+    const cloned = cloneBuilderValue(effect)
+    if (effect.id !== target.effectId) return cloned
+    if (target.property === 'enabled') {
+      if (typeof value !== 'boolean') throw new Error('invalid_effect_value')
+      cloned.enabled = value
+    } else if (target.property === 'intensity') {
+      if (value !== 'low' && value !== 'medium' && value !== 'high') throw new Error('invalid_effect_value')
+      cloned.intensity = value
+    } else {
+      if (target.option === undefined) throw new Error('invalid_effect_option')
+      cloned.options[target.option] = value
+    }
+    return cloned
+  })
+}
+
+function commandFor(
+  field: InspectorField,
+  value: string | number | boolean,
+  breakpoint = props.breakpoint,
+): InspectorCommand {
+  const node = selectedNode.value
+  if (node === undefined) throw new Error('missing_node')
+  const target = field.target
+  switch (target.type) {
+    case 'UpdateProps':
+      return { type: 'UpdateProps', nodeId: node.id, patch: { [target.property]: value } }
+    case 'UpdateResponsiveValue':
+      return { type: 'UpdateResponsiveValue', nodeId: node.id, property: target.property, breakpoint, value }
+    case 'BindDataSource':
+      return {
+        type: 'BindDataSource', nodeId: node.id, property: target.property,
+        binding: typeof value === 'string' && value.length > 0
+          ? { sourceId: target.sourceId, path: value }
+          : null,
+      }
+    case 'UpdateVisibility': {
+      if (typeof value !== 'boolean') throw new Error('invalid_visibility')
+      const visibility = cloneBuilderValue(node.visibility)
+      visibility[breakpointKey(breakpoint)] = value
+      return { type: 'UpdateVisibility', nodeId: node.id, visibility }
+    }
+    case 'UpdateEffects':
+      return { type: 'UpdateEffects', nodeId: node.id, effects: withUpdatedEffect(node, field, value) }
+  }
+}
+
+function validateAndDispatch(command: InspectorCommand): void {
+  try {
+    assertPublicBuilderCommandShape(command)
+    executeBuilderCommand(props.document, toRaw(props.templatePackage.components), command)
+    errorMessage.value = ''
+    emit('dispatch', command)
+  } catch {
+    errorMessage.value = '无法应用此设置，请检查字段值和组件版本。'
+  }
+}
+
+function commitField(field: InspectorField, value: string | number | boolean): void {
+  try {
+    validateAndDispatch(commandFor(field, value))
+  } catch {
+    errorMessage.value = '无法应用此设置，请检查字段值和组件版本。'
+  }
+}
+
+function commitResponsive(
+  field: InspectorField,
+  breakpoint: BreakpointId,
+  value: string | number | boolean,
+): void {
+  try {
+    validateAndDispatch(commandFor(field, value, breakpoint))
+  } catch {
+    errorMessage.value = '无法应用此设置，请检查字段值和组件版本。'
+  }
+}
+
+function clearResponsive(field: InspectorField, breakpoint: Exclude<BreakpointId, 'mobile'>): void {
+  const node = selectedNode.value
+  if (node === undefined || field.target.type !== 'UpdateResponsiveValue') {
+    errorMessage.value = '无法应用此设置，请检查字段值和组件版本。'
+    return
+  }
+  validateAndDispatch({
+    type: 'UpdateResponsiveValue',
+    nodeId: node.id,
+    property: field.target.property,
+    breakpoint,
+    clear: true,
+  })
+}
+</script>
+
+<template>
+  <aside class="builder-inspector" aria-labelledby="builder-inspector-title">
+    <h2 id="builder-inspector-title" class="builder-inspector__title">属性检查器</h2>
+    <p v-if="selectedNodeId === undefined" class="builder-inspector__empty" role="status">
+      选择组件后编辑属性。
+    </p>
+    <p v-else-if="selectedNode === undefined" class="builder-inspector__error" role="alert">
+      找不到所选组件。
+    </p>
+    <p v-else-if="descriptorState.error" class="builder-inspector__error" role="alert">
+      {{ descriptorState.error }}
+    </p>
+    <template v-else>
+      <p v-if="errorMessage" class="builder-inspector__error" role="alert">
+        {{ errorMessage }}
+      </p>
+      <p v-if="groups.length === 0" class="builder-inspector__empty" role="status">
+        此组件没有可编辑属性。
+      </p>
+      <section
+        v-for="group in groups"
+        :key="group.group"
+        class="builder-inspector__group"
+        :aria-labelledby="`builder-inspector-group-${group.group}`"
+      >
+        <h3 :id="`builder-inspector-group-${group.group}`" class="builder-inspector__group-title">
+          {{ group.label }}
+        </h3>
+        <div class="builder-inspector__fields">
+          <ResponsiveField
+            v-for="field in group.fields.filter((candidate) => candidate.target.type === 'UpdateResponsiveValue')"
+            :key="field.key"
+            :field="field"
+            :breakpoint="breakpoint"
+            :value="responsiveValue(field, selectedNode!)"
+            :disabled="capabilityReason(field) !== ''"
+            :disabled-reason="capabilityReason(field)"
+            @commit="(targetBreakpoint, value) => commitResponsive(field, targetBreakpoint, value)"
+            @clear="clearResponsive(field, $event)"
+          />
+          <InspectorFieldControl
+            v-for="field in group.fields.filter((candidate) => candidate.target.type !== 'UpdateResponsiveValue')"
+            :key="field.key"
+            :field="field"
+            :model-value="fieldValue(field, selectedNode!)"
+            :disabled="capabilityReason(field) !== ''"
+            :disabled-reason="capabilityReason(field)"
+            @commit="commitField(field, $event)"
+          />
+        </div>
+      </section>
+    </template>
+  </aside>
+</template>
+
+<style scoped>
+.builder-inspector {
+  display: grid;
+  align-content: start;
+  gap: 0.75rem;
+  min-width: 0;
+  color: var(--builder-panel-text, #29313d);
+}
+
+.builder-inspector__title,
+.builder-inspector__group-title,
+.builder-inspector__empty,
+.builder-inspector__error {
+  margin: 0;
+}
+
+.builder-inspector__title {
+  font-size: 1rem;
+}
+
+.builder-inspector__group {
+  display: grid;
+  gap: 0.625rem;
+  padding-block: 0.625rem;
+  border-top: 1px solid var(--builder-muted-border, #c6ccd5);
+}
+
+.builder-inspector__group-title {
+  font-size: 0.8125rem;
+  letter-spacing: 0.04em;
+}
+
+.builder-inspector__fields {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.builder-inspector__empty {
+  color: var(--builder-muted-text, #5c6675);
+}
+
+.builder-inspector__error {
+  color: var(--builder-error-text, #8f2630);
+  font-size: 0.8125rem;
+}
+
+@media (max-width: 48rem) {
+  .builder-inspector {
+    width: 100%;
+  }
+}
+</style>

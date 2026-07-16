@@ -4,30 +4,56 @@ import type {
   ComponentDescriptor,
   ComponentRegistry,
 } from '../core/registry'
+import type { InspectorCapability } from '../session/capabilities'
+
+export type InspectorGroup =
+  | 'content'
+  | 'layout'
+  | 'style'
+  | 'responsive'
+  | 'motion'
+  | 'data'
+  | 'accessibility'
+  | 'advanced'
+
+export type InspectorTarget =
+  | { type: 'UpdateProps'; property: string }
+  | { type: 'UpdateResponsiveValue'; property: string }
+  | { type: 'BindDataSource'; property: string; sourceId: string }
+  | { type: 'UpdateVisibility' }
+  | {
+      type: 'UpdateEffects'
+      effectId: string
+      property: 'enabled' | 'intensity' | 'option'
+      option?: string
+    }
+
+interface InspectorFieldBase {
+  key: string
+  label: string
+  group: InspectorGroup
+  capability: InspectorCapability
+  target: InspectorTarget
+  helperText?: string
+}
 
 export type InspectorField =
-  | {
+  | (InspectorFieldBase & {
       kind: 'text'
-      key: string
-      label: string
       required: boolean
       maxLength: number
-    }
-  | {
+    })
+  | (InspectorFieldBase & {
       kind: 'number'
-      key: string
-      label: string
       min: number
       max: number
       step: number
-    }
-  | {
+    })
+  | (InspectorFieldBase & {
       kind: 'select'
-      key: string
-      label: string
       options: Array<{ label: string; value: string }>
-    }
-  | { kind: 'boolean'; key: string; label: string }
+    })
+  | (InspectorFieldBase & { kind: 'boolean' })
 
 export interface EditorComponentDescriptor extends ComponentDescriptor {
   displayName: string

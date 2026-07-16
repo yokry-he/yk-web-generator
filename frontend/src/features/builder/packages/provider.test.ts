@@ -491,6 +491,9 @@ describe('TemplatePackageProvider', () => {
                 min: 4,
                 max: 2,
                 step: 0,
+                group: 'layout',
+                capability: 'layout',
+                target: { type: 'UpdateProps', property: 'columns' },
               },
             ]
           }),
@@ -512,6 +515,9 @@ describe('TemplatePackageProvider', () => {
                   { label: 'Quiet', value: 'quiet' },
                   { label: 'Also quiet', value: 'quiet' },
                 ],
+                group: 'content',
+                capability: 'content',
+                target: { type: 'UpdateProps', property: 'tone' },
               },
             ]
           }),
@@ -529,6 +535,9 @@ describe('TemplatePackageProvider', () => {
                 kind: 'boolean',
                 key: 'featured',
                 label: 'Featured',
+                group: 'accessibility',
+                capability: 'content',
+                target: { type: 'UpdateVisibility' },
               },
               {
                 kind: 'text',
@@ -536,6 +545,9 @@ describe('TemplatePackageProvider', () => {
                 label: 'Featured label',
                 required: false,
                 maxLength: 20,
+                group: 'content',
+                capability: 'content',
+                target: { type: 'UpdateProps', property: 'featured' },
               },
             ]
           }),
@@ -543,6 +555,73 @@ describe('TemplatePackageProvider', () => {
     ).toThrow(
       'Duplicate inspector field key featured for package test-package component content.hero@1',
     )
+  })
+
+  it('requires explicit safe inspector metadata and compatible targets', () => {
+    expect(
+      () => new TemplatePackageProvider([
+        createPackage((templatePackage) => {
+          templatePackage.editorComponents.get('content.hero')!.inspector = [{
+            kind: 'text', key: 'legacy', label: 'Legacy', required: false, maxLength: 20,
+          } as never]
+        }),
+      ]),
+    ).toThrow('group is invalid')
+
+    expect(
+      () => new TemplatePackageProvider([
+        createPackage((templatePackage) => {
+          templatePackage.editorComponents.get('content.hero')!.inspector = [{
+            kind: 'boolean', key: 'unsafe', label: 'Unsafe', group: 'advanced', capability: 'content',
+            target: { type: 'UpdateProps', property: '__proto__' },
+          }]
+        }),
+      ]),
+    ).toThrow('target property is invalid')
+
+    expect(
+      () => new TemplatePackageProvider([
+        createPackage((templatePackage) => {
+          templatePackage.editorComponents.get('content.hero')!.inspector = [{
+            kind: 'number', key: 'visibility', label: 'Visibility', min: 0, max: 1, step: 1,
+            group: 'accessibility', capability: 'content', target: { type: 'UpdateVisibility' },
+          } as never]
+        }),
+      ]),
+    ).toThrow('visibility target requires a boolean field')
+
+    expect(
+      () => new TemplatePackageProvider([
+        createPackage((templatePackage) => {
+          templatePackage.editorComponents.get('content.hero')!.inspector = [{
+            kind: 'select', key: 'intensity', label: 'Intensity', group: 'motion', capability: 'content',
+            options: [{ label: 'Unsupported', value: 'extreme' }],
+            target: { type: 'UpdateEffects', effectId: 'reveal', property: 'intensity' },
+          }]
+        }),
+      ]),
+    ).toThrow('effect intensity options are invalid')
+
+    expect(
+      () => new TemplatePackageProvider([
+        createPackage((templatePackage) => {
+          const field = templatePackage.editorComponents.get('content.hero')!.inspector[0]!
+          ;(field as unknown as Record<string, unknown>).extra = true
+        }),
+      ]),
+    ).toThrow('unknown field extra')
+  })
+
+  it('returns independent inspector target metadata', () => {
+    const provider = new TemplatePackageProvider([createTestTemplatePackage()])
+    const first = provider.require('test-package')
+    const second = provider.require('test-package')
+    const firstTarget = first.editorComponents.get('content.hero')!.inspector[0]!.target
+    const secondTarget = second.editorComponents.get('content.hero')!.inspector[0]!.target
+
+    expect(firstTarget).not.toBe(secondTarget)
+    ;(firstTarget as Extract<typeof firstTarget, { type: 'UpdateProps' }>).property = 'changed'
+    expect((secondTarget as Extract<typeof secondTarget, { type: 'UpdateProps' }>).property).toBe('heading')
   })
 
   it('validates theme IDs', () => {

@@ -36,12 +36,18 @@ function inspector(type: string): InspectorField[] {
       label: 'Heading',
       required: true,
       maxLength: 120,
+      group: 'content',
+      capability: 'content',
+      target: { type: 'UpdateProps', property: 'heading' },
     },
     {
       kind: 'select',
       key: 'tone',
       label: 'Tone',
       options: [{ label: 'Calm', value: 'calm' }],
+      group: 'content',
+      capability: 'content',
+      target: { type: 'UpdateProps', property: 'tone' },
     },
   ]
 }

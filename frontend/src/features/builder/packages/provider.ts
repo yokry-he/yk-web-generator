@@ -20,6 +20,12 @@ const CATEGORIES = new Set<unknown>([
   'media',
   'interaction',
 ])
+const INSPECTOR_GROUPS = new Set<unknown>([
+  'content', 'layout', 'style', 'responsive', 'motion', 'data',
+  'accessibility', 'advanced',
+])
+const INSPECTOR_CAPABILITIES = new Set<unknown>(['content', 'layout'])
+const SAFE_PROPERTY = /^(?!__proto__$|constructor$|prototype$)[A-Za-z][A-Za-z0-9_-]{0,127}$/
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -27,6 +33,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
+}
+
+function assertOnlyKeys(
+  value: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  onInvalid: (reason: string) => never,
+): void {
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string' || !allowed.has(key)) {
+      onInvalid(`unknown field ${String(key)}`)
+    }
+  }
 }
 
 function cloneEditorDescriptor(
@@ -40,9 +58,10 @@ function cloneEditorDescriptor(
       field.kind === 'select'
         ? {
             ...field,
+            target: { ...field.target },
             options: field.options.map((option) => ({ ...option })),
           }
-        : { ...field },
+        : { ...field, target: { ...field.target } },
     ),
   }
 }
@@ -66,12 +85,37 @@ function validateInspectorField(
   if (!isRecord(field)) {
     invalidInspector(packageId, componentId, '<unknown>', 'expected an object')
   }
+  const kindKeys: Record<string, string[]> = {
+    text: ['required', 'maxLength'],
+    number: ['min', 'max', 'step'],
+    select: ['options'],
+    boolean: [],
+  }
+  const extras = kindKeys[String(field.kind)]
+  if (extras === undefined) {
+    invalidInspector(packageId, componentId, (field as { key?: unknown }).key, `unsupported kind ${String((field as { kind?: unknown }).kind)}`)
+  }
+  assertOnlyKeys(
+    field,
+    new Set(['kind', 'key', 'label', 'group', 'capability', 'target', 'helperText', ...extras]),
+    (reason) => invalidInspector(packageId, componentId, field.key, reason),
+  )
   if (!isNonEmptyString(field.key)) {
     invalidInspector(packageId, componentId, field.key, 'key must be non-empty')
   }
   if (!isNonEmptyString(field.label)) {
     invalidInspector(packageId, componentId, field.key, 'label must be non-empty')
   }
+  if (!INSPECTOR_GROUPS.has(field.group)) {
+    invalidInspector(packageId, componentId, field.key, 'group is invalid')
+  }
+  if (!INSPECTOR_CAPABILITIES.has(field.capability)) {
+    invalidInspector(packageId, componentId, field.key, 'capability is invalid')
+  }
+  if (field.helperText !== undefined && typeof field.helperText !== 'string') {
+    invalidInspector(packageId, componentId, field.key, 'helper text is invalid')
+  }
+  validateInspectorTarget(field, packageId, componentId)
 
   switch (field.kind) {
     case 'text':
@@ -148,6 +192,87 @@ function validateInspectorField(
         (field as { key?: unknown }).key,
         `unsupported kind ${String((field as { kind?: unknown }).kind)}`,
       )
+  }
+}
+
+function requireSafeTargetValue(
+  value: unknown,
+  name: string,
+  field: InspectorField,
+  packageId: string,
+  componentId: string,
+): asserts value is string {
+  if (typeof value !== 'string' || !SAFE_PROPERTY.test(value)) {
+    invalidInspector(packageId, componentId, field.key, `${name} is invalid`)
+  }
+}
+
+function validateInspectorTarget(
+  field: InspectorField,
+  packageId: string,
+  componentId: string,
+): void {
+  const target = field.target
+  if (!isRecord(target) || !isNonEmptyString(target.type)) {
+    invalidInspector(packageId, componentId, field.key, 'target is required')
+  }
+  const allowedTargetKeys: Record<string, string[]> = {
+    UpdateProps: ['type', 'property'],
+    UpdateResponsiveValue: ['type', 'property'],
+    BindDataSource: ['type', 'property', 'sourceId'],
+    UpdateVisibility: ['type'],
+    UpdateEffects: ['type', 'effectId', 'property', 'option'],
+  }
+  const keys = allowedTargetKeys[target.type]
+  if (keys === undefined) {
+    invalidInspector(packageId, componentId, field.key, `unsupported target ${String(target.type)}`)
+  }
+  assertOnlyKeys(target, new Set(keys), (reason) =>
+    invalidInspector(packageId, componentId, field.key, `target ${reason}`),
+  )
+  switch (target.type) {
+    case 'UpdateProps':
+    case 'UpdateResponsiveValue':
+      requireSafeTargetValue(target.property, 'target property', field, packageId, componentId)
+      return
+    case 'BindDataSource':
+      if (field.kind !== 'text') {
+        invalidInspector(packageId, componentId, field.key, 'data binding target requires a text field')
+      }
+      requireSafeTargetValue(target.property, 'target property', field, packageId, componentId)
+      requireSafeTargetValue(target.sourceId, 'target source ID', field, packageId, componentId)
+      return
+    case 'UpdateVisibility':
+      if (field.kind !== 'boolean') {
+        invalidInspector(packageId, componentId, field.key, 'visibility target requires a boolean field')
+      }
+      return
+    case 'UpdateEffects':
+      requireSafeTargetValue(target.effectId, 'target effect ID', field, packageId, componentId)
+      if (!new Set(['enabled', 'intensity', 'option']).has(target.property)) {
+        invalidInspector(packageId, componentId, field.key, 'effect target property is invalid')
+      }
+      if (target.property === 'enabled' && field.kind !== 'boolean') {
+        invalidInspector(packageId, componentId, field.key, 'effect enabled target requires a boolean field')
+      }
+      if (target.property === 'intensity' && field.kind !== 'select') {
+        invalidInspector(packageId, componentId, field.key, 'effect intensity target requires a select field')
+      }
+      if (
+        target.property === 'intensity' &&
+        field.kind === 'select' &&
+        field.options.some((option) => !['low', 'medium', 'high'].includes(option.value))
+      ) {
+        invalidInspector(packageId, componentId, field.key, 'effect intensity options are invalid')
+      }
+      if (target.property === 'option') {
+        requireSafeTargetValue(target.option, 'effect option', field, packageId, componentId)
+      } else if (target.option !== undefined) {
+        invalidInspector(packageId, componentId, field.key, 'effect option is not allowed')
+      }
+      return
+    default:
+      invalidInspector(packageId, componentId, field.key, `unsupported target ${String((target as { type?: unknown }).type)}`)
   }
 }
 

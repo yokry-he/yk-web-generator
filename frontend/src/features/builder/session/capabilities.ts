@@ -1,5 +1,8 @@
 import type { BreakpointId } from '../core/types'
 
+/** Capabilities that schema-driven inspector fields may explicitly require. */
+export type InspectorCapability = 'content' | 'layout'
+
 const desktopCapabilities = Object.freeze({
   nestedMove: true,
   reorder: true,
