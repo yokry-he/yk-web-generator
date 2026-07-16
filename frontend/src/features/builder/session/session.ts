@@ -50,6 +50,7 @@ export interface CreateBuilderSessionOptions {
   sleep?: (delayMs: number) => Promise<void>
   now?: () => number
   crypto?: CryptoSource
+  onOperationError?: (error: unknown) => void
 }
 
 export interface BuilderSession {
@@ -271,6 +272,17 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
   let rebaseBlocked = recoveredRebaseBlocked
   const scheduler = createAutosaveScheduler(options.debounceMs ?? 500)
 
+  function scheduleFlush(): void {
+    scheduler.schedule(async () => {
+      try {
+        await flush()
+      } catch (error) {
+        options.onOperationError?.(error)
+        throw error
+      }
+    })
+  }
+
   const state = computed(() => cloneBuilderValue(internalState.value))
   const canUndo = computed(() => {
     void queueVersion.value
@@ -336,7 +348,7 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
     redoCommands = []
     queueVersion.value += 1
     setState({ optimistic: history.document, conflict: internalState.value.conflict })
-    scheduler.schedule(flush)
+    scheduleFlush()
   }
 
   function undo(): void {
@@ -365,7 +377,7 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
     rebaseBlocked = false
     terminalError = undefined
     setState({ optimistic: history.document, status: candidateBatches.length === 0 ? 'saved' : internalState.value.status === 'error' ? 'saved' : internalState.value.status, rebaseBlocked: false })
-    if (candidateBatches.length > 0) scheduler.schedule(flush)
+    if (candidateBatches.length > 0) scheduleFlush()
   }
 
   function redo(): void {
@@ -392,7 +404,7 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
     rebaseBlocked = false
     terminalError = undefined
     setState({ optimistic: history.document, rebaseBlocked: false })
-    scheduler.schedule(flush)
+    scheduleFlush()
   }
 
   function freeze(batch: BuilderLogicalBatch): void {
@@ -598,13 +610,13 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
         }
       }
       if (response === undefined) throw finalError
-      try { adoptAcknowledgement(response, batch) } catch (error) { terminalError = error; throw error }
       if (disposed) {
         const error = new BuilderSessionError('session_disposed')
         terminalError = error
         setState({ status: 'error' })
         throw error
       }
+      try { adoptAcknowledgement(response, batch) } catch (error) { terminalError = error; throw error }
     }
     terminalError = undefined
     setState({ status: 'saved', conflict: null })

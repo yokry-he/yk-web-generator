@@ -889,7 +889,7 @@ describe('builder session', () => {
     expect(api.commandCalls[1]!.commands).toEqual([{ type: 'ApplyTheme', themeId: 'mint' }])
   })
 
-  it('accepts in-flight acknowledgement after dispose but never sends the later batch', async () => {
+  it('preserves the exact in-flight and later batches when disposed before acknowledgement', async () => {
     const storage = memoryRecoveryStorage()
     const api = new FakeBuilderApi(createBuilderFixture())
     const first = deferred<BuilderDocumentEnvelope>()
@@ -905,11 +905,13 @@ describe('builder session', () => {
     first.resolve({ document: canonical, revision: 1, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r1', requestId: 'req_dispose_ack' })
     await expect(flushing).rejects.toMatchObject({ code: 'session_disposed', cause: undefined })
     expect(api.commandCalls).toHaveLength(1)
-    expect(session.state.value.acknowledgedRevision).toBe(1)
+    expect(session.state.value.acknowledgedRevision).toBe(0)
     const saved = loadRecovery(storage, { actorId: api.actorId, documentId: api.initial.document.id })!
-    expect(saved.baseRevision).toBe(1)
-    expect(saved.batches).toHaveLength(1)
-    expect(saved.batches[0]!.commands[0]).toMatchObject({ patch: { subheading: 'B' } })
+    expect(saved.baseRevision).toBe(0)
+    expect(saved.batches).toHaveLength(2)
+    expect(saved.batches[0]!.commands[0]).toMatchObject({ patch: { heading: 'A' } })
+    expect(saved.batches[0]!.frozen).toBe(true)
+    expect(saved.batches[1]!.commands[0]).toMatchObject({ patch: { subheading: 'B' } })
   })
 
   it('does not retry after disposal during retry sleep', async () => {
