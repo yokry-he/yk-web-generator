@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { onErrorCaptured, ref, watch } from 'vue'
 
-const props = defineProps<{ componentType: string; resetKey: string }>()
+const props = defineProps<{ componentType: string; resetToken: object }>()
 
 const failed = ref(false)
 
 watch(
-  () => props.resetKey,
+  () => props.resetToken,
   () => {
     failed.value = false
   },

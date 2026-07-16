@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { computed, h, nextTick, ref, watch, type VNode } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { NButton, NDropdown, type DropdownOption } from 'naive-ui'
 
 import type { BuilderNode, BuilderPage } from '../core/types'
+import {
+  buildVisibleLayerEntries,
+  layerChildrenOf,
+  type VisibleLayerEntry,
+} from './layerTree'
 
 const props = defineProps<{
   page: BuilderPage
@@ -23,31 +28,16 @@ const menuOptions: DropdownOption[] = [
   { label: '删除', key: 'remove' },
 ]
 
-function childrenOf(node: BuilderNode): BuilderNode[] {
-  return Object.values(node.children).flat()
-}
-
-const visibleNodes = computed(() => {
-  const result: BuilderNode[] = []
-  const stack = [props.page.root]
-  while (stack.length > 0) {
-    const node = stack.pop()!
-    result.push(node)
-    if (collapsed.value.has(node.id)) continue
-    const children = childrenOf(node)
-    for (let index = children.length - 1; index >= 0; index -= 1) {
-      stack.push(children[index]!)
-    }
-  }
-  return result
-})
+const visibleEntries = computed<VisibleLayerEntry[]>(() =>
+  buildVisibleLayerEntries(props.page.root, collapsed.value),
+)
 
 const parentIds = computed(() => {
   const result = new Map<string, string>()
   const stack = [props.page.root]
   while (stack.length > 0) {
     const node = stack.pop()!
-    for (const child of childrenOf(node)) {
+    for (const child of layerChildrenOf(node)) {
       result.set(child.id, node.id)
       stack.push(child)
     }
@@ -56,9 +46,9 @@ const parentIds = computed(() => {
 })
 
 watch(
-  [visibleNodes, () => props.selectedNodeId, () => props.page.root.id],
-  ([nodes, selectedNodeId, rootId]) => {
-    const visibleIds = new Set(nodes.map((node) => node.id))
+  [visibleEntries, () => props.selectedNodeId, () => props.page.root.id],
+  ([entries, selectedNodeId, rootId]) => {
+    const visibleIds = new Set(entries.map((entry) => entry.node.id))
     if (selectedNodeId !== null && visibleIds.has(selectedNodeId)) {
       focusedNodeId.value = selectedNodeId
     } else if (!visibleIds.has(focusedNodeId.value)) {
@@ -83,7 +73,7 @@ function setCollapsed(nodeId: string, value: boolean): void {
   else collapsed.value.delete(nodeId)
   if (
     value &&
-    !visibleNodes.value.some((node) => node.id === focusedNodeId.value)
+    !visibleEntries.value.some((entry) => entry.node.id === focusedNodeId.value)
   ) {
     focusedNodeId.value = nodeId
     void nextTick(() => focusNode(nodeId))
@@ -98,7 +88,8 @@ function focusNode(nodeId: string): void {
   target?.focus()
 }
 
-function handleKeydown(event: KeyboardEvent, node: BuilderNode): void {
+function handleKeydown(event: KeyboardEvent, entry: VisibleLayerEntry): void {
+  const node = entry.node
   if (
     activeMenuNodeId.value === node.id &&
     ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape'].includes(
@@ -108,21 +99,23 @@ function handleKeydown(event: KeyboardEvent, node: BuilderNode): void {
     // NDropdown owns these keys while its manual popup is open.
     return
   }
-  const index = visibleNodes.value.findIndex((candidate) => candidate.id === node.id)
-  const children = childrenOf(node)
+  const index = visibleEntries.value.findIndex(
+    (candidate) => candidate.node.id === node.id,
+  )
+  const children = layerChildrenOf(node)
   let target: string | undefined
   switch (event.key) {
     case 'ArrowDown':
-      target = visibleNodes.value[index + 1]?.id
+      target = visibleEntries.value[index + 1]?.node.id
       break
     case 'ArrowUp':
-      target = visibleNodes.value[index - 1]?.id
+      target = visibleEntries.value[index - 1]?.node.id
       break
     case 'Home':
-      target = visibleNodes.value[0]?.id
+      target = visibleEntries.value[0]?.node.id
       break
     case 'End':
-      target = visibleNodes.value.at(-1)?.id
+      target = visibleEntries.value.at(-1)?.node.id
       break
     case 'ArrowRight':
       if (children.length > 0 && collapsed.value.has(node.id)) {
@@ -156,105 +149,36 @@ function handleKeydown(event: KeyboardEvent, node: BuilderNode): void {
   if (target !== undefined) focusNode(target)
 }
 
-function renderNode(node: BuilderNode): VNode {
-  const children = childrenOf(node)
-  const isCollapsed = collapsed.value.has(node.id)
-  const label = labelOf(node)
-  return h(
-    'li',
-    {
-      key: node.id,
-      class: 'builder-layers__item',
-      role: 'treeitem',
-      tabindex: focusedNodeId.value === node.id ? 0 : -1,
-      'aria-selected': props.selectedNodeId === node.id ? 'true' : 'false',
-      'aria-expanded': children.length > 0 ? String(!isCollapsed) : undefined,
-      'aria-keyshortcuts': 'Shift+F10',
-      'data-layer-node-id': node.id,
-      onClick: () => {
-        focusedNodeId.value = node.id
-        emit('select', node.id)
-      },
-      onFocus: () => {
-        focusedNodeId.value = node.id
-      },
-      onKeydown: (event: KeyboardEvent) => handleKeydown(event, node),
-    },
-    [
-      h('div', { class: 'builder-layers__row' }, [
-        children.length > 0
-          ? h(
-              NButton,
-              {
-                quaternary: true,
-                size: 'tiny',
-                tabindex: -1,
-                'aria-label': `${isCollapsed ? '展开' : '折叠'} ${label}`,
-                onClick: (event: MouseEvent) => {
-                  event.stopPropagation()
-                  setCollapsed(node.id, !isCollapsed)
-                },
-                onKeydown: (event: KeyboardEvent) => event.stopPropagation(),
-              },
-              { default: () => (isCollapsed ? '›' : '⌄') },
-            )
-          : h('span', {
-              class: 'builder-layers__leaf-space',
-              'aria-hidden': 'true',
-            }),
-        h(
-          'span',
-          { class: 'builder-layers__label', title: node.componentType },
-          label,
-        ),
-        h(
-          NDropdown,
-          {
-            trigger: 'manual',
-            show: activeMenuNodeId.value === node.id,
-            options: menuOptions,
-            onClickoutside: () => {
-              activeMenuNodeId.value = null
-            },
-            onUpdateShow: (show: boolean) => {
-              if (!show) activeMenuNodeId.value = null
-            },
-            onSelect: (key: string) => {
-              activeMenuNodeId.value = null
-              emit('action', node.id, key)
-            },
-          },
-          {
-            default: () =>
-              h(
-                NButton,
-                {
-                  quaternary: true,
-                  size: 'tiny',
-                  tabindex: -1,
-                  'aria-label': `打开 ${label} 操作菜单`,
-                  'aria-haspopup': 'menu',
-                  onClick: (event: MouseEvent) => {
-                    event.stopPropagation()
-                    activeMenuNodeId.value =
-                      activeMenuNodeId.value === node.id ? null : node.id
-                  },
-                  onKeydown: (event: KeyboardEvent) => event.stopPropagation(),
-                },
-                { default: () => '•••' },
-              ),
-          },
-        ),
-      ]),
-      children.length > 0 && !isCollapsed
-        ? h(
-            'ul',
-            { class: 'builder-layers__group', role: 'group' },
-            children.map(renderNode),
-          )
-        : null,
-    ],
-  )
+function selectNode(nodeId: string): void {
+  focusedNodeId.value = nodeId
+  emit('select', nodeId)
+}
+
+function handleCollapseClick(event: MouseEvent, entry: VisibleLayerEntry): void {
+  event.stopPropagation()
+  setCollapsed(entry.node.id, entry.expanded)
+}
+
+function handleMenuClick(event: MouseEvent, nodeId: string): void {
+  event.stopPropagation()
+  activeMenuNodeId.value = activeMenuNodeId.value === nodeId ? null : nodeId
+}
+
+function handleMenuSelect(nodeId: string, key: string | number): void {
+  activeMenuNodeId.value = null
+  emit('action', nodeId, String(key))
+}
+
+function closeMenu(): void {
+  activeMenuNodeId.value = null
+}
+
+function handleMenuShow(show: boolean): void {
+  if (!show) closeMenu()
+}
+
+function stopInternalKeydown(event: KeyboardEvent): void {
+  event.stopPropagation()
 }
 </script>
 
@@ -267,7 +191,62 @@ function renderNode(node: BuilderNode): VNode {
       role="tree"
       aria-label="页面节点"
     >
-      <component :is="renderNode(page.root)" />
+      <li
+        v-for="entry in visibleEntries"
+        :key="entry.node.id"
+        class="builder-layers__item"
+        role="treeitem"
+        :tabindex="focusedNodeId === entry.node.id ? 0 : -1"
+        :aria-level="entry.level"
+        :aria-selected="selectedNodeId === entry.node.id ? 'true' : 'false'"
+        :aria-expanded="entry.hasChildren ? entry.expanded : undefined"
+        aria-keyshortcuts="Shift+F10"
+        :data-layer-node-id="entry.node.id"
+        @click="selectNode(entry.node.id)"
+        @focus="focusedNodeId = entry.node.id"
+        @keydown="handleKeydown($event, entry)"
+      >
+        <div
+          class="builder-layers__row"
+          :style="{ '--builder-layer-level': entry.level }"
+        >
+          <NButton
+            v-if="entry.hasChildren"
+            quaternary
+            size="tiny"
+            :tabindex="-1"
+            :aria-label="`${entry.expanded ? '折叠' : '展开'} ${labelOf(entry.node)}`"
+            @click="handleCollapseClick($event, entry)"
+            @keydown="stopInternalKeydown"
+          >
+            {{ entry.expanded ? '⌄' : '›' }}
+          </NButton>
+          <span v-else class="builder-layers__leaf-space" aria-hidden="true" />
+          <span class="builder-layers__label" :title="entry.node.componentType">
+            {{ labelOf(entry.node) }}
+          </span>
+          <NDropdown
+            trigger="manual"
+            :show="activeMenuNodeId === entry.node.id"
+            :options="menuOptions"
+            @clickoutside="closeMenu"
+            @update:show="handleMenuShow"
+            @select="handleMenuSelect(entry.node.id, $event)"
+          >
+            <NButton
+              quaternary
+              size="tiny"
+              :tabindex="-1"
+              :aria-label="`打开 ${labelOf(entry.node)} 操作菜单`"
+              aria-haspopup="menu"
+              @click="handleMenuClick($event, entry.node.id)"
+              @keydown="stopInternalKeydown"
+            >
+              •••
+            </NButton>
+          </NDropdown>
+        </div>
+      </li>
     </ul>
   </nav>
 </template>
@@ -283,15 +262,10 @@ function renderNode(node: BuilderNode): VNode {
   font-weight: 650;
 }
 
-.builder-layers__tree,
-.builder-layers__group {
+.builder-layers__tree {
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.builder-layers__group {
-  padding-left: 1rem;
 }
 
 .builder-layers__item {
@@ -312,7 +286,8 @@ function renderNode(node: BuilderNode): VNode {
   grid-template-columns: 1.75rem minmax(0, 1fr) 2rem;
   align-items: center;
   min-height: 2rem;
-  padding: 0.125rem 0.25rem;
+  padding: 0.125rem 0.25rem 0.125rem
+    calc((var(--builder-layer-level) - 1) * 1rem + 0.25rem);
   border-radius: 0.375rem;
 }
 

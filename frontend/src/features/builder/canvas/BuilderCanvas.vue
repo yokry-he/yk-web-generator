@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import {
+  computed,
+  markRaw,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -9,7 +11,7 @@ import {
   watch,
 } from 'vue'
 
-import type { BuilderPage } from '../core/types'
+import type { BuilderNode, BuilderPage } from '../core/types'
 import type { TemplatePackage } from '../packages/types'
 import BuilderNodeView from './BuilderNodeView.vue'
 
@@ -21,10 +23,71 @@ const props = defineProps<{
 
 const emit = defineEmits<{ select: [nodeId: string | null] }>()
 
+// These limits keep editor DOM and Vue component depth bounded while leaving
+// ample room for ordinary personal-site documents.
+const MAX_RENDERED_NODES = 1000
+const MAX_RENDER_DEPTH = 64
+
+interface RenderPlan {
+  allowedNodeIds: Set<string>
+  truncatedSlots: Map<string, Set<string>>
+}
+
+function markTruncated(
+  truncatedSlots: Map<string, Set<string>>,
+  parentId: string,
+  slot: string,
+): void {
+  const slots = truncatedSlots.get(parentId) ?? new Set<string>()
+  slots.add(slot)
+  truncatedSlots.set(parentId, slots)
+}
+
+function createRenderPlan(root: BuilderNode): RenderPlan {
+  const allowedNodeIds = new Set<string>()
+  const truncatedSlots = new Map<string, Set<string>>()
+  const pending: Array<{
+    node: BuilderNode
+    depth: number
+    parentId?: string
+    slot?: string
+  }> = [{ node: root, depth: 0 }]
+  while (pending.length > 0) {
+    const item = pending.pop()!
+    if (
+      item.depth > MAX_RENDER_DEPTH ||
+      allowedNodeIds.size >= MAX_RENDERED_NODES
+    ) {
+      if (item.parentId !== undefined && item.slot !== undefined) {
+        markTruncated(truncatedSlots, item.parentId, item.slot)
+      }
+      continue
+    }
+    if (allowedNodeIds.has(item.node.id)) continue
+    allowedNodeIds.add(item.node.id)
+    const slots = Object.entries(item.node.children)
+    for (let slotIndex = slots.length - 1; slotIndex >= 0; slotIndex -= 1) {
+      const [slot, children] = slots[slotIndex]!
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        pending.push({
+          node: children[index]!,
+          depth: item.depth + 1,
+          parentId: item.node.id,
+          slot,
+        })
+      }
+    }
+  }
+  return markRaw({ allowedNodeIds, truncatedSlots })
+}
+
+const renderPlan = computed(() => createRenderPlan(props.page.root))
+
 const viewport = ref<HTMLElement | null>(null)
 const output = ref<HTMLElement | null>(null)
 const selection = reactive({ visible: false, left: 0, top: 0, width: 0, height: 0 })
 let resizeObserver: ResizeObserver | undefined
+let mutationObserver: MutationObserver | undefined
 let animationFrame: number | undefined
 let observedTarget: HTMLElement | undefined
 
@@ -80,6 +143,10 @@ onMounted(() => {
   resizeObserver = new ResizeObserver(scheduleSelectionUpdate)
   if (viewport.value !== null) resizeObserver.observe(viewport.value)
   if (output.value !== null) resizeObserver.observe(output.value)
+  mutationObserver = new MutationObserver(scheduleSelectionUpdate)
+  if (output.value !== null) {
+    mutationObserver.observe(output.value, { childList: true, subtree: true })
+  }
   window.addEventListener('resize', scheduleSelectionUpdate)
   window.addEventListener('scroll', scheduleSelectionUpdate, true)
   scheduleSelectionUpdate()
@@ -90,6 +157,7 @@ onUpdated(() => scheduleSelectionUpdate())
 onBeforeUnmount(() => {
   if (animationFrame !== undefined) cancelAnimationFrame(animationFrame)
   resizeObserver?.disconnect()
+  mutationObserver?.disconnect()
   observedTarget = undefined
   window.removeEventListener('resize', scheduleSelectionUpdate)
   window.removeEventListener('scroll', scheduleSelectionUpdate, true)
@@ -102,11 +170,13 @@ onBeforeUnmount(() => {
       ref="output"
       class="builder-canvas__output"
       data-builder-output
+      :data-render-node-limit="MAX_RENDERED_NODES"
       @click="handleViewportClick"
     >
       <BuilderNodeView
         :node="page.root"
         :template-package="templatePackage"
+        :render-plan="renderPlan"
         @select="emit('select', $event)"
       />
     </main>

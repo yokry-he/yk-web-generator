@@ -74,12 +74,16 @@ function movePage(page: BuilderPage, index: number): void {
 
 function handlePageKeydown(event: KeyboardEvent, page: BuilderPage): void {
   if (event.target !== event.currentTarget) return
+  const currentIndex = props.document.pages.findIndex(
+    (candidate) => candidate.id === page.id,
+  )
+  if (currentIndex < 0) return
   if (event.key === 'ArrowUp') {
     event.preventDefault()
-    movePage(page, page.sortOrder - 1)
+    movePage(page, currentIndex - 1)
   } else if (event.key === 'ArrowDown') {
     event.preventDefault()
-    movePage(page, page.sortOrder + 1)
+    movePage(page, currentIndex + 1)
   }
 }
 </script>
@@ -111,13 +115,13 @@ function handlePageKeydown(event: KeyboardEvent, page: BuilderPage): void {
         @keydown="handlePageKeydown($event, page)"
       >
         <NInput
-          class="builder-pages__route-input"
           size="small"
           :value="page.title"
           :input-props="{ 'aria-label': `页面名称 ${page.title}` }"
           @change="updatePage(page, 'title', $event)"
         />
         <NInput
+          class="builder-pages__route-input"
           size="small"
           :value="page.routePath"
           :disabled="page.routePath === '/'"

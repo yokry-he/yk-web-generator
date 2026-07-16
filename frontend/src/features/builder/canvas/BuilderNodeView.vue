@@ -1,5 +1,42 @@
+<script lang="ts">
+import {
+  defineAsyncComponent,
+  type Component,
+} from 'vue'
+
+const asyncPreviewCache = new WeakMap<
+  object,
+  Map<string, WeakMap<() => Promise<Component>, Component>>
+>()
+
+function cachedAsyncPreview(
+  packageIdentity: object,
+  type: string,
+  version: number,
+  loader: () => Promise<Component>,
+): Component {
+  let packageCache = asyncPreviewCache.get(packageIdentity)
+  if (packageCache === undefined) {
+    packageCache = new Map()
+    asyncPreviewCache.set(packageIdentity, packageCache)
+  }
+  const componentKey = `${type}@${version}`
+  let loaderCache = packageCache.get(componentKey)
+  if (loaderCache === undefined) {
+    loaderCache = new WeakMap()
+    packageCache.set(componentKey, loaderCache)
+  }
+  let component = loaderCache.get(loader)
+  if (component === undefined) {
+    component = defineAsyncComponent({ loader, delay: 0, timeout: 15_000 })
+    loaderCache.set(loader, component)
+  }
+  return component
+}
+</script>
+
 <script setup lang="ts">
-import { computed, defineAsyncComponent, toRaw } from 'vue'
+import { computed, markRaw, toRaw } from 'vue'
 
 import type { BuilderNode } from '../core/types'
 import { componentDescriptorsAgree } from '../core/registry'
@@ -11,6 +48,10 @@ defineOptions({ name: 'BuilderNodeView' })
 const props = defineProps<{
   node: BuilderNode
   templatePackage: TemplatePackage
+  renderPlan: {
+    allowedNodeIds: Set<string>
+    truncatedSlots: Map<string, Set<string>>
+  }
 }>()
 
 const emit = defineEmits<{ select: [nodeId: string] }>()
@@ -38,17 +79,33 @@ const descriptor = computed<EditorComponentDescriptor | undefined>(() => {
 const asyncPreview = computed(() => {
   const current = descriptor.value
   if (current === undefined) return undefined
-  return defineAsyncComponent({
-    loader: current.preview,
-    delay: 0,
-    timeout: 15_000,
-  })
+  return cachedAsyncPreview(
+    toRaw(props.templatePackage),
+    current.type,
+    current.version,
+    current.preview,
+  )
 })
 
 const slotNames = computed(() => Object.keys(descriptor.value?.slots ?? {}))
-const resetKey = computed(
-  () => `${props.node.id}:${props.node.componentType}@${props.node.componentVersion}`,
+const resetToken = computed(() =>
+  markRaw({
+    node: toRaw(props.node),
+    props: toRaw(props.node.props),
+    templatePackage: toRaw(props.templatePackage),
+    loader: descriptor.value?.preview,
+  }),
 )
+
+function visibleChildren(slotName: string): BuilderNode[] {
+  return (props.node.children[slotName] ?? []).filter((child) =>
+    props.renderPlan.allowedNodeIds.has(child.id),
+  )
+}
+
+function isTruncated(slotName: string): boolean {
+  return props.renderPlan.truncatedSlots.get(props.node.id)?.has(slotName) ?? false
+}
 </script>
 
 <template>
@@ -59,7 +116,7 @@ const resetKey = computed(
   >
     <BuilderNodeBoundary
       :component-type="node.componentType"
-      :reset-key="resetKey"
+      :reset-token="resetToken"
     >
       <div
         v-if="asyncPreview === undefined"
@@ -72,12 +129,21 @@ const resetKey = computed(
         <component :is="asyncPreview" v-bind="node.props">
           <template v-for="slotName in slotNames" #[slotName]>
             <BuilderNodeView
-              v-for="child in node.children[slotName] ?? []"
+              v-for="child in visibleChildren(slotName)"
               :key="child.id"
               :node="child"
               :template-package="templatePackage"
+              :render-plan="renderPlan"
               @select="emit('select', $event)"
             />
+            <div
+              v-if="isTruncated(slotName)"
+              class="builder-node-view__truncated"
+              data-render-truncated
+              role="status"
+            >
+              部分内容因画布渲染限制未显示。
+            </div>
           </template>
         </component>
         <template #fallback>
@@ -101,7 +167,8 @@ const resetKey = computed(
 }
 
 .builder-node-view__missing,
-.builder-node-view__loading {
+.builder-node-view__loading,
+.builder-node-view__truncated {
   box-sizing: border-box;
   min-height: 3rem;
   padding: 0.75rem;

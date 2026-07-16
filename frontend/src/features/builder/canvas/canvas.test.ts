@@ -2,7 +2,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick, type Component } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
-import { NDropdown } from 'naive-ui'
+import { NDropdown, NInput } from 'naive-ui'
 
 import {
   ComponentRegistry,
@@ -24,12 +24,44 @@ import BuilderCanvas from './BuilderCanvas.vue'
 import BuilderComponentBrowser from './BuilderComponentBrowser.vue'
 import BuilderLayers from './BuilderLayers.vue'
 import BuilderPagesPanel from './BuilderPagesPanel.vue'
+import { buildVisibleLayerEntries } from './layerTree'
 
 function slotPreview(name: string): Component {
   return defineComponent({
     name,
     setup: (_, { slots }) => () => h('div', { class: name }, slots.default?.()),
   })
+}
+
+function builderNode(
+  id: string,
+  componentType = 'layout.container',
+): BuilderNode {
+  return {
+    id,
+    kind: componentType === 'personal-hero' ? 'component' : 'container',
+    componentType,
+    componentVersion: 1,
+    props: {},
+    styles: {},
+    responsive: {},
+    effects: [],
+    bindings: {},
+    visibility: { base: true },
+    editor: { locked: false, label: id },
+    children: { default: [] },
+  }
+}
+
+function nonFailingCanvasFixture() {
+  const props = canvasFixture()
+  for (const [type, descriptor] of props.templatePackage.editorComponents) {
+    props.templatePackage.editorComponents.set(type, {
+      ...descriptor,
+      preview: async () => slotPreview(type.replace('.', '-')),
+    })
+  }
+  return props
 }
 
 function canvasFixture(): {
@@ -263,6 +295,194 @@ describe('BuilderCanvas', () => {
     wrapper.unmount()
   })
 
+  it('recovers a failed preview after immutable props are corrected', async () => {
+    const props = canvasFixture()
+    const descriptor = props.templatePackage.editorComponents.get('personal-hero')!
+    props.templatePackage.editorComponents.set('personal-hero', {
+      ...descriptor,
+      preview: async () =>
+        defineComponent({
+          props: { fail: Boolean },
+          setup: (previewProps) => () => {
+            if (previewProps.fail) throw new Error('private failure detail')
+            return h('div', { 'data-recovered-preview': '' }, 'Recovered')
+          },
+        }),
+    })
+    const failingHero = props.page.root.children.default[0]!.children.default[0]!
+      .children.default[0]!
+    failingHero.props = { ...failingHero.props, fail: true }
+    const wrapper = mount(BuilderCanvas, { props })
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('personal-hero')
+
+    const correctedPage = structuredClone(props.page)
+    correctedPage.root.children.default[0]!.children.default[0]!.children.default[0]!
+      .props = { ...failingHero.props, fail: false }
+    await wrapper.setProps({ page: correctedPage })
+    await flushPromises()
+
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get('[data-recovered-preview]').text()).toBe('Recovered')
+    wrapper.unmount()
+  })
+
+  it('recovers and reloads when a same-version template package is replaced', async () => {
+    const props = canvasFixture()
+    const originalLoader = vi.fn(
+      props.templatePackage.editorComponents.get('personal-hero')!.preview,
+    )
+    props.templatePackage.editorComponents.set('personal-hero', {
+      ...props.templatePackage.editorComponents.get('personal-hero')!,
+      preview: originalLoader,
+    })
+    const wrapper = mount(BuilderCanvas, { props })
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('personal-hero')
+
+    const replacementLoader = vi.fn(async () => slotPreview('replacement-hero'))
+    const replacementPackage: TemplatePackage = {
+      ...props.templatePackage,
+      editorComponents: new Map(props.templatePackage.editorComponents),
+    }
+    replacementPackage.editorComponents.set('personal-hero', {
+      ...replacementPackage.editorComponents.get('personal-hero')!,
+      preview: replacementLoader,
+    })
+    await wrapper.setProps({ templatePackage: replacementPackage })
+    await flushPromises()
+
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.find('.replacement-hero').exists()).toBe(true)
+    expect(originalLoader).toHaveBeenCalledTimes(1)
+    expect(replacementLoader).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('reuses one async preview loader across sibling nodes', async () => {
+    const props = nonFailingCanvasFixture()
+    const descriptor = props.templatePackage.editorComponents.get('personal-hero')!
+    const loader = vi.fn(async () => slotPreview('cached-personal-hero'))
+    props.templatePackage.editorComponents.set('personal-hero', {
+      ...descriptor,
+      preview: loader,
+    })
+    const container = props.page.root.children.default[0]!.children.default[0]!
+    const sibling = structuredClone(container.children.default[0]!)
+    sibling.id = 'hero-sibling'
+    container.children.default.push(sibling)
+
+    const wrapper = mount(BuilderCanvas, { props })
+    await flushPromises()
+
+    expect(wrapper.findAll('.cached-personal-hero')).toHaveLength(2)
+    expect(loader).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('remeasures selection after a delayed ancestor inserts the target', async () => {
+    const props = nonFailingCanvasFixture()
+    let resolveContainer: ((component: Component) => void) | undefined
+    const delayedContainer = new Promise<Component>((resolve) => {
+      resolveContainer = resolve
+    })
+    const descriptor = props.templatePackage.editorComponents.get('layout.container')!
+    props.templatePackage.editorComponents.set('layout.container', {
+      ...descriptor,
+      preview: () => delayedContainer,
+    })
+    props.selectedNodeId = 'hero-main'
+    const wrapper = mount(BuilderCanvas, { props })
+    await flushPromises()
+    expect(wrapper.find('[data-builder-node-id="hero-main"]').exists()).toBe(false)
+    expect(wrapper.find('[data-editor-chrome]').exists()).toBe(false)
+
+    resolveContainer?.(slotPreview('delayed-container'))
+    await flushPromises()
+    const target = wrapper.get('[data-builder-node-id="hero-main"]').element as HTMLElement
+    vi.spyOn(wrapper.element, 'getBoundingClientRect').mockReturnValue({
+      left: 10,
+      top: 20,
+      width: 500,
+      height: 500,
+      right: 510,
+      bottom: 520,
+      x: 10,
+      y: 20,
+      toJSON: () => ({}),
+    })
+    vi.spyOn(target, 'getBoundingClientRect').mockReturnValue({
+      left: 40,
+      top: 70,
+      width: 120,
+      height: 80,
+      right: 160,
+      bottom: 150,
+      x: 40,
+      y: 70,
+      toJSON: () => ({}),
+    })
+    wrapper.get('[data-builder-output]').element.append(document.createTextNode(''))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    const chrome = wrapper.get('[data-editor-chrome]')
+    expect(chrome.attributes('style')).toContain('left: 30px')
+    expect(chrome.attributes('style')).toContain('top: 50px')
+    wrapper.unmount()
+  })
+
+  it('bounds 6000-deep and 6000-wide canvas trees without recursive overflow', async () => {
+    const deep = nonFailingCanvasFixture()
+    deep.page.root.children = { default: [] }
+    let parent = deep.page.root
+    for (let index = 1; index < 6000; index += 1) {
+      const child = builderNode(`deep-${index}`)
+      parent.children.default = [child]
+      parent = child
+    }
+    const DeepHarness = defineComponent({
+      setup: () => () =>
+        h(BuilderCanvas, {
+          page: deep.page,
+          templatePackage: deep.templatePackage,
+          selectedNodeId: deep.selectedNodeId,
+        }),
+    })
+    const deepWrapper = mount(DeepHarness)
+    await flushPromises()
+    expect(deepWrapper.findAll('[data-builder-node-id]').length).toBeLessThanOrEqual(
+      130,
+    )
+    expect(deepWrapper.get('[data-render-truncated]').attributes('role')).toBe(
+      'status',
+    )
+    deepWrapper.unmount()
+
+    const wide = nonFailingCanvasFixture()
+    wide.page.root.children.default = Array.from({ length: 6000 }, (_, index) =>
+      builderNode(`wide-${index}`, 'personal-hero'),
+    )
+    const WideHarness = defineComponent({
+      setup: () => () =>
+        h(BuilderCanvas, {
+          page: wide.page,
+          templatePackage: wide.templatePackage,
+          selectedNodeId: wide.selectedNodeId,
+        }),
+    })
+    const wideWrapper = mount(WideHarness)
+    await flushPromises()
+    const configuredLimit = Number(
+      wideWrapper.get('[data-builder-output]').attributes('data-render-node-limit'),
+    )
+    expect(configuredLimit).toBe(1000)
+    expect(wideWrapper.findAll('[data-builder-node-id]').length).toBeLessThanOrEqual(
+      configuredLimit,
+    )
+    expect(wideWrapper.find('[data-render-truncated]').exists()).toBe(true)
+    wideWrapper.unmount()
+  }, 15_000)
+
   it('rejects an editor preview whose contract differs from the exact registry version', async () => {
     const templatePackage = createTestTemplatePackage()
     const descriptor = templatePackage.editorComponents.get('layout.page-root')!
@@ -289,6 +509,20 @@ describe('BuilderCanvas', () => {
 })
 
 describe('BuilderLayers', () => {
+  it('flattens a 6000-level ARIA tree without recursive overflow', () => {
+    const page = createBuilderFixture().pages[0]!
+    page.root.children = { default: [] }
+    let parent = page.root
+    for (let index = 1; index < 6000; index += 1) {
+      const child = builderNode(`layer-${index}`)
+      parent.children.default = [child]
+      parent = child
+    }
+    const entries = buildVisibleLayerEntries(page.root, new Set())
+    expect(entries).toHaveLength(6000)
+    expect(entries.at(-1)!.level).toBe(6000)
+  })
+
   it('renders a collapsible semantic tree with keyboard navigation', async () => {
     const page = createBuilderFixture().pages[0]!
     const wrapper = mount(BuilderLayers, {
@@ -405,6 +639,23 @@ describe('BuilderLayers', () => {
 })
 
 describe('BuilderPagesPanel', () => {
+  it('marks the route input as the full-width narrow-layout field', () => {
+    const document = createBuilderFixture()
+    const wrapper = mount(BuilderPagesPanel, {
+      props: {
+        document,
+        registry: createFixtureRegistry(),
+        selectedPageId: 'home-page',
+        createPage: vi.fn(),
+      },
+    })
+
+    const inputs = wrapper.findAllComponents(NInput)
+    expect(inputs).toHaveLength(2)
+    expect(inputs[0]!.classes()).not.toContain('builder-pages__route-input')
+    expect(inputs[1]!.classes()).toContain('builder-pages__route-input')
+  })
+
   it('protects the home page from deletion', async () => {
     const document = createBuilderFixture()
     appendWorkPage(document)
@@ -464,6 +715,28 @@ describe('BuilderPagesPanel', () => {
       { type: 'MovePage', pageId: 'work-page', index: 0 },
     ])
     expect(document.pages.map((page) => page.id)).toEqual(originalOrder)
+  })
+
+  it('uses the current page array index when legacy sortOrder is stale', async () => {
+    const document = createBuilderFixture()
+    const work = appendWorkPage(document)
+    work.sortOrder = 9
+    const wrapper = mount(BuilderPagesPanel, {
+      props: {
+        document,
+        registry: createFixtureRegistry(),
+        selectedPageId: work.id,
+        createPage: vi.fn(),
+      },
+    })
+
+    await wrapper.get('[data-page-id="work-page"]').trigger('keydown', {
+      key: 'ArrowUp',
+    })
+
+    expect(wrapper.emitted('dispatch')?.[0]).toEqual([
+      { type: 'MovePage', pageId: 'work-page', index: 0 },
+    ])
   })
 
   it('does not reorder pages from arrow keys inside row controls', async () => {
