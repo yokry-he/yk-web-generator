@@ -8,6 +8,7 @@ import {
 import type {
   EditorComponentDescriptor,
   InspectorField,
+  InspectorTarget,
   TemplatePackage,
 } from './types'
 
@@ -124,6 +125,21 @@ function inspectDenseArray(
   return output
 }
 
+function assertSnapshotShape(
+  data: Record<string, unknown>,
+  label: string,
+  allowed: ReadonlySet<string>,
+  required: readonly string[],
+  onInvalid: (reason: string) => never,
+): void {
+  for (const key of Object.keys(data)) {
+    if (!allowed.has(key)) onInvalid(`${label} has unknown field ${key}`)
+  }
+  for (const key of required) {
+    if (!Object.hasOwn(data, key)) onInvalid(`${label}.${key} is required`)
+  }
+}
+
 function cloneEditorDescriptor(
   descriptor: EditorComponentDescriptor,
 ): EditorComponentDescriptor {
@@ -202,7 +218,7 @@ function validateInspectorField(
   field: InspectorField,
   packageId: string,
   componentId: string,
-): string {
+): InspectorField {
   const allKeys = new Set([
     'kind', 'key', 'label', 'group', 'capability', 'target', 'helperText',
     'required', 'maxLength', 'min', 'max', 'step', 'options',
@@ -225,13 +241,14 @@ function validateInspectorField(
   if (extras === undefined) {
     invalidInspector(packageId, componentId, fieldKey, `unsupported kind ${String(data.kind)}`)
   }
-  const exactData = inspectDataRecord(
-    field,
+  assertSnapshotShape(
+    data,
     'field',
     new Set(['kind', 'key', 'label', 'group', 'capability', 'target', 'helperText', ...extras]),
     ['kind', 'key', 'label', 'group', 'capability', 'target', ...extras],
     (reason) => invalidInspector(packageId, componentId, fieldKey, reason),
   )
+  const exactData = data
   if (!isNonEmptyString(exactData.key)) {
     invalidInspector(packageId, componentId, fieldKey, 'key must be non-empty')
   }
@@ -338,7 +355,7 @@ function validateInspectorField(
         `unsupported kind ${String(exactData.kind)}`,
       )
   }
-  validateInspectorTarget(
+  const target = validateInspectorTarget(
     exactData.target,
     String(exactData.kind),
     key,
@@ -346,7 +363,27 @@ function validateInspectorField(
     packageId,
     componentId,
   )
-  return key
+  const base = {
+    kind: exactData.kind,
+    key,
+    label: exactData.label,
+    group: exactData.group,
+    capability: exactData.capability,
+    target,
+    ...(Object.hasOwn(exactData, 'helperText') ? { helperText: exactData.helperText } : {}),
+  }
+  switch (exactData.kind) {
+    case 'text':
+      return { ...base, kind: 'text', required: exactData.required, maxLength: exactData.maxLength } as InspectorField
+    case 'number':
+      return { ...base, kind: 'number', min: exactData.min, max: exactData.max, step: exactData.step } as InspectorField
+    case 'select':
+      return { ...base, kind: 'select', options: exactData.options } as InspectorField
+    case 'boolean':
+      return { ...base, kind: 'boolean' } as InspectorField
+    default:
+      return invalidInspector(packageId, componentId, key, 'unsupported kind')
+  }
 }
 
 function requireSafeTargetValue(
@@ -368,7 +405,7 @@ function validateInspectorTarget(
   fieldData: Record<string, unknown>,
   packageId: string,
   componentId: string,
-): void {
+): InspectorTarget {
   const allTargetKeys = new Set(['type', 'property', 'sourceId', 'effectId', 'option'])
   const broad = inspectDataRecord(
     targetInput,
@@ -389,30 +426,31 @@ function validateInspectorTarget(
   if (keys === undefined) {
     invalidInspector(packageId, componentId, fieldKey, `unsupported target ${String(broad.type)}`)
   }
-  const target = inspectDataRecord(
-    targetInput,
+  assertSnapshotShape(
+    broad,
     'target',
     new Set(keys),
     keys.filter((key) => key !== 'option'),
     (reason) => invalidInspector(packageId, componentId, fieldKey, reason),
   )
+  const target = broad
   switch (target.type) {
     case 'UpdateProps':
     case 'UpdateResponsiveValue':
       requireSafeTargetValue(target.property, 'target property', fieldKey, packageId, componentId)
-      return
+      return { type: target.type, property: target.property }
     case 'BindDataSource':
       if (fieldKind !== 'text') {
         invalidInspector(packageId, componentId, fieldKey, 'data binding target requires a text field')
       }
       requireSafeTargetValue(target.property, 'target property', fieldKey, packageId, componentId)
       requireSafeTargetValue(target.sourceId, 'target source ID', fieldKey, packageId, componentId)
-      return
+      return { type: 'BindDataSource', property: target.property, sourceId: target.sourceId }
     case 'UpdateVisibility':
       if (fieldKind !== 'boolean') {
         invalidInspector(packageId, componentId, fieldKey, 'visibility target requires a boolean field')
       }
-      return
+      return { type: 'UpdateVisibility' }
     case 'UpdateEffects':
       requireSafeTargetValue(target.effectId, 'target effect ID', fieldKey, packageId, componentId)
       if (!new Set<unknown>(['enabled', 'intensity', 'option']).has(target.property)) {
@@ -436,7 +474,12 @@ function validateInspectorTarget(
       } else if (target.option !== undefined) {
         invalidInspector(packageId, componentId, fieldKey, 'effect option is not allowed')
       }
-      return
+      return {
+        type: 'UpdateEffects',
+        effectId: target.effectId,
+        property: target.property,
+        ...(target.property === 'option' ? { option: target.option } : {}),
+      } as InspectorTarget
     default:
       invalidInspector(packageId, componentId, fieldKey, `unsupported target ${String(target.type)}`)
   }
@@ -445,56 +488,72 @@ function validateInspectorTarget(
 function validateEditorDescriptor(
   descriptor: EditorComponentDescriptor,
   packageId: string,
-): void {
-  if (!isRecord(descriptor)) {
-    throw new Error(
-      `Invalid editor descriptor for package ${packageId}: expected an object`,
-    )
-  }
+): EditorComponentDescriptor {
+  const editorKeys = new Set([
+    'type', 'version', 'nodeKind', 'allowedParents', 'slots', 'defaultProps',
+    'displayName', 'category', 'inspector', 'preview',
+  ])
+  const snapshot = inspectDataRecord(
+    descriptor,
+    'editor descriptor',
+    editorKeys,
+    [...editorKeys],
+    (reason) => { throw new Error(`Invalid editor descriptor for package ${packageId}: ${reason}`) },
+  ) as unknown as EditorComponentDescriptor
   try {
-    assertComponentDescriptor(descriptor)
+    assertComponentDescriptor(snapshot)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     throw new Error(
       `Invalid editor descriptor for package ${packageId}: ${message}`,
     )
   }
-  const componentId = `${descriptor.type}@${descriptor.version}`
-  if (!isNonEmptyString(descriptor.displayName)) {
+  const componentId = `${snapshot.type}@${snapshot.version}`
+  if (!isNonEmptyString(snapshot.displayName)) {
     throw new Error(
       `Invalid display name for package ${packageId} component ${componentId}`,
     )
   }
-  if (!CATEGORIES.has(descriptor.category)) {
+  if (!CATEGORIES.has(snapshot.category)) {
     throw new Error(
       `Invalid category for package ${packageId} component ${componentId}`,
     )
   }
-  if (!Array.isArray(descriptor.inspector)) {
+  if (!Array.isArray(snapshot.inspector)) {
     throw new Error(
       `Invalid inspector for package ${packageId} component ${componentId}: expected an array`,
     )
   }
-  if (typeof descriptor.preview !== 'function') {
+  if (typeof snapshot.preview !== 'function') {
     throw new Error(
       `Invalid preview for package ${packageId} component ${componentId}: expected a function`,
     )
   }
 
   const inspector = inspectDenseArray(
-    descriptor.inspector,
+    snapshot.inspector,
     'inspector',
     (reason) => { throw new Error(`Invalid inspector for package ${packageId}: ${reason}`) },
   )
   const keys = new Set<string>()
+  const validatedInspector: InspectorField[] = []
   for (const field of inspector) {
-    const key = validateInspectorField(field as InspectorField, packageId, componentId)
-    if (keys.has(key)) {
+    const validated = validateInspectorField(field as InspectorField, packageId, componentId)
+    if (keys.has(validated.key)) {
       throw new Error(
-        `Duplicate inspector field key ${key} for package ${packageId} component ${componentId}`,
+        `Duplicate inspector field key ${validated.key} for package ${packageId} component ${componentId}`,
       )
     }
-    keys.add(key)
+    keys.add(validated.key)
+    validatedInspector.push(validated)
+  }
+  const core = cloneComponentDescriptor(snapshot)
+  return {
+    ...core,
+    displayName: snapshot.displayName,
+    category: snapshot.category,
+    inspector: validatedInspector,
+    preview: snapshot.preview,
   }
 }
 
@@ -557,24 +616,24 @@ function cloneAndValidatePackage(source: TemplatePackage): TemplatePackage {
 
   const editorComponents = new Map<string, EditorComponentDescriptor>()
   for (const [key, editor] of source.editorComponents) {
-    validateEditorDescriptor(editor, packageId)
-    if (key !== editor.type) {
+    const validatedEditor = validateEditorDescriptor(editor, packageId)
+    if (key !== validatedEditor.type) {
       throw new Error(
-        `Package ${packageId} editor component key ${key} does not match descriptor type ${editor.type}`,
+        `Package ${packageId} editor component key ${key} does not match descriptor type ${validatedEditor.type}`,
       )
     }
-    const registered = registeredByType.get(editor.type)
+    const registered = registeredByType.get(validatedEditor.type)
     if (registered === undefined) {
       throw new Error(
-        `Package ${packageId} editor descriptor ${editor.type}@${editor.version} is absent from the registry`,
+        `Package ${packageId} editor descriptor ${validatedEditor.type}@${validatedEditor.version} is absent from the registry`,
       )
     }
-    if (!componentDescriptorsAgree(editor, registered)) {
+    if (!componentDescriptorsAgree(validatedEditor, registered)) {
       throw new Error(
-        `Package ${packageId} editor descriptor ${editor.type}@${editor.version} does not match registry ${registered.type}@${registered.version}`,
+        `Package ${packageId} editor descriptor ${validatedEditor.type}@${validatedEditor.version} does not match registry ${registered.type}@${registered.version}`,
       )
     }
-    editorComponents.set(key, cloneEditorDescriptor(editor))
+    editorComponents.set(key, validatedEditor)
   }
 
   for (const registered of registeredByType.values()) {

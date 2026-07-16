@@ -715,6 +715,53 @@ describe('TemplatePackageProvider', () => {
     expect(output.kind === 'select' && Object.getPrototypeOf(output.options[0]!)).toBe(Object.prototype)
   })
 
+  it.each(['field', 'target', 'option'] as const)(
+    'snapshots a stateful %s proxy exactly once',
+    (location) => {
+      let ownKeysCalls = 0
+      let getterCalls = 0
+      const source = location === 'field'
+        ? {
+            kind: 'text', key: 'heading', label: 'Heading', group: 'content', capability: 'content',
+            target: { type: 'UpdateProps', property: 'heading' }, required: true, maxLength: 120,
+          }
+        : location === 'target'
+          ? { type: 'UpdateProps', property: 'heading' }
+          : { label: 'Calm', value: 'calm' }
+      const proxy = new Proxy(source, {
+        ownKeys(target) {
+          ownKeysCalls += 1
+          return ownKeysCalls === 1 ? Reflect.ownKeys(target) : [...Reflect.ownKeys(target), 'unexpected']
+        },
+        getOwnPropertyDescriptor(target, property) {
+          if (property === 'unexpected') {
+            return { configurable: true, enumerable: true, writable: true, value: '__proto__' }
+          }
+          return Reflect.getOwnPropertyDescriptor(target, property)
+        },
+        get(target, property, receiver) {
+          getterCalls += 1
+          return Reflect.get(target, property, receiver)
+        },
+      })
+      const provider = new TemplatePackageProvider([createPackage((value) => {
+        const fields = value.editorComponents.get('content.hero')!.inspector
+        if (location === 'field') fields[0] = proxy as never
+        else if (location === 'target') fields[0]!.target = proxy as never
+        else if (fields[1]!.kind === 'select') fields[1]!.options = [proxy as never]
+      })])
+      const inspector = provider.require('test-package').editorComponents.get('content.hero')!.inspector
+      const output = location === 'field'
+        ? inspector[0]
+        : location === 'target'
+          ? inspector[0]!.target
+          : inspector[1]!.kind === 'select' ? inspector[1]!.options[0] : undefined
+      expect(output).not.toHaveProperty('unexpected')
+      expect(ownKeysCalls).toBe(1)
+      expect(getterCalls).toBe(0)
+    },
+  )
+
   it('validates theme IDs', () => {
     expect(
       () =>
