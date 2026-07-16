@@ -2,7 +2,15 @@ import { h } from 'vue'
 import { describe, expect, it } from 'vitest'
 
 import { ComponentRegistry } from '../core/registry'
-import { TemplatePackageProvider } from './provider'
+import {
+  MAX_INSPECTOR_FIELDS,
+  MAX_INSPECTOR_HELPER_LENGTH,
+  MAX_INSPECTOR_IDENTIFIER_LENGTH,
+  MAX_INSPECTOR_LABEL_LENGTH,
+  MAX_SELECT_OPTIONS,
+  MAX_TEXT_FIELD_LENGTH,
+  TemplatePackageProvider,
+} from './provider'
 import { createTestTemplatePackage } from './testPackage'
 import type {
   EditorComponentDescriptor,
@@ -555,6 +563,76 @@ describe('TemplatePackageProvider', () => {
     ).toThrow(
       'Duplicate inspector field key featured for package test-package component content.hero@1',
     )
+  })
+
+  it('enforces documented inspector metadata budgets before allocating clones', () => {
+    const validField = createTestTemplatePackage().editorComponents.get('content.hero')!.inspector[0]!
+    expect(() => new TemplatePackageProvider([createPackage((value) => {
+      value.editorComponents.get('content.hero')!.inspector = new Array(MAX_INSPECTOR_FIELDS + 1).fill(validField)
+    })])).toThrow(/inspector.*limit/)
+
+    expect(() => new TemplatePackageProvider([createPackage((value) => {
+      const field = value.editorComponents.get('content.hero')!.inspector[1]!
+      if (field.kind === 'select') {
+        field.options = Array.from({ length: MAX_SELECT_OPTIONS + 1 }, (_, index) => ({
+          label: `Option ${index}`,
+          value: `option-${index}`,
+        }))
+      }
+    })])).toThrow(/options.*limit/)
+  })
+
+  it('accepts inspector budget boundaries and rejects oversized strings', () => {
+    expect(() => new TemplatePackageProvider([createPackage((value) => {
+      value.editorComponents.get('content.hero')!.inspector = [{
+        kind: 'text',
+        key: `a${'b'.repeat(MAX_INSPECTOR_IDENTIFIER_LENGTH - 1)}`,
+        label: 'L'.repeat(MAX_INSPECTOR_LABEL_LENGTH),
+        helperText: 'H'.repeat(MAX_INSPECTOR_HELPER_LENGTH),
+        required: false,
+        maxLength: MAX_TEXT_FIELD_LENGTH,
+        group: 'content',
+        capability: 'content',
+        target: { type: 'UpdateProps', property: 'heading' },
+      }]
+    })])).not.toThrow()
+
+    const cases: Array<[string, (field: Record<string, unknown>) => void]> = [
+      ['key', (field) => { field.key = `a${'b'.repeat(MAX_INSPECTOR_IDENTIFIER_LENGTH)}` }],
+      ['label', (field) => { field.label = 'L'.repeat(MAX_INSPECTOR_LABEL_LENGTH + 1) }],
+      ['helper', (field) => { field.helperText = 'H'.repeat(MAX_INSPECTOR_HELPER_LENGTH + 1) }],
+      ['text max length', (field) => { field.maxLength = MAX_TEXT_FIELD_LENGTH + 1 }],
+    ]
+    for (const [name, mutate] of cases) {
+      expect(() => new TemplatePackageProvider([createPackage((value) => {
+        const field = value.editorComponents.get('content.hero')!.inspector[0]! as unknown as Record<string, unknown>
+        mutate(field)
+      })]), name).toThrow()
+    }
+  })
+
+  it('rejects hostile primitive coercion without invoking user code or leaking values', () => {
+    for (const location of ['kind', 'key', 'target'] as const) {
+      let coercions = 0
+      const hostile = {
+        toString() { coercions += 1; throw new Error('SECRET_VALUE') },
+        [Symbol.toPrimitive]() { coercions += 1; throw new Error('SECRET_VALUE') },
+      }
+      let thrown: unknown
+      try {
+        new TemplatePackageProvider([createPackage((value) => {
+          const field = value.editorComponents.get('content.hero')!.inspector[0]! as unknown as Record<string, unknown>
+          if (location === 'kind') field.kind = hostile
+          else if (location === 'key') field.key = hostile
+          else field.target = { type: hostile }
+        })])
+      } catch (error) {
+        thrown = error
+      }
+      expect(thrown).toBeInstanceOf(Error)
+      expect((thrown as Error).message).not.toContain('SECRET_VALUE')
+      expect(coercions).toBe(0)
+    }
   })
 
   it('requires explicit safe inspector metadata and compatible targets', () => {

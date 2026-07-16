@@ -28,12 +28,27 @@ const INSPECTOR_GROUPS = new Set<unknown>([
 const INSPECTOR_CAPABILITIES = new Set<unknown>(['content', 'layout'])
 const SAFE_PROPERTY = /^(?!__proto__$|constructor$|prototype$)[A-Za-z][A-Za-z0-9_-]{0,127}$/
 
+export const MAX_INSPECTOR_FIELDS = 128
+export const MAX_SELECT_OPTIONS = 256
+export const MAX_INSPECTOR_IDENTIFIER_LENGTH = 128
+export const MAX_INSPECTOR_LABEL_LENGTH = 256
+export const MAX_INSPECTOR_HELPER_LENGTH = 1_024
+export const MAX_TEXT_FIELD_LENGTH = 10_000
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
+}
+
+function safeDiagnosticValue(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null || value === undefined) {
+    return `${value}`
+  }
+  return '<invalid>'
 }
 
 function inspectDataRecord(
@@ -57,9 +72,8 @@ function inspectDataRecord(
   }
   const output = Object.create(null) as Record<string, unknown>
   for (const key of Reflect.ownKeys(descriptors)) {
-    if (typeof key !== 'string' || !allowed.has(key)) {
-      onInvalid(`${label} has unknown field ${String(key)}`)
-    }
+    if (typeof key !== 'string') onInvalid(`${label} has an unknown field`)
+    if (!allowed.has(key)) onInvalid(`${label} has unknown field ${key}`)
     const descriptor = descriptors[key]!
     if (
       !Object.hasOwn(descriptor, 'value') ||
@@ -80,6 +94,7 @@ function inspectDenseArray(
   value: unknown,
   label: string,
   onInvalid: (reason: string) => never,
+  maxLength: number,
 ): unknown[] {
   if (!Array.isArray(value)) onInvalid(`${label} must be an array`)
   let descriptors: PropertyDescriptorMap
@@ -101,6 +116,7 @@ function inspectDenseArray(
     onInvalid(`${label}.length is invalid`)
   }
   const length = lengthDescriptor.value as number
+  if (length > maxLength) onInvalid(`${label} exceeds its length limit`)
   const output = new Array<unknown>(length)
   for (const key of Reflect.ownKeys(descriptors)) {
     if (key === 'length') continue
@@ -148,6 +164,7 @@ function cloneEditorDescriptor(
     descriptor.inspector,
     'inspector',
     () => { throw new Error('Invalid validated inspector fields.') },
+    MAX_INSPECTOR_FIELDS,
   )
   return {
     ...descriptor,
@@ -190,6 +207,7 @@ function cloneValidatedInspectorField(field: InspectorField): InspectorField {
       cloned.options,
       'options',
       () => { throw new Error('Invalid validated inspector options.') },
+      MAX_SELECT_OPTIONS,
     )
     const options: Array<{ label: string; value: string }> = []
     for (let index = 0; index < sourceOptions.length; index += 1) {
@@ -209,8 +227,11 @@ function invalidInspector(
   fieldKey: unknown,
   reason: string,
 ): never {
+  const safeFieldKey = typeof fieldKey === 'string' && fieldKey.length <= MAX_INSPECTOR_IDENTIFIER_LENGTH
+    ? fieldKey
+    : '<unknown>'
   throw new Error(
-    `Invalid inspector field ${String(fieldKey)} for package ${packageId} component ${componentId}: ${reason}`,
+    `Invalid inspector field ${safeFieldKey} for package ${packageId} component ${componentId}: ${reason}`,
   )
 }
 
@@ -237,9 +258,13 @@ function validateInspectorField(
     select: ['options'],
     boolean: [],
   }
-  const extras = kindKeys[String(data.kind)]
+  if (typeof data.kind !== 'string') {
+    invalidInspector(packageId, componentId, fieldKey, 'kind is invalid')
+  }
+  const kind = data.kind
+  const extras = kindKeys[kind]
   if (extras === undefined) {
-    invalidInspector(packageId, componentId, fieldKey, `unsupported kind ${String(data.kind)}`)
+    invalidInspector(packageId, componentId, fieldKey, 'unsupported kind')
   }
   assertSnapshotShape(
     data,
@@ -253,8 +278,14 @@ function validateInspectorField(
     invalidInspector(packageId, componentId, fieldKey, 'key must be non-empty')
   }
   const key = exactData.key
+  if (key.length > MAX_INSPECTOR_IDENTIFIER_LENGTH) {
+    invalidInspector(packageId, componentId, key, 'key exceeds its length limit')
+  }
   if (!isNonEmptyString(exactData.label)) {
     invalidInspector(packageId, componentId, key, 'label must be non-empty')
+  }
+  if (exactData.label.length > MAX_INSPECTOR_LABEL_LENGTH) {
+    invalidInspector(packageId, componentId, key, 'label exceeds its length limit')
   }
   if (!INSPECTOR_GROUPS.has(exactData.group)) {
     invalidInspector(packageId, componentId, key, 'group is invalid')
@@ -262,15 +293,21 @@ function validateInspectorField(
   if (!INSPECTOR_CAPABILITIES.has(exactData.capability)) {
     invalidInspector(packageId, componentId, key, 'capability is invalid')
   }
-  if (Object.hasOwn(exactData, 'helperText') && typeof exactData.helperText !== 'string') {
-    invalidInspector(packageId, componentId, key, 'helper text is invalid')
+  if (Object.hasOwn(exactData, 'helperText')) {
+    if (typeof exactData.helperText !== 'string') {
+      invalidInspector(packageId, componentId, key, 'helper text is invalid')
+    }
+    if (exactData.helperText.length > MAX_INSPECTOR_HELPER_LENGTH) {
+      invalidInspector(packageId, componentId, key, 'helper text exceeds its length limit')
+    }
   }
   switch (exactData.kind) {
     case 'text':
       if (
         typeof exactData.required !== 'boolean' ||
         !Number.isSafeInteger(exactData.maxLength) ||
-        (exactData.maxLength as number) <= 0
+        (exactData.maxLength as number) <= 0 ||
+        (exactData.maxLength as number) > MAX_TEXT_FIELD_LENGTH
       ) {
         invalidInspector(
           packageId,
@@ -301,6 +338,7 @@ function validateInspectorField(
         exactData.options,
         'options',
         (reason) => invalidInspector(packageId, componentId, key, reason),
+        MAX_SELECT_OPTIONS,
       )
       if (rawOptions.length === 0) {
         invalidInspector(
@@ -331,6 +369,12 @@ function validateInspectorField(
             'select options must have non-empty labels and values',
           )
         }
+        if (
+          optionData.label.length > MAX_INSPECTOR_LABEL_LENGTH ||
+          optionData.value.length > MAX_INSPECTOR_IDENTIFIER_LENGTH
+        ) {
+          invalidInspector(packageId, componentId, key, 'select option exceeds its length limit')
+        }
         if (values.has(optionData.value)) {
           invalidInspector(
             packageId,
@@ -348,16 +392,11 @@ function validateInspectorField(
     case 'boolean':
       break
     default:
-      invalidInspector(
-        packageId,
-        componentId,
-        key,
-        `unsupported kind ${String(exactData.kind)}`,
-      )
+      invalidInspector(packageId, componentId, key, 'unsupported kind')
   }
   const target = validateInspectorTarget(
     exactData.target,
-    String(exactData.kind),
+    kind,
     key,
     exactData,
     packageId,
@@ -415,6 +454,9 @@ function validateInspectorTarget(
     (reason) => invalidInspector(packageId, componentId, fieldKey, reason),
   )
   if (!isNonEmptyString(broad.type)) invalidInspector(packageId, componentId, fieldKey, 'target type is invalid')
+  if (broad.type.length > MAX_INSPECTOR_IDENTIFIER_LENGTH) {
+    invalidInspector(packageId, componentId, fieldKey, 'target type exceeds its length limit')
+  }
   const allowedTargetKeys: Record<string, string[]> = {
     UpdateProps: ['type', 'property'],
     UpdateResponsiveValue: ['type', 'property'],
@@ -424,7 +466,7 @@ function validateInspectorTarget(
   }
   const keys = allowedTargetKeys[broad.type]
   if (keys === undefined) {
-    invalidInspector(packageId, componentId, fieldKey, `unsupported target ${String(broad.type)}`)
+    invalidInspector(packageId, componentId, fieldKey, 'unsupported target')
   }
   assertSnapshotShape(
     broad,
@@ -481,7 +523,7 @@ function validateInspectorTarget(
         ...(target.property === 'option' ? { option: target.option } : {}),
       } as InspectorTarget
     default:
-      invalidInspector(packageId, componentId, fieldKey, `unsupported target ${String(target.type)}`)
+      invalidInspector(packageId, componentId, fieldKey, 'unsupported target')
   }
 }
 
@@ -503,7 +545,7 @@ function validateEditorDescriptor(
   try {
     assertComponentDescriptor(snapshot)
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = error instanceof Error ? error.message : 'descriptor validation failed'
     throw new Error(
       `Invalid editor descriptor for package ${packageId}: ${message}`,
     )
@@ -513,6 +555,9 @@ function validateEditorDescriptor(
     throw new Error(
       `Invalid display name for package ${packageId} component ${componentId}`,
     )
+  }
+  if (snapshot.displayName.length > MAX_INSPECTOR_LABEL_LENGTH) {
+    throw new Error(`Display name exceeds its length limit for package ${packageId} component ${componentId}`)
   }
   if (!CATEGORIES.has(snapshot.category)) {
     throw new Error(
@@ -534,6 +579,7 @@ function validateEditorDescriptor(
     snapshot.inspector,
     'inspector',
     (reason) => { throw new Error(`Invalid inspector for package ${packageId}: ${reason}`) },
+    MAX_INSPECTOR_FIELDS,
   )
   const keys = new Set<string>()
   const validatedInspector: InspectorField[] = []
@@ -563,14 +609,14 @@ function cloneAndValidatePackage(source: TemplatePackage): TemplatePackage {
   }
   const packageId = source.id
   if (typeof packageId !== 'string' || !STABLE_ID.test(packageId)) {
-    throw new Error(`Invalid template package ID ${String(packageId)}`)
+    throw new Error(`Invalid template package ID ${safeDiagnosticValue(packageId)}`)
   }
   if (
     typeof source.version !== 'string' ||
     !SEMANTIC_VERSION.test(source.version)
   ) {
     throw new Error(
-      `Invalid semantic version ${String(source.version)} for package ${packageId}`,
+      `Invalid semantic version ${safeDiagnosticValue(source.version)} for package ${packageId}`,
     )
   }
   if (!(source.components instanceof ComponentRegistry)) {
@@ -587,7 +633,7 @@ function cloneAndValidatePackage(source: TemplatePackage): TemplatePackage {
   const knownThemeIds = new Set<string>()
   for (const themeId of source.themeIds) {
     if (typeof themeId !== 'string' || !STABLE_ID.test(themeId)) {
-      throw new Error(`Invalid theme ID ${String(themeId)} for package ${packageId}`)
+      throw new Error(`Invalid theme ID ${safeDiagnosticValue(themeId)} for package ${packageId}`)
     }
     if (knownThemeIds.has(themeId)) {
       throw new Error(`Duplicate theme ID ${themeId} for package ${packageId}`)
@@ -600,7 +646,7 @@ function cloneAndValidatePackage(source: TemplatePackage): TemplatePackage {
   try {
     components = source.components.clone()
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = error instanceof Error ? error.message : 'registry validation failed'
     throw new Error(`Invalid component registry for package ${packageId}: ${message}`)
   }
 
