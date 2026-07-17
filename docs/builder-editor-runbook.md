@@ -62,7 +62,7 @@ Phase 3A 使用以下 Builder API：模板列表与克隆、文档读取、命�
 - accessibility/provider contract：2 个文件、69 个测试通过，覆盖工具面板 `Enter`/`Space`、图层移动边界、折叠展开与焦点、完整子树复制、删除确认，以及 zh-CN/en/ja 文案键一致性和代表性挂载。
 - Go `go test -count=1 ./...`：9 个 package、868 个测试通过；race 目标 5 个 package、754 个测试通过；`go vet ./...` 无输出并以 0 退出。
 - 前端 `npm test -- --maxWorkers=1`：20 个文件、603 个测试通过。
-- 前端 production build：16,446 modules transformed，11.44s。独立编辑器 chunk `BuilderEditorView` 为 174.92 kB（gzip 48.13 kB），拖拽隔离 chunk `BuilderDragProvider` 为 93.52 kB（gzip 31.40 kB），编辑器 CSS 为 12.59 kB（gzip 2.70 kB）。
+- 前端 production build：16,446 modules transformed，11.30s。独立编辑器 chunk `BuilderEditorView` 为 175.37 kB（gzip 48.30 kB），拖拽隔离 chunk `BuilderDragProvider` 为 93.52 kB（gzip 31.40 kB），编辑器 CSS 为 12.59 kB（gzip 2.70 kB）。
 - 个人主页模板 production build：57 modules transformed，314ms；入口 JS 98.45 kB（gzip 40.07 kB），CSS 22.50 kB（gzip 5.32 kB）。
 - `git diff --check`：通过，无空白错误。
 - 自动化视口覆盖：组件测试覆盖 1440、900、390 px 的能力策略、抽屉/焦点和预览布局；本任务未向真实后端发送 API 请求，API 单元/组件测试使用受控 transport。

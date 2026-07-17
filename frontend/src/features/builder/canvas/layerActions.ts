@@ -65,10 +65,23 @@ function subtreeIds(root: BuilderNode): string[] {
   return result
 }
 
+function defineIdMappingEntry(
+  mapping: Record<string, string>,
+  sourceId: string,
+  targetId: string,
+): void {
+  Object.defineProperty(mapping, sourceId, {
+    value: targetId,
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  })
+}
+
 function allocateDuplicateIds(document: BuilderDocument, root: BuilderNode): Record<string, string> {
   if (typeof globalThis.crypto?.randomUUID !== 'function') throw new Error('builder_secure_id_unavailable')
   const used = existingNodeIds(document)
-  const mapping: Record<string, string> = {}
+  const mapping = Object.create(null) as Record<string, string>
   for (const sourceId of subtreeIds(root)) {
     let allocated = ''
     for (let attempt = 0; attempt < 16; attempt += 1) {
@@ -80,19 +93,21 @@ function allocateDuplicateIds(document: BuilderDocument, root: BuilderNode): Rec
       }
     }
     if (allocated === '') throw new Error('builder_secure_id_collision')
-    mapping[sourceId] = allocated
+    defineIdMappingEntry(mapping, sourceId, allocated)
   }
   return mapping
 }
 
 function previewDuplicateIds(document: BuilderDocument, root: BuilderNode): Record<string, string> {
   const used = existingNodeIds(document)
-  return Object.fromEntries(subtreeIds(root).map((sourceId, index) => {
+  const mapping = Object.create(null) as Record<string, string>
+  subtreeIds(root).forEach((sourceId, index) => {
     let candidate = `builder-duplicate-preview-${index}`
     while (used.has(candidate)) candidate += '-next'
     used.add(candidate)
-    return [sourceId, candidate]
-  }))
+    defineIdMappingEntry(mapping, sourceId, candidate)
+  })
+  return mapping
 }
 
 function validateSimpleCommand(

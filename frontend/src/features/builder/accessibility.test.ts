@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { NDropdown, type DropdownOption } from 'naive-ui'
+import { NDropdown, NModal, type DropdownOption } from 'naive-ui'
 
 import en from '../../i18n/locales/en.json'
 import ja from '../../i18n/locales/ja.json'
@@ -341,6 +341,13 @@ describe('builder accessibility acceptance', () => {
     const wrapper = mountWorkspace({ configure: (document) => {
       insertStackBeforeHero(document, true)
       const container = document.pages[0]!.root.children.default[0]!.children.default[0]!
+      const stack = container.children.default[0]!
+      stack.id = '__proto__'
+      stack.children.default[0]!.id = 'constructor'
+      stack.children.default.push({
+        ...structuredClone(stack.children.default[0]!),
+        id: 'toString',
+      })
       container.children.default[2]!.editor.locked = true
     } })
     await flushPromises()
@@ -354,29 +361,43 @@ describe('builder accessibility acceptance', () => {
     expect(['move-up', 'move-down', 'move-inside', 'move-outside', 'duplicate', 'remove']
       .every((key) => optionState(lockedMenu, key) === true)).toBe(true)
 
-    const stack = layers.get('[data-layer-node-id="stack-target"]')
+    const stack = layers.get('[data-layer-node-id="__proto__"]')
     ;(stack.element as HTMLElement).focus()
     await stack.trigger('keydown', { key: 'F10', shiftKey: true })
-    menuFor(layers, 'stack-target').vm.$emit('select', 'duplicate')
+    menuFor(layers, '__proto__').vm.$emit('select', 'duplicate')
     await flushPromises()
     layers = wrapper.findComponent(BuilderLayers)
     const container = layers.props('page').root.children.default[0]!.children.default[0]!
     const duplicate = container.children.default[1]!
-    expect(duplicate.id).not.toBe('stack-target')
-    expect(duplicate.children.default[0]!.id).not.toBe('hero-nested')
-    expect(new Set([duplicate.id, duplicate.children.default[0]!.id]).size).toBe(2)
+    const sourceIds = ['__proto__', 'constructor', 'toString']
+    const duplicateIds = [duplicate.id, ...duplicate.children.default.map((node) => node.id)]
+    expect(duplicateIds).toHaveLength(sourceIds.length)
+    expect(new Set(duplicateIds).size).toBe(sourceIds.length)
+    expect(duplicateIds.every((id) => !sourceIds.includes(id))).toBe(true)
+    const allIds: string[] = []
+    const pending = [layers.props('page').root]
+    while (pending.length > 0) {
+      const node = pending.pop()!
+      allIds.push(node.id)
+      for (const children of Object.values(node.children)) pending.push(...children)
+    }
+    expect(new Set(allIds).size).toBe(allIds.length)
     expect((document.activeElement as HTMLElement).dataset.layerNodeId).toBe(duplicate.id)
 
     const duplicateItem = layers.get(`[data-layer-node-id="${duplicate.id}"]`)
     await duplicateItem.trigger('keydown', { key: 'F10', shiftKey: true })
     menuFor(layers, duplicate.id).vm.$emit('select', 'remove')
     await flushPromises()
-    expect(document.body.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expect(document.body.querySelectorAll('[role="alertdialog"]')).toHaveLength(1)
     expect(layers.find(`[data-layer-node-id="${duplicate.id}"]`).exists()).toBe(true)
 
     const cancel = [...document.body.querySelectorAll('button')]
       .find((button) => button.textContent?.trim() === '取消')!
+    ;(cancel as HTMLElement).focus()
     cancel.click()
+    await flushPromises()
+    expect(document.activeElement?.getAttribute('data-layer-node-id')).not.toBe(duplicate.id)
+    layers.findComponent(NModal).vm.$emit('after-leave')
     await flushPromises()
     expect(document.activeElement?.getAttribute('data-layer-node-id')).toBe(duplicate.id)
 
@@ -385,9 +406,13 @@ describe('builder accessibility acceptance', () => {
     await flushPromises()
     const confirm = [...document.body.querySelectorAll('button')]
       .find((button) => button.textContent?.trim() === '确认删除')!
+    ;(confirm as HTMLElement).focus()
     confirm.click()
     await flushPromises()
     expect(wrapper.find(`[data-layer-node-id="${duplicate.id}"]`).exists()).toBe(false)
+    expect(document.activeElement?.getAttribute('data-layer-node-id')).not.toBe('hero-main')
+    layers.findComponent(NModal).vm.$emit('after-leave')
+    await flushPromises()
     expect(document.activeElement?.getAttribute('data-layer-node-id')).toBe('hero-main')
     wrapper.unmount()
   })

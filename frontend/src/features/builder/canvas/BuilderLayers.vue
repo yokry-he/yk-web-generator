@@ -33,6 +33,7 @@ const activeMenuNodeId = ref<string | null>(null)
 const moveAnnouncement = ref('')
 const deleteNodeId = ref<string | null>(null)
 const deleteFallbackNodeId = ref<string | null>(null)
+const pendingDeleteFocusNodeId = ref<string | null>(null)
 const menuOptions = computed<DropdownOption[]>(() => [
   ...([
     ['builder.layers.menu.moveUp', 'move-up'],
@@ -126,6 +127,16 @@ function revealNode(nodeId: string): void {
     collapsed.value.delete(current)
     current = parents.get(current)
   }
+}
+
+function pageHasNode(nodeId: string): boolean {
+  const pending = [props.page.root]
+  while (pending.length > 0) {
+    const node = pending.pop()!
+    if (node.id === nodeId) return true
+    for (const children of Object.values(node.children)) pending.push(...children)
+  }
+  return false
 }
 
 function handleKeydown(event: KeyboardEvent, entry: VisibleLayerEntry): void {
@@ -259,6 +270,8 @@ async function handleMenuSelect(nodeId: string, key: string | number): Promise<v
   activeMenuNodeId.value = null
   if (action === undefined || props.actionDisabled?.(nodeId, action) === true) return
   if (action === 'remove') {
+    pendingDeleteFocusNodeId.value = null
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
     deleteNodeId.value = nodeId
     deleteFallbackNodeId.value = deletionFallback(nodeId)
     return
@@ -270,23 +283,37 @@ function cancelDelete(): void {
   const nodeId = deleteNodeId.value
   deleteNodeId.value = null
   deleteFallbackNodeId.value = null
-  if (nodeId !== null) void nextTick(() => focusNode(nodeId))
+  pendingDeleteFocusNodeId.value = nodeId
 }
 
-async function confirmDelete(): Promise<void> {
+function confirmDelete(): void {
   const nodeId = deleteNodeId.value
   const fallback = deleteFallbackNodeId.value
   if (nodeId === null || fallback === null) return
   deleteNodeId.value = null
   deleteFallbackNodeId.value = null
+  pendingDeleteFocusNodeId.value = nodeId
   if (props.actionDisabled?.(nodeId, 'remove') === true) return
   const plan = props.performAction?.(nodeId, 'remove')
   if (props.performAction !== undefined && plan === undefined) return
   if (props.performAction === undefined) emit('action', nodeId, 'remove')
-  await nextTick()
-  revealNode(fallback)
-  await nextTick()
-  focusNode(fallback)
+  pendingDeleteFocusNodeId.value = fallback
+}
+
+function handleDeleteAfterLeave(): void {
+  const preferred = pendingDeleteFocusNodeId.value
+  pendingDeleteFocusNodeId.value = null
+  if (preferred === null) return
+  void nextTick(() => {
+    const target = pageHasNode(preferred)
+      ? preferred
+      : pageHasNode(props.page.root.id)
+        ? props.page.root.id
+        : visibleEntries.value[0]?.node.id
+    if (target === undefined) return
+    revealNode(target)
+    void nextTick(() => focusNode(target))
+  })
 }
 
 function closeMenu(): void {
@@ -396,9 +423,7 @@ function stopInternalKeydown(event: KeyboardEvent): void {
   <NModal
     :show="deleteNodeId !== null"
     :mask-closable="false"
-    role="alertdialog"
-    aria-modal="true"
-    :aria-label="i18n.global.t('builder.layers.delete.title')"
+    @after-leave="handleDeleteAfterLeave"
   >
     <NCard
       class="builder-layer-delete-dialog"
