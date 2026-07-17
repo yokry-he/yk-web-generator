@@ -1136,17 +1136,18 @@ func (clock clockAt) Now() time.Time { return clock.value }
 
 type serviceStoreFake struct {
 	storeFake
-	projects            map[string]StoredProject
-	documents           map[string]StoredDocument
-	createErr           error
-	templateVersions    map[string]StoredTemplateVersion
-	lockedTemplates     map[string]StoredTemplateVersion
-	lockedTemplateCalls int
-	lockedTemplateErr   error
-	createCalls         int
-	templateCreateCalls int
-	lockOrder           []string
-	creationReceipts    map[string]CreationReceipt
+	projects             map[string]StoredProject
+	documents            map[string]StoredDocument
+	createErr            error
+	templateVersions     map[string]StoredTemplateVersion
+	lockedTemplates      map[string]StoredTemplateVersion
+	lockedTemplateCalls  int
+	lockedTemplateErr    error
+	createCalls          int
+	templateCreateCalls  int
+	lockOrder            []string
+	creationReceipts     map[string]CreationReceipt
+	creationReservations []CreationReceiptReservation
 }
 
 func (store *serviceStoreFake) GetProject(_ context.Context, id string, lock LockMode) (StoredProject, error) {
@@ -1202,6 +1203,7 @@ func creationReceiptTestKey(actorID, scope, key string) string {
 }
 
 func (store *serviceStoreFake) ReserveCreationReceipt(_ context.Context, request CreationReceiptReservation) (CreationReceiptReservationResult, error) {
+	store.creationReservations = append(store.creationReservations, request)
 	key := creationReceiptTestKey(request.ActorID, request.OperationScope, request.IdempotencyKey)
 	existing, ok := store.creationReceipts[key]
 	if !ok {

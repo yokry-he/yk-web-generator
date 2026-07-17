@@ -274,7 +274,7 @@ func nullableUint64(value *uint64) any {
 	return *value
 }
 
-func utcTime(value time.Time) time.Time { return value.UTC() }
+func utcTime(value time.Time) time.Time { return value.UTC().Truncate(time.Microsecond) }
 
 func jsonValid(value []byte) bool {
 	return len(value) != 0 && json.Valid(value)

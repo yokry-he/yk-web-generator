@@ -107,7 +107,7 @@ func (service *fakeService) CloneTemplate(_ context.Context, actor builderapp.Ac
 	return service.clone, service.record("cloneTemplate", actor)
 }
 
-func newTestHandler(t *testing.T, service *fakeService, permissions ...string) http.Handler {
+func newTestHandler(t *testing.T, service Service, permissions ...string) http.Handler {
 	t.Helper()
 	handler, err := NewHandler(Config{
 		Service: service,

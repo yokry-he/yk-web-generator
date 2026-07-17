@@ -67,8 +67,8 @@ type Transactions interface {
 	ReadStore() ReadStore
 }
 
-// Clock 返回 UTC 时间。实现必须在边界规范化为 UTC，避免数据库会话时区参与租约、
-// 保留期和审计排序；测试实现可返回固定时间。
+// Clock 返回当前时间。应用在写入 DATETIME(6) 或生成可重放响应的领域边界统一规范化为
+// UTC 微秒精度，避免数据库截断造成首次响应与持久化重放不一致；测试实现可返回固定时间。
 type Clock interface{ Now() time.Time }
 
 // IDGenerator 为业务用途生成不可预测且全局唯一的 ID。prefix 是受信任的用途前缀

@@ -274,7 +274,7 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 	if err := validateCanonicalPageSizes(document, service.limits); err != nil {
 		return CloneTemplateResult{}, err
 	}
-	now := service.clock.Now().UTC()
+	now := utcMicrosecond(service.clock.Now())
 	project := StoredProject{ID: projectID, Name: request.ProjectName, Description: request.ProjectDescription, StackJSON: append(json.RawMessage(nil), request.StackJSON...), FeaturesJSON: append(json.RawMessage(nil), request.FeaturesJSON...), VariablesJSON: append(json.RawMessage(nil), request.VariablesJSON...), Status: request.ProjectStatus, CreatedBy: actor.ID, CreatedAt: now, UpdatedAt: now}
 	pageRevisions := make(map[string]uint64, len(document.Pages))
 	for _, page := range document.Pages {
@@ -307,7 +307,7 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 		if err := store.CreateDocument(ctx, stored); err != nil {
 			return err
 		}
-		completedAt := service.clock.Now().UTC()
+		completedAt := utcMicrosecond(service.clock.Now())
 		lockedReceipt.Status, lockedReceipt.ProjectID, lockedReceipt.DocumentID = ReceiptCompleted, project.ID, stored.Document.ID
 		lockedReceipt.ResponseJSON, lockedReceipt.ErrorCode, lockedReceipt.CompletedAt = cloneBytes(response.JSON), "", &completedAt
 		lockedReceipt.ExpiresAt = completedAt.Add(service.limits.ReceiptRetention)

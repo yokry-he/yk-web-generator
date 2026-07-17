@@ -145,13 +145,16 @@ type migrationCleanupResult int64
 func (result migrationCleanupResult) LastInsertId() (int64, error) { return int64(result), nil }
 func (result migrationCleanupResult) RowsAffected() (int64, error) { return int64(result), nil }
 
-// TestMigrationRunnerMySQL84Integration 默认跳过。只有同时提供专用 DSN 和显式破坏性
-// gate 才运行，并且 DSN database 必须使用 yk_test_migration_ 前缀。测试只清理该专用库，
+// TestMigrationRunnerMySQL84Integration 默认跳过。只有提供专用 BUILDER_MYSQL_TEST_DSN
+// 和显式破坏性 gate 才运行，并且 DSN database 必须使用 yk_test_migration_ 前缀。测试只清理该专用库，
 // 永不枚举、连接或修改用户的普通 MySQL schema。
 func TestMigrationRunnerMySQL84Integration(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("YK_TEST_MYSQL_DSN"))
-	if dsn == "" || os.Getenv("YK_TEST_MYSQL_DESTRUCTIVE") != "1" {
-		t.Skip("set YK_TEST_MYSQL_DSN and YK_TEST_MYSQL_DESTRUCTIVE=1 for isolated destructive MySQL verification")
+	dsn := strings.TrimSpace(os.Getenv("BUILDER_MYSQL_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("BUILDER_MYSQL_TEST_DSN is not configured")
+	}
+	if os.Getenv("BUILDER_MYSQL_TEST_ALLOW_DESTRUCTIVE") != "builder-repository" {
+		t.Fatal("BUILDER_MYSQL_TEST_ALLOW_DESTRUCTIVE must equal builder-repository")
 	}
 	database, err := validateMigrationIntegrationDSN(dsn)
 	if err != nil {
@@ -188,19 +191,51 @@ func TestMigrationRunnerMySQL84Integration(t *testing.T) {
 		}
 	})
 
-	t.Run("clean_up_002_and_status", func(t *testing.T) {
+	t.Run("clean_003_roundtrips_through_002_and_001", func(t *testing.T) {
 		reset(t)
 		runner := &MigrationRunner{DB: db, Migrations: DefaultMigrations()}
-		if err := runner.Up(ctx, "002"); err != nil {
-			t.Fatalf("clean MySQL 8.4 up 002 failed: %v", err)
+		if err := runner.Up(ctx, "003"); err != nil {
+			t.Fatalf("clean MySQL 8.4 up 003 failed: %v", err)
 		}
-		statuses, err := runner.Status(ctx)
-		if err != nil {
-			t.Fatalf("status after clean up: %v", err)
+		if err := runner.Verify(ctx, "003"); err != nil {
+			t.Fatalf("verify clean 003: %v", err)
 		}
-		if len(statuses) != 3 || !statuses[0].Applied || !statuses[1].Applied || !statuses[2].Applied || statuses[0].Version != "001" || statuses[1].Version != "002" || statuses[2].Version != "003" {
-			t.Fatalf("unexpected clean ledger status: %+v", statuses)
+		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002", "003"})
+		assertBuilderMigrationTableCount(t, ctx, db, database, 9)
+
+		if err := runner.Down(ctx, "002"); err != nil {
+			t.Fatalf("down 003 to 002: %v", err)
 		}
+		if err := runner.Verify(ctx, "002"); err != nil {
+			t.Fatalf("verify 002 after 003 down: %v", err)
+		}
+		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002"})
+		assertBuilderMigrationTableCount(t, ctx, db, database, 8)
+		if err := runner.Up(ctx, "003"); err != nil {
+			t.Fatalf("restore 003 from 002: %v", err)
+		}
+		if err := runner.Verify(ctx, "003"); err != nil {
+			t.Fatalf("verify restored 003 from 002: %v", err)
+		}
+		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002", "003"})
+		assertBuilderMigrationTableCount(t, ctx, db, database, 9)
+
+		if err := runner.Down(ctx, "001"); err != nil {
+			t.Fatalf("down 003 through 002 to 001: %v", err)
+		}
+		if err := runner.Verify(ctx, "001"); err != nil {
+			t.Fatalf("verify clean 001 recovery point: %v", err)
+		}
+		assertMigrationLedgerVersions(t, ctx, db, []string{"001"})
+		assertBuilderMigrationTableCount(t, ctx, db, database, 0)
+		if err := runner.Up(ctx, "003"); err != nil {
+			t.Fatalf("restore 003 from 001: %v", err)
+		}
+		if err := runner.Verify(ctx, "003"); err != nil {
+			t.Fatalf("verify restored 003 from 001: %v", err)
+		}
+		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002", "003"})
+		assertBuilderMigrationTableCount(t, ctx, db, database, 9)
 	})
 
 	for _, malformed := range []struct {
@@ -394,5 +429,18 @@ func assertMigrationLedgerVersions(t *testing.T, ctx context.Context, db *sql.DB
 	sort.Strings(got)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("ledger versions=%v want=%v", got, want)
+	}
+}
+
+func assertBuilderMigrationTableCount(t *testing.T, ctx context.Context, db *sql.DB, database string, want int) {
+	t.Helper()
+	const tables = "'yk_builder_documents','yk_builder_pages','yk_builder_command_receipts','yk_builder_versions','yk_builder_templates','yk_builder_template_versions','yk_media_assets','yk_builder_asset_references','yk_builder_creation_receipts'"
+	var got int
+	query := "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=? AND table_name IN (" + tables + ")"
+	if err := db.QueryRowContext(ctx, query, database).Scan(&got); err != nil {
+		t.Fatalf("count Builder migration tables: %v", err)
+	}
+	if got != want {
+		t.Fatalf("Builder migration table count=%d want=%d", got, want)
 	}
 }

@@ -108,7 +108,7 @@ func (service *Service) reserveTemplateClone(ctx context.Context, actor Actor, r
 		return CreationReceipt{}, nil, err
 	}
 	digest := sha256.Sum256([]byte(tokenSeed))
-	now := service.clock.Now().UTC()
+	now := utcMicrosecond(service.clock.Now())
 	reservation := CreationReceiptReservation{ID: receiptID, ActorID: actor.ID, OperationScope: templateCloneOperationScope, IdempotencyKey: request.IdempotencyKey, RequestFingerprint: request.RequestFingerprint, ProcessingToken: hex.EncodeToString(digest[:]), ProcessingExpiresAt: now.Add(service.limits.ProcessingLease), ExpiresAt: now.Add(service.limits.ReceiptRetention)}
 	var reserved CreationReceiptReservationResult
 	err = service.transactions.WithinTransaction(ctx, func(store Store) error {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"yk-web-generator/backend/internal/builder"
@@ -68,6 +69,13 @@ type Service struct {
 	registry     RegistryProvider
 	audit        AuditSink
 	limits       Limits
+}
+
+// utcMicrosecond is the shared application/persistence time boundary. MySQL
+// DATETIME(6) discards sub-microsecond precision, so terminal responses must be
+// built from the same precision that can be read back for an exact replay.
+func utcMicrosecond(value time.Time) time.Time {
+	return value.UTC().Truncate(time.Microsecond)
 }
 
 func NewService(transactions Transactions, clock Clock, ids IDGenerator, registry RegistryProvider, audit AuditSink, limits Limits) (*Service, error) {

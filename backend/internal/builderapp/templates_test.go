@@ -190,6 +190,72 @@ func TestCloneTemplateCreatesNewProjectAndRemapsEveryStructuralID(t *testing.T) 
 	}
 }
 
+func TestCloneTemplateNormalizesRealClockToUTCMicrosecondsBeforeCommit(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	document := builder.FixtureDocument()
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versionNumber := uint64(1)
+	templateTime := time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)
+	template := StoredTemplateVersion{
+		Template: TemplateSummary{ID: "btpl_clone_clock", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Name: "Clock", Slug: "clock", Status: TemplatePublished, CurrentVersionNumber: &versionNumber, CreatedAt: templateTime, UpdatedAt: templateTime},
+		ID:       "btplv_clone_clock", TemplateID: "btpl_clone_clock", VersionNumber: versionNumber, SchemaVersion: builder.CurrentSchemaVersion,
+		DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: templateTime,
+	}
+	transactions.store.templateVersions[serviceTemplateKey(template.TemplateID, versionNumber)] = template
+	transactions.read.templates[serviceTemplateKey(template.TemplateID, versionNumber)] = template
+	ids := &recordingIDGenerator{values: []string{"bcrec_clock", "bcrec_clock_token", "project_clock", "bdoc_clock", "bpage_clock", "bnode_clock_1", "bnode_clock_2", "bnode_clock_3", "bnode_clock_4"}}
+	service, err := NewService(transactions, realNanosecondClock{}, ids, registryProviderFake{}, auditSinkFake{}, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := CloneTemplateRequest{TemplateID: template.TemplateID, TemplateVersion: &versionNumber, ProjectName: "Clock clone", StackJSON: json.RawMessage(`{"frontend":"vue"}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft", IdempotencyKey: "clone-clock"}
+	request.RequestFingerprint, err = CloneTemplateRequestFingerprint(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := service.CloneTemplate(t.Context(), NewActor("actor-clock", nil), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := transactions.store.creationReceipts[creationReceiptTestKey("actor-clock", templateCloneOperationScope, request.IdempotencyKey)]
+	reservation := transactions.store.creationReservations[0]
+	storedProject := transactions.store.projects[result.Project.ID]
+	storedDocument := transactions.store.documents[result.Document.Document.ID]
+	if transactions.withinCalls != 2 || storedProject.ID == "" || storedDocument.Document.ID == "" || receipt.Status != ReceiptCompleted {
+		t.Fatalf("clone was not committed atomically: transactions=%d project=%#v document=%#v receipt=%#v", transactions.withinCalls, storedProject, storedDocument, receipt)
+	}
+	for name, value := range map[string]time.Time{
+		"result project created":   result.Project.CreatedAt,
+		"result project updated":   result.Project.UpdatedAt,
+		"stored project created":   storedProject.CreatedAt,
+		"stored project updated":   storedProject.UpdatedAt,
+		"stored document created":  storedDocument.CreatedAt,
+		"stored document updated":  storedDocument.UpdatedAt,
+		"reservation lease expiry": reservation.ProcessingExpiresAt,
+		"reservation expiry":       reservation.ExpiresAt,
+		"receipt retention expiry": receipt.ExpiresAt,
+		"receipt completed":        *receipt.CompletedAt,
+	} {
+		if value.Location() != time.UTC || value.Nanosecond()%1000 != 0 {
+			t.Fatalf("%s timestamp is not UTC microsecond precision: %s", name, value.Format(time.RFC3339Nano))
+		}
+	}
+}
+
+type realNanosecondClock struct{}
+
+func (realNanosecondClock) Now() time.Time {
+	now := time.Now().UTC()
+	if now.Nanosecond()%1000 == 0 {
+		now = now.Add(time.Nanosecond)
+	}
+	return now
+}
+
 func TestCloneTemplateRejectsGeneratedIDCollidingWithUnvisitedSource(t *testing.T) {
 	transactions := newServiceTransactionsFake()
 	document := builder.FixtureDocument()
