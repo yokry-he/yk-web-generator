@@ -5,6 +5,10 @@ import { fileURLToPath } from 'node:url'
 
 const catalogDir = dirname(fileURLToPath(import.meta.url))
 const outputDir = join(catalogDir, 'templates')
+const generatedMetadataFile = join(
+  catalogDir,
+  '../../../../frontend/src/features/builder/packages/personal-site/catalog/officialTemplates.generated.json',
+)
 const packageVersion = '1.0.0'
 const routes = ['/', '/resume', '/projects', '/projects/:slug', '/gallery', '/notes', '/about', '/contact']
 const keys = ['home', 'resume', 'projects', 'project-detail', 'gallery', 'notes', 'about', 'contact']
@@ -159,6 +163,7 @@ const canonical = (value) => `${JSON.stringify(deepSort(value), null, 2)}\n`
 
 await mkdir(outputDir, { recursive: true })
 const manifestEntries = []
+const generatedTemplateMetadata = []
 for (let index = 0; index < specs.length; index += 1) {
   const spec = specs[index]
   const document = {
@@ -175,5 +180,24 @@ for (let index = 0; index < specs.length; index += 1) {
   const file = `templates/${spec.slug}.json`
   await writeFile(join(catalogDir, file), bytes, 'utf8')
   manifestEntries.push({ file, id: template.id, sha256: createHash('sha256').update(bytes, 'utf8').digest('hex'), slug: spec.slug })
+  generatedTemplateMetadata.push({
+    componentTypes: template.componentTypes,
+    cover: { alt: template.cover.alt, componentType: template.cover.componentType },
+    defaultPresetId: template.defaultPresetId,
+    description: template.description,
+    effects: template.effects,
+    id: template.id,
+    name: template.name,
+    packageId: template.packageId,
+    packageVersion: template.packageVersion,
+    pages: template.document.pages.map((page) => ({ key: page.key, route: page.routePath, title: page.title })),
+    recommendedThemeIds: template.recommendedThemeIds,
+    slug: template.slug,
+    templateVersion: template.templateVersion,
+  })
 }
 await writeFile(join(catalogDir, 'manifest.json'), canonical({ assetsFile: 'assets.json', assetsSha256: createHash('sha256').update(assetManifestBytes).digest('hex'), packageId: 'personal-site', packageVersion, templates: manifestEntries }), 'utf8')
+await writeFile(generatedMetadataFile, canonical({
+  assets: assetManifest.assets.map(({ id, path }) => ({ id, path, kind: 'image' })),
+  templates: generatedTemplateMetadata,
+}), 'utf8')

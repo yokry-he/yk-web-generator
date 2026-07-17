@@ -175,12 +175,23 @@ describe('TemplatePackageProvider', () => {
       (templatePackage: TemplatePackage) => { templatePackage.catalog.assets = [{ id: 'Bad ID', path: '', kind: '' }] },
       (templatePackage: TemplatePackage) => { templatePackage.catalog.presets = [{ id: 'preset', name: '', content: {} }] },
       (templatePackage: TemplatePackage) => { templatePackage.catalog.migrations = [{ id: 'migration', from: 2, to: 1 }] },
+      (templatePackage: TemplatePackage) => { templatePackage.catalog.presets = [{ id: 'preset', name: 'Preset', content: { invalid: new Date() } as never }] },
+      (templatePackage: TemplatePackage) => { Object.defineProperty(templatePackage.catalog.output, 'unknown', { value: true, enumerable: true }) },
     ]
     for (const mutate of malformed) {
       const templatePackage = createTestTemplatePackage()
       mutate(templatePackage)
-      expect(() => new TemplatePackageProvider([templatePackage])).toThrow(/Invalid catalog descriptor/)
+      expect(() => new TemplatePackageProvider([templatePackage])).toThrow(/Invalid catalog/)
     }
+  })
+
+  it('rejects accessor catalogs and runtime objects with extra mutable state', () => {
+    const accessor = createTestTemplatePackage()
+    Object.defineProperty(accessor.catalog, 'pages', { get: () => [], enumerable: true })
+    expect(() => new TemplatePackageProvider([accessor])).toThrow(/Invalid catalog/)
+    const stateful = createTestTemplatePackage()
+    ;(stateful.runtime.effects as unknown as Record<string, unknown>).cache = new Map()
+    expect(() => new TemplatePackageProvider([stateful])).toThrow(/Invalid runtime/)
   })
 
   it('rejects duplicate and invalid package IDs', () => {

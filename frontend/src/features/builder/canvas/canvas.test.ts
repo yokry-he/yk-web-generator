@@ -177,6 +177,17 @@ function domRect(
 }
 
 describe('BuilderCanvas', () => {
+  it('keeps the document theme authoritative over saved visitor preferences', async () => {
+    localStorage.setItem('yk.personal-site.theme', 'alternate')
+    const props = nonFailingCanvasFixture()
+    const wrapper = mount(BuilderCanvas, { props: { ...props, themeId: 'default' } })
+    await flushPromises()
+    expect(wrapper.get('[data-builder-output]').attributes('data-theme')).toBe('default')
+    expect(wrapper.find('[data-theme-switcher]').exists()).toBe(false)
+    wrapper.unmount()
+    localStorage.clear()
+  })
+
   it('owns package theme preference switching and cleanup', async () => {
     const props = nonFailingCanvasFixture()
     const select = vi.fn()
@@ -193,18 +204,22 @@ describe('BuilderCanvas', () => {
     props.templatePackage.catalog = {
       ...props.templatePackage.catalog,
       themes: [...props.templatePackage.catalog.themes, {
-        id: 'alternate', name: 'Alternate', mode: 'dark', backgroundEffect: null, tokens: {},
+        id: 'alternate', name: 'Alternate', mode: 'dark', motionScale: 1, backgroundEffect: null, tokens: {},
       }],
     }
     props.templatePackage.themeIds = [...props.templatePackage.themeIds, 'alternate']
     props.templatePackage.runtime.themes.createPreference = createPreference
 
-    const wrapper = mount(BuilderCanvas, { props: { ...props, themeId: 'alternate' } })
+    const wrapper = mount(BuilderCanvas, { attachTo: document.body, props: { ...props, themeId: 'alternate', visitorThemeSwitcher: true } })
     await flushPromises()
     expect(createPreference).toHaveBeenCalledWith(expect.objectContaining({ projectThemeId: 'alternate' }))
     expect(wrapper.get('[data-builder-output]').attributes('data-theme')).toBe('alternate')
 
-    await wrapper.get('[data-theme-switcher] select').setValue('default')
+    const selectElement = wrapper.get('[data-theme-switcher] select')
+    ;(selectElement.element as HTMLSelectElement).focus()
+    await selectElement.trigger('keydown', { key: 'Home' })
+    await selectElement.setValue('default')
+    expect(document.activeElement).toBe(selectElement.element)
     expect(select).toHaveBeenCalledWith('default')
     expect(wrapper.emitted('apply-theme')?.[0]).toEqual(['default'])
     wrapper.unmount()
@@ -259,6 +274,64 @@ describe('BuilderCanvas', () => {
     await flushPromises()
     expect(failedWrapper.get('[data-builder-node-id="hero-main"]').attributes('data-effect-fallback')).toBe('failed-effect')
     failedWrapper.unmount()
+  })
+
+  it('disposes a controller whose mount partially allocates then throws', async () => {
+    const props = nonFailingCanvasFixture()
+    const target = props.page.root.children.default[0]!.children.default[0]!.children.default[0]!
+    target.effects = [{ id: 'partial', enabled: true, intensity: 'medium', options: {} }]
+    const listener = () => undefined
+    const remove = vi.spyOn(window, 'removeEventListener')
+    const request = vi.spyOn(window, 'requestAnimationFrame')
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame')
+    let frameId: number | undefined
+    const frameCallback: FrameRequestCallback = () => undefined
+    const dispose = vi.fn(() => {
+      window.removeEventListener('resize', listener)
+      if (frameId !== undefined) window.cancelAnimationFrame(frameId)
+    })
+    props.templatePackage.runtime.effects.resolve = () => [{
+      id: 'partial', mode: 'enhanced', fallback: 'static',
+      create: async () => ({ state: 'idle', pause: vi.fn(), resume: vi.fn(), dispose, mount: () => {
+        window.addEventListener('resize', listener)
+        frameId = window.requestAnimationFrame(frameCallback)
+        throw new Error('partial mount')
+      } }),
+    }]
+    const wrapper = mount(BuilderCanvas, { props })
+    await flushPromises()
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(remove).toHaveBeenCalledWith('resize', listener)
+    expect(request).toHaveBeenCalledWith(frameCallback)
+    expect(frameId).toBeDefined()
+    expect(cancel).toHaveBeenCalledWith(frameId)
+    expect(wrapper.get('[data-builder-node-id="hero-main"]').attributes('data-effect-fallback')).toBe('partial')
+    wrapper.unmount()
+    expect(dispose).toHaveBeenCalledTimes(1)
+    remove.mockRestore()
+    request.mockRestore()
+    cancel.mockRestore()
+  })
+
+  it('does not publish a stale fallback after an obsolete effect create rejects', async () => {
+    const props = nonFailingCanvasFixture()
+    const target = props.page.root.children.default[0]!.children.default[0]!.children.default[0]!
+    target.effects = [{ id: 'slow', enabled: true, intensity: 'medium', options: {} }]
+    let rejectCreate!: (reason: Error) => void
+    props.templatePackage.runtime.effects.resolve = () => [{
+      id: 'slow', mode: 'enhanced', fallback: 'static',
+      create: () => new Promise((_resolve, reject) => { rejectCreate = reject }),
+    }]
+    const wrapper = mount(BuilderCanvas, { props })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(rejectCreate).toBeTypeOf('function')
+    const changed = structuredClone(props.page)
+    changed.root.children.default[0]!.children.default[0]!.children.default[0]!.effects = []
+    await wrapper.setProps({ page: changed })
+    rejectCreate(new Error('late failure'))
+    await flushPromises()
+    expect(wrapper.get('[data-builder-node-id="hero-main"]').attributes('data-effect-fallback')).toBeUndefined()
+    wrapper.unmount()
   })
 
   it('selects by node ID without editor chrome in output markup', async () => {

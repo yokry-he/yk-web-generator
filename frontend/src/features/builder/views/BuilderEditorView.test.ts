@@ -356,12 +356,62 @@ describe('responsive builder workspace', () => {
     expect(desktop.findComponent(BuilderResourcePanel).props('kind')).toBe('themes')
     expect(desktop.findComponent(BuilderResourcePanel).text()).toContain('Default')
     const history = desktop.findAll('button.builder-tool-rail__button').find((button) => button.text() === '历史')!
+    desktop.findComponent(BuilderResourcePanel).vm.$emit('dispatch', { type: 'UpdatePage', pageId: 'home-page', patch: { title: 'History edit' } })
+    await nextTick()
     await history.trigger('click')
-    expect(desktop.findComponent(BuilderVersionDrawer).props('show')).toBe(true)
+    expect(desktop.findComponent(BuilderResourcePanel).props('kind')).toBe('history')
+    expect(desktop.findComponent(BuilderVersionDrawer).props('show')).toBe(false)
+    await desktop.findComponent(BuilderResourcePanel).findAll('button').find((button) => button.text().includes('撤销'))!.trigger('click')
+    expect(desktop.findComponent(BuilderTopbar).props('pageTitle')).toBe('Home')
 
     const mobile = mountView({ width: 390, runtime: runtime(apiClient()) })
     await flushPromises()
     expect(mobile.get('[aria-label="移动编辑操作"]').findAll('button').map((button) => button.text())).toEqual(['内容', '主题', '版本', '模板', '保存'])
+    const mobileTheme = mobile.get('[aria-label="移动编辑操作"]').findAll('button')[1]!
+    await mobileTheme.trigger('click')
+    expect(mobileTheme.attributes('aria-pressed')).toBe('true')
+    expect(mobile.findComponent(BuilderResourcePanel).props('kind')).toBe('themes')
+  })
+
+  it('shows every trusted package asset and distinguishes document references', async () => {
+    const initial = envelope()
+    initial.document.assetIds = ['used-asset']
+    const templatePackage = createTestTemplatePackage()
+    templatePackage.catalog.assets = [
+      { id: 'used-asset', path: '/package/used.svg', kind: 'image' },
+      { id: 'available-asset', path: '/package/available.svg', kind: 'image' },
+    ]
+    const selectedRuntime = runtime(apiClient(initial))
+    selectedRuntime.packageProvider = new TemplatePackageProvider([templatePackage])
+    const wrapper = mountView({ runtime: selectedRuntime })
+    await flushPromises()
+    await wrapper.findAll('button.builder-tool-rail__button').find((button) => button.text() === '资产')!.trigger('click')
+    const panel = wrapper.findComponent(BuilderResourcePanel)
+    expect(panel.text()).toContain('used-asset')
+    expect(panel.text()).toContain('available-asset')
+    expect(panel.text()).toContain('当前文档已引用')
+    expect(panel.text()).toContain('可信包资源')
+    expect(panel.text()).toContain('用户上传将在后续资产里程碑提供')
+  })
+
+  it('applies a rail theme to the authoritative document and canvas immediately', async () => {
+    localStorage.setItem('yk.personal-site.theme', 'default')
+    const templatePackage = createTestTemplatePackage()
+    templatePackage.themeIds = ['default', 'alternate']
+    templatePackage.catalog.themes = [
+      ...templatePackage.catalog.themes,
+      { id: 'alternate', name: 'Alternate', mode: 'dark', motionScale: 1, backgroundEffect: null, tokens: {} },
+    ]
+    const selectedRuntime = runtime(apiClient())
+    selectedRuntime.packageProvider = new TemplatePackageProvider([templatePackage])
+    const wrapper = mountView({ runtime: selectedRuntime })
+    await flushPromises()
+    await wrapper.findAll('button.builder-tool-rail__button').find((button) => button.text() === '主题')!.trigger('click')
+    await wrapper.findComponent(BuilderResourcePanel).findAll('button').find((button) => button.text().includes('Alternate'))!.trigger('click')
+    await nextTick()
+    expect(wrapper.findComponent(BuilderCanvas).props('themeId')).toBe('alternate')
+    expect(wrapper.findComponent(BuilderCanvas).get('[data-builder-output]').attributes('data-theme')).toBe('alternate')
+    localStorage.clear()
   })
 
   it.each([320, 390])('keeps five mobile actions in one bounded row at %dpx', async (width) => {

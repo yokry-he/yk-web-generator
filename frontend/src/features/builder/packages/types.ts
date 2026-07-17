@@ -78,12 +78,15 @@ export interface PackageThemeDescriptor {
   id: string
   name: string
   mode: 'light' | 'dark'
+  motionScale: number
   backgroundEffect: string | null
   tokens: Readonly<Record<string, string>>
 }
 export interface PackageEffectDescriptor {
   id: string
   runtime: 'motion' | 'dom' | 'webgl'
+  compatibleComponents: readonly string[]
+  conflicts: readonly string[]
   fallback: string
   performanceTier: 1 | 2 | 3
 }

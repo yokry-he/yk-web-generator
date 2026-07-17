@@ -15,8 +15,8 @@ function commitSaveAction(): void {
 
 <template>
   <nav class="builder-mobile-actions" :aria-label="builderT('builder.mobile.label')" data-compact-navigation>
-    <NButton size="small" class="builder-mobile-actions__button" :type="active === 'content' ? 'primary' : 'default'" :disabled="disabled" @click="emit('content', $event.currentTarget as HTMLElement)">{{ builderT('builder.mobile.content') }}</NButton>
-    <NButton size="small" class="builder-mobile-actions__button" :type="active === 'theme' ? 'primary' : 'default'" :disabled="disabled" @click="emit('theme', $event.currentTarget as HTMLElement)">{{ builderT('builder.mobile.theme') }}</NButton>
+    <NButton size="small" class="builder-mobile-actions__button" :type="active === 'content' ? 'primary' : 'default'" :aria-pressed="active === 'content'" :disabled="disabled" @click="emit('content', $event.currentTarget as HTMLElement)">{{ builderT('builder.mobile.content') }}</NButton>
+    <NButton size="small" class="builder-mobile-actions__button" :type="active === 'theme' ? 'primary' : 'default'" :aria-pressed="active === 'theme'" :disabled="disabled" @click="emit('theme', $event.currentTarget as HTMLElement)">{{ builderT('builder.mobile.theme') }}</NButton>
     <NButton size="small" class="builder-mobile-actions__button" :type="active === 'version' ? 'primary' : 'default'" :disabled="disabled" @click="emit('version', $event.currentTarget as HTMLElement)">{{ builderT('builder.mobile.version') }}</NButton>
     <NButton size="small" class="builder-mobile-actions__button" :type="active === 'template' ? 'primary' : 'default'" :disabled="disabled" @click="emit('template', $event.currentTarget as HTMLElement)">{{ builderT('builder.mobile.template') }}</NButton>
     <NButton

@@ -23,10 +23,12 @@ const props = withDefaults(defineProps<{
   scale?: number
   interactive?: boolean
   themeId?: string
+  visitorThemeSwitcher?: boolean
 }>(), {
   scale: 1,
   interactive: true,
   themeId: '',
+  visitorThemeSwitcher: false,
 })
 
 const emit = defineEmits<{ select: [nodeId: string | null]; 'apply-theme': [themeId: string] }>()
@@ -102,6 +104,7 @@ let mutationObserver: MutationObserver | undefined
 let animationFrame: number | undefined
 let observedTarget: HTMLElement | undefined
 let themePreference: ReturnType<TemplatePackage['runtime']['themes']['createPreference']> | undefined
+let themeApplication: ReturnType<TemplatePackage['runtime']['themes']['apply']> | undefined
 const selectedThemePreference = ref('')
 const themeOptions = computed(() => [
   { id: 'follow-system', name: builderT('builder.theme.followSystem') },
@@ -121,9 +124,16 @@ function safeVisitorStorage(): Pick<Storage, 'getItem' | 'setItem'> {
 function mountThemePreference(): void {
   themePreference?.dispose()
   themePreference = undefined
+  themeApplication?.dispose()
+  themeApplication = undefined
   const root = output.value
   if (root === null) return
   const projectThemeId = props.themeId || props.templatePackage.themeIds[0]!
+  if (!props.visitorThemeSwitcher) {
+    themeApplication = props.templatePackage.runtime.themes.apply(root, projectThemeId)
+    selectedThemePreference.value = projectThemeId
+    return
+  }
   themePreference = props.templatePackage.runtime.themes.createPreference({
     root,
     storage: safeVisitorStorage(),
@@ -204,7 +214,7 @@ onMounted(() => {
 })
 
 watch(
-  [() => props.themeId, () => props.templatePackage.runtime.themes],
+  [() => props.themeId, () => props.visitorThemeSwitcher, () => props.templatePackage.runtime.themes],
   () => void nextTick(mountThemePreference),
 )
 
@@ -219,6 +229,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('scroll', scheduleSelectionUpdate, true)
   themePreference?.dispose()
   themePreference = undefined
+  themeApplication?.dispose()
+  themeApplication = undefined
 })
 </script>
 
@@ -231,7 +243,7 @@ onBeforeUnmount(() => {
       :data-render-node-limit="MAX_RENDERED_NODES"
       @click="handleViewportClick"
     >
-      <label v-if="themeOptions.length > 1" class="builder-canvas__theme-switcher" data-theme-switcher @click.stop>
+      <label v-if="visitorThemeSwitcher && themeOptions.length > 1" class="builder-canvas__theme-switcher" data-theme-switcher @click.stop>
         <span class="builder-canvas__theme-label">{{ builderT('builder.theme.switcher') }}</span>
         <select
           class="builder-canvas__theme-select"

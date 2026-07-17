@@ -30,7 +30,6 @@ function activate(action: BuilderRailAction, event: MouseEvent | KeyboardEvent):
 }
 
 function expanded(action: BuilderRailAction): boolean {
-  if (action === 'history') return false
   return action === 'inspector'
     ? props.inspectorExpanded
     : props.resourceExpanded && props.activeAction === action

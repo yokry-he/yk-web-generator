@@ -76,7 +76,7 @@ export function createTestTemplatePackage(): TemplatePackage {
     catalog: {
       pages: [{ key: 'home', route: '/', title: 'Home' }],
       presets: [],
-      themes: [{ id: 'default', name: 'Default', mode: 'light', backgroundEffect: null, tokens: {} }],
+      themes: [{ id: 'default', name: 'Default', mode: 'light', motionScale: 1, backgroundEffect: null, tokens: {} }],
       effects: [],
       assets: [],
       output: { routes: ['/'], entry: 'src/main.ts', minimumViewportWidth: 320, horizontalOverflow: 'contained' },

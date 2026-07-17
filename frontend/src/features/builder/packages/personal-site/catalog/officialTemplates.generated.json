@@ -1,0 +1,528 @@
+{
+  "assets": [
+    {
+      "id": "gallery-map",
+      "kind": "image",
+      "path": "/personal-site/v1/assets/gallery-map.svg"
+    },
+    {
+      "id": "gallery-prototype",
+      "kind": "image",
+      "path": "/personal-site/v1/assets/gallery-prototype.svg"
+    },
+    {
+      "id": "hero-editorial",
+      "kind": "image",
+      "path": "/personal-site/v1/assets/hero-editorial.svg"
+    },
+    {
+      "id": "hero-scene",
+      "kind": "image",
+      "path": "/personal-site/v1/assets/hero-scene.svg"
+    },
+    {
+      "id": "hero-split",
+      "kind": "image",
+      "path": "/personal-site/v1/assets/hero-split.svg"
+    },
+    {
+      "id": "profile-portrait",
+      "kind": "image",
+      "path": "/personal-site/v1/assets/profile-portrait.svg"
+    },
+    {
+      "id": "project-atlas",
+      "kind": "image",
+      "path": "/personal-site/v1/assets/project-atlas.svg"
+    },
+    {
+      "id": "project-signal",
+      "kind": "image",
+      "path": "/personal-site/v1/assets/project-signal.svg"
+    }
+  ],
+  "templates": [
+    {
+      "componentTypes": [
+        "editorial-hero",
+        "profile-summary",
+        "project-list",
+        "resume-timeline",
+        "skill-matrix",
+        "bento-project-grid",
+        "case-study",
+        "media-gallery",
+        "note-list",
+        "skill-constellation",
+        "contact-panel"
+      ],
+      "cover": {
+        "alt": "Technical Vanguard template composition preview",
+        "componentType": "editorial-hero"
+      },
+      "defaultPresetId": "technical-leader",
+      "description": "A systems-led portfolio for technical leaders.",
+      "effects": [
+        "kinetic-heading",
+        "scroll-reveal",
+        "depth-tilt",
+        "spotlight-surface",
+        "image-distortion",
+        "magnetic-pointer"
+      ],
+      "id": "official-template-01-technical-vanguard",
+      "name": "Technical Vanguard",
+      "packageId": "personal-site",
+      "packageVersion": "1.0.0",
+      "pages": [
+        {
+          "key": "home",
+          "route": "/",
+          "title": "Home"
+        },
+        {
+          "key": "resume",
+          "route": "/resume",
+          "title": "Resume"
+        },
+        {
+          "key": "projects",
+          "route": "/projects",
+          "title": "Projects"
+        },
+        {
+          "key": "project-detail",
+          "route": "/projects/:slug",
+          "title": "Project detail"
+        },
+        {
+          "key": "gallery",
+          "route": "/gallery",
+          "title": "Gallery"
+        },
+        {
+          "key": "notes",
+          "route": "/notes",
+          "title": "Notes"
+        },
+        {
+          "key": "about",
+          "route": "/about",
+          "title": "About"
+        },
+        {
+          "key": "contact",
+          "route": "/contact",
+          "title": "Contact"
+        }
+      ],
+      "recommendedThemeIds": [
+        "dark-terminal",
+        "editorial-minimal"
+      ],
+      "slug": "technical-vanguard",
+      "templateVersion": 1
+    },
+    {
+      "componentTypes": [
+        "split-hero",
+        "profile-summary",
+        "project-list",
+        "interactive-career-timeline",
+        "skill-matrix",
+        "contribution-heatmap",
+        "case-study",
+        "horizontal-case-gallery",
+        "note-list",
+        "contact-panel"
+      ],
+      "cover": {
+        "alt": "Open Source Builder template composition preview",
+        "componentType": "split-hero"
+      },
+      "defaultPresetId": "technical-leader",
+      "description": "A transparent practice centered on shipped work and contribution.",
+      "effects": [
+        "scroll-reveal",
+        "depth-tilt",
+        "spotlight-surface",
+        "magnetic-pointer"
+      ],
+      "id": "official-template-02-open-source-builder",
+      "name": "Open Source Builder",
+      "packageId": "personal-site",
+      "packageVersion": "1.0.0",
+      "pages": [
+        {
+          "key": "home",
+          "route": "/",
+          "title": "Home"
+        },
+        {
+          "key": "resume",
+          "route": "/resume",
+          "title": "Resume"
+        },
+        {
+          "key": "projects",
+          "route": "/projects",
+          "title": "Projects"
+        },
+        {
+          "key": "project-detail",
+          "route": "/projects/:slug",
+          "title": "Project detail"
+        },
+        {
+          "key": "gallery",
+          "route": "/gallery",
+          "title": "Gallery"
+        },
+        {
+          "key": "notes",
+          "route": "/notes",
+          "title": "Notes"
+        },
+        {
+          "key": "about",
+          "route": "/about",
+          "title": "About"
+        },
+        {
+          "key": "contact",
+          "route": "/contact",
+          "title": "Contact"
+        }
+      ],
+      "recommendedThemeIds": [
+        "citrus-grid",
+        "mist-blue-porcelain"
+      ],
+      "slug": "open-source-builder",
+      "templateVersion": 1
+    },
+    {
+      "componentTypes": [
+        "editorial-hero",
+        "profile-summary",
+        "bento-project-grid",
+        "interactive-career-timeline",
+        "skill-constellation",
+        "project-list",
+        "case-study",
+        "fluid-photo-gallery",
+        "note-list",
+        "contact-panel"
+      ],
+      "cover": {
+        "alt": "Indie Creator template composition preview",
+        "componentType": "editorial-hero"
+      },
+      "defaultPresetId": "indie-maker",
+      "description": "A direct, energetic home for independently built products.",
+      "effects": [
+        "kinetic-heading",
+        "scroll-reveal",
+        "spotlight-surface",
+        "magnetic-pointer",
+        "depth-tilt",
+        "image-distortion"
+      ],
+      "id": "official-template-03-indie-creator",
+      "name": "Indie Creator",
+      "packageId": "personal-site",
+      "packageVersion": "1.0.0",
+      "pages": [
+        {
+          "key": "home",
+          "route": "/",
+          "title": "Home"
+        },
+        {
+          "key": "resume",
+          "route": "/resume",
+          "title": "Resume"
+        },
+        {
+          "key": "projects",
+          "route": "/projects",
+          "title": "Projects"
+        },
+        {
+          "key": "project-detail",
+          "route": "/projects/:slug",
+          "title": "Project detail"
+        },
+        {
+          "key": "gallery",
+          "route": "/gallery",
+          "title": "Gallery"
+        },
+        {
+          "key": "notes",
+          "route": "/notes",
+          "title": "Notes"
+        },
+        {
+          "key": "about",
+          "route": "/about",
+          "title": "About"
+        },
+        {
+          "key": "contact",
+          "route": "/contact",
+          "title": "Contact"
+        }
+      ],
+      "recommendedThemeIds": [
+        "citrus-grid",
+        "digital-studio"
+      ],
+      "slug": "indie-creator",
+      "templateVersion": 1
+    },
+    {
+      "componentTypes": [
+        "scene-hero-3d",
+        "profile-summary",
+        "horizontal-case-gallery",
+        "resume-timeline",
+        "skill-constellation",
+        "bento-project-grid",
+        "case-study",
+        "fluid-photo-gallery",
+        "media-gallery",
+        "note-list",
+        "interactive-career-timeline",
+        "contact-panel"
+      ],
+      "cover": {
+        "alt": "Digital Atelier template composition preview",
+        "componentType": "scene-hero-3d"
+      },
+      "defaultPresetId": "design-engineer",
+      "description": "An editorial studio journal for experiments and commissions.",
+      "effects": [
+        "particle-field",
+        "scroll-reveal",
+        "magnetic-pointer",
+        "spotlight-surface",
+        "image-distortion"
+      ],
+      "id": "official-template-04-digital-atelier",
+      "name": "Digital Atelier",
+      "packageId": "personal-site",
+      "packageVersion": "1.0.0",
+      "pages": [
+        {
+          "key": "home",
+          "route": "/",
+          "title": "Home"
+        },
+        {
+          "key": "resume",
+          "route": "/resume",
+          "title": "Resume"
+        },
+        {
+          "key": "projects",
+          "route": "/projects",
+          "title": "Projects"
+        },
+        {
+          "key": "project-detail",
+          "route": "/projects/:slug",
+          "title": "Project detail"
+        },
+        {
+          "key": "gallery",
+          "route": "/gallery",
+          "title": "Gallery"
+        },
+        {
+          "key": "notes",
+          "route": "/notes",
+          "title": "Notes"
+        },
+        {
+          "key": "about",
+          "route": "/about",
+          "title": "About"
+        },
+        {
+          "key": "contact",
+          "route": "/contact",
+          "title": "Contact"
+        }
+      ],
+      "recommendedThemeIds": [
+        "editorial-minimal",
+        "lavender-glass"
+      ],
+      "slug": "digital-atelier",
+      "templateVersion": 1
+    },
+    {
+      "componentTypes": [
+        "split-hero",
+        "profile-summary",
+        "bento-project-grid",
+        "interactive-career-timeline",
+        "skill-matrix",
+        "project-wall-3d",
+        "project-list",
+        "case-study",
+        "media-gallery",
+        "note-list",
+        "contact-panel"
+      ],
+      "cover": {
+        "alt": "Design Engineer Portfolio template composition preview",
+        "componentType": "split-hero"
+      },
+      "defaultPresetId": "design-engineer",
+      "description": "A precise case-study portfolio connecting systems and implementation.",
+      "effects": [
+        "scroll-reveal",
+        "spotlight-surface",
+        "project-orbit",
+        "depth-tilt",
+        "image-distortion",
+        "magnetic-pointer"
+      ],
+      "id": "official-template-05-design-engineer-portfolio",
+      "name": "Design Engineer Portfolio",
+      "packageId": "personal-site",
+      "packageVersion": "1.0.0",
+      "pages": [
+        {
+          "key": "home",
+          "route": "/",
+          "title": "Home"
+        },
+        {
+          "key": "resume",
+          "route": "/resume",
+          "title": "Resume"
+        },
+        {
+          "key": "projects",
+          "route": "/projects",
+          "title": "Projects"
+        },
+        {
+          "key": "project-detail",
+          "route": "/projects/:slug",
+          "title": "Project detail"
+        },
+        {
+          "key": "gallery",
+          "route": "/gallery",
+          "title": "Gallery"
+        },
+        {
+          "key": "notes",
+          "route": "/notes",
+          "title": "Notes"
+        },
+        {
+          "key": "about",
+          "route": "/about",
+          "title": "About"
+        },
+        {
+          "key": "contact",
+          "route": "/contact",
+          "title": "Contact"
+        }
+      ],
+      "recommendedThemeIds": [
+        "mist-blue-porcelain",
+        "editorial-minimal"
+      ],
+      "slug": "design-engineer-portfolio",
+      "templateVersion": 1
+    },
+    {
+      "componentTypes": [
+        "scene-hero-3d",
+        "profile-summary",
+        "project-wall-3d",
+        "resume-timeline",
+        "skill-constellation",
+        "horizontal-case-gallery",
+        "case-study",
+        "fluid-photo-gallery",
+        "note-list",
+        "skill-matrix",
+        "contact-panel"
+      ],
+      "cover": {
+        "alt": "Creative Archive template composition preview",
+        "componentType": "scene-hero-3d"
+      },
+      "defaultPresetId": "indie-maker",
+      "description": "A layered archive of process, practice, and selected outcomes.",
+      "effects": [
+        "particle-field",
+        "scroll-reveal",
+        "project-orbit",
+        "magnetic-pointer",
+        "image-distortion",
+        "spotlight-surface"
+      ],
+      "id": "official-template-06-creative-archive",
+      "name": "Creative Archive",
+      "packageId": "personal-site",
+      "packageVersion": "1.0.0",
+      "pages": [
+        {
+          "key": "home",
+          "route": "/",
+          "title": "Home"
+        },
+        {
+          "key": "resume",
+          "route": "/resume",
+          "title": "Resume"
+        },
+        {
+          "key": "projects",
+          "route": "/projects",
+          "title": "Projects"
+        },
+        {
+          "key": "project-detail",
+          "route": "/projects/:slug",
+          "title": "Project detail"
+        },
+        {
+          "key": "gallery",
+          "route": "/gallery",
+          "title": "Gallery"
+        },
+        {
+          "key": "notes",
+          "route": "/notes",
+          "title": "Notes"
+        },
+        {
+          "key": "about",
+          "route": "/about",
+          "title": "About"
+        },
+        {
+          "key": "contact",
+          "route": "/contact",
+          "title": "Contact"
+        }
+      ],
+      "recommendedThemeIds": [
+        "creative-gallery",
+        "botanical-calm"
+      ],
+      "slug": "creative-archive",
+      "templateVersion": 1
+    }
+  ]
+}

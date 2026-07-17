@@ -10,6 +10,10 @@ const catalogRoot = join(repositoryRoot, 'backend/internal/personalsite/catalog'
 const sourceRoot = join(catalogRoot, 'assets')
 const publicRoot = join(frontendRoot, 'public/personal-site/v1/assets')
 const distRoot = join(frontendRoot, 'dist/personal-site/v1/assets')
+const generatedMetadataFile = join(
+  frontendRoot,
+  'src/features/builder/packages/personal-site/catalog/officialTemplates.generated.json',
+)
 const ASSET_FIELDS = ['alt', 'byteSize', 'height', 'id', 'license', 'licenseSource', 'mimeType', 'path', 'performanceTier', 'sha256', 'storageKey', 'width']
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg'
 const SVG_ELEMENTS = new Set(['svg', 'title', 'desc', 'rect', 'circle', 'path'])
@@ -207,6 +211,53 @@ async function readAssetCatalog() {
   return { assets: catalog.assets, assetsRaw }
 }
 
+function projectOfficialTemplate(template) {
+  return {
+    componentTypes: template.componentTypes,
+    cover: { alt: template.cover.alt, componentType: template.cover.componentType },
+    defaultPresetId: template.defaultPresetId,
+    description: template.description,
+    effects: template.effects,
+    id: template.id,
+    name: template.name,
+    packageId: template.packageId,
+    packageVersion: template.packageVersion,
+    pages: template.document.pages.map((page) => ({
+      key: page.key,
+      route: page.routePath,
+      title: page.title,
+    })),
+    recommendedThemeIds: template.recommendedThemeIds,
+    slug: template.slug,
+    templateVersion: template.templateVersion,
+  }
+}
+
+/** Build gate: the browser-safe projection must be compiler output, never hand-authored metadata. */
+export async function verifyGeneratedOfficialMetadata() {
+  const manifestRaw = await readFile(join(catalogRoot, 'manifest.json'), 'utf8')
+  const manifest = parseCanonicalJSON(manifestRaw, 'personal-site manifest')
+  exactKeys(manifest, ['assetsFile', 'assetsSha256', 'packageId', 'packageVersion', 'templates'], 'personal-site manifest')
+  if (!Array.isArray(manifest.templates) || manifest.templates.length !== 6) throw new Error('personal-site manifest must contain exactly six templates')
+  const templates = []
+  for (const [index, entry] of manifest.templates.entries()) {
+    exactKeys(entry, ['file', 'id', 'sha256', 'slug'], `personal-site manifest.templates[${index}]`)
+    if (entry.file !== `templates/${entry.slug}.json` || !/^[a-f0-9]{64}$/.test(entry.sha256)) throw new Error(`personal-site manifest.templates[${index}] has an invalid path or hash`)
+    const raw = await readFile(join(catalogRoot, entry.file), 'utf8')
+    const template = parseCanonicalJSON(raw, `personal-site ${entry.slug}`)
+    if (createHash('sha256').update(raw).digest('hex') !== entry.sha256 || template.id !== entry.id || template.slug !== entry.slug) throw new Error(`personal-site ${entry.slug} does not match its manifest entry`)
+    templates.push(projectOfficialTemplate(template))
+  }
+  const { assets } = await readAssetCatalog()
+  const expected = `${JSON.stringify(canonical({
+    assets: assets.map(({ id, path }) => ({ id, path, kind: 'image' })),
+    templates,
+  }), null, 2)}\n`
+  const generated = await readFile(generatedMetadataFile, 'utf8')
+  parseCanonicalJSON(generated, 'generated personal-site browser metadata')
+  if (generated !== expected) throw new Error('generated personal-site browser metadata differs from canonical manifests; rerun catalog/compile.mjs')
+}
+
 async function listExactFiles(root) {
   let entries
   try {
@@ -272,6 +323,7 @@ async function syncPublic() {
 
 async function main() {
   const mode = process.argv[2]
+  await verifyGeneratedOfficialMetadata()
   if (mode === '--sync-public') return syncPublic()
   if (mode === '--verify-public') return verifyTarget(publicRoot, await verifiedSourceAssets(), false)
   if (mode === '--verify-dist') return verifyTarget(distRoot, await verifiedSourceAssets(), false)

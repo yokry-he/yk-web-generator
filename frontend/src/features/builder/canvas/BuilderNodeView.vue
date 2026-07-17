@@ -97,17 +97,24 @@ async function synchronizeEffects(): Promise<void> {
     return
   }
   for (const effect of resolved) {
+    let controller: Awaited<ReturnType<typeof effect.create>> | undefined
     try {
-      const controller = await effect.create()
+      controller = await effect.create()
       if (generation !== effectGeneration || effectRoot.value !== root) {
         controller.dispose()
         continue
       }
-      controller.mount(root)
+      try {
+        controller.mount(root)
+      } catch {
+        try { controller.dispose() } catch { /* Partial mount cleanup is best effort. */ }
+        if (generation === effectGeneration && effectRoot.value === root) effectFallbacks.value.push(effect.id)
+        continue
+      }
       effectControllers.push(controller)
       if (effect.mode === 'static') effectFallbacks.value.push(effect.id)
     } catch {
-      effectFallbacks.value.push(effect.id)
+      if (generation === effectGeneration && effectRoot.value === root) effectFallbacks.value.push(effect.id)
     }
   }
 }

@@ -730,13 +730,27 @@ function cloneAndValidateCatalog(
   themeIds: readonly string[],
 ): TemplatePackageCatalog {
   let catalog: TemplatePackageCatalog
-  try { catalog = structuredClone(source) as TemplatePackageCatalog } catch {
+  try { catalog = clonePlainJson(source, 'catalog') as unknown as TemplatePackageCatalog } catch {
     throw new Error(`Invalid catalog for package ${packageId}`)
   }
   if (!isRecord(catalog) || !Array.isArray(catalog.pages) || !Array.isArray(catalog.presets) ||
     !Array.isArray(catalog.themes) || !Array.isArray(catalog.effects) || !Array.isArray(catalog.assets) ||
     !Array.isArray(catalog.migrations) || !isRecord(catalog.output)) {
     throw new Error(`Invalid catalog for package ${packageId}`)
+  }
+  const exact = (value: object, keys: readonly string[]) => {
+    const actual = Object.keys(value).sort()
+    return JSON.stringify(actual) === JSON.stringify([...keys].sort())
+  }
+  if (!exact(catalog, ['pages', 'presets', 'themes', 'effects', 'assets', 'output', 'migrations']) ||
+    catalog.pages.some((value) => !exact(value, ['key', 'route', 'title'])) ||
+    catalog.presets.some((value) => !exact(value, ['id', 'name', 'content'])) ||
+    catalog.themes.some((value) => !exact(value, ['id', 'name', 'mode', 'motionScale', 'backgroundEffect', 'tokens'])) ||
+    catalog.effects.some((value) => !exact(value, ['id', 'runtime', 'compatibleComponents', 'conflicts', 'fallback', 'performanceTier'])) ||
+    catalog.assets.some((value) => !exact(value, ['id', 'path', 'kind'])) ||
+    catalog.migrations.some((value) => !exact(value, ['from', 'to', 'id'])) ||
+    !exact(catalog.output, ['routes', 'entry', 'minimumViewportWidth', 'horizontalOverflow'])) {
+    throw new Error(`Invalid catalog descriptor for package ${packageId}`)
   }
   const catalogThemeIds = catalog.themes.map((theme) => theme.id)
   if (JSON.stringify(catalogThemeIds) !== JSON.stringify(themeIds)) {
@@ -753,10 +767,12 @@ function cloneAndValidateCatalog(
     !allUnique(pageKeys) || !allUnique(pageRoutes) ||
     catalog.presets.some((preset) => !STABLE_ID.test(preset.id) || !isNonEmptyString(preset.name) || !isRecord(preset.content)) ||
     !allUnique(presetIds) ||
-    catalog.themes.some((theme) => !STABLE_ID.test(theme.id) || !isNonEmptyString(theme.name) || !['light', 'dark'].includes(theme.mode) ||
-      (theme.backgroundEffect !== null && !isNonEmptyString(theme.backgroundEffect)) || !isRecord(theme.tokens) ||
+    catalog.themes.some((theme) => !STABLE_ID.test(theme.id) || !isNonEmptyString(theme.name) || !['light', 'dark'].includes(theme.mode) || !Number.isFinite(theme.motionScale) || theme.motionScale < 0 ||
+      (theme.backgroundEffect !== null && (!isNonEmptyString(theme.backgroundEffect) || !effectIds.includes(theme.backgroundEffect))) || !isRecord(theme.tokens) ||
       Object.values(theme.tokens).some((token) => !isNonEmptyString(token))) ||
     catalog.effects.some((effect) => !STABLE_ID.test(effect.id) || !['motion', 'dom', 'webgl'].includes(effect.runtime) ||
+      !Array.isArray(effect.compatibleComponents) || effect.compatibleComponents.some((id: string) => !STABLE_ID.test(id)) ||
+      !Array.isArray(effect.conflicts) || effect.conflicts.some((id: string) => !effectIds.includes(id)) ||
       !isNonEmptyString(effect.fallback) || ![1, 2, 3].includes(effect.performanceTier)) ||
     !allUnique(effectIds) ||
     catalog.assets.some((asset) => !STABLE_ID.test(asset.id) || !isNonEmptyString(asset.path) || !asset.path.startsWith('/') || !isNonEmptyString(asset.kind)) ||
@@ -772,25 +788,57 @@ function cloneAndValidateCatalog(
   return catalog
 }
 
+function clonePlainJson(value: unknown, label: string): unknown {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error(`${label} is not JSON`)
+    return value
+  }
+  if (typeof value !== 'object') throw new Error(`${label} is not JSON`)
+  const array = Array.isArray(value)
+  if (Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)) throw new Error(`${label} is not plain JSON`)
+  const descriptors = Object.getOwnPropertyDescriptors(value)
+  if (Reflect.ownKeys(descriptors).some((key) => typeof key !== 'string')) throw new Error(`${label} has symbol fields`)
+  if (array) {
+    const output: unknown[] = []
+    for (let index = 0; index < value.length; index += 1) {
+      const descriptor = descriptors[String(index)]
+      if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') || !descriptor.enumerable) throw new Error(`${label} is sparse or accessor-backed`)
+      output.push(clonePlainJson(descriptor.value, `${label}[${index}]`))
+    }
+    if (Object.keys(value).length !== value.length) throw new Error(`${label} has unknown fields`)
+    return output
+  }
+  const output: Record<string, unknown> = {}
+  for (const [key, descriptor] of Object.entries(descriptors)) {
+    if (!Object.hasOwn(descriptor, 'value') || !descriptor.enumerable) throw new Error(`${label}.${key} is accessor-backed`)
+    output[key] = clonePlainJson(descriptor.value, `${label}.${key}`)
+  }
+  return output
+}
+
 function cloneAndValidateRuntime(
   source: TemplatePackageRuntime,
   packageId: string,
 ): TemplatePackageRuntime {
-  if (!isRecord(source) || !isRecord(source.themes) || !isRecord(source.effects) ||
+  if (!isRecord(source) || Object.getPrototypeOf(source) !== Object.prototype || Object.keys(source).sort().join('|') !== 'effects|themes' ||
+    !isRecord(source.themes) || Object.getPrototypeOf(source.themes) !== Object.prototype || Object.keys(source.themes).sort().join('|') !== 'apply|createPreference' ||
+    !isRecord(source.effects) || Object.getPrototypeOf(source.effects) !== Object.prototype || Object.keys(source.effects).join('|') !== 'resolve' ||
     typeof source.themes.apply !== 'function' || typeof source.themes.createPreference !== 'function' ||
-    typeof source.effects.resolve !== 'function') {
+    typeof source.effects.resolve !== 'function' ||
+    [source.themes.apply, source.themes.createPreference, source.effects.resolve].some((method) => Object.keys(method).length > 0)) {
     throw new Error(`Invalid runtime for package ${packageId}`)
   }
-  const apply = source.themes.apply.bind(source.themes)
-  const createPreference = source.themes.createPreference.bind(source.themes)
-  const resolve = source.effects.resolve.bind(source.effects)
+  const apply = source.themes.apply
+  const createPreference = source.themes.createPreference
+  const resolve = source.effects.resolve
   return {
     themes: {
-      apply: (root, themeId) => apply(root, themeId),
-      createPreference: (options) => createPreference(options),
+      apply: (root, themeId) => Reflect.apply(apply, undefined, [root, themeId]),
+      createPreference: (options) => Reflect.apply(createPreference, undefined, [options]),
     },
     effects: {
-      resolve: (componentId, effectIds, capabilities) => resolve(componentId, [...effectIds], { ...capabilities }),
+      resolve: (componentId, effectIds, capabilities) => Reflect.apply(resolve, undefined, [componentId, [...effectIds], { ...capabilities }]),
     },
   }
 }

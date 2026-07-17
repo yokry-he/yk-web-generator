@@ -426,10 +426,6 @@ function createPage(sortOrder: number): BuilderPage {
 }
 
 function activateRail(action: BuilderRailAction, trigger: HTMLElement): void {
-  if (action === 'history') {
-    openVersions(trigger)
-    return
-  }
   if (action === 'inspector') {
     inspectorTrigger.value = trigger
     if (viewport.isDesktop.value) inspectorExpanded.value = !inspectorExpanded.value
@@ -671,10 +667,14 @@ onBeforeUnmount(() => {
           :template-package="templatePackage"
           :create-page="createPage"
           :breakpoint="viewport.mode.value"
+          :can-undo="historyAvailable && session!.canUndo.value"
+          :can-redo="historyAvailable && session!.canRedo.value"
           @dispatch="dispatch"
           @select-page="selectPage"
           @select-node="selectNode"
           @unavailable="transientNotice = $event"
+          @undo="session!.undo()"
+          @redo="session!.redo()"
         />
         <div class="builder-editor__canvas">
           <div class="builder-editor__canvas-viewport" :data-preview-breakpoint="previewBreakpoint" :style="{ '--builder-preview-width': previewViewportWidth }">
@@ -718,10 +718,14 @@ onBeforeUnmount(() => {
           :template-package="templatePackage"
           :create-page="createPage"
           :breakpoint="viewport.mode.value"
+          :can-undo="historyAvailable && session!.canUndo.value"
+          :can-redo="historyAvailable && session!.canRedo.value"
           @dispatch="dispatch"
           @select-page="selectPage"
           @select-node="selectNode"
           @unavailable="transientNotice = $event"
+          @undo="session!.undo()"
+          @redo="session!.redo()"
         />
       </NDrawerContent>
     </NDrawer>
@@ -742,7 +746,7 @@ onBeforeUnmount(() => {
 
     <BuilderMobileActions
       v-if="viewport.isMobile.value && !previewing"
-      :active="inspectorDrawerOpen ? 'content' : undefined"
+      :active="resourceDrawerOpen && resourceKind === 'themes' ? 'theme' : inspectorDrawerOpen ? 'content' : undefined"
       :save-status="sessionState!.status"
       @content="mobileContent"
       @theme="mobileTheme"

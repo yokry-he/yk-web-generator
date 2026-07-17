@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NSelect } from 'naive-ui'
+import { NButton, NSelect } from 'naive-ui'
 
 import BuilderComponentBrowser from '../canvas/BuilderComponentBrowser.vue'
 import { builderT } from '../builderI18n'
@@ -15,7 +15,7 @@ import { findBuilderNode, type PublicBuilderCommand } from '../core/commands'
 import type { BreakpointId, BuilderDocument, BuilderPage } from '../core/types'
 import type { TemplatePackage } from '../packages/types'
 
-export type BuilderResourceKind = 'pages' | 'components' | 'layers' | 'assets' | 'data' | 'themes'
+export type BuilderResourceKind = 'pages' | 'components' | 'layers' | 'assets' | 'data' | 'themes' | 'history'
 
 const props = withDefaults(defineProps<{
   kind: BuilderResourceKind
@@ -25,6 +25,8 @@ const props = withDefaults(defineProps<{
   templatePackage: TemplatePackage
   createPage: (sortOrder: number) => BuilderPage
   breakpoint?: BreakpointId
+  canUndo?: boolean
+  canRedo?: boolean
 }>(), { breakpoint: 'desktop' })
 
 const emit = defineEmits<{
@@ -32,14 +34,13 @@ const emit = defineEmits<{
   'select-page': [pageId: string]
   'select-node': [nodeId: string]
   unavailable: [message: string]
+  undo: []
+  redo: []
 }>()
 
 const selectedSlot = ref<string | null>(null)
 const page = computed(() => props.document.pages.find((candidate) => candidate.id === props.selectedPageId) ?? props.document.pages[0])
-const documentAssets = computed(() => props.document.assetIds.map((id) => ({
-  id,
-  descriptor: props.templatePackage.catalog.assets.find((asset) => asset.id === id),
-})))
+const documentAssetIds = computed(() => new Set(props.document.assetIds))
 const dataSourceEntries = computed(() => Object.keys(props.document.dataSources).sort().map((id) => ({
   id,
   kind: Array.isArray(props.document.dataSources[id]) ? 'list' : typeof props.document.dataSources[id],
@@ -125,13 +126,15 @@ function performLayerAction(nodeId: string, action: BuilderLayerAction): Builder
     </template>
     <template v-else-if="kind === 'assets'">
       <h2 class="builder-resource-panel__title">{{ builderT('builder.panels.assets') }}</h2>
-      <ul v-if="documentAssets.length > 0" class="builder-resource-panel__list">
-        <li v-for="asset in documentAssets" :key="asset.id" class="builder-resource-panel__item">
+      <ul v-if="templatePackage.catalog.assets.length > 0" class="builder-resource-panel__list">
+        <li v-for="asset in templatePackage.catalog.assets" :key="asset.id" class="builder-resource-panel__item">
           <strong class="builder-resource-panel__item-name">{{ asset.id }}</strong>
-          <span class="builder-resource-panel__item-meta">{{ asset.descriptor?.path ?? builderT('builder.resource.externalAsset') }}</span>
+          <span class="builder-resource-panel__item-meta">{{ asset.path }}</span>
+          <span class="builder-resource-panel__item-meta">{{ documentAssetIds.has(asset.id) ? builderT('builder.resource.assetReferenced') : builderT('builder.resource.packageAsset') }}</span>
         </li>
       </ul>
       <p v-else class="builder-resource-panel__empty" role="status">{{ builderT('builder.resource.noAssets') }}</p>
+      <p class="builder-resource-panel__empty" role="status">{{ builderT('builder.resource.uploadLater') }}</p>
     </template>
     <template v-else-if="kind === 'data'">
       <h2 class="builder-resource-panel__title">{{ builderT('builder.panels.data') }}</h2>
@@ -157,6 +160,14 @@ function performLayerAction(nodeId: string, action: BuilderLayerAction): Builder
         <span class="builder-resource-panel__item-meta">{{ theme.mode }}</span>
       </button>
     </fieldset>
+    <section v-else-if="kind === 'history'">
+      <h2 class="builder-resource-panel__title">{{ builderT('builder.panels.history') }}</h2>
+      <div class="builder-resource-panel__history-actions">
+        <NButton :disabled="!canUndo" @click="emit('undo')">{{ builderT('builder.history.undo') }}</NButton>
+        <NButton :disabled="!canRedo" @click="emit('redo')">{{ builderT('builder.history.redo') }}</NButton>
+      </div>
+      <p class="builder-resource-panel__empty" role="status">{{ builderT('builder.history.localOnly') }}</p>
+    </section>
     <BuilderLayers
       v-else-if="kind === 'layers' && page"
       :page="page"
