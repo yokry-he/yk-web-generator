@@ -256,6 +256,29 @@ describe('personal-site showcase component catalog', () => {
     expect(sceneHeroSource).toMatch(/\.scene-hero__legend\s*\{[^}]*overflow-y:\s*auto/s)
   })
 
+  it('makes a scrollable scene legend keyboard reachable without adding an empty tab stop', async () => {
+    const descriptor = showcaseDescriptor('scene-hero-3d')
+    const component = await descriptor.output()
+    const populated = mount(component, {
+      props: {
+        ...descriptor.fixtureProps,
+        hotspots: [{ id: 'detail', label: 'Detail', detail: 'A long scene detail.' }],
+      },
+    })
+    const legend = populated.get('.scene-hero__legend')
+
+    expect(legend.attributes('tabindex')).toBe('0')
+    expect(legend.attributes('role')).toBe('region')
+    expect(legend.attributes('aria-label')).toBe('Scene details')
+    expect(sceneHeroSource).toMatch(/\.scene-hero__legend:focus-visible\s*\{[^}]*outline:/s)
+
+    const empty = mount(component, {
+      props: { ...descriptor.fixtureProps, hotspots: [] },
+    })
+    expect(empty.find('.scene-hero__legend').exists()).toBe(false)
+    expect(empty.find('[tabindex="0"]').exists()).toBe(false)
+  })
+
   it.each([
     ['editorial', editorialHeroSource, '.editorial-hero__link'],
     ['split', splitHeroSource, '.split-hero__link'],

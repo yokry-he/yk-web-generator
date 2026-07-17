@@ -23,7 +23,7 @@ const hasContent = computed(() => hasTitle.value || props.summary.trim() !== '' 
       <figure class="scene-hero__poster">
         <img v-if="posterSource" class="scene-hero__image" :src="posterSource" :alt="posterAlt" width="1600" height="900" decoding="async">
         <div v-else class="scene-hero__grid" aria-hidden="true"></div>
-        <figcaption v-if="hotspots.length > 0" class="scene-hero__legend">
+        <figcaption v-if="hotspots.length > 0" class="scene-hero__legend" role="region" aria-label="Scene details" tabindex="0">
           <dl class="scene-hero__hotspots">
             <div v-for="hotspot in hotspots" :key="hotspot.id" class="scene-hero__hotspot">
               <dt class="scene-hero__term">{{ hotspot.label }}</dt>
@@ -46,6 +46,7 @@ const hasContent = computed(() => hasTitle.value || props.summary.trim() !== '' 
 .scene-hero__image { display: block; width: 100%; height: clamp(22rem, 48vw, 38rem); object-fit: cover; opacity: .8; filter: var(--personal-image-filter, none); }
 .scene-hero__grid { min-height: 28rem; background: linear-gradient(var(--personal-color-border, #4b505c) 1px, transparent 1px), linear-gradient(90deg, var(--personal-color-border, #4b505c) 1px, transparent 1px); background-size: 3rem 3rem; }
 .scene-hero__legend { position: static; padding: 1rem; overflow-y: auto; border-radius: var(--personal-radius-control, .5rem); background: var(--personal-color-surface, #f2f4f7); background: color-mix(in srgb, var(--personal-color-surface, #f2f4f7) 92%, transparent); }
+.scene-hero__legend:focus-visible { outline: 3px solid var(--personal-color-focus, #1769e0); outline-offset: -4px; }
 .scene-hero__hotspots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin: 0; }
 .scene-hero__hotspot { min-width: 0; }
 .scene-hero__term { font-weight: 750; overflow-wrap: anywhere; }
