@@ -15,6 +15,8 @@ export type ComponentPropertySchema =
       kind: 'asset'
       kinds: Array<'image' | 'video' | 'svg' | 'model' | 'hdr'>
     }
+  | { kind: 'object'; fields: Record<string, ComponentPropertySchema> }
+  | { kind: 'list'; maxItems: number; item: ComponentPropertySchema }
 
 export interface ComponentAccessibilityDescriptor {
   label: string
@@ -61,7 +63,9 @@ const ACCESSIBILITY_FIELDS = new Set([
 ])
 const PROPERTY_SCHEMA_FIELDS = new Set([
   'kind', 'required', 'maxLength', 'min', 'max', 'values', 'kinds',
+  'fields', 'maxItems', 'item',
 ])
+const MAX_PROPERTY_SCHEMA_DEPTH = 8
 
 /** Reads only enumerable own data properties and never invokes accessors. */
 function exactDataRecord(
@@ -314,8 +318,12 @@ function validatedPropertySchema(
   value: unknown,
   property: string,
   componentId: string,
+  depth = 0,
 ): ComponentPropertySchema {
   const context = `property schema ${property} for ${componentId}`
+  if (depth > MAX_PROPERTY_SCHEMA_DEPTH) {
+    throw new Error(`Invalid ${context}: maximum schema depth exceeded`)
+  }
   const broad = exactDataRecord(value, context, PROPERTY_SCHEMA_FIELDS, ['kind'])
   switch (broad.kind) {
     case 'text': {
@@ -349,6 +357,32 @@ function validatedPropertySchema(
         throw new Error(`Invalid asset ${context}`)
       }
       return explicitRecord(schema, { kind: 'asset' as const, kinds: kinds as Array<'image' | 'video' | 'svg' | 'model' | 'hdr'> })
+    }
+    case 'object': {
+      const schema = exactDataRecord(value, context, new Set(['kind', 'fields']))
+      const source = exactDataRecord(schema.fields, `${context} fields`, undefined)
+      if (Object.keys(source).length === 0) throw new Error(`Invalid object ${context}: fields cannot be empty`)
+      const fields: Record<string, ComponentPropertySchema> = Object.create(null)
+      for (const [field, fieldSchema] of Object.entries(source)) {
+        if (!isNonEmptyString(field)) throw new Error(`Invalid object ${context}: field name cannot be empty`)
+        defineOwnDataProperty(
+          fields,
+          field,
+          validatedPropertySchema(fieldSchema, `${property}.${field}`, componentId, depth + 1),
+        )
+      }
+      return explicitRecord(schema, { kind: 'object' as const, fields })
+    }
+    case 'list': {
+      const schema = exactDataRecord(value, context, new Set(['kind', 'maxItems', 'item']))
+      if (!isPositiveSafeInteger(schema.maxItems) || schema.maxItems > 1_000) {
+        throw new Error(`Invalid list ${context}: maxItems must be between 1 and 1000`)
+      }
+      return explicitRecord(schema, {
+        kind: 'list' as const,
+        maxItems: schema.maxItems,
+        item: validatedPropertySchema(schema.item, `${property}[]`, componentId, depth + 1),
+      })
     }
     default:
       throw new Error(`Invalid property schema kind for ${componentId}.${property}`)
@@ -461,13 +495,76 @@ export function componentPropertyValueMatches(
   schema: ComponentPropertySchema,
   value: unknown,
 ): boolean {
-  switch (schema.kind) {
-    case 'text': return typeof value === 'string' && value.length <= schema.maxLength && (!schema.required || value.trim() !== '')
-    case 'number': return typeof value === 'number' && Number.isFinite(value) && value >= schema.min && value <= schema.max
-    case 'boolean': return typeof value === 'boolean'
-    case 'enum': return typeof value === 'string' && schema.values.includes(value)
-    case 'asset': return typeof value === 'string' && value.trim() !== ''
+  const work: Array<{ schema: ComponentPropertySchema; value: unknown }> = [
+    { schema, value },
+  ]
+  while (work.length > 0) {
+    const current = work.pop()!
+    switch (current.schema.kind) {
+      case 'text':
+        if (typeof current.value !== 'string' || current.value.length > current.schema.maxLength || (current.schema.required && current.value.trim() === '')) return false
+        break
+      case 'number':
+        if (typeof current.value !== 'number' || !Number.isFinite(current.value) || current.value < current.schema.min || current.value > current.schema.max) return false
+        break
+      case 'boolean':
+        if (typeof current.value !== 'boolean') return false
+        break
+      case 'enum':
+        if (typeof current.value !== 'string' || !current.schema.values.includes(current.value)) return false
+        break
+      case 'asset':
+        if (typeof current.value !== 'string' || current.value.trim() === '') return false
+        break
+      case 'object': {
+        if (!isRecord(current.value)) return false
+        let prototype: object | null
+        let descriptors: Record<string, PropertyDescriptor>
+        let keys: (string | symbol)[]
+        try {
+          prototype = Object.getPrototypeOf(current.value)
+          descriptors = Object.getOwnPropertyDescriptors(current.value) as Record<string, PropertyDescriptor>
+          keys = Reflect.ownKeys(current.value)
+        } catch {
+          return false
+        }
+        if (prototype !== Object.prototype && prototype !== null) return false
+        for (const key of keys) {
+          if (typeof key !== 'string' || !Object.hasOwn(current.schema.fields, key)) return false
+          const descriptor = descriptors[key]!
+          if (!Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true) return false
+          work.push({ schema: current.schema.fields[key]!, value: descriptor.value })
+        }
+        for (const [field, fieldSchema] of Object.entries(current.schema.fields)) {
+          if (fieldSchema.kind === 'text' && fieldSchema.required && !Object.hasOwn(current.value, field)) return false
+        }
+        break
+      }
+      case 'list': {
+        if (!Array.isArray(current.value)) return false
+        let prototype: object | null
+        let descriptors: Record<string, PropertyDescriptor>
+        let keys: (string | symbol)[]
+        try {
+          prototype = Object.getPrototypeOf(current.value)
+          descriptors = Object.getOwnPropertyDescriptors(current.value) as Record<string, PropertyDescriptor>
+          keys = Reflect.ownKeys(current.value)
+        } catch {
+          return false
+        }
+        const length = descriptors.length?.value
+        if (prototype !== Array.prototype || !isNonNegativeSafeInteger(length) || length > current.schema.maxItems) return false
+        if (keys.length !== length + 1) return false
+        for (let index = 0; index < length; index += 1) {
+          const descriptor = descriptors[String(index)]
+          if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true) return false
+          work.push({ schema: current.schema.item, value: descriptor.value })
+        }
+        break
+      }
+    }
   }
+  return true
 }
 
 function stringSetsEqual(left: string[], right: string[]): boolean {
@@ -636,24 +733,29 @@ function cloneDescriptor(
     defineOwnDataProperty(slots, name, slot)
   }
   const propertySchemas: Record<string, ComponentPropertySchema> = Object.create(null)
-  for (const [property, source] of Object.entries(descriptor.propertySchemas)) {
+  const clonePropertySchema = (source: ComponentPropertySchema): ComponentPropertySchema => {
     switch (source.kind) {
-      case 'text':
-        defineOwnDataProperty(propertySchemas, property, explicitRecord(source, { kind: 'text' as const, required: source.required, maxLength: source.maxLength }))
-        break
-      case 'number':
-        defineOwnDataProperty(propertySchemas, property, explicitRecord(source, { kind: 'number' as const, min: source.min, max: source.max }))
-        break
-      case 'boolean':
-        defineOwnDataProperty(propertySchemas, property, explicitRecord(source, { kind: 'boolean' as const }))
-        break
-      case 'enum':
-        defineOwnDataProperty(propertySchemas, property, explicitRecord(source, { kind: 'enum' as const, values: [...source.values] }))
-        break
-      case 'asset':
-        defineOwnDataProperty(propertySchemas, property, explicitRecord(source, { kind: 'asset' as const, kinds: [...source.kinds] }))
-        break
+      case 'text': return explicitRecord(source, { kind: 'text' as const, required: source.required, maxLength: source.maxLength })
+      case 'number': return explicitRecord(source, { kind: 'number' as const, min: source.min, max: source.max })
+      case 'boolean': return explicitRecord(source, { kind: 'boolean' as const })
+      case 'enum': return explicitRecord(source, { kind: 'enum' as const, values: [...source.values] })
+      case 'asset': return explicitRecord(source, { kind: 'asset' as const, kinds: [...source.kinds] })
+      case 'object': {
+        const fields: Record<string, ComponentPropertySchema> = Object.create(null)
+        for (const [field, schema] of Object.entries(source.fields)) {
+          defineOwnDataProperty(fields, field, clonePropertySchema(schema))
+        }
+        return explicitRecord(source, { kind: 'object' as const, fields })
+      }
+      case 'list': return explicitRecord(source, {
+        kind: 'list' as const,
+        maxItems: source.maxItems,
+        item: clonePropertySchema(source.item),
+      })
     }
+  }
+  for (const [property, source] of Object.entries(descriptor.propertySchemas)) {
+    defineOwnDataProperty(propertySchemas, property, clonePropertySchema(source))
   }
   return {
     type: descriptor.type,

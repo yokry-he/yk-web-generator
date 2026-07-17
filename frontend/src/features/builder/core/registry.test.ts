@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   ComponentRegistry,
+  componentPropertyValueMatches,
   createFixtureRegistry,
   type ComponentDescriptor,
   type ComponentPropertySchema,
@@ -108,12 +109,91 @@ describe('ComponentRegistry', () => {
     [{ kind: 'boolean' }, true],
     [{ kind: 'enum', values: ['a', 'b'] }, 'a'],
     [{ kind: 'asset', kinds: ['image', 'svg'] }, 'asset_hero'],
+    [{
+      kind: 'object',
+      fields: {
+        title: { kind: 'text', required: true, maxLength: 40 },
+        featured: { kind: 'boolean' },
+      },
+    }, { title: 'Typed object', featured: true }],
+    [{
+      kind: 'list',
+      maxItems: 3,
+      item: {
+        kind: 'object',
+        fields: { title: { kind: 'text', required: true, maxLength: 40 } },
+      },
+    }, [{ title: 'Typed list item' }]],
   ] as Array<[ComponentPropertySchema, unknown]>)('accepts the complete property schema union %#', (schema, value) => {
     const registry = new ComponentRegistry()
     expect(() => registry.register(descriptor('content.value', {
       defaultProps: { value },
       propertySchemas: { value: schema },
     }))).not.toThrow()
+  })
+
+  it.each([
+    [
+      'unknown object field',
+      [{ title: 'Known', extra: true }],
+    ],
+    [
+      'missing required object field',
+      [{ featured: true }],
+    ],
+    [
+      'list over its maximum',
+      [{ title: 'One' }, { title: 'Two' }, { title: 'Three' }],
+    ],
+  ])('rejects structured default props with %s', (_name, value) => {
+    expect(() => new ComponentRegistry().register(descriptor('content.structured', {
+      defaultProps: { value },
+      propertySchemas: {
+        value: {
+          kind: 'list',
+          maxItems: 2,
+          item: {
+            kind: 'object',
+            fields: {
+              title: { kind: 'text', required: true, maxLength: 40 },
+              featured: { kind: 'boolean' },
+            },
+          },
+        },
+      },
+    }))).toThrow(/invalid/i)
+  })
+
+  it('rejects structured schemas beyond the supported nesting depth', () => {
+    let nested: ComponentPropertySchema = {
+      kind: 'text',
+      required: false,
+      maxLength: 10,
+    }
+    for (let index = 0; index < 9; index += 1) {
+      nested = { kind: 'list', maxItems: 1, item: nested }
+    }
+
+    expect(() => new ComponentRegistry().register(descriptor('content.deep', {
+      defaultProps: { value: [] },
+      propertySchemas: { value: nested },
+    }))).toThrow(/depth/i)
+  })
+
+  it('returns false for an uninspectable structured runtime value', () => {
+    const hostile = new Proxy([], {
+      getPrototypeOf() {
+        throw new Error('prototype trap')
+      },
+    })
+    const schema: ComponentPropertySchema = {
+      kind: 'list',
+      maxItems: 1,
+      item: { kind: 'boolean' },
+    }
+
+    expect(() => componentPropertyValueMatches(schema, hostile)).not.toThrow()
+    expect(componentPropertyValueMatches(schema, hostile)).toBe(false)
   })
 
   it('owns property, effect, and accessibility metadata', () => {
@@ -134,6 +214,26 @@ describe('ComponentRegistry', () => {
       propertySchemas: { tone: { values: ['calm'] } },
       allowedEffects: ['reveal'],
       accessibility: { label: 'Card' },
+    })
+  })
+
+  it('owns nested structured property schemas', () => {
+    const registry = new ComponentRegistry()
+    const item: ComponentPropertySchema = {
+      kind: 'object',
+      fields: { title: { kind: 'text', required: true, maxLength: 40 } },
+    }
+    const source = descriptor('content.structured-owned', {
+      defaultProps: { items: [] },
+      propertySchemas: { items: { kind: 'list', maxItems: 3, item } },
+    })
+    registry.register(source)
+    if (item.kind !== 'object') throw new Error('test schema is not an object')
+    item.fields.title = { kind: 'boolean' }
+
+    expect(registry.get('content.structured-owned', 1)?.propertySchemas.items).toMatchObject({
+      kind: 'list',
+      item: { kind: 'object', fields: { title: { kind: 'text' } } },
     })
   })
 

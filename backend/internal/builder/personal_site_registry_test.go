@@ -140,6 +140,61 @@ func TestPersonalSiteHeroDescriptorHasExactPackageMetadata(t *testing.T) {
 	}
 }
 
+func TestPersonalSiteRegistryIncludesCoreContentContracts(t *testing.T) {
+	registry := PersonalSiteRegistry()
+	ids := []string{"site-header", "site-footer", "profile-summary", "project-list", "case-study", "resume-timeline", "skill-matrix", "note-list", "contact-panel", "media-gallery"}
+	for _, id := range ids {
+		descriptor, ok := registry.Get(id, 1)
+		if !ok {
+			t.Fatalf("core descriptor %s@1 is missing", id)
+		}
+		if descriptor.NodeKind != NodeComponent || len(descriptor.AllowedParents) == 0 || len(descriptor.PropertySchemas) == 0 || len(descriptor.AllowedEffects) == 0 {
+			t.Fatalf("core descriptor %s has incomplete contract: %#v", id, descriptor)
+		}
+		if descriptor.Accessibility.Label == "" || !descriptor.Accessibility.KeyboardOperable || descriptor.PerformanceTier < 1 || descriptor.PerformanceTier > 3 {
+			t.Fatalf("core descriptor %s has invalid metadata: %#v", id, descriptor)
+		}
+	}
+	projects, _ := registry.Get("project-list", 1)
+	projectSchema := projects.PropertySchemas["projects"]
+	if projectSchema.Kind != PropertyList || projectSchema.MaxItems != 24 || projectSchema.Item == nil || projectSchema.Item.Kind != PropertyObject {
+		t.Fatalf("project list schema is not structured: %#v", projectSchema)
+	}
+	if !registry.CanPlace("project-list", "layout.container", "default") || !registry.CanPlace("site-header", "layout.slot", "default") {
+		t.Fatal("core component placement contract is incomplete")
+	}
+}
+
+func TestPersonalSiteRegistryValidatesStructuredCoreProps(t *testing.T) {
+	document := FixtureDocument()
+	hero, ok := locate(&document, "hero-main")
+	if !ok {
+		t.Fatal("hero fixture is missing")
+	}
+	hero.node.ComponentType = "project-list"
+	hero.node.Props = map[string]any{
+		"heading": "Selected work",
+		"projects": []any{map[string]any{
+			"slug": "atlas", "title": "Atlas", "summary": "A valid project.", "year": "2026",
+		}},
+	}
+	hero.node.Effects = nil
+	hero.node.Children = map[string][]*Node{}
+	if errors := ValidateDocument(document, PersonalSiteRegistry()); len(errors) != 0 {
+		t.Fatalf("valid structured core props rejected: %+v", errors)
+	}
+	hero.node.Props["projects"] = []any{map[string]any{
+		"slug": "atlas", "title": "Atlas", "summary": "A valid project.", "year": "2026", "rawHtml": "<script>",
+	}}
+	errors := ValidateDocument(document, PersonalSiteRegistry())
+	for _, validationError := range errors {
+		if validationError.Code == "component_property_invalid" {
+			return
+		}
+	}
+	t.Fatalf("structured unknown property was not rejected: %+v", errors)
+}
+
 func TestComponentRegistryAcceptsCompletePropertySchemaUnion(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -151,6 +206,14 @@ func TestComponentRegistryAcceptsCompletePropertySchemaUnion(t *testing.T) {
 		{"boolean", PropertySchema{Kind: PropertyBoolean}, true},
 		{"enum", PropertySchema{Kind: PropertyEnum, Values: []string{"a", "b"}}, "a"},
 		{"asset", PropertySchema{Kind: PropertyAsset, Kinds: []string{"image", "svg"}}, "asset_hero"},
+		{"object", PropertySchema{Kind: PropertyObject, Fields: map[string]PropertySchema{
+			"title":    {Kind: PropertyText, Required: true, MaxLength: 40},
+			"featured": {Kind: PropertyBoolean},
+		}}, map[string]any{"title": "Typed object", "featured": true}},
+		{"list", PropertySchema{Kind: PropertyList, MaxItems: 3, Item: &PropertySchema{
+			Kind:   PropertyObject,
+			Fields: map[string]PropertySchema{"title": {Kind: PropertyText, Required: true, MaxLength: 40}},
+		}}, []any{map[string]any{"title": "Typed list item"}}},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -161,5 +224,64 @@ func TestComponentRegistryAcceptsCompletePropertySchemaUnion(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestComponentRegistryRejectsInvalidStructuredPropertyValues(t *testing.T) {
+	schema := PropertySchema{Kind: PropertyList, MaxItems: 2, Item: &PropertySchema{
+		Kind: PropertyObject,
+		Fields: map[string]PropertySchema{
+			"title":    {Kind: PropertyText, Required: true, MaxLength: 40},
+			"featured": {Kind: PropertyBoolean},
+		},
+	}}
+	cases := map[string]any{
+		"unknown object field":          []any{map[string]any{"title": "Known", "extra": true}},
+		"missing required object field": []any{map[string]any{"featured": true}},
+		"list over its maximum":         []any{map[string]any{"title": "One"}, map[string]any{"title": "Two"}, map[string]any{"title": "Three"}},
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			descriptor := testComponentDescriptor("content.structured")
+			descriptor.DefaultProps = map[string]any{"value": value}
+			descriptor.PropertySchemas = map[string]PropertySchema{"value": schema}
+			if err := NewRegistry().Register(descriptor); err == nil {
+				t.Fatal("invalid structured property value was accepted")
+			}
+		})
+	}
+}
+
+func TestComponentRegistryRejectsPropertySchemaBeyondMaximumDepth(t *testing.T) {
+	schema := PropertySchema{Kind: PropertyText, MaxLength: 10}
+	for range 9 {
+		child := schema
+		schema = PropertySchema{Kind: PropertyList, MaxItems: 1, Item: &child}
+	}
+	descriptor := testComponentDescriptor("content.deep")
+	descriptor.DefaultProps = map[string]any{"value": []any{}}
+	descriptor.PropertySchemas = map[string]PropertySchema{"value": schema}
+	if err := NewRegistry().Register(descriptor); err == nil {
+		t.Fatal("over-deep property schema was accepted")
+	}
+}
+
+func TestComponentRegistryOwnsStructuredPropertySchemas(t *testing.T) {
+	item := PropertySchema{Kind: PropertyObject, Fields: map[string]PropertySchema{
+		"title": {Kind: PropertyText, Required: true, MaxLength: 40},
+	}}
+	descriptor := testComponentDescriptor("content.structured-owned")
+	descriptor.DefaultProps = map[string]any{"items": []any{}}
+	descriptor.PropertySchemas = map[string]PropertySchema{
+		"items": {Kind: PropertyList, MaxItems: 3, Item: &item},
+	}
+	registry := NewRegistry()
+	if err := registry.Register(descriptor); err != nil {
+		t.Fatal(err)
+	}
+	item.Fields["title"] = PropertySchema{Kind: PropertyBoolean}
+	stored, ok := registry.Get("content.structured-owned", 1)
+	if !ok || stored.PropertySchemas["items"].Item.Fields["title"].Kind != PropertyText {
+		t.Fatalf("registry leaked structured schema mutation: %#v", stored.PropertySchemas)
 	}
 }

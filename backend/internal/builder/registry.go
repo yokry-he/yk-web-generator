@@ -28,7 +28,13 @@ const (
 	PropertyBoolean PropertyKind = "boolean"
 	PropertyEnum    PropertyKind = "enum"
 	PropertyAsset   PropertyKind = "asset"
+	PropertyObject  PropertyKind = "object"
+	PropertyList    PropertyKind = "list"
 )
+
+const maxPropertySchemaDepth = 8
+const maxPropertyObjectFields = 100
+const maxPropertyListItems = 1000
 
 // PropertySchema is the persistence-safe union used by both package registries
 // and server document validation. Only the fields belonging to Kind are valid.
@@ -40,6 +46,9 @@ type PropertySchema struct {
 	Max       float64
 	Values    []string
 	Kinds     []string
+	Fields    map[string]PropertySchema
+	MaxItems  int
+	Item      *PropertySchema
 }
 
 func (s PropertySchema) MarshalJSON() ([]byte, error) {
@@ -70,23 +79,46 @@ func (s PropertySchema) MarshalJSON() ([]byte, error) {
 			Kind  PropertyKind `json:"kind"`
 			Kinds []string     `json:"kinds"`
 		}{s.Kind, s.Kinds})
+	case PropertyObject:
+		return json.Marshal(struct {
+			Kind   PropertyKind              `json:"kind"`
+			Fields map[string]PropertySchema `json:"fields"`
+		}{s.Kind, s.Fields})
+	case PropertyList:
+		return json.Marshal(struct {
+			Kind     PropertyKind    `json:"kind"`
+			MaxItems int             `json:"maxItems"`
+			Item     *PropertySchema `json:"item"`
+		}{s.Kind, s.MaxItems, s.Item})
 	default:
 		return nil, fmt.Errorf("invalid property schema kind %q", s.Kind)
 	}
 }
 
 func (s *PropertySchema) UnmarshalJSON(data []byte) error {
+	next, err := unmarshalPropertySchema(data, 0)
+	if err != nil {
+		return err
+	}
+	*s = next
+	return nil
+}
+
+func unmarshalPropertySchema(data []byte, depth int) (PropertySchema, error) {
+	if depth > maxPropertySchemaDepth {
+		return PropertySchema{}, fmt.Errorf("maximum property schema depth exceeded")
+	}
 	var discriminator struct {
 		Kind PropertyKind `json:"kind"`
 	}
 	if err := unmarshalJSONUseNumber(data, &discriminator); err != nil {
-		return err
+		return PropertySchema{}, err
 	}
 	var next PropertySchema
 	switch discriminator.Kind {
 	case PropertyText:
 		if err := requireJSONFields(data, "text property schema", "kind", "required", "maxLength"); err != nil {
-			return err
+			return PropertySchema{}, err
 		}
 		var wire struct {
 			Kind      PropertyKind `json:"kind"`
@@ -94,12 +126,12 @@ func (s *PropertySchema) UnmarshalJSON(data []byte) error {
 			MaxLength int          `json:"maxLength"`
 		}
 		if err := unmarshalJSONUseNumber(data, &wire); err != nil {
-			return err
+			return PropertySchema{}, err
 		}
 		next = PropertySchema{Kind: wire.Kind, Required: wire.Required, MaxLength: wire.MaxLength}
 	case PropertyNumber:
 		if err := requireJSONFields(data, "number property schema", "kind", "min", "max"); err != nil {
-			return err
+			return PropertySchema{}, err
 		}
 		var wire struct {
 			Kind PropertyKind `json:"kind"`
@@ -107,43 +139,87 @@ func (s *PropertySchema) UnmarshalJSON(data []byte) error {
 			Max  float64      `json:"max"`
 		}
 		if err := unmarshalJSONUseNumber(data, &wire); err != nil {
-			return err
+			return PropertySchema{}, err
 		}
 		next = PropertySchema{Kind: wire.Kind, Min: wire.Min, Max: wire.Max}
 	case PropertyBoolean:
 		if err := requireJSONFields(data, "boolean property schema", "kind"); err != nil {
-			return err
+			return PropertySchema{}, err
 		}
 		next.Kind = discriminator.Kind
 	case PropertyEnum:
 		if err := requireJSONFields(data, "enum property schema", "kind", "values"); err != nil {
-			return err
+			return PropertySchema{}, err
 		}
 		var wire struct {
 			Kind   PropertyKind `json:"kind"`
 			Values []string     `json:"values"`
 		}
 		if err := unmarshalJSONUseNumber(data, &wire); err != nil {
-			return err
+			return PropertySchema{}, err
 		}
 		next = PropertySchema{Kind: wire.Kind, Values: wire.Values}
 	case PropertyAsset:
 		if err := requireJSONFields(data, "asset property schema", "kind", "kinds"); err != nil {
-			return err
+			return PropertySchema{}, err
 		}
 		var wire struct {
 			Kind  PropertyKind `json:"kind"`
 			Kinds []string     `json:"kinds"`
 		}
 		if err := unmarshalJSONUseNumber(data, &wire); err != nil {
-			return err
+			return PropertySchema{}, err
 		}
 		next = PropertySchema{Kind: wire.Kind, Kinds: wire.Kinds}
+	case PropertyObject:
+		if err := requireJSONFields(data, "object property schema", "kind", "fields"); err != nil {
+			return PropertySchema{}, err
+		}
+		var wire struct {
+			Kind   PropertyKind               `json:"kind"`
+			Fields map[string]json.RawMessage `json:"fields"`
+		}
+		if err := unmarshalJSONUseNumber(data, &wire); err != nil {
+			return PropertySchema{}, err
+		}
+		if wire.Fields == nil {
+			return PropertySchema{}, fmt.Errorf("object property schema fields must be an object")
+		}
+		next = PropertySchema{Kind: wire.Kind, Fields: make(map[string]PropertySchema, len(wire.Fields))}
+		for name, raw := range wire.Fields {
+			if string(raw) == "null" {
+				return PropertySchema{}, fmt.Errorf("object property schema field %q cannot be null", name)
+			}
+			field, err := unmarshalPropertySchema(raw, depth+1)
+			if err != nil {
+				return PropertySchema{}, fmt.Errorf("object property schema field %q: %w", name, err)
+			}
+			next.Fields[name] = field
+		}
+	case PropertyList:
+		if err := requireJSONFields(data, "list property schema", "kind", "maxItems", "item"); err != nil {
+			return PropertySchema{}, err
+		}
+		var wire struct {
+			Kind     PropertyKind    `json:"kind"`
+			MaxItems int             `json:"maxItems"`
+			Item     json.RawMessage `json:"item"`
+		}
+		if err := unmarshalJSONUseNumber(data, &wire); err != nil {
+			return PropertySchema{}, err
+		}
+		if len(wire.Item) == 0 || string(wire.Item) == "null" {
+			return PropertySchema{}, fmt.Errorf("list property schema item is required")
+		}
+		item, err := unmarshalPropertySchema(wire.Item, depth+1)
+		if err != nil {
+			return PropertySchema{}, fmt.Errorf("list property schema item: %w", err)
+		}
+		next = PropertySchema{Kind: wire.Kind, MaxItems: wire.MaxItems, Item: &item}
 	default:
-		return fmt.Errorf("invalid property schema kind %q", discriminator.Kind)
+		return PropertySchema{}, fmt.Errorf("invalid property schema kind %q", discriminator.Kind)
 	}
-	*s = next
-	return nil
+	return next, nil
 }
 
 type AccessibilityDescriptor struct {
@@ -434,36 +510,12 @@ func duplicateOrBlank(values []string) bool {
 }
 
 func validatePropertySchemas(d ComponentDescriptor) error {
-	assetKinds := map[string]bool{"image": true, "video": true, "svg": true, "model": true, "hdr": true}
 	for property, schema := range d.PropertySchemas {
 		if strings.TrimSpace(property) == "" {
 			return fmt.Errorf("descriptor %s has empty property name", d.Type)
 		}
-		switch schema.Kind {
-		case PropertyText:
-			if schema.MaxLength <= 0 || schema.MaxLength > maxSafeInteger {
-				return fmt.Errorf("invalid text property schema %s for %s", property, d.Type)
-			}
-		case PropertyNumber:
-			if math.IsNaN(schema.Min) || math.IsInf(schema.Min, 0) || math.IsNaN(schema.Max) || math.IsInf(schema.Max, 0) || schema.Min > schema.Max {
-				return fmt.Errorf("invalid number property schema %s for %s", property, d.Type)
-			}
-		case PropertyBoolean:
-		case PropertyEnum:
-			if len(schema.Values) == 0 || duplicateOrBlank(schema.Values) {
-				return fmt.Errorf("invalid enum property schema %s for %s", property, d.Type)
-			}
-		case PropertyAsset:
-			if len(schema.Kinds) == 0 || duplicateOrBlank(schema.Kinds) {
-				return fmt.Errorf("invalid asset property schema %s for %s", property, d.Type)
-			}
-			for _, kind := range schema.Kinds {
-				if !assetKinds[kind] {
-					return fmt.Errorf("invalid asset kind %s for %s", kind, property)
-				}
-			}
-		default:
-			return fmt.Errorf("invalid property schema kind %s for %s", schema.Kind, property)
+		if err := validatePropertySchema(schema, property, d.Type, 0); err != nil {
+			return err
 		}
 	}
 	for property, value := range d.DefaultProps {
@@ -485,26 +537,125 @@ func validatePropertySchemas(d ComponentDescriptor) error {
 	return nil
 }
 
-func propertyValueMatches(schema PropertySchema, value any) bool {
+func validatePropertySchema(schema PropertySchema, property, component string, depth int) error {
+	if depth > maxPropertySchemaDepth {
+		return fmt.Errorf("property schema %s for %s exceeds maximum depth", property, component)
+	}
+	assetKinds := map[string]bool{"image": true, "video": true, "svg": true, "model": true, "hdr": true}
 	switch schema.Kind {
 	case PropertyText:
-		text, ok := value.(string)
-		return ok && len(utf16.Encode([]rune(text))) <= schema.MaxLength && (!schema.Required || strings.TrimSpace(text) != "")
+		if schema.MaxLength <= 0 || schema.MaxLength > maxSafeInteger {
+			return fmt.Errorf("invalid text property schema %s for %s", property, component)
+		}
 	case PropertyNumber:
-		number, ok := finiteNumber(value)
-		return ok && number >= schema.Min && number <= schema.Max
+		if math.IsNaN(schema.Min) || math.IsInf(schema.Min, 0) || math.IsNaN(schema.Max) || math.IsInf(schema.Max, 0) || schema.Min > schema.Max {
+			return fmt.Errorf("invalid number property schema %s for %s", property, component)
+		}
 	case PropertyBoolean:
-		_, ok := value.(bool)
-		return ok
 	case PropertyEnum:
-		text, ok := value.(string)
-		return ok && contains(schema.Values, text)
+		if len(schema.Values) == 0 || duplicateOrBlank(schema.Values) {
+			return fmt.Errorf("invalid enum property schema %s for %s", property, component)
+		}
 	case PropertyAsset:
-		text, ok := value.(string)
-		return ok && strings.TrimSpace(text) != ""
+		if len(schema.Kinds) == 0 || duplicateOrBlank(schema.Kinds) {
+			return fmt.Errorf("invalid asset property schema %s for %s", property, component)
+		}
+		for _, kind := range schema.Kinds {
+			if !assetKinds[kind] {
+				return fmt.Errorf("invalid asset kind %s for %s", kind, property)
+			}
+		}
+	case PropertyObject:
+		if len(schema.Fields) == 0 || len(schema.Fields) > maxPropertyObjectFields {
+			return fmt.Errorf("invalid object property schema %s for %s", property, component)
+		}
+		for field, fieldSchema := range schema.Fields {
+			if strings.TrimSpace(field) == "" {
+				return fmt.Errorf("invalid object field name in %s for %s", property, component)
+			}
+			if err := validatePropertySchema(fieldSchema, property+"."+field, component, depth+1); err != nil {
+				return err
+			}
+		}
+	case PropertyList:
+		if schema.MaxItems <= 0 || schema.MaxItems > maxPropertyListItems || schema.Item == nil {
+			return fmt.Errorf("invalid list property schema %s for %s", property, component)
+		}
+		if err := validatePropertySchema(*schema.Item, property+"[]", component, depth+1); err != nil {
+			return err
+		}
 	default:
-		return false
+		return fmt.Errorf("invalid property schema kind %s for %s", schema.Kind, property)
 	}
+	return nil
+}
+
+func propertyValueMatches(schema PropertySchema, value any) bool {
+	type propertyValueTask struct {
+		schema PropertySchema
+		value  any
+	}
+	work := []propertyValueTask{{schema: schema, value: value}}
+	for len(work) > 0 {
+		current := work[len(work)-1]
+		work = work[:len(work)-1]
+		switch current.schema.Kind {
+		case PropertyText:
+			text, ok := current.value.(string)
+			if !ok || len(utf16.Encode([]rune(text))) > current.schema.MaxLength || (current.schema.Required && strings.TrimSpace(text) == "") {
+				return false
+			}
+		case PropertyNumber:
+			number, ok := finiteNumber(current.value)
+			if !ok || number < current.schema.Min || number > current.schema.Max {
+				return false
+			}
+		case PropertyBoolean:
+			if _, ok := current.value.(bool); !ok {
+				return false
+			}
+		case PropertyEnum:
+			text, ok := current.value.(string)
+			if !ok || !contains(current.schema.Values, text) {
+				return false
+			}
+		case PropertyAsset:
+			text, ok := current.value.(string)
+			if !ok || strings.TrimSpace(text) == "" {
+				return false
+			}
+		case PropertyObject:
+			object, ok := current.value.(map[string]any)
+			if !ok {
+				return false
+			}
+			for field, fieldValue := range object {
+				fieldSchema, exists := current.schema.Fields[field]
+				if !exists {
+					return false
+				}
+				work = append(work, propertyValueTask{schema: fieldSchema, value: fieldValue})
+			}
+			for field, fieldSchema := range current.schema.Fields {
+				if fieldSchema.Kind == PropertyText && fieldSchema.Required {
+					if _, exists := object[field]; !exists {
+						return false
+					}
+				}
+			}
+		case PropertyList:
+			items, ok := current.value.([]any)
+			if !ok || len(items) > current.schema.MaxItems || current.schema.Item == nil {
+				return false
+			}
+			for _, item := range items {
+				work = append(work, propertyValueTask{schema: *current.schema.Item, value: item})
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func finiteNumber(value any) (float64, bool) {
@@ -538,9 +689,7 @@ func cloneDescriptor(d ComponentDescriptor) (ComponentDescriptor, error) {
 	sourceSchemas := d.PropertySchemas
 	d.PropertySchemas = make(map[string]PropertySchema, len(sourceSchemas))
 	for name, schema := range sourceSchemas {
-		schema.Values = append([]string(nil), schema.Values...)
-		schema.Kinds = append([]string(nil), schema.Kinds...)
-		d.PropertySchemas[name] = schema
+		d.PropertySchemas[name] = clonePropertySchema(schema)
 	}
 	d.AllowedEffects = append([]string{}, d.AllowedEffects...)
 	parents := make([]string, len(d.AllowedParents))
@@ -558,4 +707,21 @@ func cloneDescriptor(d ComponentDescriptor) (ComponentDescriptor, error) {
 	}
 	d.Slots = slots
 	return d, nil
+}
+
+func clonePropertySchema(schema PropertySchema) PropertySchema {
+	schema.Values = append([]string(nil), schema.Values...)
+	schema.Kinds = append([]string(nil), schema.Kinds...)
+	if schema.Fields != nil {
+		fields := make(map[string]PropertySchema, len(schema.Fields))
+		for name, field := range schema.Fields {
+			fields[name] = clonePropertySchema(field)
+		}
+		schema.Fields = fields
+	}
+	if schema.Item != nil {
+		item := clonePropertySchema(*schema.Item)
+		schema.Item = &item
+	}
+	return schema
 }

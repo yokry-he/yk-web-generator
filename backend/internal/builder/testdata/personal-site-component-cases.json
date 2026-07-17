@@ -71,14 +71,26 @@
           "score": 10,
           "featured": true,
           "tone": "calm",
-          "cover": "asset_cover"
+          "cover": "asset_cover",
+          "projects": [{ "title": "Typed project", "featured": true }]
         },
         "propertySchemas": {
           "title": { "kind": "text", "required": true, "maxLength": 20 },
           "score": { "kind": "number", "min": 0, "max": 10 },
           "featured": { "kind": "boolean" },
           "tone": { "kind": "enum", "values": ["calm", "bold"] },
-          "cover": { "kind": "asset", "kinds": ["image", "svg"] }
+          "cover": { "kind": "asset", "kinds": ["image", "svg"] },
+          "projects": {
+            "kind": "list",
+            "maxItems": 3,
+            "item": {
+              "kind": "object",
+              "fields": {
+                "title": { "kind": "text", "required": true, "maxLength": 40 },
+                "featured": { "kind": "boolean" }
+              }
+            }
+          }
         },
         "allowedEffects": ["scroll-reveal"],
         "accessibility": {
@@ -87,6 +99,27 @@
           "keyboardOperable": true
         },
         "performanceTier": 3
+      }
+    },
+    {
+      "name": "structured property unknown field",
+      "valid": false,
+      "descriptor": {
+        "type": "content.structured-extra",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": { "item": { "title": "Known", "extra": true } },
+        "propertySchemas": {
+          "item": {
+            "kind": "object",
+            "fields": { "title": { "kind": "text", "required": true, "maxLength": 20 } }
+          }
+        },
+        "allowedEffects": [],
+        "accessibility": { "label": "Structured", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1
       }
     },
     {
