@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter, isNavigationFailure } from 'vue-router'
 
 import { createBuilderFixture } from '../features/builder/core/fixtures'
 import { workspaceContextKey, type WorkspaceContext } from '../features/workspace/workspaceContext'
@@ -402,20 +403,62 @@ describe('TemplatesView Builder catalog', () => {
     const official = wrapper.get('[data-builder-tab="official"]')
     const personal = wrapper.get('[data-builder-tab="personal"]')
     expect(official.attributes('id')).toBe('builder-template-tab-official')
-    expect(official.attributes('aria-controls')).toBe('builder-template-panel-official')
-    expect(personal.attributes('aria-controls')).toBe('builder-template-panel-personal')
+    expect(official.attributes('aria-controls')).toBe('builder-template-panel')
+    expect(personal.attributes('aria-controls')).toBe('builder-template-panel')
     expect(wrapper.get('[role="tabpanel"]').attributes()).toMatchObject({
-      id: 'builder-template-panel-official',
+      id: 'builder-template-panel',
       'aria-labelledby': 'builder-template-tab-official',
     })
 
     await personal.trigger('click')
     await flushPromises()
-    expect(wrapper.find('#builder-template-panel-official').exists()).toBe(false)
+    expect(wrapper.find('#builder-template-panel').exists()).toBe(true)
     expect(wrapper.get('[role="tabpanel"]').attributes()).toMatchObject({
-      id: 'builder-template-panel-personal',
+      id: 'builder-template-panel',
       'aria-labelledby': 'builder-template-tab-personal',
     })
+  })
+
+  it('treats a resolved Vue Router navigation failure as retryable navigation only', async () => {
+    const guardedRouter = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/blocked', component: { template: '<div />' } },
+      ],
+    })
+    await guardedRouter.push('/')
+    guardedRouter.beforeEach((to) => to.path === '/blocked' ? false : true)
+    const navigationFailure = await guardedRouter.replace('/blocked')
+    expect(isNavigationFailure(navigationFailure)).toBe(true)
+
+    const context = workspace()
+    context.router.replace = vi
+      .fn()
+      .mockResolvedValueOnce(navigationFailure)
+      .mockResolvedValueOnce(undefined)
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ templates: [summary()] }))
+      .mockResolvedValueOnce(jsonResponse(cloneBody(), {
+        status: 201,
+        headers: { ETag: '"builder-bdoc_created-r0"' },
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView(context)
+    await flushPromises()
+    await button(wrapper, '开始使用').trigger('click')
+    await wrapper.get('.start-template-dialog input').setValue('导航失败项目')
+    await button(wrapper, '创建并编辑').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('项目已创建，跳转失败')
+    expect(wrapper.text()).not.toContain('修改后重新开始')
+    await button(wrapper, '重试跳转').trigger('click')
+    await flushPromises()
+    const cloneRequests = fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'POST')
+    expect(cloneRequests).toHaveLength(1)
+    expect(context.router.replace).toHaveBeenCalledTimes(2)
   })
 
   it('shows sanitized catalog errors with safe request IDs and retries', async () => {
@@ -489,7 +532,63 @@ describe('TemplatesView Builder catalog', () => {
     expect(context.router.replace).toHaveBeenCalledWith({ name: 'projects' })
   })
 
-  it('closes an active operation and ignores its late success when authentication changes', async () => {
+  it('preserves a failed operation across non-empty token rotation and retries with the new token', async () => {
+    const context = workspace({ token: 'token-before' })
+    let cloneAttempts = 0
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        cloneAttempts += 1
+        return Promise.resolve(cloneAttempts === 1
+          ? jsonResponse({ error: { code: 'unavailable', message: 'temporary' } }, { status: 503 })
+          : jsonResponse(cloneBody(), { status: 201 }))
+      }
+      return Promise.resolve(jsonResponse({ templates: [summary()] }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView(context)
+    await flushPromises()
+    await button(wrapper, '开始使用').trigger('click')
+    await wrapper.get('.start-template-dialog input').setValue('令牌刷新项目')
+    await button(wrapper, '创建并编辑').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Builder 服务暂时不可用')
+
+    context.platformToken.value = 'token-after'
+    await flushPromises()
+    expect(wrapper.find('.start-template-dialog').exists()).toBe(true)
+    await button(wrapper, '重试').trigger('click')
+    await flushPromises()
+
+    const cloneRequests = fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')
+    expect(cloneRequests).toHaveLength(2)
+    expect(new Headers(cloneRequests[0]![1]?.headers).get('Idempotency-Key')).toBe(
+      new Headers(cloneRequests[1]![1]?.headers).get('Idempotency-Key'),
+    )
+    expect(new Headers(cloneRequests[1]![1]?.headers).get('Authorization')).toBe('Bearer token-after')
+  })
+
+  it('reopens the same pending operation without issuing another clone request', async () => {
+    const context = workspace()
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ templates: [summary()] }))
+      .mockImplementationOnce(() => new Promise<Response>(() => {}))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView(context)
+    await flushPromises()
+    await button(wrapper, '开始使用').trigger('click')
+    await wrapper.get('.start-template-dialog input').setValue('重开项目')
+    await button(wrapper, '创建并编辑').trigger('click')
+    await wrapper.get('.n-card-header__close').trigger('click')
+    await flushPromises()
+
+    await button(wrapper, '开始使用').trigger('click')
+    expect(button(wrapper, '创建并编辑').attributes('disabled')).toBeDefined()
+    const cloneRequests = fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')
+    expect(cloneRequests).toHaveLength(1)
+  })
+
+  it('clears a hidden operation and ignores its late success when authentication changes', async () => {
     const context = workspace()
     let resolveClone!: (response: Response) => void
     const fetchMock = vi
@@ -502,6 +601,8 @@ describe('TemplatesView Builder catalog', () => {
     await button(wrapper, '开始使用').trigger('click')
     await wrapper.get('.start-template-dialog input').setValue('旧会话项目')
     await button(wrapper, '创建并编辑').trigger('click')
+    await wrapper.get('.n-card-header__close').trigger('click')
+    await flushPromises()
     context.platformSession.value = null
     await flushPromises()
     resolveClone(jsonResponse(cloneBody(), {

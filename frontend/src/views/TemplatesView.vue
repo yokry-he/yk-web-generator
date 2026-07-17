@@ -12,6 +12,7 @@ import {
   NTag,
 } from "naive-ui";
 import type { DataTableColumns } from "naive-ui";
+import { isNavigationFailure } from "vue-router";
 import TableActionGroup, {
   type TableActionItem,
 } from "../components/TableActionGroup.vue";
@@ -63,6 +64,7 @@ const builderLimitReached = ref(false);
 const builderRetryGeneration = ref(0);
 const startDialogOpen = ref(false);
 const startTemplate = ref<BuilderTemplateSummary | null>(null);
+const startSessionIdentity = ref(0);
 const startTrigger = ref<HTMLElement | undefined>(undefined);
 const builderTabList = ref<HTMLElement | null>(null);
 const safeRequestIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -294,20 +296,20 @@ function openStartDialog(template: BuilderTemplateSummary, event: MouseEvent) {
 
 function updateStartDialogOpen(show: boolean) {
   startDialogOpen.value = show;
-  if (!show) startTemplate.value = null;
 }
 
 async function replaceAfterClone(
   destination: StartTemplateDestination,
   documentId: string
 ) {
-  if (destination === "edit") {
-    await router.replace({
-      name: "builder-editor",
-      params: { documentId },
-    });
-  } else {
-    await router.replace({ name: "projects" });
+  const result = destination === "edit"
+    ? await router.replace({
+        name: "builder-editor",
+        params: { documentId },
+      })
+    : await router.replace({ name: "projects" });
+  if (isNavigationFailure(result)) {
+    throw new Error("BUILDER_TEMPLATE_NAVIGATION_FAILED");
   }
 }
 
@@ -323,15 +325,19 @@ watch(
   { immediate: true }
 );
 
+const builderAuthAvailable = computed(() =>
+  platformToken.value.trim() !== "" && builderActorId.value !== ""
+);
+
 watch(
-  [() => platformToken.value, builderActorId, canEditBuilderTemplates],
-  ([token, actor, canEdit], [previousToken, previousActor]) => {
-    if (
-      startDialogOpen.value &&
-      (!canEdit || token.trim() === "" || actor === "" ||
-        token !== previousToken || actor !== previousActor)
-    ) {
-      updateStartDialogOpen(false);
+  [builderActorId, builderAuthAvailable, canEditBuilderTemplates],
+  ([actor, authAvailable, canEdit], [previousActor, previousAuthAvailable]) => {
+    const scopeInvalidated = actor !== previousActor ||
+      (previousAuthAvailable && !authAvailable) || !canEdit;
+    if (scopeInvalidated) {
+      startSessionIdentity.value += 1;
+      startDialogOpen.value = false;
+      startTemplate.value = null;
     }
   }
 );
@@ -617,7 +623,7 @@ function openTemplateExample(template: TemplateOption) {
           id="builder-template-tab-official"
           data-builder-tab="official"
           role="tab"
-          aria-controls="builder-template-panel-official"
+          aria-controls="builder-template-panel"
           :type="builderTab === 'official' ? 'primary' : 'default'"
           :aria-selected="builderTab === 'official'"
           :tabindex="builderTab === 'official' ? 0 : -1"
@@ -629,7 +635,7 @@ function openTemplateExample(template: TemplateOption) {
           id="builder-template-tab-personal"
           data-builder-tab="personal"
           role="tab"
-          aria-controls="builder-template-panel-personal"
+          aria-controls="builder-template-panel"
           :type="builderTab === 'personal' ? 'primary' : 'default'"
           :aria-selected="builderTab === 'personal'"
           :tabindex="builderTab === 'personal' ? 0 : -1"
@@ -640,7 +646,7 @@ function openTemplateExample(template: TemplateOption) {
       </div>
 
       <div
-        :id="`builder-template-panel-${builderTab}`"
+        id="builder-template-panel"
         :key="builderTab"
         class="builder-template-catalog__panel"
         role="tabpanel"
@@ -982,6 +988,7 @@ function openTemplateExample(template: TemplateOption) {
       :template="startTemplate"
       :clone-template="canEditBuilderTemplates ? builderApi.cloneTemplate.bind(builderApi) : undefined"
       :replace-route="replaceAfterClone"
+      :session-identity="startSessionIdentity"
       :return-focus="startTrigger"
       @update:show="updateStartDialogOpen"
     />

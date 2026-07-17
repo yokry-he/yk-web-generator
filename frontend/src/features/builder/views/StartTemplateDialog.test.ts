@@ -33,6 +33,7 @@ function mountDialog(options: {
   cloneTemplate?: BuilderApiClient['cloneTemplate']
   keys?: string[]
   selectedTemplate?: TemplateSummary
+  sessionIdentity?: number
   returnFocus?: HTMLElement
   replaceRoute?: (destination: 'edit' | 'projects', documentId: string) => void | Promise<void>
 } = {}) {
@@ -49,6 +50,7 @@ function mountDialog(options: {
       replaceRoute,
       createOperationKey: () => keys[keyIndex++] ?? keys.at(-1)!,
       returnFocus: options.returnFocus,
+      sessionIdentity: options.sessionIdentity ?? 0,
     },
     global: {
       stubs: { teleport: true },
@@ -138,15 +140,15 @@ describe('StartTemplateDialog', () => {
     )).toBe(false)
   })
 
-  it('can close through the real close control while pending and reopen a new operation', async () => {
+  it('closes and reopens the same pending clone without starting another operation', async () => {
     let resolveFirst!: (value: ReturnType<typeof cloneResult>) => void
     const cloneTemplate = vi
       .fn()
       .mockImplementationOnce(() => new Promise<ReturnType<typeof cloneResult>>((resolve) => {
         resolveFirst = resolve
       }))
-      .mockResolvedValueOnce(cloneResult('bdoc_reopened'))
     const trigger = document.createElement('button')
+    const focusSpy = vi.spyOn(trigger, 'focus')
     document.body.append(trigger)
     const { wrapper, replaceRoute } = mountDialog({
       cloneTemplate,
@@ -161,25 +163,70 @@ describe('StartTemplateDialog', () => {
     expect(modal.props('closeOnEsc')).toBe(true)
     const closeControl = wrapper.get('.n-card-header__close')
     await closeControl.trigger('click')
-    expect(wrapper.emitted('update:show')?.at(-1)).toEqual([false])
+    await closeControl.trigger('click')
+    expect(wrapper.emitted('update:show')).toEqual([[false]])
     await wrapper.setProps({ show: false })
     await nextTick()
     expect(document.activeElement).toBe(trigger)
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+    await wrapper.setProps({ show: true })
+    expect(button(wrapper, '创建并编辑').attributes('disabled')).toBeDefined()
+    expect(cloneTemplate).toHaveBeenCalledTimes(1)
+    expect(cloneTemplate).toHaveBeenCalledWith(
+      'btpl_start',
+      { versionNumber: 3, projectName: '可关闭操作' },
+      'clone-key-1',
+    )
     resolveFirst(cloneResult('bdoc_late'))
     await flushPromises()
+    expect(replaceRoute).toHaveBeenCalledTimes(1)
+  })
+
+  it('caches a hidden clone success and only navigates after reopening', async () => {
+    let resolveClone!: (value: ReturnType<typeof cloneResult>) => void
+    const cloneTemplate = vi.fn(() => new Promise<ReturnType<typeof cloneResult>>((resolve) => {
+      resolveClone = resolve
+    }))
+    const { wrapper, replaceRoute } = mountDialog({ cloneTemplate })
+    await wrapper.get('input').setValue('隐藏成功项目')
+    await button(wrapper, '创建并编辑').trigger('click')
+    await wrapper.get('.n-card-header__close').trigger('click')
+    resolveClone(cloneResult('bdoc_hidden_success'))
+    await flushPromises()
+
     expect(replaceRoute).not.toHaveBeenCalled()
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    expect(button(wrapper, '继续跳转').text()).toContain('继续跳转')
+    await button(wrapper, '继续跳转').trigger('click')
+    await flushPromises()
+    expect(cloneTemplate).toHaveBeenCalledTimes(1)
+    expect(replaceRoute).toHaveBeenCalledWith('edit', 'bdoc_hidden_success')
+  })
+
+  it('caches a hidden clone failure and retries with the original key after reopening', async () => {
+    let rejectClone!: (error: unknown) => void
+    const cloneTemplate = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectClone = reject }))
+      .mockResolvedValueOnce(cloneResult())
+    const { wrapper } = mountDialog({ cloneTemplate, keys: ['clone-key-1', 'clone-key-2'] })
+    await wrapper.get('input').setValue('隐藏失败项目')
+    await button(wrapper, '创建并编辑').trigger('click')
+    await wrapper.get('.n-card-header__close').trigger('click')
+    await wrapper.setProps({ show: false })
+    rejectClone(new BuilderApiError(503, 'unavailable', 'hidden failure', 'req_hidden'))
+    await flushPromises()
 
     await wrapper.setProps({ show: true })
-    await button(wrapper, '创建并编辑').trigger('click')
+    expect(wrapper.text()).toContain('Builder 服务暂时不可用')
+    await button(wrapper, '重试').trigger('click')
     await flushPromises()
-    expect(cloneTemplate.mock.calls).toEqual([
-      ['btpl_start', { versionNumber: 3, projectName: '可关闭操作' }, 'clone-key-1'],
-      ['btpl_start', { versionNumber: 3, projectName: '可关闭操作' }, 'clone-key-2'],
-    ])
+    expect(cloneTemplate.mock.calls.map((call) => call[2])).toEqual(['clone-key-1', 'clone-key-1'])
   })
 
   it.each(['resolve', 'reject'] as const)(
-    'ignores a late navigation %s after closing during route pending',
+    'caches a late navigation %s after closing during route pending',
     async (outcome) => {
     let settleRoute!: () => void
     const replaceRoute = vi.fn(() => new Promise<void>((resolve, reject) => {
@@ -197,11 +244,17 @@ describe('StartTemplateDialog', () => {
 
     await wrapper.get('.n-card-header__close').trigger('click')
     expect(wrapper.emitted('update:show')).toHaveLength(1)
-    await wrapper.setProps({ show: false })
     settleRoute()
     await flushPromises()
     expect(wrapper.emitted('update:show')).toHaveLength(1)
-    expect(wrapper.find('.start-template-dialog__error').exists()).toBe(false)
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    if (outcome === 'resolve') {
+      expect(wrapper.text()).toContain('项目已创建并已完成跳转')
+    } else {
+      expect(wrapper.text()).toContain('项目已创建，跳转失败')
+      expect(button(wrapper, '重试跳转').text()).toContain('重试跳转')
+    }
   })
 
   it('retries with the frozen payload and key, then restarts with editable fields and a new key', async () => {
@@ -236,7 +289,7 @@ describe('StartTemplateDialog', () => {
     ])
   })
 
-  it('ignores late success after close or a template change and returns focus', async () => {
+  it('ignores late success after a session or template identity change and returns focus', async () => {
     const resolvers: Array<(value: ReturnType<typeof cloneResult>) => void> = []
     const cloneTemplate = vi.fn(() => new Promise<ReturnType<typeof cloneResult>>((resolve) => resolvers.push(resolve)))
     const trigger = document.createElement('button')
@@ -244,7 +297,7 @@ describe('StartTemplateDialog', () => {
     const { wrapper, replaceRoute } = mountDialog({ cloneTemplate, returnFocus: trigger })
     await wrapper.get('input').setValue('旧操作')
     await button(wrapper, '创建并编辑').trigger('click')
-    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: false, sessionIdentity: 1 })
     await nextTick()
     expect(document.activeElement).toBe(trigger)
     resolvers[0]!(cloneResult('bdoc_late_close'))

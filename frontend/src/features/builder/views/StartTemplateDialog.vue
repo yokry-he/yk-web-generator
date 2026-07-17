@@ -46,6 +46,7 @@ const props = defineProps<{
   ) => void | Promise<void>
   createOperationKey?: () => string
   returnFocus?: HTMLElement
+  sessionIdentity: number
 }>()
 
 const emit = defineEmits<{
@@ -57,6 +58,8 @@ const pending = ref(false)
 const operation = ref<FrozenOperation | null>(null)
 const createdClone = ref<CreatedClone | null>(null)
 const navigationFailed = ref(false)
+const navigationCompleted = ref(false)
+const dismissed = ref(false)
 const errorMessage = ref('')
 const requestId = ref('')
 const projectNameInput = ref<InputInst | null>(null)
@@ -100,15 +103,15 @@ function resetState(clearName: boolean): void {
   operation.value = null
   createdClone.value = null
   navigationFailed.value = false
+  navigationCompleted.value = false
   errorMessage.value = ''
   requestId.value = ''
   if (clearName) projectName.value = ''
 }
 
 function close(): void {
-  // Closing is an operation boundary even before the controlled show prop is
-  // updated. Late clone or navigation promises must not affect a reopened dialog.
-  resetState(false)
+  if (!props.show || dismissed.value) return
+  dismissed.value = true
   emit('update:show', false)
 }
 
@@ -180,15 +183,16 @@ async function runOperation(frozen: FrozenOperation): Promise<void> {
     pending.value = false
     return
   }
-  await navigateCreated(true)
+  pending.value = false
+  if (props.show && !dismissed.value) await navigateCreated()
 }
 
-async function navigateCreated(alreadyPending = false): Promise<void> {
+async function navigateCreated(): Promise<void> {
   const frozen = operation.value
   const created = createdClone.value
-  if (frozen === null || created === null || (pending.value && !alreadyPending)) return
+  if (frozen === null || created === null || pending.value || navigationCompleted.value) return
   const navigationGeneration = generation
-  if (!alreadyPending) pending.value = true
+  pending.value = true
   navigationFailed.value = false
   errorMessage.value = ''
   requestId.value = ''
@@ -199,7 +203,8 @@ async function navigateCreated(alreadyPending = false): Promise<void> {
       operation.value !== frozen ||
       createdClone.value !== created
     ) return
-    close()
+    navigationCompleted.value = true
+    if (props.show && !dismissed.value) close()
   } catch {
     if (
       navigationGeneration !== generation ||
@@ -258,14 +263,22 @@ function start(destination: StartTemplateDestination): void {
 }
 
 watch(
-  [() => props.show, () => props.template?.id],
-  ([show, templateId], [previousShow, previousTemplateId]) => {
-    if (!show || templateId !== previousTemplateId) {
-      resetState(templateId !== previousTemplateId)
+  [() => props.template?.id, () => props.sessionIdentity],
+  ([templateId, sessionIdentity], [previousTemplateId, previousSessionIdentity]) => {
+    if (templateId !== previousTemplateId || sessionIdentity !== previousSessionIdentity) {
+      resetState(true)
     }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.show,
+  (show, previousShow) => {
+    dismissed.value = !show
     if (previousShow && !show) {
       void nextTick(() => props.returnFocus?.focus())
-    } else if (show && (!previousShow || templateId !== previousTemplateId)) {
+    } else if (show && !previousShow) {
       void nextTick(() => projectNameInput.value?.focus())
     }
   },
@@ -332,9 +345,13 @@ watch(
           <small v-if="requestId">请求编号：{{ requestId }}</small>
         </div>
 
+        <p v-if="navigationCompleted" class="start-template-dialog__status" role="status">
+          项目已创建并已完成跳转。
+        </p>
+
         <NSpace class="start-template-dialog__actions" justify="end" wrap>
-          <template v-if="createdDocumentInvalid" />
-          <template v-else-if="createdClone && navigationFailed">
+          <template v-if="createdDocumentInvalid || navigationCompleted" />
+          <template v-else-if="createdClone">
             <NButton
               key="retry-navigation"
               attr-type="button"
@@ -342,7 +359,7 @@ watch(
               :disabled="pending"
               @click.stop.prevent="navigateCreated()"
             >
-              重试跳转
+              {{ navigationFailed ? '重试跳转' : '继续跳转' }}
             </NButton>
           </template>
           <template v-else-if="operation && errorMessage && !createdClone">
@@ -417,6 +434,11 @@ watch(
   margin: -10px 0 16px;
   color: var(--text-secondary, #667085);
   overflow-wrap: anywhere;
+}
+
+.start-template-dialog__status {
+  margin-bottom: 16px;
+  color: var(--text-secondary, #667085);
 }
 
 .start-template-dialog__actions {
