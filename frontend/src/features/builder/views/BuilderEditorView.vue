@@ -499,13 +499,35 @@ async function discardRecovery(): Promise<void> {
 }
 
 async function exportConflictRecovery(): Promise<void> {
-  const payload = session.value?.recovery()
-  if (payload === null || payload === undefined) {
-    transientNotice.value = '当前没有可导出的本地恢复副本。'
-    return
+  if (conflictPending.value) return
+  const generation = loadGeneration
+  const capturedSession = session.value
+  const capturedConflict = capturedSession?.state.value.conflict
+  const documentId = props.documentId
+  const actor = actorId.value
+  if (capturedSession === null || capturedConflict === null || capturedConflict === undefined) return
+  const stale = () => generation !== loadGeneration
+    || session.value !== capturedSession
+    || capturedSession.state.value.conflict !== capturedConflict
+    || props.documentId !== documentId
+    || actorId.value !== actor
+    || !conflictDialogOpen.value
+  conflictPending.value = true
+  try {
+    const payload = capturedSession.recovery()
+    if (payload === null) {
+      if (!stale()) transientNotice.value = '当前没有可导出的本地恢复副本。'
+      return
+    }
+    recoveryPayload.value = payload
+    await downloadRecovery(exportRecovery(payload), `builder-recovery-${documentId}.json`)
+  } catch (error) {
+    if (!stale() && !mapOperationAuthorizationError(error)) {
+      transientNotice.value = '导出恢复副本失败，请稍后重试。'
+    }
+  } finally {
+    if (!stale()) conflictPending.value = false
   }
-  recoveryPayload.value = payload
-  await downloadRecovery(exportRecovery(payload), `builder-recovery-${props.documentId}.json`)
 }
 
 async function createServerVersion(): Promise<void> {

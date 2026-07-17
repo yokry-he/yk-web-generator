@@ -757,6 +757,158 @@ describe('responsive builder workspace', () => {
     }
   })
 
+  it('keeps a deferred conflict export locked across tasks and unlocks reload after completion', async () => {
+    vi.useFakeTimers()
+    try {
+      let finishDownload!: () => void
+      const download = vi.fn(() => new Promise<void>((resolve) => { finishDownload = resolve }))
+      const api = apiClient()
+      vi.mocked(api.applyCommands).mockRejectedValueOnce(
+        new BuilderApiError(409, 'page_revision_conflict', 'conflict', 'req_export_conflict'),
+      )
+      const selectedRuntime = { ...runtime(api), downloadRecovery: download }
+      const wrapper = mountView({ runtime: selectedRuntime })
+      await flushPromises()
+      wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', {
+        type: 'UpdatePage', pageId: 'home-page', patch: { title: 'local export draft' },
+      })
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+      const dialog = wrapper.findComponent(BuilderConflictDialog)
+      expect(dialog.props('show')).toBe(true)
+
+      clickBodyButton('导出本地恢复副本')
+      await nextTick()
+      expect(download).toHaveBeenCalledTimes(1)
+      expect(dialog.props('pending')).toBe(true)
+      clickBodyButton('导出本地恢复副本')
+      await nextTick()
+      expect(download).toHaveBeenCalledTimes(1)
+
+      finishDownload()
+      await flushPromises()
+      expect(dialog.props('pending')).toBe(false)
+      const requestsBeforeReload = vi.mocked(api.getDocument).mock.calls.length
+      clickBodyButton('重新载入最新版本')
+      await flushPromises()
+      expect(api.getDocument).toHaveBeenCalledTimes(requestsBeforeReload + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('unlocks conflict export after a synchronous download failure and shows only a generic notice', async () => {
+    vi.useFakeTimers()
+    try {
+      const api = apiClient()
+      vi.mocked(api.applyCommands).mockRejectedValueOnce(
+        new BuilderApiError(409, 'page_revision_conflict', 'conflict', 'req_export_failure'),
+      )
+      const selectedRuntime = {
+        ...runtime(api),
+        downloadRecovery: vi.fn(() => { throw new Error('private download details') }),
+      }
+      const wrapper = mountView({ runtime: selectedRuntime })
+      await flushPromises()
+      wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', {
+        type: 'UpdatePage', pageId: 'home-page', patch: { title: 'failed export draft' },
+      })
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+      const dialog = wrapper.findComponent(BuilderConflictDialog)
+
+      clickBodyButton('导出本地恢复副本')
+      await flushPromises()
+      expect(dialog.props('pending')).toBe(false)
+      expect(wrapper.get('[role="alert"]').text()).toBe('导出恢复副本失败，请稍后重试。')
+      expect(wrapper.text()).not.toContain('private download details')
+      const requestsBeforeReload = vi.mocked(api.getDocument).mock.calls.length
+      clickBodyButton('重新载入最新版本')
+      await flushPromises()
+      expect(api.getDocument).toHaveBeenCalledTimes(requestsBeforeReload + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('maps an asynchronous conflict export authorization failure without exposing details', async () => {
+    vi.useFakeTimers()
+    try {
+      const api = apiClient()
+      vi.mocked(api.applyCommands).mockRejectedValueOnce(
+        new BuilderApiError(409, 'page_revision_conflict', 'conflict', 'req_export_auth_conflict'),
+      )
+      const selectedRuntime = {
+        ...runtime(api),
+        downloadRecovery: vi.fn(async () => {
+          throw new BuilderApiError(401, 'token_expired', 'private auth details', 'request-export-401')
+        }),
+      }
+      const wrapper = mountView({ runtime: selectedRuntime })
+      await flushPromises()
+      wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', {
+        type: 'UpdatePage', pageId: 'home-page', patch: { title: 'authorized export draft' },
+      })
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+
+      clickBodyButton('导出本地恢复副本')
+      await flushPromises()
+      const state = wrapper.get('[data-builder-state="read-only"]')
+      expect(state.text()).toContain('登录已失效')
+      expect(state.text()).toContain('request-export-401')
+      expect(state.text()).not.toContain('private auth details')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not let a stale conflict export clear a newer session export lock', async () => {
+    vi.useFakeTimers()
+    try {
+      const finishes: Array<() => void> = []
+      const download = vi.fn(() => new Promise<void>((resolve) => { finishes.push(resolve) }))
+      const api = apiClient()
+      vi.mocked(api.applyCommands)
+        .mockRejectedValueOnce(new BuilderApiError(409, 'page_revision_conflict', 'first conflict', 'req_first'))
+        .mockRejectedValueOnce(new BuilderApiError(409, 'page_revision_conflict', 'second conflict', 'req_second'))
+      const context = workspace()
+      const wrapper = mountView({ runtime: { ...runtime(api), downloadRecovery: download }, workspace: context })
+      await flushPromises()
+      wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', {
+        type: 'UpdatePage', pageId: 'home-page', patch: { title: 'first draft' },
+      })
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+      clickBodyButton('导出本地恢复副本')
+      await nextTick()
+      expect(download).toHaveBeenCalledTimes(1)
+
+      context.platformSession.value = { user: { id: 'actor-2' } } as never
+      await flushPromises()
+      wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', {
+        type: 'UpdatePage', pageId: 'home-page', patch: { title: 'second draft' },
+      })
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+      const dialog = wrapper.findComponent(BuilderConflictDialog)
+      expect(dialog.props('show')).toBe(true)
+      clickBodyButton('导出本地恢复副本')
+      await nextTick()
+      expect(download).toHaveBeenCalledTimes(2)
+      expect(dialog.props('pending')).toBe(true)
+
+      finishes[0]!()
+      await flushPromises()
+      expect(dialog.props('pending')).toBe(true)
+      finishes[1]!()
+      await flushPromises()
+      expect(dialog.props('pending')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('maps dialog authentication loss to read-only and rejects duplicate personal-template navigation', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
