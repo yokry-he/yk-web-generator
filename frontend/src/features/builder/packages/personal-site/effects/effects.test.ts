@@ -7,12 +7,14 @@ import {
   PERSONAL_EFFECT_IDS,
   createPersonalEffectRegistry,
 } from './registry'
+import { createLifecycleController, runCleanups } from './motion/lifecycle'
 import type {
   EffectController,
   EffectEnvironment,
   PersonalEffectId,
   ResolvedPersonalEffect,
 } from './types'
+import { PERSONAL_EFFECT_ID_VALUES } from './types'
 
 const EXPECTED_IDS = [
   'scroll-reveal',
@@ -150,6 +152,16 @@ describe('personal effect registry', () => {
     const outOfRange = ['particle-field'] as PersonalEffectId[]
     Object.defineProperty(outOfRange, '2', { value: 'shader-gradient', enumerable: true })
     expect(() => registry.resolve('scene-hero-3d', outOfRange)).toThrowError(/invalid_effect_selection/)
+    const symbolSelection = ['particle-field'] as PersonalEffectId[] & { [key: symbol]: string }
+    symbolSelection[Symbol('shadow')] = 'shader-gradient'
+    expect(() => registry.resolve('scene-hero-3d', symbolSelection)).toThrowError(/invalid_effect_selection/)
+    const nonEnumerable = ['particle-field'] as PersonalEffectId[]
+    Object.defineProperty(nonEnumerable, '0', { value: 'particle-field', enumerable: false })
+    expect(() => registry.resolve('scene-hero-3d', nonEnumerable)).toThrowError(/invalid_effect_selection/)
+    expect(() => registry.resolve('scene-hero-3d', [{ id: 'particle-field' }] as never)).toThrowError(/invalid_effect_selection/)
+    expect(() => registry.resolve('scene-hero-3d', new Proxy(['particle-field'], {
+      ownKeys() { throw new Error('hostile selection') },
+    }))).toThrowError(/^invalid_effect_selection$/)
   })
 
   it('rejects capability accessors and proxies without evaluating values', () => {
@@ -160,6 +172,9 @@ describe('personal effect registry', () => {
     expect(() => registry.resolve('site-header', ['scroll-reveal'], capabilities)).toThrowError(/invalid_capabilities/)
     expect(getter).not.toHaveBeenCalled()
     expect(() => registry.resolve('site-header', ['scroll-reveal'], new Proxy({}, {}))).toThrowError(/invalid_capabilities/)
+    expect(() => registry.resolve('site-header', ['scroll-reveal'], new Proxy({}, {
+      ownKeys() { throw new Error('hostile capabilities') },
+    }))).toThrowError(/^invalid_capabilities$/)
   })
 
   it('downgrades effects for reduced motion, pointer capability, and performance budget', () => {
@@ -176,6 +191,7 @@ describe('personal effect registry', () => {
   })
 
   it('returns isolated immutable descriptors without leaking registry ownership', () => {
+    expect(Object.isFrozen(PERSONAL_EFFECT_ID_VALUES)).toBe(true)
     const first = createPersonalEffectRegistry()
     const second = createPersonalEffectRegistry()
     const firstDescriptor = first.list()[0]!
@@ -187,6 +203,15 @@ describe('personal effect registry', () => {
     expect((first.list()[0]!.load as unknown as { marker?: string }).marker).toBeUndefined()
     expect((second.list()[0]!.load as unknown as { marker?: string }).marker).toBeUndefined()
     expect(first.list()[0]).not.toBe(firstDescriptor)
+  })
+
+  it('returns a fresh lazy factory after the imported module has been mutated', async () => {
+    const descriptor = createPersonalEffectRegistry().get('kinetic-heading')!
+    const first = await descriptor.load()
+    ;(first as unknown as { marker?: string }).marker = 'polluted'
+    const second = await descriptor.load()
+    expect(second).not.toBe(first)
+    expect((second as unknown as { marker?: string }).marker).toBeUndefined()
   })
 
   it('keeps WebGL implementations lazy and exposes meaningful static fallbacks', async () => {
@@ -303,5 +328,150 @@ describe('controller failure and static behavior', () => {
     expect(environment.listenerBalance()).toBe(0)
     expect(environment.pendingAnimationFrames()).toBe(0)
     expect(environment.pendingTimers()).toBe(0)
+  })
+})
+
+describe('visible enhancement and ownership', () => {
+  it('renders visible kinetic, spotlight, and terminal enhancement then restores it', async () => {
+    const registry = createPersonalEffectRegistry()
+
+    const kineticEnvironment = fakeEnvironment()
+    const heading = document.createElement('h1')
+    heading.textContent = 'Visible heading'
+    const kinetic = await loadController(registry.resolve('editorial-hero', ['kinetic-heading'])[0]!, kineticEnvironment)
+    kinetic.mount(heading)
+    await vi.waitFor(() => expect(heading.style.transform).toContain('translate3d'))
+    expect(heading.style.letterSpacing).not.toBe('')
+    expect(Number(heading.style.opacity)).toBeGreaterThanOrEqual(0.96)
+    kinetic.pause()
+    expect(heading.getAttribute('style')).toBeNull()
+
+    const spotlightEnvironment = fakeEnvironment()
+    const surface = document.createElement('article')
+    const spotlight = await loadController(registry.resolve('profile-summary', ['spotlight-surface'])[0]!, spotlightEnvironment)
+    spotlight.mount(surface)
+    surface.dispatchEvent(new PointerEvent('pointermove', { clientX: 20, clientY: 30 }))
+    spotlightEnvironment.runAnimationFrame()
+    expect(surface.style.backgroundImage).toContain('radial-gradient')
+    spotlight.pause()
+    expect(surface.getAttribute('style')).toBeNull()
+
+    const terminalEnvironment = fakeEnvironment()
+    const terminalRoot = document.createElement('pre')
+    terminalRoot.textContent = 'npm run build'
+    const terminal = await loadController(registry.resolveBackground(['terminal-sequence'])[0]!, terminalEnvironment)
+    terminal.mount(terminalRoot)
+    terminalEnvironment.runTimer()
+    expect(terminalRoot.style.textShadow).not.toBe('')
+    expect(terminalRoot.textContent).toBe('npm run build')
+    terminal.pause()
+    expect(terminalRoot.getAttribute('style')).toBeNull()
+  })
+
+  it.each([
+    ['scroll-reveal', 'site-header', 'transform'],
+    ['magnetic-pointer', 'contact-panel', 'transform'],
+    ['spotlight-surface', 'profile-summary', 'background-image'],
+    ['kinetic-heading', 'editorial-hero', 'transform'],
+    ['depth-tilt', 'project-list', 'transform'],
+    ['terminal-sequence', 'background', 'text-shadow'],
+  ] as const)('%s does not overwrite a later external style', async (effectId, componentId, property) => {
+    const environment = fakeEnvironment()
+    const registry = createPersonalEffectRegistry()
+    const resolved = componentId === 'background'
+      ? registry.resolveBackground([effectId as PersonalEffectId])[0]!
+      : registry.resolve(componentId, [effectId as PersonalEffectId])[0]!
+    const root = document.createElement('div')
+    const initialValue = property === 'background-image'
+      ? 'linear-gradient(white, black)'
+      : property === 'text-shadow'
+        ? '1px 1px black'
+        : 'scale(1)'
+    const externalValue = property === 'background-image'
+      ? 'linear-gradient(red, blue)'
+      : property === 'text-shadow'
+        ? '2px 2px red'
+        : 'scale(2)'
+    root.style.setProperty(property, initialValue, 'important')
+    const controller = await loadController(resolved, environment)
+    controller.mount(root)
+    if (effectId === 'scroll-reveal') environment.observer.reveal()
+    else if (effectId === 'terminal-sequence') environment.runTimer()
+    else if (effectId !== 'kinetic-heading') {
+      root.dispatchEvent(new PointerEvent('pointermove', { clientX: 12, clientY: 18 }))
+    }
+    if (effectId === 'kinetic-heading') {
+      await vi.waitFor(() => expect(root.style.transform).toContain('translate3d'))
+    } else {
+      environment.runAnimationFrame()
+    }
+    root.style.setProperty(property, externalValue, 'important')
+    controller.dispose()
+    expect(root.style.getPropertyValue(property)).toBe(externalValue)
+    expect(root.style.getPropertyPriority(property)).toBe('important')
+  })
+
+  it('ignores queued and repeated scroll reveal callbacks after one activation', async () => {
+    const environment = fakeEnvironment()
+    const root = document.createElement('div')
+    const controller = await loadController(
+      createPersonalEffectRegistry().resolve('site-header', ['scroll-reveal'])[0]!,
+      environment,
+    )
+    controller.mount(root)
+    environment.observer.reveal()
+    environment.observer.reveal()
+    expect(environment.pendingAnimationFrames()).toBe(1)
+    controller.pause()
+    expect(environment.pendingAnimationFrames()).toBe(0)
+    environment.observer.reveal()
+    environment.runAnimationFrame()
+    expect(root.getAttribute('style')).toBeNull()
+  })
+})
+
+describe('lifecycle terminal states', () => {
+  it('clears ownership after mount and resume start failures', () => {
+    let starts = 0
+    const controller = createLifecycleController({ environment: fakeEnvironment() }, {
+      start() {
+        starts += 1
+        if (starts === 2) throw new Error('resume failed')
+        return () => undefined
+      },
+    })
+    controller.mount(document.createElement('div'))
+    controller.pause()
+    expect(() => controller.resume()).toThrowError('resume failed')
+    expect(controller.state).toBe('disposed')
+    controller.dispose()
+
+    const mountFailure = createLifecycleController({ environment: fakeEnvironment() }, {
+      start() { throw new Error('mount failed') },
+    })
+    expect(() => mountFailure.mount(document.createElement('div'))).toThrowError('mount failed')
+    expect(mountFailure.state).toBe('disposed')
+    mountFailure.dispose()
+  })
+
+  it('commits pause/dispose state even when cleanup throws and runs all cleanups', () => {
+    const cleanup = vi.fn(() => { throw new Error('cleanup failed') })
+    const controller = createLifecycleController({ environment: fakeEnvironment() }, {
+      start: () => cleanup,
+    })
+    controller.mount(document.createElement('div'))
+    expect(() => controller.pause()).toThrowError('cleanup failed')
+    expect(controller.state).toBe('paused')
+    controller.resume()
+    expect(() => controller.dispose()).toThrowError('cleanup failed')
+    expect(controller.state).toBe('disposed')
+    controller.dispose()
+    expect(cleanup).toHaveBeenCalledTimes(2)
+
+    const first = vi.fn(() => { throw new Error('first') })
+    const second = vi.fn(() => { throw new Error('second') })
+    expect(() => runCleanups(first, second)).toThrow()
+    expect(first).toHaveBeenCalledOnce()
+    expect(second).toHaveBeenCalledOnce()
   })
 })

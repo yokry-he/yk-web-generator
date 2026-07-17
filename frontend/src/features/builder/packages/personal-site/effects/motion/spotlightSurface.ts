@@ -1,11 +1,10 @@
 import type { EffectControllerFactory } from '../types'
-import { createLifecycleController, listen, restoreStyle } from './lifecycle'
+import { createLifecycleController, listen, ownStyle, runCleanups } from './lifecycle'
 
 export const createEffect: EffectControllerFactory = (context) =>
   createLifecycleController(context, {
     start(root) {
-      const originalX = root.style.getPropertyValue('--personal-spotlight-x')
-      const originalY = root.style.getPropertyValue('--personal-spotlight-y')
+      const background = ownStyle(root, 'background-image')
       let frame: number | undefined
       let x = 50
       let y = 50
@@ -17,16 +16,16 @@ export const createEffect: EffectControllerFactory = (context) =>
         if (frame !== undefined) return
         frame = context.environment.requestAnimationFrame(() => {
           frame = undefined
-          root.style.setProperty('--personal-spotlight-x', `${x}%`)
-          root.style.setProperty('--personal-spotlight-y', `${y}%`)
+          background.set(`radial-gradient(circle at ${x}% ${y}%, #1769e038, transparent)`)
         })
       }
       const remove = listen(context, root, 'pointermove', onMove, { passive: true })
       return () => {
-        remove()
-        if (frame !== undefined) context.environment.cancelAnimationFrame(frame)
-        restoreStyle(root, '--personal-spotlight-x', originalX)
-        restoreStyle(root, '--personal-spotlight-y', originalY)
+        runCleanups(
+          remove,
+          () => { if (frame !== undefined) context.environment.cancelAnimationFrame(frame) },
+          background.restore,
+        )
       }
     },
   })

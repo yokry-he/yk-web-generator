@@ -28,23 +28,23 @@ const unavailableWebglEffect = async (): Promise<EffectControllerFactory> => {
 const definitions: Record<PersonalEffectId, EffectDefinition> = {
   'scroll-reveal': {
     runtime: 'motion', fallback: 'Content stays visible in its natural document position.', performanceTier: 1,
-    load: () => import('./motion/scrollReveal').then((module) => module.createEffect),
+    load: () => import('./motion/scrollReveal').then((module) => (context) => module.createEffect(context)),
   },
   'magnetic-pointer': {
     runtime: 'dom', fallback: 'The target remains a standard, fully operable control.', performanceTier: 1, requiresFinePointer: true,
-    load: () => import('./motion/magneticPointer').then((module) => module.createEffect),
+    load: () => import('./motion/magneticPointer').then((module) => (context) => module.createEffect(context)),
   },
   'spotlight-surface': {
     runtime: 'dom', fallback: 'The surface keeps its semantic theme colors without a pointer spotlight.', performanceTier: 2, requiresFinePointer: true,
-    load: () => import('./motion/spotlightSurface').then((module) => module.createEffect),
+    load: () => import('./motion/spotlightSurface').then((module) => (context) => module.createEffect(context)),
   },
   'kinetic-heading': {
     runtime: 'motion', fallback: 'The complete heading remains visible as static text.', performanceTier: 1,
-    load: () => import('./motion/kineticHeading').then((module) => module.createEffect),
+    load: () => import('./motion/kineticHeading').then((module) => (context) => module.createEffect(context)),
   },
   'depth-tilt': {
     runtime: 'dom', fallback: 'The card remains readable in its standard two-dimensional layout.', performanceTier: 2, requiresFinePointer: true,
-    load: () => import('./motion/depthTilt').then((module) => module.createEffect),
+    load: () => import('./motion/depthTilt').then((module) => (context) => module.createEffect(context)),
   },
   'particle-field': {
     runtime: 'webgl', conflicts: ['shader-gradient'], fallback: 'The scene poster and all descriptive content remain visible.', performanceTier: 3,
@@ -64,25 +64,30 @@ const definitions: Record<PersonalEffectId, EffectDefinition> = {
   },
   'terminal-sequence': {
     runtime: 'dom', fallback: 'Terminal content remains visible without timed decoration.', performanceTier: 1,
-    load: () => import('./motion/terminalSequence').then((module) => module.createEffect),
+    load: () => import('./motion/terminalSequence').then((module) => (context) => module.createEffect(context)),
   },
 }
 
 function assertPlainDenseSelection(value: readonly PersonalEffectId[]): PersonalEffectId[] {
-  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) {
-    throw new Error('invalid_effect_selection')
-  }
-  const descriptors = Object.getOwnPropertyDescriptors(value)
-  for (let index = 0; index < value.length; index += 1) {
-    const descriptor = descriptors[String(index)]
-    if (descriptor === undefined || !('value' in descriptor)) throw new Error('invalid_effect_selection')
-  }
-  const expectedKeys = new Set<PropertyKey>(['length', ...Array.from({ length: value.length }, (_, index) => String(index))])
-  if (Reflect.ownKeys(value).some((key) => !expectedKeys.has(key))) {
-    throw new Error('invalid_effect_selection')
-  }
   try {
-    return structuredClone(value) as PersonalEffectId[]
+    if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) throw new Error()
+    const descriptors = Object.getOwnPropertyDescriptors(value)
+    const lengthDescriptor = Object.getOwnPropertyDescriptor(value, 'length')
+    if (lengthDescriptor === undefined || !('value' in lengthDescriptor) ||
+      !Number.isSafeInteger(lengthDescriptor.value) || lengthDescriptor.value < 0) throw new Error()
+    const length = lengthDescriptor.value as number
+    const expectedKeys = new Set<PropertyKey>(['length', ...Array.from({ length }, (_, index) => String(index))])
+    if (Reflect.ownKeys(value).some((key) => !expectedKeys.has(key))) throw new Error()
+    const result: PersonalEffectId[] = []
+    for (let index = 0; index < length; index += 1) {
+      const descriptor = descriptors[String(index)]
+      if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor) ||
+        typeof descriptor.value !== 'string') throw new Error()
+      result.push(descriptor.value as PersonalEffectId)
+    }
+    // A fully validated descriptor/value walk happens before this proxy probe.
+    structuredClone(value)
+    return result
   } catch {
     throw new Error('invalid_effect_selection')
   }
@@ -92,29 +97,29 @@ function normalizedCapabilities(value: EffectCapabilities | undefined): Required
   if (value === undefined) {
     return { reducedMotion: false, pointer: 'fine', hover: true, performanceTier: 3 }
   }
-  if (Object.getPrototypeOf(value) !== Object.prototype) throw new Error('invalid_capabilities')
-  const allowed = new Set<PropertyKey>(['reducedMotion', 'pointer', 'hover', 'performanceTier'])
-  const descriptors = Object.getOwnPropertyDescriptors(value)
-  if (Reflect.ownKeys(value).some((key) => !allowed.has(key))) throw new Error('invalid_capabilities')
-  if (Object.values(descriptors).some((descriptor) => !('value' in descriptor))) {
-    throw new Error('invalid_capabilities')
-  }
   try {
+    if (typeof value !== 'object' || value === null || Object.getPrototypeOf(value) !== Object.prototype) throw new Error()
+    const allowed = new Set<PropertyKey>(['reducedMotion', 'pointer', 'hover', 'performanceTier'])
+    const descriptors = Object.getOwnPropertyDescriptors(value)
+    const keys = Reflect.ownKeys(value)
+    if (keys.some((key) => !allowed.has(key))) throw new Error()
+    for (const key of keys) {
+      const descriptor = descriptors[key as keyof typeof descriptors]
+      if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor) ||
+        !['boolean', 'string', 'number'].includes(typeof descriptor.value)) throw new Error()
+    }
+    // Reject transparent proxies only after all descriptors and primitives are safe.
     structuredClone(value)
+    const reducedMotion = descriptors.reducedMotion?.value ?? false
+    const pointer = descriptors.pointer?.value ?? 'fine'
+    const hover = descriptors.hover?.value ?? true
+    const performanceTier = descriptors.performanceTier?.value ?? 3
+    if (typeof reducedMotion !== 'boolean' || !['fine', 'coarse', 'none'].includes(pointer) ||
+      typeof hover !== 'boolean' || ![1, 2, 3].includes(performanceTier)) throw new Error()
+    return { reducedMotion, pointer, hover, performanceTier }
   } catch {
     throw new Error('invalid_capabilities')
   }
-  const reducedMotion = descriptors.reducedMotion?.value ?? false
-  const pointer = descriptors.pointer?.value ?? 'fine'
-  const hover = descriptors.hover?.value ?? true
-  const performanceTier = descriptors.performanceTier?.value ?? 3
-  if (
-    typeof reducedMotion !== 'boolean' ||
-    !['fine', 'coarse', 'none'].includes(pointer) ||
-    typeof hover !== 'boolean' ||
-    ![1, 2, 3].includes(performanceTier)
-  ) throw new Error('invalid_capabilities')
-  return { reducedMotion, pointer, hover, performanceTier }
 }
 
 function frozenDescriptor(
@@ -140,7 +145,7 @@ function cloneDescriptor(descriptor: PersonalEffectDescriptor): PersonalEffectDe
 }
 
 function staticLoader(): Promise<EffectControllerFactory> {
-  return import('./motion/static').then((module) => module.createStaticEffect)
+  return import('./motion/static').then((module) => (context) => module.createStaticEffect(context))
 }
 
 export function createPersonalEffectRegistry(): PersonalEffectRegistry {

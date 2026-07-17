@@ -1,10 +1,10 @@
 import type { EffectControllerFactory } from '../types'
-import { createLifecycleController, listen, restoreStyle } from './lifecycle'
+import { createLifecycleController, listen, ownStyle, rollback, runCleanups } from './lifecycle'
 
 export const createEffect: EffectControllerFactory = (context) =>
   createLifecycleController(context, {
     start(root) {
-      const originalTransform = root.style.getPropertyValue('transform')
+      const transform = ownStyle(root, 'transform')
       let frame: number | undefined
       let x = 0
       let y = 0
@@ -12,7 +12,7 @@ export const createEffect: EffectControllerFactory = (context) =>
         if (frame !== undefined) return
         frame = context.environment.requestAnimationFrame(() => {
           frame = undefined
-          root.style.transform = `translate3d(${x}px, ${y}px, 0)`
+          transform.set(`translate3d(${x}px, ${y}px, 0)`)
         })
       }
       const onMove: EventListener = (event) => {
@@ -32,14 +32,15 @@ export const createEffect: EffectControllerFactory = (context) =>
       try {
         removeLeave = listen(context, root, 'pointerleave', onLeave, { passive: true })
       } catch (error) {
-        removeMove()
-        throw error
+        rollback(error, removeMove, transform.restore)
       }
       return () => {
-        removeMove()
-        removeLeave?.()
-        if (frame !== undefined) context.environment.cancelAnimationFrame(frame)
-        restoreStyle(root, 'transform', originalTransform)
+        runCleanups(
+          removeMove,
+          removeLeave,
+          () => { if (frame !== undefined) context.environment.cancelAnimationFrame(frame) },
+          transform.restore,
+        )
       }
     },
   })

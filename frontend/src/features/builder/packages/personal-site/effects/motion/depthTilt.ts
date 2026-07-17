@@ -1,20 +1,20 @@
 import type { EffectControllerFactory } from '../types'
-import { createLifecycleController, listen, restoreStyle } from './lifecycle'
+import { createLifecycleController, listen, ownStyle, rollback, runCleanups } from './lifecycle'
 
 export const createEffect: EffectControllerFactory = (context) =>
   createLifecycleController(context, {
     start(root) {
-      const originalTransform = root.style.getPropertyValue('transform')
-      const originalTransformStyle = root.style.getPropertyValue('transform-style')
+      const transform = ownStyle(root, 'transform')
+      const transformStyle = ownStyle(root, 'transform-style')
       let frame: number | undefined
       let rotateX = 0
       let rotateY = 0
-      root.style.transformStyle = 'preserve-3d'
+      transformStyle.set('preserve-3d')
       const schedule = () => {
         if (frame !== undefined) return
         frame = context.environment.requestAnimationFrame(() => {
           frame = undefined
-          root.style.transform = `perspective(900px) rotateX(${rotateX}deg) rotateY(${rotateY}deg)`
+          transform.set(`perspective(900px) rotateX(${rotateX}deg) rotateY(${rotateY}deg)`)
         })
       }
       const onMove: EventListener = (event) => {
@@ -33,23 +33,22 @@ export const createEffect: EffectControllerFactory = (context) =>
       try {
         removeMove = listen(context, root, 'pointermove', onMove, { passive: true })
       } catch (error) {
-        restoreStyle(root, 'transform-style', originalTransformStyle)
-        throw error
+        rollback(error, transformStyle.restore)
       }
       let removeLeave: (() => void) | undefined
       try {
         removeLeave = listen(context, root, 'pointerleave', onLeave, { passive: true })
       } catch (error) {
-        removeMove()
-        restoreStyle(root, 'transform-style', originalTransformStyle)
-        throw error
+        rollback(error, removeMove, transformStyle.restore)
       }
       return () => {
-        removeMove()
-        removeLeave?.()
-        if (frame !== undefined) context.environment.cancelAnimationFrame(frame)
-        restoreStyle(root, 'transform', originalTransform)
-        restoreStyle(root, 'transform-style', originalTransformStyle)
+        runCleanups(
+          removeMove,
+          removeLeave,
+          () => { if (frame !== undefined) context.environment.cancelAnimationFrame(frame) },
+          transform.restore,
+          transformStyle.restore,
+        )
       }
     },
   })

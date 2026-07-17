@@ -1,4 +1,4 @@
-export const PERSONAL_EFFECT_ID_VALUES = [
+export const PERSONAL_EFFECT_ID_VALUES = Object.freeze([
   'scroll-reveal',
   'magnetic-pointer',
   'spotlight-surface',
@@ -9,7 +9,7 @@ export const PERSONAL_EFFECT_ID_VALUES = [
   'image-distortion',
   'project-orbit',
   'terminal-sequence',
-] as const
+] as const)
 
 export type PersonalEffectId = (typeof PERSONAL_EFFECT_ID_VALUES)[number]
 export type EffectRuntime = 'motion' | 'dom' | 'webgl'
