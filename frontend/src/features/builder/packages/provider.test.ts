@@ -122,6 +122,7 @@ function createValuePackage(
   })
   components.validateConfiguration()
 
+  const protocol = createTestTemplatePackage()
   return {
     id: 'value-package',
     version: '1.0.0',
@@ -137,6 +138,8 @@ function createValuePackage(
       ],
     ]),
     themeIds: ['default'],
+    catalog: protocol.catalog,
+    runtime: protocol.runtime,
   }
 }
 
@@ -164,6 +167,20 @@ describe('TemplatePackageProvider', () => {
     expect(() => provider.require('personal-site')).toThrow(
       'Unsupported template package personal-site',
     )
+  })
+
+  it('rejects malformed descriptors across the complete package catalog protocol', () => {
+    const malformed = [
+      (templatePackage: TemplatePackage) => { templatePackage.catalog.output.routes = ['/drift'] },
+      (templatePackage: TemplatePackage) => { templatePackage.catalog.assets = [{ id: 'Bad ID', path: '', kind: '' }] },
+      (templatePackage: TemplatePackage) => { templatePackage.catalog.presets = [{ id: 'preset', name: '', content: {} }] },
+      (templatePackage: TemplatePackage) => { templatePackage.catalog.migrations = [{ id: 'migration', from: 2, to: 1 }] },
+    ]
+    for (const mutate of malformed) {
+      const templatePackage = createTestTemplatePackage()
+      mutate(templatePackage)
+      expect(() => new TemplatePackageProvider([templatePackage])).toThrow(/Invalid catalog descriptor/)
+    }
   })
 
   it('rejects duplicate and invalid package IDs', () => {
@@ -487,6 +504,7 @@ describe('TemplatePackageProvider', () => {
       registerEditorCore(components, descriptor('content.card', 1))
       registerEditorCore(components, descriptor('content.card', 2))
       components.validateConfiguration()
+      const protocol = createTestTemplatePackage()
       new TemplatePackageProvider([
         {
           id: 'versioned-package',
@@ -496,6 +514,8 @@ describe('TemplatePackageProvider', () => {
             ['content.card', descriptor('content.card', 1)],
           ]),
           themeIds: ['default'],
+          catalog: protocol.catalog,
+          runtime: protocol.runtime,
         },
       ])
     }).toThrow(
@@ -896,10 +916,18 @@ describe('TemplatePackageProvider', () => {
     source.editorComponents.get('content.hero')!.displayName = 'Mutated'
     source.editorComponents.get('content.hero')!.inspector[0]!.label = 'Mutated'
     source.editorComponents.clear()
+    source.catalog.pages[0]!.title = 'Mutated'
+    ;(source.catalog.themes[0]!.tokens as Record<string, string>).injected = 'Mutated'
+    source.runtime.effects.resolve = () => { throw new Error('Mutated runtime') }
 
     const stored = provider.require('test-package')
     expect(stored.version).toBe('1.0.0')
     expect(stored.themeIds).toEqual(['default'])
+    expect(stored.catalog.pages[0]!.title).toBe('Home')
+    expect(stored.catalog.themes[0]!.tokens.injected).toBeUndefined()
+    expect(stored.runtime.effects.resolve('content.hero', [], {
+      reducedMotion: false, pointer: 'fine', hover: true, performanceTier: 3,
+    })).toEqual([])
     expect(stored.components.get('content.injected', 1)).toBeUndefined()
     expect(stored.editorComponents.get('content.hero')!.displayName).toBe(
       'Hero',
@@ -926,11 +954,15 @@ describe('TemplatePackageProvider', () => {
       select.options[0]!.label = 'Mutated'
     }
     first.editorComponents.clear()
+    first.catalog.pages[0]!.title = 'Mutated'
+    ;(first.catalog.themes[0]!.tokens as Record<string, string>).injected = 'Mutated'
 
     const second = provider.require('test-package')
     const secondHero = second.editorComponents.get('content.hero')!
     expect(second.version).toBe('1.0.0')
     expect(second.themeIds).toEqual(['default'])
+    expect(second.catalog.pages[0]!.title).toBe('Home')
+    expect(second.catalog.themes[0]!.tokens.injected).toBeUndefined()
     expect(second.components.get('content.injected', 1)).toBeUndefined()
     expect(secondHero.allowedParents).not.toContain('content.injected')
     expect(secondHero.slots.default!.accepts).not.toContain('content.injected')

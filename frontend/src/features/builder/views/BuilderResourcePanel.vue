@@ -15,7 +15,7 @@ import { findBuilderNode, type PublicBuilderCommand } from '../core/commands'
 import type { BreakpointId, BuilderDocument, BuilderPage } from '../core/types'
 import type { TemplatePackage } from '../packages/types'
 
-export type BuilderResourceKind = 'pages' | 'components' | 'layers'
+export type BuilderResourceKind = 'pages' | 'components' | 'layers' | 'assets' | 'data' | 'themes'
 
 const props = withDefaults(defineProps<{
   kind: BuilderResourceKind
@@ -36,6 +36,14 @@ const emit = defineEmits<{
 
 const selectedSlot = ref<string | null>(null)
 const page = computed(() => props.document.pages.find((candidate) => candidate.id === props.selectedPageId) ?? props.document.pages[0])
+const documentAssets = computed(() => props.document.assetIds.map((id) => ({
+  id,
+  descriptor: props.templatePackage.catalog.assets.find((asset) => asset.id === id),
+})))
+const dataSourceEntries = computed(() => Object.keys(props.document.dataSources).sort().map((id) => ({
+  id,
+  kind: Array.isArray(props.document.dataSources[id]) ? 'list' : typeof props.document.dataSources[id],
+})))
 const selectedNode = computed(() => props.selectedNodeId === null ? undefined : findBuilderNode(props.document, props.selectedNodeId))
 const slotOptions = computed(() => {
   const node = selectedNode.value
@@ -115,8 +123,42 @@ function performLayerAction(nodeId: string, action: BuilderLayerAction): Builder
         @dispatch="emit('dispatch', $event)"
       />
     </template>
+    <template v-else-if="kind === 'assets'">
+      <h2 class="builder-resource-panel__title">{{ builderT('builder.panels.assets') }}</h2>
+      <ul v-if="documentAssets.length > 0" class="builder-resource-panel__list">
+        <li v-for="asset in documentAssets" :key="asset.id" class="builder-resource-panel__item">
+          <strong class="builder-resource-panel__item-name">{{ asset.id }}</strong>
+          <span class="builder-resource-panel__item-meta">{{ asset.descriptor?.path ?? builderT('builder.resource.externalAsset') }}</span>
+        </li>
+      </ul>
+      <p v-else class="builder-resource-panel__empty" role="status">{{ builderT('builder.resource.noAssets') }}</p>
+    </template>
+    <template v-else-if="kind === 'data'">
+      <h2 class="builder-resource-panel__title">{{ builderT('builder.panels.data') }}</h2>
+      <dl v-if="dataSourceEntries.length > 0" class="builder-resource-panel__list">
+        <div v-for="source in dataSourceEntries" :key="source.id" class="builder-resource-panel__item">
+          <dt class="builder-resource-panel__item-name">{{ source.id }}</dt>
+          <dd class="builder-resource-panel__item-meta">{{ source.kind }}</dd>
+        </div>
+      </dl>
+      <p v-else class="builder-resource-panel__empty" role="status">{{ builderT('builder.resource.noData') }}</p>
+    </template>
+    <fieldset v-else-if="kind === 'themes'" class="builder-resource-panel__themes">
+      <legend class="builder-resource-panel__title">{{ builderT('builder.panels.themes') }}</legend>
+      <button
+        v-for="theme in templatePackage.catalog.themes"
+        :key="theme.id"
+        type="button"
+        class="builder-resource-panel__theme"
+        :aria-pressed="document.globalSettings.defaultThemeId === theme.id"
+        @click="emit('dispatch', { type: 'ApplyTheme', themeId: theme.id })"
+      >
+        <span class="builder-resource-panel__theme-name">{{ theme.name }}</span>
+        <span class="builder-resource-panel__item-meta">{{ theme.mode }}</span>
+      </button>
+    </fieldset>
     <BuilderLayers
-      v-else-if="page"
+      v-else-if="kind === 'layers' && page"
       :page="page"
       :selected-node-id="selectedNodeId"
       :action-disabled="layerActionDisabled"
@@ -125,3 +167,16 @@ function performLayerAction(nodeId: string, action: BuilderLayerAction): Builder
     />
   </aside>
 </template>
+
+<style scoped>
+.builder-resource-panel__title { margin: 0 0 0.75rem; font-size: 1rem; }
+.builder-resource-panel__list { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.builder-resource-panel__item { display: grid; gap: 0.25rem; min-width: 0; padding: 0.75rem; border: 1px solid var(--builder-muted-border, #b8c0cc); border-radius: 0.5rem; }
+.builder-resource-panel__item-name, .builder-resource-panel__item-meta { overflow-wrap: anywhere; }
+.builder-resource-panel__item-meta { margin: 0; color: var(--builder-muted-text, #4c5667); font-size: 0.8rem; }
+.builder-resource-panel__themes { display: grid; gap: 0.5rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+.builder-resource-panel__theme { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 2.75rem; padding: 0.75rem; border: 1px solid var(--builder-muted-border, #b8c0cc); border-radius: 0.5rem; color: inherit; background: var(--builder-output-surface, #fff); text-align: left; }
+.builder-resource-panel__theme[aria-pressed='true'] { border-color: var(--builder-selection, #246bfd); box-shadow: 0 0 0 2px color-mix(in srgb, var(--builder-selection, #246bfd) 22%, transparent); }
+.builder-resource-panel__theme:focus-visible { outline: 3px solid var(--builder-selection, #246bfd); outline-offset: 2px; }
+.builder-resource-panel__theme-name { font-weight: 650; overflow-wrap: anywhere; }
+</style>

@@ -73,5 +73,46 @@ export function createTestTemplatePackage(): TemplatePackage {
     components,
     editorComponents,
     themeIds: ['default'],
+    catalog: {
+      pages: [{ key: 'home', route: '/', title: 'Home' }],
+      presets: [],
+      themes: [{ id: 'default', name: 'Default', mode: 'light', backgroundEffect: null, tokens: {} }],
+      effects: [],
+      assets: [],
+      output: { routes: ['/'], entry: 'src/main.ts', minimumViewportWidth: 320, horizontalOverflow: 'contained' },
+      migrations: [],
+    },
+    runtime: {
+      themes: {
+        apply: (root, themeId) => {
+          const previous = root.getAttribute('data-theme')
+          root.setAttribute('data-theme', themeId)
+          return { dispose: () => previous === null ? root.removeAttribute('data-theme') : root.setAttribute('data-theme', previous) }
+        },
+        createPreference: ({ root, projectThemeId }) => {
+          let themeId = projectThemeId
+          let preference = projectThemeId
+          let application = createTestThemeApplication(root, themeId)
+          return {
+            get themeId() { return themeId },
+            get preference() { return preference },
+            select(value) {
+              application.dispose()
+              preference = value
+              themeId = value === 'follow-system' ? projectThemeId : value
+              application = createTestThemeApplication(root, themeId)
+            },
+            dispose: () => application.dispose(),
+          }
+        },
+      },
+      effects: { resolve: () => [] },
+    },
   }
+}
+
+function createTestThemeApplication(root: HTMLElement, themeId: string) {
+  const previous = root.getAttribute('data-theme')
+  root.setAttribute('data-theme', themeId)
+  return { dispose: () => previous === null ? root.removeAttribute('data-theme') : root.setAttribute('data-theme', previous) }
 }

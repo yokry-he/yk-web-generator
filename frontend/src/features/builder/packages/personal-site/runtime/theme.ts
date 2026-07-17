@@ -102,7 +102,8 @@ export interface VisitorThemePreferenceOptions {
 
 export interface VisitorThemePreference {
   readonly themeId: PersonalThemeId
-  select(themeId: PersonalThemeId): void
+  readonly preference: string
+  select(preference: PersonalThemeId | typeof FOLLOW_SYSTEM_THEME): void
   dispose(): void
 }
 
@@ -140,18 +141,24 @@ export function createVisitorThemePreference(
     systemDark: options.systemDark,
     project: options.projectThemeId,
   })
+  let preference = isPersonalThemeId(saved) || saved === FOLLOW_SYSTEM_THEME ? saved : themeId
   let application = applyTheme(options.root, themeId)
   let active = true
   return {
     get themeId() { return themeId },
-    select(nextThemeId) {
+    get preference() { return preference },
+    select(nextPreference) {
       if (!active) throw new Error('personal-site visitor theme preference is disposed')
-      if (!isPersonalThemeId(nextThemeId)) throw new Error(`Unknown personal-site theme ${String(nextThemeId)}`)
-      options.storage.setItem(key, nextThemeId)
+      if (!isPersonalThemeId(nextPreference) && nextPreference !== FOLLOW_SYSTEM_THEME) throw new Error(`Unknown personal-site theme ${String(nextPreference)}`)
+      const nextThemeId = nextPreference === FOLLOW_SYSTEM_THEME
+        ? (options.systemDark ? SYSTEM_DARK_THEME_ID : SAFE_PERSONAL_THEME_ID)
+        : nextPreference
       const next = applyTheme(options.root, nextThemeId)
+      try { options.storage.setItem(key, nextPreference) } catch { /* Current-session switching remains available. */ }
       application.dispose()
       application = next
       themeId = nextThemeId
+      preference = nextPreference
     },
     dispose() {
       if (!active) return

@@ -22,7 +22,7 @@ import { BuilderApiError } from "../features/builder/api/types";
 import StartTemplateDialog, {
   type StartTemplateDestination,
 } from "../features/builder/views/StartTemplateDialog.vue";
-import { getOfficialTemplateViewMetadata } from "../features/builder/packages/personal-site";
+import { getTrustedOfficialTemplateViewMetadata } from "../features/builder/packages/personal-site";
 import type { BuilderTemplateSummary, TemplateOption } from "../types";
 
 type TemplateDrawerMode = "detail" | "variables" | "files";
@@ -98,6 +98,10 @@ function safeBuilderRequestId(value: string) {
 function builderTemplateStartable(template: BuilderTemplateSummary) {
   return Number.isSafeInteger(template.currentVersionNumber) &&
     (template.currentVersionNumber ?? 0) > 0;
+}
+
+function trustedOfficialMetadata(template: BuilderTemplateSummary) {
+  return getTrustedOfficialTemplateViewMetadata(template);
 }
 
 function builderTemplateMatchesScope(
@@ -700,14 +704,18 @@ function openTemplateExample(template: TemplateOption) {
                 {{ template.currentVersionNumber ? `v${template.currentVersionNumber}` : '暂无可用版本' }}
               </small>
               <div
-                v-if="getOfficialTemplateViewMetadata(template.id)"
+                v-if="trustedOfficialMetadata(template)"
                 class="builder-template-card__package-meta"
                 :aria-label="`${template.name} 模板能力`"
+                data-trusted-package-metadata
               >
-                <span class="builder-template-card__package-detail">{{ getOfficialTemplateViewMetadata(template.id)!.pageCount }} 个页面</span>
-                <span class="builder-template-card__package-detail">{{ getOfficialTemplateViewMetadata(template.id)!.recommendedThemeIds.length }} 个推荐主题</span>
-                <span class="builder-template-card__package-detail">{{ getOfficialTemplateViewMetadata(template.id)!.componentTypes.length }} 个组件</span>
-                <span class="builder-template-card__package-detail">{{ getOfficialTemplateViewMetadata(template.id)!.coverAlt }}</span>
+                <span class="builder-template-card__package-detail">{{ trustedOfficialMetadata(template)!.packageId }}@{{ trustedOfficialMetadata(template)!.packageVersion }} · 模板 v{{ trustedOfficialMetadata(template)!.templateVersion }}</span>
+                <span class="builder-template-card__package-detail">适合 {{ trustedOfficialMetadata(template)!.audience }}</span>
+                <span class="builder-template-card__package-detail">默认预设：{{ trustedOfficialMetadata(template)!.defaultPreset.name }}</span>
+                <span class="builder-template-card__package-detail">页面预览：{{ trustedOfficialMetadata(template)!.pages.map((page) => page.title).join('、') }}</span>
+                <span class="builder-template-card__package-detail">推荐主题：{{ trustedOfficialMetadata(template)!.recommendedThemes.map((theme) => theme.name).join('、') }}</span>
+                <span class="builder-template-card__package-detail">组件：{{ trustedOfficialMetadata(template)!.componentTypes.join('、') }}</span>
+                <span class="builder-template-card__package-detail">封面：{{ trustedOfficialMetadata(template)!.cover.alt }}</span>
               </div>
             </div>
             <NButton

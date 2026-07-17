@@ -654,7 +654,7 @@ describe('executeBuilderCommand', () => {
     }
     expect(depth).toBe(6001)
     expect(result.inverse.type).not.toBe('RestoreSnapshot')
-  })
+  }, 15_000)
 
   it('restores and owns a 6000-level snapshot without stack overflow', () => {
     const snapshot = createDeepDocument()

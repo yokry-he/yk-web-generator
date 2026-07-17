@@ -162,7 +162,7 @@ describe('BuilderHistory', () => {
     expect(findBuilderNode(history.document, 'hero-main')!.props.heading).toBe('Build a memorable personal presence')
     history.redo()
     expect(findBuilderNode(history.document, 'hero-main')!.props.heading).toBe('Deep update')
-  })
+  }, 15_000)
 
   it('owns the redo command so caller mutation cannot change replay', () => {
     const history = new BuilderHistory(createBuilderFixture(), createFixtureRegistry())

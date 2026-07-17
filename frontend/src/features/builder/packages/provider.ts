@@ -9,6 +9,8 @@ import type {
   EditorComponentDescriptor,
   InspectorField,
   InspectorTarget,
+  TemplatePackageCatalog,
+  TemplatePackageRuntime,
   TemplatePackage,
 } from './types'
 
@@ -708,12 +710,88 @@ function cloneAndValidatePackage(source: TemplatePackage): TemplatePackage {
     }
   }
 
+  const catalog = cloneAndValidateCatalog(source.catalog, packageId, themeIds)
+  const runtime = cloneAndValidateRuntime(source.runtime, packageId)
+
   return {
     id: packageId,
     version: source.version,
     components,
     editorComponents,
     themeIds,
+    catalog,
+    runtime,
+  }
+}
+
+function cloneAndValidateCatalog(
+  source: TemplatePackageCatalog,
+  packageId: string,
+  themeIds: readonly string[],
+): TemplatePackageCatalog {
+  let catalog: TemplatePackageCatalog
+  try { catalog = structuredClone(source) as TemplatePackageCatalog } catch {
+    throw new Error(`Invalid catalog for package ${packageId}`)
+  }
+  if (!isRecord(catalog) || !Array.isArray(catalog.pages) || !Array.isArray(catalog.presets) ||
+    !Array.isArray(catalog.themes) || !Array.isArray(catalog.effects) || !Array.isArray(catalog.assets) ||
+    !Array.isArray(catalog.migrations) || !isRecord(catalog.output)) {
+    throw new Error(`Invalid catalog for package ${packageId}`)
+  }
+  const catalogThemeIds = catalog.themes.map((theme) => theme.id)
+  if (JSON.stringify(catalogThemeIds) !== JSON.stringify(themeIds)) {
+    throw new Error(`Package ${packageId} catalog themes must match themeIds`)
+  }
+  const pageKeys = catalog.pages.map((page) => page.key)
+  const pageRoutes = catalog.pages.map((page) => page.route)
+  const presetIds = catalog.presets.map((preset) => preset.id)
+  const effectIds = catalog.effects.map((effect) => effect.id)
+  const assetIds = catalog.assets.map((asset) => asset.id)
+  const migrationIds = catalog.migrations.map((migration) => migration.id)
+  const allUnique = (values: readonly string[]) => new Set(values).size === values.length
+  if (catalog.pages.some((page) => !STABLE_ID.test(page.key) || !isNonEmptyString(page.route) || !page.route.startsWith('/') || !isNonEmptyString(page.title)) ||
+    !allUnique(pageKeys) || !allUnique(pageRoutes) ||
+    catalog.presets.some((preset) => !STABLE_ID.test(preset.id) || !isNonEmptyString(preset.name) || !isRecord(preset.content)) ||
+    !allUnique(presetIds) ||
+    catalog.themes.some((theme) => !STABLE_ID.test(theme.id) || !isNonEmptyString(theme.name) || !['light', 'dark'].includes(theme.mode) ||
+      (theme.backgroundEffect !== null && !isNonEmptyString(theme.backgroundEffect)) || !isRecord(theme.tokens) ||
+      Object.values(theme.tokens).some((token) => !isNonEmptyString(token))) ||
+    catalog.effects.some((effect) => !STABLE_ID.test(effect.id) || !['motion', 'dom', 'webgl'].includes(effect.runtime) ||
+      !isNonEmptyString(effect.fallback) || ![1, 2, 3].includes(effect.performanceTier)) ||
+    !allUnique(effectIds) ||
+    catalog.assets.some((asset) => !STABLE_ID.test(asset.id) || !isNonEmptyString(asset.path) || !asset.path.startsWith('/') || !isNonEmptyString(asset.kind)) ||
+    !allUnique(assetIds) ||
+    catalog.migrations.some((migration) => !STABLE_ID.test(migration.id) || !Number.isSafeInteger(migration.from) || migration.from < 0 ||
+      !Number.isSafeInteger(migration.to) || migration.to <= migration.from) ||
+    !allUnique(migrationIds) ||
+    !Array.isArray(catalog.output.routes) || JSON.stringify(catalog.output.routes) !== JSON.stringify(pageRoutes) ||
+    !isNonEmptyString(catalog.output.entry) || !Number.isSafeInteger(catalog.output.minimumViewportWidth) ||
+    catalog.output.minimumViewportWidth < 1 || catalog.output.horizontalOverflow !== 'contained') {
+    throw new Error(`Invalid catalog descriptor for package ${packageId}`)
+  }
+  return catalog
+}
+
+function cloneAndValidateRuntime(
+  source: TemplatePackageRuntime,
+  packageId: string,
+): TemplatePackageRuntime {
+  if (!isRecord(source) || !isRecord(source.themes) || !isRecord(source.effects) ||
+    typeof source.themes.apply !== 'function' || typeof source.themes.createPreference !== 'function' ||
+    typeof source.effects.resolve !== 'function') {
+    throw new Error(`Invalid runtime for package ${packageId}`)
+  }
+  const apply = source.themes.apply.bind(source.themes)
+  const createPreference = source.themes.createPreference.bind(source.themes)
+  const resolve = source.effects.resolve.bind(source.effects)
+  return {
+    themes: {
+      apply: (root, themeId) => apply(root, themeId),
+      createPreference: (options) => createPreference(options),
+    },
+    effects: {
+      resolve: (componentId, effectIds, capabilities) => resolve(componentId, [...effectIds], { ...capabilities }),
+    },
   }
 }
 
@@ -729,6 +807,8 @@ function clonePackage(source: TemplatePackage): TemplatePackage {
       ]),
     ),
     themeIds: [...source.themeIds],
+    catalog: structuredClone(source.catalog),
+    runtime: cloneAndValidateRuntime(source.runtime, source.id),
   }
 }
 

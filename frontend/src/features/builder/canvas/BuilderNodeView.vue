@@ -36,7 +36,7 @@ function cachedAsyncPreview(
 </script>
 
 <script setup lang="ts">
-import { computed, markRaw, toRaw } from 'vue'
+import { computed, markRaw, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 
 import type { BuilderNode } from '../core/types'
 import { builderT } from '../builderI18n'
@@ -57,6 +57,68 @@ const props = withDefaults(defineProps<{
 }>(), { interactive: true })
 
 const emit = defineEmits<{ select: [nodeId: string] }>()
+const effectRoot = ref<HTMLElement | null>(null)
+const effectFallbacks = ref<string[]>([])
+let effectGeneration = 0
+let effectControllers: Array<{ dispose(): void }> = []
+
+function disposeEffects(): void {
+  effectGeneration += 1
+  const controllers = effectControllers
+  effectControllers = []
+  for (const controller of controllers.reverse()) {
+    try { controller.dispose() } catch { /* Best-effort cleanup continues for every controller. */ }
+  }
+}
+
+function effectCapabilities() {
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+  const fine = window.matchMedia?.('(pointer: fine)').matches ?? true
+  return { reducedMotion, pointer: fine ? 'fine' as const : 'coarse' as const, hover: fine, performanceTier: 3 as const }
+}
+
+async function synchronizeEffects(): Promise<void> {
+  disposeEffects()
+  effectFallbacks.value = []
+  const generation = effectGeneration
+  const root = effectRoot.value
+  if (root === null) return
+  const ids = props.node.effects.filter((effect) => effect.enabled).map((effect) => effect.id)
+  if (ids.length === 0) return
+  let resolved
+  try {
+    resolved = props.templatePackage.runtime.effects.resolve(
+      props.node.componentType,
+      ids,
+      effectCapabilities(),
+    )
+  } catch {
+    effectFallbacks.value = ids
+    return
+  }
+  for (const effect of resolved) {
+    try {
+      const controller = await effect.create()
+      if (generation !== effectGeneration || effectRoot.value !== root) {
+        controller.dispose()
+        continue
+      }
+      controller.mount(root)
+      effectControllers.push(controller)
+      if (effect.mode === 'static') effectFallbacks.value.push(effect.id)
+    } catch {
+      effectFallbacks.value.push(effect.id)
+    }
+  }
+}
+
+onMounted(() => { void synchronizeEffects() })
+watch(
+  [() => props.node.componentType, () => props.node.effects, () => props.templatePackage.runtime.effects],
+  () => { void synchronizeEffects() },
+  { deep: true },
+)
+onBeforeUnmount(disposeEffects)
 
 const descriptor = computed<EditorComponentDescriptor | undefined>(() => {
   const registryDescriptor = toRaw(props.templatePackage.components).get(
@@ -116,8 +178,10 @@ function selectCurrentNode(): void {
 
 <template>
   <div
+    ref="effectRoot"
     class="builder-node-view"
     :data-builder-node-id="node.id"
+    :data-effect-fallback="effectFallbacks.length > 0 ? effectFallbacks.join(' ') : undefined"
     @click.stop="selectCurrentNode"
   >
     <BuilderNodeBoundary

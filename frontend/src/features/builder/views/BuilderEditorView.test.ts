@@ -183,6 +183,11 @@ describe('builder viewport', () => {
 })
 
 describe('responsive builder workspace', () => {
+  it('keeps the reusable editor core independent from personal-site implementations', () => {
+    const source = readFileSync(resolve(process.cwd(), 'src/features/builder/views/BuilderEditorView.vue'), 'utf8')
+    expect(source).not.toMatch(/from ['"][^'"]*personal-site\//)
+  })
+
   it.each([
     [1440, 'desktop', true, false, true],
     [900, 'tablet', false, true, true],
@@ -330,12 +335,29 @@ describe('responsive builder workspace', () => {
     expect(unavailable.get('[data-builder-state="unavailable"]').text()).not.toContain('secret')
   })
 
-  it('toggles desktop panels and exposes the five mobile actions', async () => {
+  it('exposes every desktop resource and the five mobile actions', async () => {
     const desktop = mountView({ runtime: runtime(apiClient()) })
     await flushPromises()
+    expect(desktop.findAll('button.builder-tool-rail__button').map((button) => button.text())).toEqual([
+      '页面', '组件', '图层', '资产', '数据', '主题', '历史', '属性',
+    ])
     const pages = desktop.get('button[aria-controls="builder-resource-panel"]')
     await pages.trigger('click')
     expect(desktop.find('[data-permanent-resource]').exists()).toBe(false)
+    const assets = desktop.findAll('button.builder-tool-rail__button').find((button) => button.text() === '资产')!
+    await assets.trigger('click')
+    expect(desktop.findComponent(BuilderResourcePanel).props('kind')).toBe('assets')
+    expect(desktop.findComponent(BuilderResourcePanel).text()).toContain('当前文档暂无资产')
+    const data = desktop.findAll('button.builder-tool-rail__button').find((button) => button.text() === '数据')!
+    await data.trigger('click')
+    expect(desktop.findComponent(BuilderResourcePanel).props('kind')).toBe('data')
+    const themes = desktop.findAll('button.builder-tool-rail__button').find((button) => button.text() === '主题')!
+    await themes.trigger('click')
+    expect(desktop.findComponent(BuilderResourcePanel).props('kind')).toBe('themes')
+    expect(desktop.findComponent(BuilderResourcePanel).text()).toContain('Default')
+    const history = desktop.findAll('button.builder-tool-rail__button').find((button) => button.text() === '历史')!
+    await history.trigger('click')
+    expect(desktop.findComponent(BuilderVersionDrawer).props('show')).toBe(true)
 
     const mobile = mountView({ width: 390, runtime: runtime(apiClient()) })
     await flushPromises()

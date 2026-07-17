@@ -123,6 +123,7 @@ function canvasFixture(): {
     .children.default[0]!
   hero.componentType = 'personal-hero'
   document.pages[0]!.root.id = 'main-container'
+  const protocol = createTestTemplatePackage()
   return {
     document,
     page: document.pages[0]!,
@@ -132,6 +133,8 @@ function canvasFixture(): {
       components: registry,
       editorComponents,
       themeIds: ['default'],
+      catalog: protocol.catalog,
+      runtime: protocol.runtime,
     },
     selectedNodeId: null,
   }
@@ -174,6 +177,90 @@ function domRect(
 }
 
 describe('BuilderCanvas', () => {
+  it('owns package theme preference switching and cleanup', async () => {
+    const props = nonFailingCanvasFixture()
+    const select = vi.fn()
+    const dispose = vi.fn()
+    const createPreference = vi.fn(({ root, projectThemeId }: { root: HTMLElement; projectThemeId: string }) => {
+      root.setAttribute('data-theme', projectThemeId)
+      return {
+        themeId: projectThemeId,
+        preference: projectThemeId,
+        select,
+        dispose,
+      }
+    })
+    props.templatePackage.catalog = {
+      ...props.templatePackage.catalog,
+      themes: [...props.templatePackage.catalog.themes, {
+        id: 'alternate', name: 'Alternate', mode: 'dark', backgroundEffect: null, tokens: {},
+      }],
+    }
+    props.templatePackage.themeIds = [...props.templatePackage.themeIds, 'alternate']
+    props.templatePackage.runtime.themes.createPreference = createPreference
+
+    const wrapper = mount(BuilderCanvas, { props: { ...props, themeId: 'alternate' } })
+    await flushPromises()
+    expect(createPreference).toHaveBeenCalledWith(expect.objectContaining({ projectThemeId: 'alternate' }))
+    expect(wrapper.get('[data-builder-output]').attributes('data-theme')).toBe('alternate')
+
+    await wrapper.get('[data-theme-switcher] select').setValue('default')
+    expect(select).toHaveBeenCalledWith('default')
+    expect(wrapper.emitted('apply-theme')?.[0]).toEqual(['default'])
+    wrapper.unmount()
+    expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('mounts package effects, disposes them on node changes, and exposes failure fallback', async () => {
+    const props = nonFailingCanvasFixture()
+    const target = props.page.root.children.default[0]!.children.default[0]!.children.default[0]!
+    target.effects = [{ id: 'runtime-effect', enabled: true, intensity: 'medium', options: {} }]
+    const mountEffect = vi.fn()
+    const disposeEffect = vi.fn()
+    const resolveEffect = vi.fn(() => [{
+      id: 'runtime-effect',
+      mode: 'enhanced' as const,
+      fallback: 'static',
+      create: async () => ({
+        state: 'idle' as const,
+        mount: mountEffect,
+        pause: vi.fn(),
+        resume: vi.fn(),
+        dispose: disposeEffect,
+      }),
+    }])
+    props.templatePackage.runtime.effects.resolve = resolveEffect
+    const wrapper = mount(BuilderCanvas, { props })
+    await flushPromises()
+
+    const effectRoot = wrapper.get('[data-builder-node-id="hero-main"]')
+    expect(resolveEffect).toHaveBeenCalledWith(
+      'personal-hero',
+      ['runtime-effect'],
+      expect.objectContaining({ performanceTier: 3 }),
+    )
+    expect(mountEffect).toHaveBeenCalledWith(effectRoot.element)
+
+    const changedPage = structuredClone(props.page)
+    changedPage.root.children.default[0]!.children.default[0]!.children.default[0]!.effects = []
+    await wrapper.setProps({ page: changedPage })
+    await flushPromises()
+    expect(disposeEffect).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+
+    const failed = nonFailingCanvasFixture()
+    failed.page.root.children.default[0]!.children.default[0]!.children.default[0]!.effects = [
+      { id: 'failed-effect', enabled: true, intensity: 'medium', options: {} },
+    ]
+    failed.templatePackage.runtime.effects.resolve = () => [{
+      id: 'failed-effect', mode: 'enhanced', fallback: 'static', create: async () => { throw new Error('WebGL unavailable') },
+    }]
+    const failedWrapper = mount(BuilderCanvas, { props: failed })
+    await flushPromises()
+    expect(failedWrapper.get('[data-builder-node-id="hero-main"]').attributes('data-effect-fallback')).toBe('failed-effect')
+    failedWrapper.unmount()
+  })
+
   it('selects by node ID without editor chrome in output markup', async () => {
     const props = canvasFixture()
     props.templatePackage.editorComponents.set('personal-hero', {

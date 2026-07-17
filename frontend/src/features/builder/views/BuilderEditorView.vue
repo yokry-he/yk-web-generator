@@ -4,7 +4,6 @@ import type { TemplatePackageProvider as RuntimeTemplatePackageProvider } from '
 import type { RecoveryStorage } from '../session/recovery'
 import type { Component, ShallowRef } from 'vue'
 import type { BuilderRecoveryPayload } from '../session/recovery'
-import type { PersonalEffectRegistry } from '../packages/personal-site/effects/types'
 
 export interface BuilderEditorRuntime {
   createApiClient: (tokenProvider: () => string) => RuntimeBuilderApiClient
@@ -13,7 +12,6 @@ export interface BuilderEditorRuntime {
   featureEnabled?: boolean
   loadDragProvider?: () => Promise<Component>
   downloadRecovery?: (serialized: string, filename: string) => void | Promise<void>
-  loadPersonalEffectRegistry?: () => Promise<PersonalEffectRegistry>
 }
 </script>
 
@@ -41,7 +39,6 @@ import { planDrop } from '../dnd/planner'
 import type { BuilderDropOperation } from '../dnd/types'
 import BuilderInspector from '../inspector/BuilderInspector.vue'
 import { createDefaultBuilderPackageProvider } from '../packages/defaultProvider'
-import { loadPersonalEffectRegistry } from '../packages/personal-site/effects/loader'
 import type { TemplatePackage } from '../packages/types'
 import { clearRecovery, exportRecovery, memoryRecoveryStorage, saveRecovery } from '../session/recovery'
 import { capabilityFor } from '../session/capabilities'
@@ -59,7 +56,6 @@ import BuilderRecoveryDialog from './BuilderRecoveryDialog.vue'
 import BuilderVersionDrawer, { type BuilderVersionSnapshot } from './BuilderVersionDrawer.vue'
 import SavePersonalTemplateDialog from './SavePersonalTemplateDialog.vue'
 import { useBuilderViewport } from './useBuilderViewport'
-import '../packages/personal-site/runtime/themes.css'
 import '../styles/editor.css'
 
 const BuilderDndPassthrough = defineComponent({
@@ -132,7 +128,6 @@ const defaultRuntime = markRaw<BuilderEditorRuntime>({
   createApiClient: createBuilderApiClient,
   packageProvider: defaultPackageProvider,
   storage: defaultRecovery.storage,
-  loadPersonalEffectRegistry,
 })
 const activeRuntime = computed<BuilderEditorRuntime>(() => props.runtime === undefined ? defaultRuntime : toRaw(props.runtime))
 const sessionState = computed(() => session.value?.state.value)
@@ -355,6 +350,11 @@ function selectNode(nodeId: string | null): void {
   selectedNodeId.value = nodeId
 }
 
+function applyDocumentTheme(themeId: string): void {
+  if (!templatePackage.value?.themeIds.includes(themeId)) return
+  dispatch({ type: 'ApplyTheme', themeId })
+}
+
 function secureId(prefix: 'bpage' | 'bnode', used: Set<string>): string {
   if (typeof globalThis.crypto?.randomUUID !== 'function') throw new Error('secure_id_unavailable')
   for (let attempt = 0; attempt < 16; attempt += 1) {
@@ -426,6 +426,10 @@ function createPage(sortOrder: number): BuilderPage {
 }
 
 function activateRail(action: BuilderRailAction, trigger: HTMLElement): void {
+  if (action === 'history') {
+    openVersions(trigger)
+    return
+  }
   if (action === 'inspector') {
     inspectorTrigger.value = trigger
     if (viewport.isDesktop.value) inspectorExpanded.value = !inspectorExpanded.value
@@ -571,6 +575,12 @@ function mobileContent(trigger: HTMLElement): void {
   inspectorDrawerOpen.value = true
 }
 
+function mobileTheme(trigger: HTMLElement): void {
+  resourceTrigger.value = trigger
+  resourceKind.value = 'themes'
+  resourceDrawerOpen.value = true
+}
+
 onBeforeUnmount(() => {
   loadGeneration += 1
   disposeSession()
@@ -627,7 +637,7 @@ onBeforeUnmount(() => {
       <div class="builder-editor__canvas">
         <div class="builder-editor__canvas-viewport" :data-preview-breakpoint="previewBreakpoint" :style="{ '--builder-preview-width': previewViewportWidth }">
           <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
-            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="null" :interactive="false" :scale="zoom / 100" @select="selectNode" />
+            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="null" :interactive="false" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="selectNode" @apply-theme="applyDocumentTheme" />
           </div>
         </div>
       </div>
@@ -669,7 +679,7 @@ onBeforeUnmount(() => {
         <div class="builder-editor__canvas">
           <div class="builder-editor__canvas-viewport" :data-preview-breakpoint="previewBreakpoint" :style="{ '--builder-preview-width': previewViewportWidth }">
           <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
-            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" :scale="zoom / 100" @select="selectNode" />
+            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="selectNode" @apply-theme="applyDocumentTheme" />
           </div>
           </div>
         </div>
@@ -684,7 +694,7 @@ onBeforeUnmount(() => {
       <div class="builder-editor__canvas">
         <div class="builder-editor__canvas-viewport" :data-preview-breakpoint="previewBreakpoint" :style="{ '--builder-preview-width': previewViewportWidth }">
         <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
-          <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" :scale="zoom / 100" @select="selectNode" />
+          <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="selectNode" @apply-theme="applyDocumentTheme" />
         </div>
         </div>
       </div>
@@ -735,7 +745,7 @@ onBeforeUnmount(() => {
       :active="inspectorDrawerOpen ? 'content' : undefined"
       :save-status="sessionState!.status"
       @content="mobileContent"
-      @theme="transientNotice = builderT('builder.theme.unavailable')"
+      @theme="mobileTheme"
       @version="openVersions"
       @template="openSaveTemplate"
       @save="save"

@@ -38,6 +38,23 @@ describe('personal-site accessibility and resilient runtime', () => {
     second.dispose()
   })
 
+  it('still switches the current session when storage rejects setItem', () => {
+    const root = document.createElement('main')
+    const preference = createVisitorThemePreference({
+      root,
+      storage: {
+        getItem: () => null,
+        setItem: () => { throw new DOMException('blocked', 'SecurityError') },
+      },
+      projectThemeId: 'editorial-minimal',
+      systemDark: false,
+    })
+    expect(() => preference.select('lavender-glass')).not.toThrow()
+    expect(preference.themeId).toBe('lavender-glass')
+    expect(root.dataset.theme).toBe('lavender-glass')
+    preference.dispose()
+  })
+
   it('mounts long content without losing semantic focus targets', async () => {
     const descriptor = createPersonalSitePackage().editorComponents.get('site-header')!
     const Header = await descriptor.preview()

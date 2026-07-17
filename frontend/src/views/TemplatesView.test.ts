@@ -114,6 +114,43 @@ afterEach(() => {
 })
 
 describe('TemplatesView Builder catalog', () => {
+  it('enriches a canonical official template with its complete trusted package metadata', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      templates: [summary({
+        id: 'official-template-01-technical-vanguard',
+        templatePackageId: 'personal-site',
+        name: 'Technical Vanguard',
+        slug: 'technical-vanguard',
+        description: 'A systems-led portfolio for technical leaders.',
+      })],
+    })))
+    const wrapper = mountView()
+    await flushPromises()
+
+    const card = wrapper.get('[data-builder-template-id="official-template-01-technical-vanguard"]')
+    expect(card.get('[data-trusted-package-metadata]').text()).toContain('personal-site@1.0.0')
+    expect(card.text()).toContain('技术负责人')
+    expect(card.text()).toContain('Home')
+    expect(card.text()).toContain('深色终端')
+  })
+
+  it('does not enrich a spoofed API record that only reuses a canonical ID', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      templates: [summary({
+        id: 'official-template-01-technical-vanguard',
+        templatePackageId: 'test-package',
+        name: 'Spoofed template',
+        slug: 'spoofed-template',
+        description: 'Not canonical.',
+      })],
+    })))
+    const wrapper = mountView()
+    await flushPromises()
+
+    const card = wrapper.get('[data-builder-template-id="official-template-01-technical-vanguard"]')
+    expect(card.find('[data-trusted-package-metadata]').exists()).toBe(false)
+  })
+
   it('opens the personal catalog only for the exact personal query state', async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ templates: [] }))
     vi.stubGlobal('fetch', fetchMock)

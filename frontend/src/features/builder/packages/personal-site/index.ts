@@ -1,8 +1,8 @@
 import { defineComponent, h, type Component } from 'vue'
 
 import type { ComponentDescriptor } from '../../core/registry'
-import type { EditorComponentDescriptor, TemplatePackage } from '../types'
-import { getOfficialTemplateViewMetadata, PERSONAL_OFFICIAL_TEMPLATE_METADATA } from './catalog/officialMetadata'
+import type { EditorComponentDescriptor, PackageEffectRuntime, TemplatePackage } from '../types'
+import { getOfficialTemplateViewMetadata, getTrustedOfficialTemplateViewMetadata, PERSONAL_OFFICIAL_TEMPLATE_METADATA, PERSONAL_PACKAGE_ASSET_METADATA } from './catalog/officialMetadata'
 import { PERSONAL_PAGES } from './catalog/pages'
 import { PERSONAL_PRESETS } from './catalog/presets'
 import { safeDeepFreezeCatalogValue } from './catalog/safeValue'
@@ -14,6 +14,9 @@ import {
   personalSiteComponentRegistry,
 } from './components/registry'
 import { createPersonalEffectRegistry } from './effects/registry'
+import type { EffectEnvironment, PersonalEffectId } from './effects/types'
+import { applyTheme, createVisitorThemePreference } from './runtime/theme'
+import './runtime/themes.css'
 
 const PACKAGE_ID = 'personal-site' as const
 const PACKAGE_VERSION = '1.0.0'
@@ -77,12 +80,69 @@ function buildPackage(): TemplatePackage {
       business.get(descriptor.type) ?? coreEditorDescriptor(descriptor),
     )
   }
+  const catalog = buildCatalog()
   return {
     id: PACKAGE_ID,
     version: PACKAGE_VERSION,
     components,
     editorComponents,
     themeIds: PERSONAL_THEMES.map((theme) => theme.id),
+    catalog: {
+      pages: catalog.pages,
+      presets: catalog.presets,
+      themes: catalog.themes,
+      effects: catalog.effects,
+      assets: PERSONAL_PACKAGE_ASSET_METADATA,
+      output: {
+        routes: PERSONAL_PAGES.map((page) => page.route),
+        entry: 'src/main.ts',
+        minimumViewportWidth: 320,
+        horizontalOverflow: 'contained',
+      },
+      migrations: [],
+    },
+    runtime: {
+      themes: {
+        apply: (root, themeId) => applyTheme(root, themeId as never),
+        createPreference: (options) => createVisitorThemePreference(options),
+      },
+      effects: createPackageEffectRuntime(),
+    },
+  }
+}
+
+function browserEffectEnvironment(): EffectEnvironment {
+  const view = window
+  const NoopIntersectionObserver = class {
+    observe() {}
+    disconnect() {}
+  }
+  return {
+    IntersectionObserver: (view.IntersectionObserver ?? NoopIntersectionObserver) as EffectEnvironment['IntersectionObserver'],
+    ...(view.ResizeObserver === undefined ? {} : { ResizeObserver: view.ResizeObserver }),
+    requestAnimationFrame: view.requestAnimationFrame.bind(view),
+    cancelAnimationFrame: view.cancelAnimationFrame.bind(view),
+    setTimeout: (callback, delay) => view.setTimeout(callback, delay),
+    clearTimeout: (handle) => view.clearTimeout(handle),
+    addEventListener: (target, type, listener, options) => target.addEventListener(type, listener, options),
+    removeEventListener: (target, type, listener, options) => target.removeEventListener(type, listener, options),
+  }
+}
+
+function createPackageEffectRuntime(): PackageEffectRuntime {
+  const registry = createPersonalEffectRegistry()
+  return {
+    resolve(componentId, effectIds, capabilities) {
+      return registry.resolve(componentId, [...effectIds] as PersonalEffectId[], capabilities).map((effect) => ({
+        id: effect.id,
+        mode: effect.mode,
+        fallback: effect.fallback,
+        async create() {
+          const factory = await effect.load()
+          return factory({ environment: browserEffectEnvironment() })
+        },
+      }))
+    },
   }
 }
 
@@ -132,4 +192,4 @@ export const personalSiteCatalog = safeDeepFreezeCatalogValue({
   businessComponentIds: PERSONAL_SITE_BUSINESS_COMPONENT_IDS,
 })
 
-export { getOfficialTemplateViewMetadata }
+export { getOfficialTemplateViewMetadata, getTrustedOfficialTemplateViewMetadata }

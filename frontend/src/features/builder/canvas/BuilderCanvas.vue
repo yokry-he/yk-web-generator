@@ -22,12 +22,14 @@ const props = withDefaults(defineProps<{
   selectedNodeId: string | null
   scale?: number
   interactive?: boolean
+  themeId?: string
 }>(), {
   scale: 1,
   interactive: true,
+  themeId: '',
 })
 
-const emit = defineEmits<{ select: [nodeId: string | null] }>()
+const emit = defineEmits<{ select: [nodeId: string | null]; 'apply-theme': [themeId: string] }>()
 
 // These limits keep editor DOM and Vue component depth bounded while leaving
 // ample room for ordinary personal-site documents.
@@ -99,6 +101,44 @@ let resizeObserver: ResizeObserver | undefined
 let mutationObserver: MutationObserver | undefined
 let animationFrame: number | undefined
 let observedTarget: HTMLElement | undefined
+let themePreference: ReturnType<TemplatePackage['runtime']['themes']['createPreference']> | undefined
+const selectedThemePreference = ref('')
+const themeOptions = computed(() => [
+  { id: 'follow-system', name: builderT('builder.theme.followSystem') },
+  ...props.templatePackage.catalog.themes.map((theme) => ({ id: theme.id, name: theme.name })),
+])
+
+function safeVisitorStorage(): Pick<Storage, 'getItem' | 'setItem'> {
+  try { return window.localStorage } catch {
+    const values = new Map<string, string>()
+    return {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => { values.set(key, value) },
+    }
+  }
+}
+
+function mountThemePreference(): void {
+  themePreference?.dispose()
+  themePreference = undefined
+  const root = output.value
+  if (root === null) return
+  const projectThemeId = props.themeId || props.templatePackage.themeIds[0]!
+  themePreference = props.templatePackage.runtime.themes.createPreference({
+    root,
+    storage: safeVisitorStorage(),
+    projectThemeId,
+    systemDark: window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false,
+  })
+  selectedThemePreference.value = themePreference.preference
+}
+
+function selectTheme(event: Event): void {
+  const value = (event.currentTarget as HTMLSelectElement).value
+  themePreference?.select(value)
+  selectedThemePreference.value = value
+  if (value !== 'follow-system') emit('apply-theme', value)
+}
 
 function selectedElement(): HTMLElement | undefined {
   if (props.selectedNodeId === null || output.value === null) return undefined
@@ -160,7 +200,13 @@ onMounted(() => {
   window.addEventListener('resize', scheduleSelectionUpdate)
   window.addEventListener('scroll', scheduleSelectionUpdate, true)
   scheduleSelectionUpdate()
+  mountThemePreference()
 })
+
+watch(
+  [() => props.themeId, () => props.templatePackage.runtime.themes],
+  () => void nextTick(mountThemePreference),
+)
 
 onUpdated(() => scheduleSelectionUpdate())
 
@@ -171,6 +217,8 @@ onBeforeUnmount(() => {
   observedTarget = undefined
   window.removeEventListener('resize', scheduleSelectionUpdate)
   window.removeEventListener('scroll', scheduleSelectionUpdate, true)
+  themePreference?.dispose()
+  themePreference = undefined
 })
 </script>
 
@@ -183,6 +231,17 @@ onBeforeUnmount(() => {
       :data-render-node-limit="MAX_RENDERED_NODES"
       @click="handleViewportClick"
     >
+      <label v-if="themeOptions.length > 1" class="builder-canvas__theme-switcher" data-theme-switcher @click.stop>
+        <span class="builder-canvas__theme-label">{{ builderT('builder.theme.switcher') }}</span>
+        <select
+          class="builder-canvas__theme-select"
+          :value="selectedThemePreference"
+          :aria-label="builderT('builder.theme.switcher')"
+          @change="selectTheme"
+        >
+          <option v-for="theme in themeOptions" :key="theme.id" :value="theme.id">{{ theme.name }}</option>
+        </select>
+      </label>
       <BuilderNodeView
         :node="page.root"
         :template-package="templatePackage"
@@ -230,6 +289,36 @@ onBeforeUnmount(() => {
   margin: 1.5rem;
   color: var(--builder-output-text, #202733);
   background: var(--builder-output-surface, #fdfdfc);
+}
+
+.builder-canvas__theme-switcher {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  color: var(--personal-color-text, #202733);
+  background: var(--personal-color-surface, #fdfdfc);
+}
+
+.builder-canvas__theme-label {
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.builder-canvas__theme-select {
+  max-width: min(16rem, 60vw);
+  min-height: 2.75rem;
+  padding-inline: 0.75rem;
+  border: 1px solid var(--personal-color-border, #b8c0cc);
+  border-radius: var(--personal-radius-control, 0.5rem);
+  color: inherit;
+  background: var(--personal-color-elevated, #fff);
+}
+
+.builder-canvas__theme-select:focus-visible {
+  outline: 3px solid var(--personal-color-focus, #246bfd);
+  outline-offset: 2px;
 }
 
 .builder-canvas__selection {
