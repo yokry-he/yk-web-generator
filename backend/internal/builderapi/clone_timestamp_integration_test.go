@@ -272,6 +272,14 @@ type cloneTimestampAudit struct{}
 
 func (cloneTimestampAudit) Record(context.Context, builderapp.AuditEvent) error { return nil }
 
+func (*cloneTimestampStore) GetPackageAsset(context.Context, string) (builderapp.PackageAssetRecord, error) {
+	return builderapp.PackageAssetRecord{}, builderapp.ErrNotFound
+}
+
+func (*cloneTimestampStore) CreatePackageAsset(context.Context, builderapp.PackageAssetRecord) error {
+	return builderapp.ErrInvalidArgument
+}
+
 var _ builderapp.Transactions = (*cloneTimestampTransactions)(nil)
 var _ builderapp.Store = (*cloneTimestampStore)(nil)
 var _ builderapp.ReadStore = cloneTimestampReadStore{}

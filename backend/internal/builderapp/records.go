@@ -309,6 +309,42 @@ type AssetReference struct {
 	CreatedAt    time.Time
 }
 
+// PackageAssetRecord is an immutable, package-owned media asset registration.
+// Package synchronization may insert a missing record, but must never update or
+// delete it: changing bytes, identity, metadata, or storage location requires a
+// new stable asset ID and object key.
+type PackageAssetRecord struct {
+	ID              string
+	OwnerID         string
+	Kind            string
+	MIMEType        string
+	ByteSize        int64
+	StorageProvider string
+	ObjectKey       string
+	SHA256          string
+	Width           *uint32
+	Height          *uint32
+	MetadataJSON    json.RawMessage
+	Status          string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+func (record PackageAssetRecord) Clone() PackageAssetRecord {
+	record.Width = cloneUint32Pointer(record.Width)
+	record.Height = cloneUint32Pointer(record.Height)
+	record.MetadataJSON = cloneBytes(record.MetadataJSON)
+	return record
+}
+
+func cloneUint32Pointer(value *uint32) *uint32 {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
 // ReceiptStatus 是幂等回执状态机：processing 可被租约接管，completed/failed 为终态。
 type ReceiptStatus string
 

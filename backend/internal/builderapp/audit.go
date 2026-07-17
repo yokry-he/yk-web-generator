@@ -8,13 +8,15 @@ import (
 )
 
 const (
-	auditDocumentCreated = "builder.document.created"
-	auditCommandsApplied = "builder.commands.applied"
-	auditVersionCreated  = "builder.version.created"
-	auditVersionRestored = "builder.version.restored"
-	auditTemplateSaved   = "builder.template.saved"
-	auditTemplateCloned  = "builder.template.cloned"
-	auditConflict        = "builder.conflict"
+	auditDocumentCreated        = "builder.document.created"
+	auditCommandsApplied        = "builder.commands.applied"
+	auditVersionCreated         = "builder.version.created"
+	auditVersionRestored        = "builder.version.restored"
+	auditTemplateSaved          = "builder.template.saved"
+	auditTemplateCloned         = "builder.template.cloned"
+	auditOfficialTemplateSynced = "builder.official_template.synced"
+	auditPackageAssetSynced     = "builder.package_asset.synced"
+	auditConflict               = "builder.conflict"
 )
 
 // recordBestEffortAudit reports a post-commit governance event. The current

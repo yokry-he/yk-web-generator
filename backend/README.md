@@ -17,7 +17,9 @@
 ```text
 backend/
   cmd/server/              HTTP API 入口，负责路由注册、请求响应、CORS、审计和 worker 编排
+  cmd/template-sync/       显式核对或应用受控的官方 personal-site 模板目录
   internal/generator/      模板目录、宏扫描、蓝图生成、资产 schema 和 SQL 生成
+  internal/personalsite/   内嵌且经过哈希、预算和注册表校验的 personal-site 规范目录
   internal/platform/       平台账号、角色、权限、会话和审计领域逻辑
   internal/storage/        MySQL 连接、迁移、种子数据与 Builder repository
   internal/worker/         本地预览和部署运行 worker
@@ -123,6 +125,35 @@ CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 ./scripts/verify-builder-migration.sh
 ```
 
 脚本会拒绝任何非 `phase2_verify_` Builder/媒体业务行，并在 down 后异常退出时恢复完整 latest 链到 003。`--recover-002` 仅是 `--recover-latest` 的兼容别名。生产回滚应用代码时应保留 002/003 数据表，只回滚应用，不要运行破坏性的 migration down。
+
+### 官方 personal-site 模板同步
+
+官方模板不会在 API 启动或 migration 中隐式写入。确认 003 已应用并通过 verify 后，由运维人员
+显式运行同步 CLI；它复用上面的 `MYSQL_*` 环境变量，并且不会输出 DSN、密码或模板快照：
+
+```bash
+# 只读取并报告计划，默认不写数据库，也不产生同步审计事件
+go run ./backend/cmd/template-sync status
+
+# 与 status 相同，但把目标 package 写得更适合发布脚本审阅
+go run ./backend/cmd/template-sync apply --package personal-site --dry-run
+
+# 唯一会写入的形式；package 必须精确指定
+go run ./backend/cmd/template-sync apply --package personal-site
+```
+
+CLI 会先完整校验内嵌 manifest、六个模板、八个资产字节、SHA-256、JSON/SVG 安全边界和 Builder
+registry，之后才连接数据库。资产以固定 owner `system_personal_site` 登记到现有
+`yk_media_assets` 表；ID、owner、hash、storage provider/object key、尺寸和 metadata 均不可变，
+同步器没有 update/delete 端口。现有 003 schema 已包含所需字段、唯一约束和引用删除 RESTRICT，
+因此本功能不新增 migration。
+
+每个模板在独立事务中锁定 current：缺失时创建 v1，规范文档 hash 或 package version 改变时创建
+N+1 并原子推进 current，完全一致时零写入。单个模板失败只回滚该模板并以 `rejected` 报告；其他
+模板继续处理，任一 rejection 都使 CLI 非零退出。同步只访问固定 official ID、空 owner 和
+`personal-site` package，绝不修改个人模板或 Builder 文档。重复执行应报告六个 `unchanged`；
+回滚应用版本时保留所有不可变资产和模板版本，恢复新版后重新执行 dry-run/apply 即可，不要手工
+删除被 Builder 文档引用的资产或历史版本。
 
 所有私有化部署物理表统一使用 `yk_` 前缀，例如 `yk_users`、`yk_roles`、`yk_projects`、`yk_deployment_runs`。API 路由和权限编码不使用数据库前缀，仍保持 `/api/users`、`projects.generate` 这类业务语义命名。
 

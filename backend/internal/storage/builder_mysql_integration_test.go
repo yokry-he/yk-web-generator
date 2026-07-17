@@ -20,6 +20,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"yk-web-generator/backend/internal/builder"
 	"yk-web-generator/backend/internal/builderapp"
+	"yk-web-generator/backend/internal/personalsite"
 )
 
 type fixtureRegistryProvider struct{}
@@ -29,6 +30,15 @@ func (fixtureRegistryProvider) RegistryFor(packageID string) (*builder.Registry,
 		return nil, builderapp.ErrTemplatePackageUnsupported
 	}
 	return builder.FixtureRegistry(), nil
+}
+
+type personalSiteIntegrationRegistryProvider struct{}
+
+func (personalSiteIntegrationRegistryProvider) RegistryFor(packageID string) (*builder.Registry, error) {
+	if packageID != "personal-site" {
+		return nil, builderapp.ErrTemplatePackageUnsupported
+	}
+	return builder.PersonalSiteRegistry(), nil
 }
 
 type rejectingRegistryProvider struct{}
@@ -253,6 +263,87 @@ func TestMySQLTransactionsImplementsBuilderPort(t *testing.T) {
 	var transactions builderapp.Transactions = NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
 	if transactions == nil {
 		t.Fatal("expected mysql transactions")
+	}
+}
+
+func TestMySQLPackageAssetIsImmutableAndIdempotentlyReadable(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	record := packageAssetRecordFixture()
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { return store.CreatePackageAsset(t.Context(), record) }); err != nil {
+		t.Fatal(err)
+	}
+	var got builderapp.PackageAssetRecord
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		var err error
+		got, err = store.GetPackageAsset(t.Context(), record.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != record.ID || got.OwnerID != builderapp.PackageAssetOwner || got.ObjectKey != record.ObjectKey || got.SHA256 != record.SHA256 {
+		t.Fatalf("roundtrip=%#v", got)
+	}
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { return store.CreatePackageAsset(t.Context(), record) }); !errors.Is(err, builderapp.ErrRepositoryConflict) {
+		t.Fatalf("duplicate err=%v", err)
+	}
+	mutated := record.Clone()
+	mutated.SHA256 = strings.Repeat("b", 64)
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { return store.CreatePackageAsset(t.Context(), mutated) }); !errors.Is(err, builderapp.ErrRepositoryConflict) {
+		t.Fatalf("mutated err=%v", err)
+	}
+	var count int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM yk_media_assets WHERE id=? AND owner_id=? AND object_key=? AND sha256=?`, record.ID, record.OwnerID, record.ObjectKey, record.SHA256).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("immutable count=%d err=%v", count, err)
+	}
+}
+
+func TestMySQLOfficialTemplateSyncIsConcurrentAndIdempotent(t *testing.T) {
+	db := builderIntegrationDB(t)
+	catalog, err := personalsite.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 7, 18, 5, 6, 7, 123456000, time.UTC)
+	results := make([]builderapp.OfficialSyncResult, 2)
+	errs := make([]error, 2)
+	start := make(chan struct{})
+	var wait sync.WaitGroup
+	for index := range results {
+		wait.Add(1)
+		go func(index int) {
+			defer wait.Done()
+			<-start
+			transactions := NewMySQLTransactions(db, personalSiteIntegrationRegistryProvider{}, builderapp.DefaultLimits())
+			syncer, createErr := builderapp.NewOfficialTemplateSynchronizer(transactions, integrationClock{now}, nil)
+			if createErr != nil {
+				errs[index] = createErr
+				return
+			}
+			results[index], errs[index] = syncer.Sync(t.Context(), catalog, builderapp.OfficialSyncOptions{})
+		}(index)
+	}
+	close(start)
+	wait.Wait()
+	for index, runErr := range errs {
+		if runErr != nil || len(results[index].Rejected) != 0 {
+			t.Fatalf("run %d result=%#v err=%v", index, results[index], runErr)
+		}
+	}
+	created, unchanged := 0, 0
+	for _, result := range results {
+		created += len(result.Created)
+		unchanged += len(result.Unchanged)
+	}
+	if created != len(catalog.Templates) || unchanged != len(catalog.Templates) {
+		t.Fatalf("created=%d unchanged=%d results=%#v", created, unchanged, results)
+	}
+	var assets, templates, versions int
+	if err := db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM yk_media_assets WHERE owner_id=?),(SELECT COUNT(*) FROM yk_builder_templates WHERE template_package_id='personal-site' AND kind='official' AND owner_id IS NULL),(SELECT COUNT(*) FROM yk_builder_template_versions)`, builderapp.PackageAssetOwner).Scan(&assets, &templates, &versions); err != nil {
+		t.Fatal(err)
+	}
+	if assets != len(catalog.Assets) || templates != len(catalog.Templates) || versions != len(catalog.Templates) {
+		t.Fatalf("assets=%d templates=%d versions=%d", assets, templates, versions)
 	}
 }
 

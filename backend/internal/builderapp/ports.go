@@ -43,6 +43,8 @@ type Store interface {
 	GetTemplateVersion(context.Context, string, *uint64) (StoredTemplateVersion, error)
 	GetTemplateVersionForUpdate(context.Context, string, *uint64) (StoredTemplateVersion, error)
 	GetTemplateVersionByChecksum(context.Context, string, string) (StoredTemplateVersion, error)
+	GetPackageAsset(context.Context, string) (PackageAssetRecord, error)
+	CreatePackageAsset(context.Context, PackageAssetRecord) error
 	DeleteExpiredReceipts(context.Context, int) (int, error)
 }
 

@@ -59,6 +59,9 @@ func (transactions *MySQLTransactions) WithinTransaction(ctx context.Context, ca
 		return err
 	}
 	if err := tx.Commit(); err != nil {
+		if isMySQLTransactionConflict(err) {
+			return fmt.Errorf("commit builder transaction: %w", errors.Join(builderapp.ErrRepositoryConflict, err))
+		}
 		return persistenceError("commit builder transaction", err)
 	}
 	return nil
@@ -244,6 +247,9 @@ func mapQueryError(operation string, err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%s: %w", operation, builderapp.ErrNotFound)
 	}
+	if isMySQLTransactionConflict(err) {
+		return fmt.Errorf("%s: %w", operation, errors.Join(builderapp.ErrRepositoryConflict, err))
+	}
 	return persistenceError(operation, err)
 }
 
@@ -256,11 +262,18 @@ func mapWriteError(operation string, err error, constraintError error) error {
 		switch mysqlError.Number {
 		case 1062:
 			return fmt.Errorf("%s: %w", operation, errors.Join(builderapp.ErrRepositoryConflict, err))
+		case 1205, 1213:
+			return fmt.Errorf("%s: %w", operation, errors.Join(builderapp.ErrRepositoryConflict, err))
 		case 1451, 1452, 3819, 4025:
 			return fmt.Errorf("%s: %w", operation, errors.Join(constraintError, err))
 		}
 	}
 	return persistenceError(operation, err)
+}
+
+func isMySQLTransactionConflict(err error) bool {
+	var mysqlError *mysql.MySQLError
+	return errors.As(err, &mysqlError) && (mysqlError.Number == 1205 || mysqlError.Number == 1213)
 }
 
 func nullableString(value string) any {
