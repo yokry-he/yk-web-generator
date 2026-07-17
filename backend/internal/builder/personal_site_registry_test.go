@@ -3,6 +3,7 @@ package builder
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -283,5 +284,48 @@ func TestComponentRegistryOwnsStructuredPropertySchemas(t *testing.T) {
 	stored, ok := registry.Get("content.structured-owned", 1)
 	if !ok || stored.PropertySchemas["items"].Item.Fields["title"].Kind != PropertyText {
 		t.Fatalf("registry leaked structured schema mutation: %#v", stored.PropertySchemas)
+	}
+}
+
+func TestComponentRegistryEnforcesExactStructuredObjectFieldLimit(t *testing.T) {
+	fields := make(map[string]PropertySchema, 101)
+	value := make(map[string]any, 101)
+	for index := range 100 {
+		name := fmt.Sprintf("field%d", index)
+		fields[name] = PropertySchema{Kind: PropertyBoolean}
+		value[name] = true
+	}
+	descriptor := testComponentDescriptor("content.object-100")
+	descriptor.DefaultProps = map[string]any{"value": value}
+	descriptor.PropertySchemas = map[string]PropertySchema{"value": {Kind: PropertyObject, Fields: fields}}
+	if err := NewRegistry().Register(descriptor); err != nil {
+		t.Fatalf("100 object fields rejected: %v", err)
+	}
+	fields["field100"] = PropertySchema{Kind: PropertyBoolean}
+	value["field100"] = true
+	descriptor.Type = "content.object-101"
+	if err := NewRegistry().Register(descriptor); err == nil {
+		t.Fatal("101 object fields accepted")
+	}
+}
+
+func TestComponentPropertyValuesUseECMAScriptWhitespaceSemantics(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+		valid bool
+	}{
+		{"FEFF-only", "\uFEFF", false},
+		{"U+0085", "\u0085", true},
+		{"astral", "😀", true},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			textValid := propertyValueMatches(PropertySchema{Kind: PropertyText, Required: true, MaxLength: 4}, testCase.value)
+			assetValid := propertyValueMatches(PropertySchema{Kind: PropertyAsset, Kinds: []string{"image"}}, testCase.value)
+			if textValid != testCase.valid || assetValid != testCase.valid {
+				t.Fatalf("text=%t asset=%t want=%t", textValid, assetValid, testCase.valid)
+			}
+		})
 	}
 }

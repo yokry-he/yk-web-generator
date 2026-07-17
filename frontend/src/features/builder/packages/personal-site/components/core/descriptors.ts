@@ -2,12 +2,13 @@ import type { Component } from 'vue'
 
 import {
   assertComponentDescriptor,
+  cloneComponentDescriptor,
   type ComponentPropertySchema,
 } from '../../../../core/registry'
 import type { BuilderJsonValue, ResponsiveValue } from '../../../../core/types'
 import type { EditorComponentDescriptor, InspectorField } from '../../../types'
 
-export const CORE_COMPONENT_IDS = [
+export const CORE_COMPONENT_IDS = Object.freeze([
   'site-header',
   'site-footer',
   'profile-summary',
@@ -18,7 +19,7 @@ export const CORE_COMPONENT_IDS = [
   'note-list',
   'contact-panel',
   'media-gallery',
-] as const
+] as const)
 
 export type CoreComponentId = (typeof CORE_COMPONENT_IDS)[number]
 
@@ -335,7 +336,36 @@ for (const id of CORE_COMPONENT_IDS) {
 export function coreDescriptor(id: CoreComponentId): PersonalCoreComponentDescriptor {
   const descriptor = descriptorMap.get(id)
   if (descriptor === undefined) throw new Error(`Unknown personal-site core component ${id}`)
-  return descriptor
+  const base = cloneComponentDescriptor({
+    type: descriptor.type,
+    version: descriptor.version,
+    nodeKind: descriptor.nodeKind,
+    allowedParents: descriptor.allowedParents,
+    slots: descriptor.slots,
+    defaultProps: descriptor.defaultProps,
+    propertySchemas: descriptor.propertySchemas,
+    allowedEffects: descriptor.allowedEffects,
+    accessibility: descriptor.accessibility,
+    performanceTier: descriptor.performanceTier,
+  })
+  return {
+    ...base,
+    type: id,
+    displayName: descriptor.displayName,
+    category: descriptor.category,
+    inspector: structuredClone(descriptor.inspector),
+    preview: () => descriptor.preview(),
+    output: () => descriptor.output(),
+    emptyProps: structuredClone(descriptor.emptyProps),
+    fixtureProps: structuredClone(descriptor.fixtureProps),
+    responsiveDefaults: structuredClone(descriptor.responsiveDefaults),
+    dataInput: structuredClone(descriptor.dataInput),
+    theme: structuredClone(descriptor.theme),
+    effects: structuredClone(descriptor.effects),
+  }
 }
 
-export const PERSONAL_CORE_COMPONENTS = CORE_COMPONENT_IDS.map(coreDescriptor)
+/** Returns an independently owned snapshot suitable for package registration. */
+export function personalCoreDescriptors(): PersonalCoreComponentDescriptor[] {
+  return CORE_COMPONENT_IDS.map(coreDescriptor)
+}

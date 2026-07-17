@@ -602,7 +602,7 @@ func propertyValueMatches(schema PropertySchema, value any) bool {
 		switch current.schema.Kind {
 		case PropertyText:
 			text, ok := current.value.(string)
-			if !ok || len(utf16.Encode([]rune(text))) > current.schema.MaxLength || (current.schema.Required && strings.TrimSpace(text) == "") {
+			if !ok || len(utf16.Encode([]rune(text))) > current.schema.MaxLength || (current.schema.Required && !hasECMAScriptNonWhitespace(text)) {
 				return false
 			}
 		case PropertyNumber:
@@ -621,7 +621,7 @@ func propertyValueMatches(schema PropertySchema, value any) bool {
 			}
 		case PropertyAsset:
 			text, ok := current.value.(string)
-			if !ok || strings.TrimSpace(text) == "" {
+			if !ok || !hasECMAScriptNonWhitespace(text) {
 				return false
 			}
 		case PropertyObject:
@@ -656,6 +656,28 @@ func propertyValueMatches(schema PropertySchema, value any) bool {
 		}
 	}
 	return true
+}
+
+// hasECMAScriptNonWhitespace implements the fixed ECMAScript WhiteSpace and
+// LineTerminator code-point set. Go's Unicode TrimSpace intentionally differs
+// for U+0085 and U+FEFF, so it cannot define this cross-language contract.
+func hasECMAScriptNonWhitespace(value string) bool {
+	for _, codePoint := range value {
+		switch {
+		case codePoint >= 0x0009 && codePoint <= 0x000D:
+			continue
+		case codePoint == 0x0020, codePoint == 0x00A0, codePoint == 0x1680:
+			continue
+		case codePoint >= 0x2000 && codePoint <= 0x200A:
+			continue
+		case codePoint == 0x2028, codePoint == 0x2029, codePoint == 0x202F,
+			codePoint == 0x205F, codePoint == 0x3000, codePoint == 0xFEFF:
+			continue
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func finiteNumber(value any) (float64, bool) {

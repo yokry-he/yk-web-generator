@@ -33,5 +33,6 @@ const navigation = computed(() => props.navItems.map((item) => ({
 .personal-site-header__link:hover { color: var(--personal-color-text, #17191f); text-decoration: underline; }
 .personal-site-header__brand:focus-visible, .personal-site-header__link:focus-visible { border-radius: var(--personal-radius-control, .35rem); outline: 3px solid var(--personal-color-focus, #1769e0); outline-offset: 3px; }
 .personal-site-header__empty { margin: 0; color: var(--personal-color-muted, #5f6570); }
+.personal-site-header__brand, .personal-site-header__link, .personal-site-header__empty { overflow-wrap: anywhere; }
 @media (max-width: 47.99rem) { .personal-site-header { align-items: flex-start; flex-direction: column; } .personal-site-header__nav { justify-content: flex-start; } }
 </style>

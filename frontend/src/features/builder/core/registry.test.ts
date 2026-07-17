@@ -196,6 +196,64 @@ describe('ComponentRegistry', () => {
     expect(componentPropertyValueMatches(schema, hostile)).toBe(false)
   })
 
+  it.each(['object', 'array'] as const)('returns false for a revoked %s proxy', (kind) => {
+    const source = kind === 'array' ? [] : { title: 'Safe' }
+    const revoked = Proxy.revocable(source, {})
+    revoked.revoke()
+    const schema: ComponentPropertySchema = kind === 'array'
+      ? { kind: 'list', maxItems: 1, item: { kind: 'boolean' } }
+      : { kind: 'object', fields: { title: { kind: 'text', required: true, maxLength: 20 } } }
+
+    expect(() => componentPropertyValueMatches(schema, revoked.proxy)).not.toThrow()
+    expect(componentPropertyValueMatches(schema, revoked.proxy)).toBe(false)
+  })
+
+  it('validates an object from one stable own-descriptor snapshot', () => {
+    let titleInspections = 0
+    const value = new Proxy({ title: 'Stable' }, {
+      getOwnPropertyDescriptor(target, property) {
+        if (property === 'title') {
+          titleInspections += 1
+          if (titleInspections > 1) throw new Error('second inspection')
+        }
+        return Reflect.getOwnPropertyDescriptor(target, property)
+      },
+    })
+    const schema: ComponentPropertySchema = {
+      kind: 'object',
+      fields: { title: { kind: 'text', required: true, maxLength: 20 } },
+    }
+
+    expect(componentPropertyValueMatches(schema, value)).toBe(true)
+    expect(titleInspections).toBe(1)
+  })
+
+  it('enforces the exact structured object field limit', () => {
+    const fields = Object.fromEntries(Array.from({ length: 100 }, (_, index) => [
+      `field${index}`,
+      { kind: 'boolean' as const },
+    ]))
+    expect(() => new ComponentRegistry().register(descriptor('content.object-100', {
+      defaultProps: { value: Object.fromEntries(Object.keys(fields).map((field) => [field, true])) },
+      propertySchemas: { value: { kind: 'object', fields } },
+    }))).not.toThrow()
+
+    fields.field100 = { kind: 'boolean' }
+    expect(() => new ComponentRegistry().register(descriptor('content.object-101', {
+      defaultProps: { value: Object.fromEntries(Object.keys(fields).map((field) => [field, true])) },
+      propertySchemas: { value: { kind: 'object', fields } },
+    }))).toThrow(/fields|100|size/i)
+  })
+
+  it.each([
+    ['FEFF-only required text', '\uFEFF', false],
+    ['U+0085 required text', '\u0085', true],
+    ['astral required text', '😀', true],
+  ])('uses ECMAScript whitespace semantics for %s', (_name, value, expected) => {
+    expect(componentPropertyValueMatches({ kind: 'text', required: true, maxLength: 4 }, value)).toBe(expected)
+    expect(componentPropertyValueMatches({ kind: 'asset', kinds: ['image'] }, value)).toBe(expected)
+  })
+
   it('owns property, effect, and accessibility metadata', () => {
     const registry = new ComponentRegistry()
     registry.registerEffect({ id: 'reveal', conflicts: [] })

@@ -66,6 +66,22 @@ const PROPERTY_SCHEMA_FIELDS = new Set([
   'fields', 'maxItems', 'item',
 ])
 const MAX_PROPERTY_SCHEMA_DEPTH = 8
+export const MAX_PROPERTY_OBJECT_FIELDS = 100
+
+const ECMASCRIPT_WHITESPACE_CODE_POINTS = new Set([
+  0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x0020, 0x00a0, 0x1680,
+  0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
+  0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
+  0xfeff,
+])
+
+/** Matches ECMAScript String trim semantics without depending on host Unicode tables. */
+function hasECMAScriptNonWhitespace(value: string): boolean {
+  for (const character of value) {
+    if (!ECMASCRIPT_WHITESPACE_CODE_POINTS.has(character.codePointAt(0)!)) return true
+  }
+  return false
+}
 
 /** Reads only enumerable own data properties and never invokes accessors. */
 function exactDataRecord(
@@ -361,7 +377,10 @@ function validatedPropertySchema(
     case 'object': {
       const schema = exactDataRecord(value, context, new Set(['kind', 'fields']))
       const source = exactDataRecord(schema.fields, `${context} fields`, undefined)
-      if (Object.keys(source).length === 0) throw new Error(`Invalid object ${context}: fields cannot be empty`)
+      const fieldCount = Object.keys(source).length
+      if (fieldCount === 0 || fieldCount > MAX_PROPERTY_OBJECT_FIELDS) {
+        throw new Error(`Invalid object ${context}: fields must contain between 1 and ${MAX_PROPERTY_OBJECT_FIELDS} entries`)
+      }
       const fields: Record<string, ComponentPropertySchema> = Object.create(null)
       for (const [field, fieldSchema] of Object.entries(source)) {
         if (!isNonEmptyString(field)) throw new Error(`Invalid object ${context}: field name cannot be empty`)
@@ -502,7 +521,7 @@ export function componentPropertyValueMatches(
     const current = work.pop()!
     switch (current.schema.kind) {
       case 'text':
-        if (typeof current.value !== 'string' || current.value.length > current.schema.maxLength || (current.schema.required && current.value.trim() === '')) return false
+        if (typeof current.value !== 'string' || current.value.length > current.schema.maxLength || (current.schema.required && !hasECMAScriptNonWhitespace(current.value))) return false
         break
       case 'number':
         if (typeof current.value !== 'number' || !Number.isFinite(current.value) || current.value < current.schema.min || current.value > current.schema.max) return false
@@ -514,17 +533,18 @@ export function componentPropertyValueMatches(
         if (typeof current.value !== 'string' || !current.schema.values.includes(current.value)) return false
         break
       case 'asset':
-        if (typeof current.value !== 'string' || current.value.trim() === '') return false
+        if (typeof current.value !== 'string' || !hasECMAScriptNonWhitespace(current.value)) return false
         break
       case 'object': {
-        if (!isRecord(current.value)) return false
+        if (typeof current.value !== 'object' || current.value === null) return false
         let prototype: object | null
         let descriptors: Record<string, PropertyDescriptor>
         let keys: (string | symbol)[]
         try {
+          if (Array.isArray(current.value)) return false
           prototype = Object.getPrototypeOf(current.value)
           descriptors = Object.getOwnPropertyDescriptors(current.value) as Record<string, PropertyDescriptor>
-          keys = Reflect.ownKeys(current.value)
+          keys = Reflect.ownKeys(descriptors)
         } catch {
           return false
         }
@@ -532,23 +552,23 @@ export function componentPropertyValueMatches(
         for (const key of keys) {
           if (typeof key !== 'string' || !Object.hasOwn(current.schema.fields, key)) return false
           const descriptor = descriptors[key]!
-          if (!Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true) return false
+          if (!('value' in descriptor) || descriptor.enumerable !== true) return false
           work.push({ schema: current.schema.fields[key]!, value: descriptor.value })
         }
         for (const [field, fieldSchema] of Object.entries(current.schema.fields)) {
-          if (fieldSchema.kind === 'text' && fieldSchema.required && !Object.hasOwn(current.value, field)) return false
+          if (fieldSchema.kind === 'text' && fieldSchema.required && descriptors[field] === undefined) return false
         }
         break
       }
       case 'list': {
-        if (!Array.isArray(current.value)) return false
         let prototype: object | null
         let descriptors: Record<string, PropertyDescriptor>
         let keys: (string | symbol)[]
         try {
+          if (!Array.isArray(current.value)) return false
           prototype = Object.getPrototypeOf(current.value)
           descriptors = Object.getOwnPropertyDescriptors(current.value) as Record<string, PropertyDescriptor>
-          keys = Reflect.ownKeys(current.value)
+          keys = Reflect.ownKeys(descriptors)
         } catch {
           return false
         }
@@ -557,7 +577,7 @@ export function componentPropertyValueMatches(
         if (keys.length !== length + 1) return false
         for (let index = 0; index < length; index += 1) {
           const descriptor = descriptors[String(index)]
-          if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true) return false
+          if (descriptor === undefined || !('value' in descriptor) || descriptor.enumerable !== true) return false
           work.push({ schema: current.schema.item, value: descriptor.value })
         }
         break

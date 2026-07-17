@@ -1,28 +1,31 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 
 interface ContactLink { label: string; href: string }
 const props = withDefaults(defineProps<{ heading?: string; message?: string; links?: ContactLink[] }>(), { heading: '', message: '', links: () => [] })
-const hasContent = computed(() => [props.heading, props.message].some((value) => value.trim() !== '') || props.links.length > 0)
 const safeLinks = computed(() => props.links.flatMap((link) => {
   const href = link.href.trim()
   if (/^mailto:[^\s@]+@[^\s@]+$/i.test(href) || /^https:\/\/[^\s]+$/i.test(href)) return [{ ...link, href }]
   return []
 }))
+const hasContent = computed(() => [props.heading, props.message].some((value) => value.trim() !== '') || safeLinks.value.length > 0)
+const hasTitle = computed(() => props.heading.trim() !== '')
+const titleId = useId()
 </script>
 
 <template>
-  <section class="contact-panel" data-core-component="contact-panel" data-static-fallback aria-labelledby="contact-panel-title">
+  <section class="contact-panel" data-core-component="contact-panel" data-static-fallback :aria-labelledby="hasTitle ? titleId : undefined" :aria-label="hasTitle ? undefined : 'Contact panel'">
     <template v-if="hasContent">
       <div class="contact-panel__copy">
-        <h2 id="contact-panel-title" class="contact-panel__heading">{{ heading }}</h2>
+        <h2 v-if="hasTitle" :id="titleId" class="contact-panel__heading">{{ heading }}</h2>
         <p class="contact-panel__message">{{ message }}</p>
       </div>
-      <ul class="contact-panel__links">
+      <ul v-if="safeLinks.length > 0" class="contact-panel__links">
         <li v-for="link in safeLinks" :key="`${link.label}:${link.href}`" class="contact-panel__item">
           <a class="contact-panel__link" :href="link.href" target="_blank" rel="noopener noreferrer">{{ link.label }}<span class="contact-panel__arrow" aria-hidden="true">↗</span></a>
         </li>
       </ul>
+      <p v-else class="contact-panel__empty" data-empty-state>Add a safe email or HTTPS contact link.</p>
     </template>
     <p v-else class="contact-panel__empty" data-empty-state>Add a message and a safe contact link.</p>
   </section>
@@ -39,5 +42,6 @@ const safeLinks = computed(() => props.links.flatMap((link) => {
 .contact-panel__link:focus-visible { outline: 3px solid var(--personal-color-focus, #7bb2ff); outline-offset: 3px; }
 .contact-panel__arrow { flex: 0 0 auto; width: 1.25rem; height: 1.25rem; font-size: 1.15rem; line-height: 1; }
 .contact-panel__empty { grid-column: 1 / -1; margin: 0; color: var(--personal-color-surface, #e9edf2); }
+.contact-panel__heading, .contact-panel__message, .contact-panel__link, .contact-panel__empty { overflow-wrap: anywhere; }
 @media (max-width: 47.99rem) { .contact-panel { grid-template-columns: 1fr; } }
 </style>

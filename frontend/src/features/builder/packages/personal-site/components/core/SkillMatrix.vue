@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 
 interface SkillGroup { name: string; skills: string[] }
 const props = withDefaults(defineProps<{ heading?: string; groups?: SkillGroup[] }>(), { heading: '', groups: () => [] })
 const hasContent = computed(() => props.heading.trim() !== '' || props.groups.length > 0)
+const hasTitle = computed(() => props.heading.trim() !== '')
+const titleId = useId()
 </script>
 
 <template>
-  <section class="skill-matrix" data-core-component="skill-matrix" data-static-fallback aria-labelledby="skill-matrix-title">
+  <section class="skill-matrix" data-core-component="skill-matrix" data-static-fallback :aria-labelledby="hasTitle ? titleId : undefined" :aria-label="hasTitle ? undefined : 'Skill matrix'">
     <template v-if="hasContent">
-      <h2 id="skill-matrix-title" class="skill-matrix__heading">{{ heading }}</h2>
+      <h2 v-if="hasTitle" :id="titleId" class="skill-matrix__heading">{{ heading }}</h2>
       <div v-if="groups.length > 0" class="skill-matrix__groups">
         <section v-for="group in groups" :key="group.name" class="skill-matrix__group">
           <h3 class="skill-matrix__group-name">{{ group.name }}</h3>
@@ -33,6 +35,7 @@ const hasContent = computed(() => props.heading.trim() !== '' || props.groups.le
 .skill-matrix__skills { display: flex; flex-wrap: wrap; gap: .55rem; margin: 0; padding: 0; list-style: none; }
 .skill-matrix__skill { padding: .45rem .7rem; border-radius: var(--personal-radius-pill, 999px); background: var(--personal-color-elevated, #fff); color: var(--personal-color-muted, #5f6570); font-size: .88rem; }
 .skill-matrix__empty { margin: 0; padding: 2rem; border: 1px dashed var(--personal-color-border, #d7d9df); color: var(--personal-color-muted, #5f6570); }
+.skill-matrix__heading, .skill-matrix__group-name, .skill-matrix__skill, .skill-matrix__empty { overflow-wrap: anywhere; }
 @media (max-width: 63.99rem) { .skill-matrix__groups { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 39.99rem) { .skill-matrix__groups { grid-template-columns: 1fr; } }
 </style>

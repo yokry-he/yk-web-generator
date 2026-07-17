@@ -1,18 +1,20 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 
 interface ResumeEntry { id: string; period: string; role: string; company: string; summary: string }
 const props = withDefaults(defineProps<{ heading?: string; entries?: ResumeEntry[] }>(), { heading: '', entries: () => [] })
 const hasContent = computed(() => props.heading.trim() !== '' || props.entries.length > 0)
+const hasTitle = computed(() => props.heading.trim() !== '')
+const titleId = useId()
 </script>
 
 <template>
-  <section class="resume-timeline" data-core-component="resume-timeline" data-static-fallback aria-labelledby="resume-timeline-title">
+  <section class="resume-timeline" data-core-component="resume-timeline" data-static-fallback :aria-labelledby="hasTitle ? titleId : undefined" :aria-label="hasTitle ? undefined : 'Resume timeline'">
     <template v-if="hasContent">
-      <h2 id="resume-timeline-title" class="resume-timeline__heading">{{ heading }}</h2>
+      <h2 v-if="hasTitle" :id="titleId" class="resume-timeline__heading">{{ heading }}</h2>
       <ol v-if="entries.length > 0" class="resume-timeline__entries">
         <li v-for="entry in entries" :key="entry.id" class="resume-timeline__entry">
-          <time class="resume-timeline__period">{{ entry.period }}</time>
+          <span class="resume-timeline__period">{{ entry.period }}</span>
           <div class="resume-timeline__content">
             <h3 class="resume-timeline__role">{{ entry.role }}</h3>
             <p class="resume-timeline__company">{{ entry.company }}</p>
@@ -37,5 +39,6 @@ const hasContent = computed(() => props.heading.trim() !== '' || props.entries.l
 .resume-timeline__company { margin: .35rem 0 0; color: var(--personal-color-accent, #1769e0); font-weight: 650; }
 .resume-timeline__summary { max-width: 58ch; margin: 1rem 0 0; color: var(--personal-color-muted, #5f6570); line-height: 1.65; }
 .resume-timeline__empty { margin: 0; padding: 2rem; border: 1px dashed var(--personal-color-border, #d7d9df); color: var(--personal-color-muted, #5f6570); }
+.resume-timeline__heading, .resume-timeline__period, .resume-timeline__role, .resume-timeline__company, .resume-timeline__summary, .resume-timeline__empty { overflow-wrap: anywhere; }
 @media (max-width: 39.99rem) { .resume-timeline__entry { grid-template-columns: 1fr; gap: .65rem; } }
 </style>

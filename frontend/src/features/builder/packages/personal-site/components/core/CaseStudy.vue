@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 
 interface CaseSection { heading: string; body: string }
 const props = withDefaults(defineProps<{ title?: string; summary?: string; outcome?: string; sections?: CaseSection[] }>(), { title: '', summary: '', outcome: '', sections: () => [] })
 const hasContent = computed(() => [props.title, props.summary, props.outcome].some((value) => value.trim() !== '') || props.sections.length > 0)
+const hasTitle = computed(() => props.title.trim() !== '')
+const titleId = useId()
 </script>
 
 <template>
-  <article class="case-study" data-core-component="case-study" data-static-fallback aria-labelledby="case-study-title">
+  <article class="case-study" data-core-component="case-study" data-static-fallback :aria-labelledby="hasTitle ? titleId : undefined" :aria-label="hasTitle ? undefined : 'Case study'">
     <template v-if="hasContent">
       <header class="case-study__header">
-        <h1 id="case-study-title" class="case-study__title">{{ title }}</h1>
+        <h1 v-if="hasTitle" :id="titleId" class="case-study__title">{{ title }}</h1>
         <p class="case-study__summary">{{ summary }}</p>
       </header>
       <p v-if="outcome" class="case-study__outcome"><strong>Outcome</strong><span>{{ outcome }}</span></p>
@@ -37,5 +39,6 @@ const hasContent = computed(() => [props.title, props.summary, props.outcome].so
 .case-study__section-title { font-family: var(--personal-font-display, sans-serif); font-size: 1.2rem; }
 .case-study__section-body { max-width: 62ch; color: var(--personal-color-muted, #5f6570); line-height: 1.75; }
 .case-study__empty { margin: 0; padding: 2rem; border: 1px dashed var(--personal-color-border, #d7d9df); color: var(--personal-color-muted, #5f6570); }
+.case-study__title, .case-study__summary, .case-study__outcome, .case-study__section-title, .case-study__section-body, .case-study__empty { overflow-wrap: anywhere; }
 @media (max-width: 47.99rem) { .case-study__header, .case-study__section { grid-template-columns: 1fr; } .case-study__outcome { grid-template-columns: 1fr; } }
 </style>

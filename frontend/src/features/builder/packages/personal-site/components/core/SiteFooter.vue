@@ -28,5 +28,6 @@ const links = computed(() => props.links.map((item) => ({ ...item, to: item.to.s
 .personal-site-footer__link:hover { color: var(--personal-color-text, #17191f); text-decoration: underline; text-underline-offset: .3em; }
 .personal-site-footer__link:focus-visible { border-radius: var(--personal-radius-control, .35rem); outline: 3px solid var(--personal-color-focus, #1769e0); outline-offset: 3px; }
 .personal-site-footer__empty { margin: 0; }
+.personal-site-footer__copyright, .personal-site-footer__link, .personal-site-footer__empty { overflow-wrap: anywhere; }
 @media (max-width: 39.99rem) { .personal-site-footer { align-items: flex-start; flex-direction: column; } }
 </style>
