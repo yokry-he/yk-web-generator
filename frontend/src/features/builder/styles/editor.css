@@ -109,6 +109,7 @@
 
 @media (min-width: 768px) and (max-width: 1199px) {
   .builder-editor__body { grid-template-columns: 4.5rem minmax(20rem, 1fr); }
+  .builder-editor__body.builder-editor__body--preview { grid-template-columns: minmax(0, 1fr); }
   .builder-editor__inspector, .builder-resource-panel { border: 0; }
   .builder-topbar { overflow-x: auto; }
 }

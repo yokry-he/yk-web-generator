@@ -566,26 +566,21 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
       let finalError: unknown
       for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
         if (disposed) {
-          const error = new BuilderSessionError('session_disposed')
-          terminalError = error
-          setState({ status: 'error' })
-          throw error
+          throw new BuilderSessionError('session_disposed')
         }
         try {
           // BuilderSessionApi does not currently expose AbortSignal. An already
-          // in-flight request is therefore allowed to settle and be adopted.
+          // in-flight request may settle, but its result is discarded after disposal.
           response = await options.api.applyCommands(initial.document.id, cloneBuilderValue(batch.payload!), batch.etag!, batch.idempotencyKey)
           break
         } catch (error) {
           finalError = error
           if (disposed) {
-            const disposedFailure = new BuilderSessionError('session_disposed')
-            terminalError = disposedFailure
-            setState({ status: 'error' })
-            throw disposedFailure
+            throw new BuilderSessionError('session_disposed')
           }
           if (error instanceof BuilderApiError && error.status === 409 && (error.code === 'document_revision_conflict' || error.code === 'page_revision_conflict')) {
             const conflict = await conflictFor(error, batch)
+            if (disposed) throw new BuilderSessionError('session_disposed')
             const publicError = transportError(error)
             setState({ status: 'conflict', conflict })
             terminalError = publicError
@@ -601,21 +596,11 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
           }
           setState({ status: 'retrying' })
           await sleep(RETRY_DELAYS_MS[attempt]!)
-          if (disposed) {
-            const disposedFailure = new BuilderSessionError('session_disposed')
-            terminalError = disposedFailure
-            setState({ status: 'error' })
-            throw disposedFailure
-          }
+          if (disposed) throw new BuilderSessionError('session_disposed')
         }
       }
       if (response === undefined) throw finalError
-      if (disposed) {
-        const error = new BuilderSessionError('session_disposed')
-        terminalError = error
-        setState({ status: 'error' })
-        throw error
-      }
+      if (disposed) throw new BuilderSessionError('session_disposed')
       try { adoptAcknowledgement(response, batch) } catch (error) { terminalError = error; throw error }
     }
     terminalError = undefined

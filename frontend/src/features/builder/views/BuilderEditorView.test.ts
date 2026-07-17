@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -29,6 +31,46 @@ interface ControlledMediaQueryList extends Omit<MediaQueryList, 'matches'> {
 }
 
 let activeMediaLists: ControlledMediaQueryList[] = []
+
+function mediaMatchesAtWidth(condition: string, width: number): boolean {
+  const minimum = /min-width:\s*(\d+)px/.exec(condition)?.[1]
+  const maximum = /max-width:\s*(\d+)px/.exec(condition)?.[1]
+  return (minimum === undefined || width >= Number(minimum))
+    && (maximum === undefined || width <= Number(maximum))
+}
+
+function resolvedCssProperty(element: Element, property: string, width: number): string {
+  const style = document.createElement('style')
+  style.textContent = readFileSync(resolve(process.cwd(), 'src/features/builder/styles/editor.css'), 'utf8')
+  document.head.append(style)
+  let winner = { specificity: -1, order: -1, value: '' }
+  let order = 0
+
+  function visit(rules: CSSRuleList): void {
+    for (const rule of rules) {
+      if (rule instanceof CSSMediaRule) {
+        if (mediaMatchesAtWidth(rule.conditionText, width)) visit(rule.cssRules)
+        continue
+      }
+      if (!(rule instanceof CSSStyleRule) || !element.matches(rule.selectorText)) continue
+      const value = rule.style.getPropertyValue(property)
+      if (value === '') continue
+      const specificity = (rule.selectorText.match(/\.[A-Za-z0-9_-]+/g) ?? []).length
+      if (specificity > winner.specificity || specificity === winner.specificity && order > winner.order) {
+        winner = { specificity, order, value }
+      }
+      order += 1
+    }
+  }
+
+  try {
+    if (style.sheet === null) throw new Error('Builder editor stylesheet was not parsed')
+    visit(style.sheet.cssRules)
+    return winner.value
+  } finally {
+    style.remove()
+  }
+}
 
 function installMatchMedia(width: number): ControlledMediaQueryList[] {
   const lists: ControlledMediaQueryList[] = []
@@ -348,6 +390,18 @@ describe('responsive builder workspace', () => {
     await flushPromises()
     expect(wrapper.findComponent(BuilderResourcePanel).exists()).toBe(true)
     expect(wrapper.find('[data-builder-drag-provider]').exists()).toBe(true)
+  })
+
+  it('keeps the 900px tablet preview on one full-width canvas track', async () => {
+    const wrapper = mountView({ width: 900, runtime: runtime(apiClient()) })
+    await flushPromises()
+    wrapper.findComponent(BuilderTopbar).vm.$emit('update:previewing', true)
+    await nextTick()
+
+    const body = wrapper.get('.builder-editor__body--preview')
+    expect(resolvedCssProperty(body.element, 'grid-template-columns', 900)).toBe('minmax(0, 1fr)')
+    expect([...body.element.children].filter((child) => child.classList.contains('builder-editor__canvas'))).toHaveLength(1)
+    wrapper.unmount()
   })
 
   it('keeps device controls and exit preview available on mobile', async () => {

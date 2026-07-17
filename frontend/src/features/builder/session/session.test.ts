@@ -914,6 +914,44 @@ describe('builder session', () => {
     expect(saved.batches[1]!.commands[0]).toMatchObject({ patch: { subheading: 'B' } })
   })
 
+  it('does not overwrite a replacement recovery after disposal during conflict metadata lookup', async () => {
+    const storage = memoryRecoveryStorage()
+    const api = new FakeBuilderApi(createBuilderFixture())
+    const metadata = deferred<BuilderDocumentEnvelope>()
+    vi.spyOn(api, 'getDocument').mockImplementationOnce(() => metadata.promise)
+    api.failures.push(new BuilderApiError(409, 'document_revision_conflict', 'conflict', 'req_disposed_conflict'))
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000 })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'old session' } })
+    const flushing = session.flush()
+    await vi.waitFor(() => expect(api.getDocument).toHaveBeenCalledTimes(1))
+
+    session.dispose()
+    const disposedState = JSON.stringify(session.state.value)
+    saveRecovery(storage, baseRecovery({
+      sessionId: 'bses_33333333-3333-4333-8333-333333333333',
+      batches: [{
+        idempotencyKey: 'bses_44444444-4444-4444-8444-444444444444',
+        scope: { kind: 'page', pageId: 'home-page' },
+        frozen: false,
+        commands: [{ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'replacement session' } }],
+      }],
+    }))
+    const key = recoveryStorageKey(api.actorId, api.initial.document.id)
+    const replacementBytes = storage.entries.get(key)
+    expect(replacementBytes).toBeTypeOf('string')
+
+    metadata.resolve({
+      ...cloneBuilderValue(api.authoritative),
+      revision: 7,
+      document: { ...cloneBuilderValue(api.authoritative.document), revision: 7 },
+      etag: 'builder-builder-fixture-v1-r7',
+    })
+
+    await expect(flushing).rejects.toMatchObject({ code: 'session_disposed', cause: undefined })
+    expect(JSON.stringify(session.state.value)).toBe(disposedState)
+    expect(storage.entries.get(key)).toBe(replacementBytes)
+  })
+
   it('does not retry after disposal during retry sleep', async () => {
     const storage = memoryRecoveryStorage()
     const api = new FakeBuilderApi(createBuilderFixture())
