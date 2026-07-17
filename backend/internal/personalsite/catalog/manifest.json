@@ -1,0 +1,42 @@
+{
+  "packageId": "personal-site",
+  "packageVersion": "1.0.0",
+  "templates": [
+    {
+      "file": "templates/technical-vanguard.json",
+      "id": "official-template-01-technical-vanguard",
+      "sha256": "f30c8370d18fa82a41bcfa8a48669ffe7a232fabb8e93b725dec6cc21bf376ee",
+      "slug": "technical-vanguard"
+    },
+    {
+      "file": "templates/open-source-builder.json",
+      "id": "official-template-02-open-source-builder",
+      "sha256": "11956ab9eaea78c8f20abae05ad90b91d19e9dd2016065946b822fe3f4ac4004",
+      "slug": "open-source-builder"
+    },
+    {
+      "file": "templates/indie-creator.json",
+      "id": "official-template-03-indie-creator",
+      "sha256": "ff891774f32eee7beaa6e9720fa3e9c96d5aa786d93f3c2250696c4ae740df44",
+      "slug": "indie-creator"
+    },
+    {
+      "file": "templates/digital-atelier.json",
+      "id": "official-template-04-digital-atelier",
+      "sha256": "93cab2440d3436f5e8ed494396647325d4d0ab2240db6b802f3779ec31067cf2",
+      "slug": "digital-atelier"
+    },
+    {
+      "file": "templates/design-engineer-portfolio.json",
+      "id": "official-template-05-design-engineer-portfolio",
+      "sha256": "934cbfa50b0f3c1331d48234ac27ad80766191aaa8befdcc615cccbaa3e135df",
+      "slug": "design-engineer-portfolio"
+    },
+    {
+      "file": "templates/creative-archive.json",
+      "id": "official-template-06-creative-archive",
+      "sha256": "385ef4386f3c6cd5f4079b68d57b99d7fd33ba19ef87a68416baa5c1e909538d",
+      "slug": "creative-archive"
+    }
+  ]
+}

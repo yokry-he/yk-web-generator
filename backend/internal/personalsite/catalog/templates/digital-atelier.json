@@ -1,0 +1,1347 @@
+{
+  "componentTypes": [
+    "note-list",
+    "resume-timeline",
+    "project-list",
+    "case-study",
+    "contribution-heatmap",
+    "site-footer",
+    "skill-matrix",
+    "contact-panel"
+  ],
+  "cover": {
+    "alt": "Digital Atelier template composition preview",
+    "componentType": "note-list",
+    "kind": "component"
+  },
+  "defaultPresetId": "design-engineer",
+  "description": "An editorial studio journal for experiments and commissions.",
+  "document": {
+    "assetIds": [],
+    "dataSources": {
+      "identity": {
+        "introduction": "Digital Atelier brings clear thinking and careful craft to complex digital work. 作品注重清晰、可靠与长期价值。",
+        "name": "Digital Atelier"
+      }
+    },
+    "globalSettings": {
+      "breakpoints": [
+        {
+          "id": "mobile",
+          "minWidth": 0
+        },
+        {
+          "id": "tablet",
+          "minWidth": 768
+        },
+        {
+          "id": "desktop",
+          "minWidth": 1200
+        }
+      ],
+      "defaultThemeId": "editorial-minimal",
+      "seoDefaults": {
+        "description": "An editorial studio journal for experiments and commissions.",
+        "titleSuffix": " | Digital Atelier"
+      },
+      "typography": {
+        "body": "Inter, sans-serif",
+        "display": "Inter, sans-serif",
+        "mono": "JetBrains Mono, monospace"
+      }
+    },
+    "id": "official-source-digital-atelier-document",
+    "pages": [
+      {
+        "id": "digital-atelier-home-page",
+        "key": "home",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "note-list",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-home-content",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-home-content",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Digital Atelier — field notes",
+                                    "notes": [
+                                      {
+                                        "date": "2026-06-18",
+                                        "excerpt": "Reliable products make the next safe action visible before urgency arrives.",
+                                        "slug": "designing-for-recovery",
+                                        "title": "Designing for recovery"
+                                      },
+                                      {
+                                        "date": "2026-05-02",
+                                        "excerpt": "Reusable foundations can preserve, rather than erase, a product point of view.",
+                                        "slug": "systems-with-character",
+                                        "title": "Systems with character"
+                                      }
+                                    ]
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-home-container",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-home-container",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.grid",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "digital-atelier-home-grid",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "digital-atelier-home-grid",
+                      "kind": "grid",
+                      "props": {},
+                      "responsive": {
+                        "columns": {
+                          "base": 1,
+                          "desktop": 2,
+                          "tablet": 2
+                        }
+                      },
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "digital-atelier-home-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "digital-atelier-home-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "digital-atelier-home-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "digital-atelier-home-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/",
+        "seo": {
+          "description": "Home page for Digital Atelier.",
+          "title": "Home"
+        },
+        "sortOrder": 0,
+        "title": "Home"
+      },
+      {
+        "id": "digital-atelier-resume-page",
+        "key": "resume",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "resume-timeline",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-resume-content",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-resume-content",
+                                  "kind": "component",
+                                  "props": {
+                                    "entries": [
+                                      {
+                                        "company": "Independent practice",
+                                        "id": "current",
+                                        "period": "2023—Now",
+                                        "role": "Principal maker",
+                                        "summary": "Leading strategy, systems design, and implementation for ambitious digital products."
+                                      },
+                                      {
+                                        "company": "Northstar Studio",
+                                        "id": "previous",
+                                        "period": "2019—2023",
+                                        "role": "Product design engineer",
+                                        "summary": "Built accessible product foundations and reusable interaction systems."
+                                      }
+                                    ],
+                                    "heading": "Digital Atelier — experience"
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-resume-container",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-resume-container",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.grid",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "digital-atelier-resume-grid",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "digital-atelier-resume-grid",
+                      "kind": "grid",
+                      "props": {},
+                      "responsive": {
+                        "columns": {
+                          "base": 1,
+                          "desktop": 2,
+                          "tablet": 2
+                        }
+                      },
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "digital-atelier-resume-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "digital-atelier-resume-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "digital-atelier-resume-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "digital-atelier-resume-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/resume",
+        "seo": {
+          "description": "Resume page for Digital Atelier.",
+          "title": "Resume"
+        },
+        "sortOrder": 1,
+        "title": "Resume"
+      },
+      {
+        "id": "digital-atelier-projects-page",
+        "key": "projects",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "project-list",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-projects-content",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-projects-content",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Digital Atelier — selected work",
+                                    "projects": [
+                                      {
+                                        "slug": "signal-system",
+                                        "summary": "A decision workspace that turns complex operational evidence into clear next actions.",
+                                        "title": "Signal System",
+                                        "year": "2026"
+                                      },
+                                      {
+                                        "slug": "field-atlas",
+                                        "summary": "A durable research archive built around observations, decisions, and outcomes.",
+                                        "title": "Field Atlas",
+                                        "year": "2025"
+                                      }
+                                    ]
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-projects-container",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-projects-container",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.grid",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "digital-atelier-projects-grid",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "digital-atelier-projects-grid",
+                      "kind": "grid",
+                      "props": {},
+                      "responsive": {
+                        "columns": {
+                          "base": 1,
+                          "desktop": 2,
+                          "tablet": 2
+                        }
+                      },
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "digital-atelier-projects-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "digital-atelier-projects-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "digital-atelier-projects-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "digital-atelier-projects-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/projects",
+        "seo": {
+          "description": "Projects page for Digital Atelier.",
+          "title": "Projects"
+        },
+        "sortOrder": 2,
+        "title": "Projects"
+      },
+      {
+        "id": "digital-atelier-project-detail-page",
+        "key": "project-detail",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "case-study",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-project-detail-content",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-project-detail-content",
+                                  "kind": "component",
+                                  "props": {
+                                    "outcome": "The resulting workflow shortened investigation time and made recovery steps easier to review.",
+                                    "sections": [
+                                      {
+                                        "body": "Operators were moving between disconnected tools while time-sensitive decisions accumulated.",
+                                        "heading": "Context"
+                                      },
+                                      {
+                                        "body": "Research, interaction models, and production prototypes evolved together in weekly learning loops.",
+                                        "heading": "Approach"
+                                      }
+                                    ],
+                                    "summary": "The project began with a recurring question: how can a team understand the state of a system without losing the human decision?",
+                                    "title": "Digital Atelier: Signal System"
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-project-detail-container",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-project-detail-container",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.grid",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "digital-atelier-project-detail-grid",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "digital-atelier-project-detail-grid",
+                      "kind": "grid",
+                      "props": {},
+                      "responsive": {
+                        "columns": {
+                          "base": 1,
+                          "desktop": 2,
+                          "tablet": 2
+                        }
+                      },
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "digital-atelier-project-detail-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "digital-atelier-project-detail-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "digital-atelier-project-detail-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "digital-atelier-project-detail-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/projects/:slug",
+        "seo": {
+          "description": "Project detail page for Digital Atelier.",
+          "title": "Project detail"
+        },
+        "sortOrder": 3,
+        "title": "Project detail"
+      },
+      {
+        "id": "digital-atelier-gallery-page",
+        "key": "gallery",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "contribution-heatmap",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-gallery-content",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-gallery-content",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Digital Atelier — making rhythm",
+                                    "summary": "A text-labeled view of experiments, releases, and documentation over time.",
+                                    "weeks": [
+                                      {
+                                        "count": 4,
+                                        "id": "week-1",
+                                        "label": "Week one: 4 contributions"
+                                      },
+                                      {
+                                        "count": 7,
+                                        "id": "week-2",
+                                        "label": "Week two: 7 contributions"
+                                      },
+                                      {
+                                        "count": 5,
+                                        "id": "week-3",
+                                        "label": "Week three: 5 contributions"
+                                      }
+                                    ]
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-gallery-container",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-gallery-container",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.grid",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "digital-atelier-gallery-grid",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "digital-atelier-gallery-grid",
+                      "kind": "grid",
+                      "props": {},
+                      "responsive": {
+                        "columns": {
+                          "base": 1,
+                          "desktop": 2,
+                          "tablet": 2
+                        }
+                      },
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "digital-atelier-gallery-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "digital-atelier-gallery-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "digital-atelier-gallery-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "digital-atelier-gallery-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/gallery",
+        "seo": {
+          "description": "Gallery page for Digital Atelier.",
+          "title": "Gallery"
+        },
+        "sortOrder": 4,
+        "title": "Gallery"
+      },
+      {
+        "id": "digital-atelier-notes-page",
+        "key": "notes",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "site-footer",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-notes-content",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-notes-content",
+                                  "kind": "component",
+                                  "props": {
+                                    "copyright": "© 2026 Digital Atelier.",
+                                    "links": [
+                                      {
+                                        "label": "Notes",
+                                        "to": "/notes"
+                                      },
+                                      {
+                                        "label": "Contact",
+                                        "to": "/contact"
+                                      }
+                                    ]
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-notes-container",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-notes-container",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.grid",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "digital-atelier-notes-grid",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "digital-atelier-notes-grid",
+                      "kind": "grid",
+                      "props": {},
+                      "responsive": {
+                        "columns": {
+                          "base": 1,
+                          "desktop": 2,
+                          "tablet": 2
+                        }
+                      },
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "digital-atelier-notes-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "digital-atelier-notes-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "digital-atelier-notes-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "digital-atelier-notes-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/notes",
+        "seo": {
+          "description": "Notes page for Digital Atelier.",
+          "title": "Notes"
+        },
+        "sortOrder": 5,
+        "title": "Notes"
+      },
+      {
+        "id": "digital-atelier-about-page",
+        "key": "about",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "skill-matrix",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-about-content",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-about-content",
+                                  "kind": "component",
+                                  "props": {
+                                    "groups": [
+                                      {
+                                        "name": "Direction",
+                                        "skills": [
+                                          "Product strategy",
+                                          "Research synthesis",
+                                          "Systems framing"
+                                        ]
+                                      },
+                                      {
+                                        "name": "Delivery",
+                                        "skills": [
+                                          "Vue and TypeScript",
+                                          "Prototyping",
+                                          "Accessibility"
+                                        ]
+                                      }
+                                    ],
+                                    "heading": "Digital Atelier — capabilities"
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-about-container",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-about-container",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.grid",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "digital-atelier-about-grid",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "digital-atelier-about-grid",
+                      "kind": "grid",
+                      "props": {},
+                      "responsive": {
+                        "columns": {
+                          "base": 1,
+                          "desktop": 2,
+                          "tablet": 2
+                        }
+                      },
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "digital-atelier-about-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "digital-atelier-about-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "digital-atelier-about-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "digital-atelier-about-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/about",
+        "seo": {
+          "description": "About page for Digital Atelier.",
+          "title": "About"
+        },
+        "sortOrder": 6,
+        "title": "About"
+      },
+      {
+        "id": "digital-atelier-contact-page",
+        "key": "contact",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "contact-panel",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-contact-content",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-contact-content",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Work with Digital Atelier",
+                                    "links": [
+                                      {
+                                        "href": "mailto:hello@example.com",
+                                        "label": "Email"
+                                      },
+                                      {
+                                        "href": "https://github.com/example",
+                                        "label": "GitHub"
+                                      }
+                                    ],
+                                    "message": "Share the problem, the constraint, and what a useful outcome would change."
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-contact-container",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-contact-container",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.grid",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "digital-atelier-contact-grid",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "digital-atelier-contact-grid",
+                      "kind": "grid",
+                      "props": {},
+                      "responsive": {
+                        "columns": {
+                          "base": 1,
+                          "desktop": 2,
+                          "tablet": 2
+                        }
+                      },
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "digital-atelier-contact-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "digital-atelier-contact-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "digital-atelier-contact-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "digital-atelier-contact-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/contact",
+        "seo": {
+          "description": "Contact page for Digital Atelier.",
+          "title": "Contact"
+        },
+        "sortOrder": 7,
+        "title": "Contact"
+      }
+    ],
+    "projectId": "official-source-digital-atelier-project",
+    "revision": 0,
+    "schemaVersion": 1,
+    "templatePackageId": "personal-site"
+  },
+  "effects": [
+    "scroll-reveal"
+  ],
+  "id": "official-template-04-digital-atelier",
+  "name": "Digital Atelier",
+  "packageId": "personal-site",
+  "packageVersion": "1.0.0",
+  "recommendedThemeIds": [
+    "editorial-minimal",
+    "lavender-glass"
+  ],
+  "slug": "digital-atelier",
+  "templateVersion": 1
+}

@@ -1,0 +1,1484 @@
+{
+  "componentTypes": [
+    "skill-matrix",
+    "resume-timeline",
+    "project-list",
+    "case-study",
+    "contribution-heatmap",
+    "note-list",
+    "skill-constellation",
+    "contact-panel"
+  ],
+  "cover": {
+    "alt": "Creative Archive template composition preview",
+    "componentType": "skill-matrix",
+    "kind": "component"
+  },
+  "defaultPresetId": "indie-maker",
+  "description": "A layered archive of process, practice, and selected outcomes.",
+  "document": {
+    "assetIds": [],
+    "dataSources": {
+      "identity": {
+        "introduction": "Creative Archive brings clear thinking and careful craft to complex digital work. 作品注重清晰、可靠与长期价值。",
+        "name": "Creative Archive"
+      }
+    },
+    "globalSettings": {
+      "breakpoints": [
+        {
+          "id": "mobile",
+          "minWidth": 0
+        },
+        {
+          "id": "tablet",
+          "minWidth": 768
+        },
+        {
+          "id": "desktop",
+          "minWidth": 1200
+        }
+      ],
+      "defaultThemeId": "creative-gallery",
+      "seoDefaults": {
+        "description": "A layered archive of process, practice, and selected outcomes.",
+        "titleSuffix": " | Creative Archive"
+      },
+      "typography": {
+        "body": "Inter, sans-serif",
+        "display": "Inter, sans-serif",
+        "mono": "JetBrains Mono, monospace"
+      }
+    },
+    "id": "official-source-creative-archive-document",
+    "pages": [
+      {
+        "id": "creative-archive-home-page",
+        "key": "home",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "skill-matrix",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-home-content",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "scroll-reveal",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-home-content",
+                                        "kind": "component",
+                                        "props": {
+                                          "groups": [
+                                            {
+                                              "name": "Direction",
+                                              "skills": [
+                                                "Product strategy",
+                                                "Research synthesis",
+                                                "Systems framing"
+                                              ]
+                                            },
+                                            {
+                                              "name": "Delivery",
+                                              "skills": [
+                                                "Vue and TypeScript",
+                                                "Prototyping",
+                                                "Accessibility"
+                                              ]
+                                            }
+                                          ],
+                                          "heading": "Creative Archive — capabilities"
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-home-container",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-home-container",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.grid",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "creative-archive-home-grid",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "creative-archive-home-grid",
+                            "kind": "grid",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.stack",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "creative-archive-home-stack",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "creative-archive-home-stack",
+                      "kind": "stack",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "creative-archive-home-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "creative-archive-home-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "creative-archive-home-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "creative-archive-home-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/",
+        "seo": {
+          "description": "Home page for Creative Archive.",
+          "title": "Home"
+        },
+        "sortOrder": 0,
+        "title": "Home"
+      },
+      {
+        "id": "creative-archive-resume-page",
+        "key": "resume",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "resume-timeline",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-resume-content",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "scroll-reveal",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-resume-content",
+                                        "kind": "component",
+                                        "props": {
+                                          "entries": [
+                                            {
+                                              "company": "Independent practice",
+                                              "id": "current",
+                                              "period": "2023—Now",
+                                              "role": "Principal maker",
+                                              "summary": "Leading strategy, systems design, and implementation for ambitious digital products."
+                                            },
+                                            {
+                                              "company": "Northstar Studio",
+                                              "id": "previous",
+                                              "period": "2019—2023",
+                                              "role": "Product design engineer",
+                                              "summary": "Built accessible product foundations and reusable interaction systems."
+                                            }
+                                          ],
+                                          "heading": "Creative Archive — experience"
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-resume-container",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-resume-container",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.grid",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "creative-archive-resume-grid",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "creative-archive-resume-grid",
+                            "kind": "grid",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.stack",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "creative-archive-resume-stack",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "creative-archive-resume-stack",
+                      "kind": "stack",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "creative-archive-resume-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "creative-archive-resume-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "creative-archive-resume-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "creative-archive-resume-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/resume",
+        "seo": {
+          "description": "Resume page for Creative Archive.",
+          "title": "Resume"
+        },
+        "sortOrder": 1,
+        "title": "Resume"
+      },
+      {
+        "id": "creative-archive-projects-page",
+        "key": "projects",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "project-list",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-projects-content",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "scroll-reveal",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-projects-content",
+                                        "kind": "component",
+                                        "props": {
+                                          "heading": "Creative Archive — selected work",
+                                          "projects": [
+                                            {
+                                              "slug": "signal-system",
+                                              "summary": "A decision workspace that turns complex operational evidence into clear next actions.",
+                                              "title": "Signal System",
+                                              "year": "2026"
+                                            },
+                                            {
+                                              "slug": "field-atlas",
+                                              "summary": "A durable research archive built around observations, decisions, and outcomes.",
+                                              "title": "Field Atlas",
+                                              "year": "2025"
+                                            }
+                                          ]
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-projects-container",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-projects-container",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.grid",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "creative-archive-projects-grid",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "creative-archive-projects-grid",
+                            "kind": "grid",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.stack",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "creative-archive-projects-stack",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "creative-archive-projects-stack",
+                      "kind": "stack",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "creative-archive-projects-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "creative-archive-projects-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "creative-archive-projects-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "creative-archive-projects-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/projects",
+        "seo": {
+          "description": "Projects page for Creative Archive.",
+          "title": "Projects"
+        },
+        "sortOrder": 2,
+        "title": "Projects"
+      },
+      {
+        "id": "creative-archive-project-detail-page",
+        "key": "project-detail",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "case-study",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-project-detail-content",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "scroll-reveal",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-project-detail-content",
+                                        "kind": "component",
+                                        "props": {
+                                          "outcome": "The resulting workflow shortened investigation time and made recovery steps easier to review.",
+                                          "sections": [
+                                            {
+                                              "body": "Operators were moving between disconnected tools while time-sensitive decisions accumulated.",
+                                              "heading": "Context"
+                                            },
+                                            {
+                                              "body": "Research, interaction models, and production prototypes evolved together in weekly learning loops.",
+                                              "heading": "Approach"
+                                            }
+                                          ],
+                                          "summary": "The project began with a recurring question: how can a team understand the state of a system without losing the human decision?",
+                                          "title": "Creative Archive: Signal System"
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-project-detail-container",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-project-detail-container",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.grid",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "creative-archive-project-detail-grid",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "creative-archive-project-detail-grid",
+                            "kind": "grid",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.stack",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "creative-archive-project-detail-stack",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "creative-archive-project-detail-stack",
+                      "kind": "stack",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "creative-archive-project-detail-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "creative-archive-project-detail-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "creative-archive-project-detail-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "creative-archive-project-detail-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/projects/:slug",
+        "seo": {
+          "description": "Project detail page for Creative Archive.",
+          "title": "Project detail"
+        },
+        "sortOrder": 3,
+        "title": "Project detail"
+      },
+      {
+        "id": "creative-archive-gallery-page",
+        "key": "gallery",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "contribution-heatmap",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-gallery-content",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "scroll-reveal",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-gallery-content",
+                                        "kind": "component",
+                                        "props": {
+                                          "heading": "Creative Archive — making rhythm",
+                                          "summary": "A text-labeled view of experiments, releases, and documentation over time.",
+                                          "weeks": [
+                                            {
+                                              "count": 4,
+                                              "id": "week-1",
+                                              "label": "Week one: 4 contributions"
+                                            },
+                                            {
+                                              "count": 7,
+                                              "id": "week-2",
+                                              "label": "Week two: 7 contributions"
+                                            },
+                                            {
+                                              "count": 5,
+                                              "id": "week-3",
+                                              "label": "Week three: 5 contributions"
+                                            }
+                                          ]
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-gallery-container",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-gallery-container",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.grid",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "creative-archive-gallery-grid",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "creative-archive-gallery-grid",
+                            "kind": "grid",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.stack",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "creative-archive-gallery-stack",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "creative-archive-gallery-stack",
+                      "kind": "stack",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "creative-archive-gallery-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "creative-archive-gallery-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "creative-archive-gallery-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "creative-archive-gallery-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/gallery",
+        "seo": {
+          "description": "Gallery page for Creative Archive.",
+          "title": "Gallery"
+        },
+        "sortOrder": 4,
+        "title": "Gallery"
+      },
+      {
+        "id": "creative-archive-notes-page",
+        "key": "notes",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "note-list",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-notes-content",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "scroll-reveal",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-notes-content",
+                                        "kind": "component",
+                                        "props": {
+                                          "heading": "Creative Archive — field notes",
+                                          "notes": [
+                                            {
+                                              "date": "2026-06-18",
+                                              "excerpt": "Reliable products make the next safe action visible before urgency arrives.",
+                                              "slug": "designing-for-recovery",
+                                              "title": "Designing for recovery"
+                                            },
+                                            {
+                                              "date": "2026-05-02",
+                                              "excerpt": "Reusable foundations can preserve, rather than erase, a product point of view.",
+                                              "slug": "systems-with-character",
+                                              "title": "Systems with character"
+                                            }
+                                          ]
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-notes-container",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-notes-container",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.grid",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "creative-archive-notes-grid",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "creative-archive-notes-grid",
+                            "kind": "grid",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.stack",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "creative-archive-notes-stack",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "creative-archive-notes-stack",
+                      "kind": "stack",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "creative-archive-notes-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "creative-archive-notes-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "creative-archive-notes-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "creative-archive-notes-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/notes",
+        "seo": {
+          "description": "Notes page for Creative Archive.",
+          "title": "Notes"
+        },
+        "sortOrder": 5,
+        "title": "Notes"
+      },
+      {
+        "id": "creative-archive-about-page",
+        "key": "about",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "skill-constellation",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-about-content",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "spotlight-surface",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-about-content",
+                                        "kind": "component",
+                                        "props": {
+                                          "heading": "Creative Archive — connected practice",
+                                          "skills": [
+                                            {
+                                              "group": "Direction",
+                                              "id": "strategy",
+                                              "name": "Product strategy"
+                                            },
+                                            {
+                                              "group": "Structure",
+                                              "id": "systems",
+                                              "name": "Design systems"
+                                            },
+                                            {
+                                              "group": "Delivery",
+                                              "id": "craft",
+                                              "name": "Frontend craft"
+                                            }
+                                          ],
+                                          "summary": "Strategy, systems, and craft reinforce each other throughout the work."
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-about-container",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-about-container",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.grid",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "creative-archive-about-grid",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "creative-archive-about-grid",
+                            "kind": "grid",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.stack",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "creative-archive-about-stack",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "creative-archive-about-stack",
+                      "kind": "stack",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "creative-archive-about-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "creative-archive-about-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "creative-archive-about-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "creative-archive-about-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/about",
+        "seo": {
+          "description": "About page for Creative Archive.",
+          "title": "About"
+        },
+        "sortOrder": 6,
+        "title": "About"
+      },
+      {
+        "id": "creative-archive-contact-page",
+        "key": "contact",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "contact-panel",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-contact-content",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "scroll-reveal",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-contact-content",
+                                        "kind": "component",
+                                        "props": {
+                                          "heading": "Work with Creative Archive",
+                                          "links": [
+                                            {
+                                              "href": "mailto:hello@example.com",
+                                              "label": "Email"
+                                            },
+                                            {
+                                              "href": "https://github.com/example",
+                                              "label": "GitHub"
+                                            }
+                                          ],
+                                          "message": "Share the problem, the constraint, and what a useful outcome would change."
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-contact-container",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-contact-container",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.grid",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "creative-archive-contact-grid",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "creative-archive-contact-grid",
+                            "kind": "grid",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.stack",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "creative-archive-contact-stack",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "creative-archive-contact-stack",
+                      "kind": "stack",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "creative-archive-contact-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "creative-archive-contact-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "creative-archive-contact-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "creative-archive-contact-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/contact",
+        "seo": {
+          "description": "Contact page for Creative Archive.",
+          "title": "Contact"
+        },
+        "sortOrder": 7,
+        "title": "Contact"
+      }
+    ],
+    "projectId": "official-source-creative-archive-project",
+    "revision": 0,
+    "schemaVersion": 1,
+    "templatePackageId": "personal-site"
+  },
+  "effects": [
+    "scroll-reveal",
+    "spotlight-surface"
+  ],
+  "id": "official-template-06-creative-archive",
+  "name": "Creative Archive",
+  "packageId": "personal-site",
+  "packageVersion": "1.0.0",
+  "recommendedThemeIds": [
+    "creative-gallery",
+    "botanical-calm"
+  ],
+  "slug": "creative-archive",
+  "templateVersion": 1
+}

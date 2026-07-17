@@ -1,0 +1,1128 @@
+{
+  "componentTypes": [
+    "site-header",
+    "interactive-career-timeline",
+    "project-list",
+    "case-study",
+    "contribution-heatmap",
+    "note-list",
+    "skill-constellation",
+    "contact-panel"
+  ],
+  "cover": {
+    "alt": "Indie Creator template composition preview",
+    "componentType": "site-header",
+    "kind": "component"
+  },
+  "defaultPresetId": "indie-maker",
+  "description": "A direct, energetic home for independently built products.",
+  "document": {
+    "assetIds": [],
+    "dataSources": {
+      "identity": {
+        "introduction": "Indie Creator brings clear thinking and careful craft to complex digital work. 作品注重清晰、可靠与长期价值。",
+        "name": "Indie Creator"
+      }
+    },
+    "globalSettings": {
+      "breakpoints": [
+        {
+          "id": "mobile",
+          "minWidth": 0
+        },
+        {
+          "id": "tablet",
+          "minWidth": 768
+        },
+        {
+          "id": "desktop",
+          "minWidth": 1200
+        }
+      ],
+      "defaultThemeId": "citrus-grid",
+      "seoDefaults": {
+        "description": "A direct, energetic home for independently built products.",
+        "titleSuffix": " | Indie Creator"
+      },
+      "typography": {
+        "body": "Inter, sans-serif",
+        "display": "Inter, sans-serif",
+        "mono": "JetBrains Mono, monospace"
+      }
+    },
+    "id": "official-source-indie-creator-document",
+    "pages": [
+      {
+        "id": "indie-creator-home-page",
+        "key": "home",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "site-header",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "indie-creator-home-content",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "indie-creator-home-content",
+                            "kind": "component",
+                            "props": {
+                              "brand": "Indie Creator",
+                              "navItems": [
+                                {
+                                  "label": "Work",
+                                  "to": "/projects"
+                                },
+                                {
+                                  "label": "About",
+                                  "to": "/about"
+                                },
+                                {
+                                  "label": "Contact",
+                                  "to": "/contact"
+                                }
+                              ]
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.slot",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "indie-creator-home-slot",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "indie-creator-home-slot",
+                      "kind": "slot",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "indie-creator-home-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "indie-creator-home-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "indie-creator-home-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "indie-creator-home-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/",
+        "seo": {
+          "description": "Home page for Indie Creator.",
+          "title": "Home"
+        },
+        "sortOrder": 0,
+        "title": "Home"
+      },
+      {
+        "id": "indie-creator-resume-page",
+        "key": "resume",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "interactive-career-timeline",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "indie-creator-resume-content",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "indie-creator-resume-content",
+                            "kind": "component",
+                            "props": {
+                              "entries": [
+                                {
+                                  "company": "Studio practice",
+                                  "id": "practice",
+                                  "period": "2024—Now",
+                                  "role": "Independent creator",
+                                  "summary": "Shipping focused products and publishing the decisions behind them."
+                                },
+                                {
+                                  "company": "Platform team",
+                                  "id": "platform",
+                                  "period": "2020—2024",
+                                  "role": "Design engineer",
+                                  "summary": "Connected product design, frontend architecture, and accessibility."
+                                }
+                              ],
+                              "heading": "Indie Creator — path"
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.slot",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "indie-creator-resume-slot",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "indie-creator-resume-slot",
+                      "kind": "slot",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "indie-creator-resume-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "indie-creator-resume-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "indie-creator-resume-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "indie-creator-resume-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/resume",
+        "seo": {
+          "description": "Resume page for Indie Creator.",
+          "title": "Resume"
+        },
+        "sortOrder": 1,
+        "title": "Resume"
+      },
+      {
+        "id": "indie-creator-projects-page",
+        "key": "projects",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "project-list",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "indie-creator-projects-content",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "indie-creator-projects-content",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Indie Creator — selected work",
+                              "projects": [
+                                {
+                                  "slug": "signal-system",
+                                  "summary": "A decision workspace that turns complex operational evidence into clear next actions.",
+                                  "title": "Signal System",
+                                  "year": "2026"
+                                },
+                                {
+                                  "slug": "field-atlas",
+                                  "summary": "A durable research archive built around observations, decisions, and outcomes.",
+                                  "title": "Field Atlas",
+                                  "year": "2025"
+                                }
+                              ]
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.slot",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "indie-creator-projects-slot",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "indie-creator-projects-slot",
+                      "kind": "slot",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "indie-creator-projects-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "indie-creator-projects-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "indie-creator-projects-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "indie-creator-projects-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/projects",
+        "seo": {
+          "description": "Projects page for Indie Creator.",
+          "title": "Projects"
+        },
+        "sortOrder": 2,
+        "title": "Projects"
+      },
+      {
+        "id": "indie-creator-project-detail-page",
+        "key": "project-detail",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "case-study",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "indie-creator-project-detail-content",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "indie-creator-project-detail-content",
+                            "kind": "component",
+                            "props": {
+                              "outcome": "The resulting workflow shortened investigation time and made recovery steps easier to review.",
+                              "sections": [
+                                {
+                                  "body": "Operators were moving between disconnected tools while time-sensitive decisions accumulated.",
+                                  "heading": "Context"
+                                },
+                                {
+                                  "body": "Research, interaction models, and production prototypes evolved together in weekly learning loops.",
+                                  "heading": "Approach"
+                                }
+                              ],
+                              "summary": "The project began with a recurring question: how can a team understand the state of a system without losing the human decision?",
+                              "title": "Indie Creator: Signal System"
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.slot",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "indie-creator-project-detail-slot",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "indie-creator-project-detail-slot",
+                      "kind": "slot",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "indie-creator-project-detail-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "indie-creator-project-detail-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "indie-creator-project-detail-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "indie-creator-project-detail-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/projects/:slug",
+        "seo": {
+          "description": "Project detail page for Indie Creator.",
+          "title": "Project detail"
+        },
+        "sortOrder": 3,
+        "title": "Project detail"
+      },
+      {
+        "id": "indie-creator-gallery-page",
+        "key": "gallery",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "contribution-heatmap",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "indie-creator-gallery-content",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "indie-creator-gallery-content",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Indie Creator — making rhythm",
+                              "summary": "A text-labeled view of experiments, releases, and documentation over time.",
+                              "weeks": [
+                                {
+                                  "count": 4,
+                                  "id": "week-1",
+                                  "label": "Week one: 4 contributions"
+                                },
+                                {
+                                  "count": 7,
+                                  "id": "week-2",
+                                  "label": "Week two: 7 contributions"
+                                },
+                                {
+                                  "count": 5,
+                                  "id": "week-3",
+                                  "label": "Week three: 5 contributions"
+                                }
+                              ]
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.slot",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "indie-creator-gallery-slot",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "indie-creator-gallery-slot",
+                      "kind": "slot",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "indie-creator-gallery-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "indie-creator-gallery-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "indie-creator-gallery-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "indie-creator-gallery-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/gallery",
+        "seo": {
+          "description": "Gallery page for Indie Creator.",
+          "title": "Gallery"
+        },
+        "sortOrder": 4,
+        "title": "Gallery"
+      },
+      {
+        "id": "indie-creator-notes-page",
+        "key": "notes",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "note-list",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "indie-creator-notes-content",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "indie-creator-notes-content",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Indie Creator — field notes",
+                              "notes": [
+                                {
+                                  "date": "2026-06-18",
+                                  "excerpt": "Reliable products make the next safe action visible before urgency arrives.",
+                                  "slug": "designing-for-recovery",
+                                  "title": "Designing for recovery"
+                                },
+                                {
+                                  "date": "2026-05-02",
+                                  "excerpt": "Reusable foundations can preserve, rather than erase, a product point of view.",
+                                  "slug": "systems-with-character",
+                                  "title": "Systems with character"
+                                }
+                              ]
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.slot",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "indie-creator-notes-slot",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "indie-creator-notes-slot",
+                      "kind": "slot",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "indie-creator-notes-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "indie-creator-notes-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "indie-creator-notes-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "indie-creator-notes-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/notes",
+        "seo": {
+          "description": "Notes page for Indie Creator.",
+          "title": "Notes"
+        },
+        "sortOrder": 5,
+        "title": "Notes"
+      },
+      {
+        "id": "indie-creator-about-page",
+        "key": "about",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "skill-constellation",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "indie-creator-about-content",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "spotlight-surface",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "indie-creator-about-content",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Indie Creator — connected practice",
+                              "skills": [
+                                {
+                                  "group": "Direction",
+                                  "id": "strategy",
+                                  "name": "Product strategy"
+                                },
+                                {
+                                  "group": "Structure",
+                                  "id": "systems",
+                                  "name": "Design systems"
+                                },
+                                {
+                                  "group": "Delivery",
+                                  "id": "craft",
+                                  "name": "Frontend craft"
+                                }
+                              ],
+                              "summary": "Strategy, systems, and craft reinforce each other throughout the work."
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.slot",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "indie-creator-about-slot",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "indie-creator-about-slot",
+                      "kind": "slot",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "indie-creator-about-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "indie-creator-about-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "indie-creator-about-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "indie-creator-about-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/about",
+        "seo": {
+          "description": "About page for Indie Creator.",
+          "title": "About"
+        },
+        "sortOrder": 6,
+        "title": "About"
+      },
+      {
+        "id": "indie-creator-contact-page",
+        "key": "contact",
+        "root": {
+          "bindings": {},
+          "children": {
+            "default": [
+              {
+                "bindings": {},
+                "children": {
+                  "default": [
+                    {
+                      "bindings": {},
+                      "children": {
+                        "default": [
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "contact-panel",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "indie-creator-contact-content",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "indie-creator-contact-content",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Work with Indie Creator",
+                              "links": [
+                                {
+                                  "href": "mailto:hello@example.com",
+                                  "label": "Email"
+                                },
+                                {
+                                  "href": "https://github.com/example",
+                                  "label": "GitHub"
+                                }
+                              ],
+                              "message": "Share the problem, the constraint, and what a useful outcome would change."
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          }
+                        ]
+                      },
+                      "componentType": "layout.slot",
+                      "componentVersion": 1,
+                      "editor": {
+                        "label": "indie-creator-contact-slot",
+                        "locked": false
+                      },
+                      "effects": [],
+                      "id": "indie-creator-contact-slot",
+                      "kind": "slot",
+                      "props": {},
+                      "responsive": {},
+                      "styles": {},
+                      "visibility": {
+                        "base": true
+                      }
+                    }
+                  ]
+                },
+                "componentType": "layout.section",
+                "componentVersion": 1,
+                "editor": {
+                  "label": "indie-creator-contact-section",
+                  "locked": false
+                },
+                "effects": [],
+                "id": "indie-creator-contact-section",
+                "kind": "section",
+                "props": {},
+                "responsive": {
+                  "gap": {
+                    "base": 24,
+                    "desktop": 64,
+                    "tablet": 40
+                  }
+                },
+                "styles": {},
+                "visibility": {
+                  "base": true
+                }
+              }
+            ]
+          },
+          "componentType": "layout.page-root",
+          "componentVersion": 1,
+          "editor": {
+            "label": "indie-creator-contact-root",
+            "locked": false
+          },
+          "effects": [],
+          "id": "indie-creator-contact-root",
+          "kind": "page-root",
+          "props": {},
+          "responsive": {},
+          "styles": {},
+          "visibility": {
+            "base": true
+          }
+        },
+        "routePath": "/contact",
+        "seo": {
+          "description": "Contact page for Indie Creator.",
+          "title": "Contact"
+        },
+        "sortOrder": 7,
+        "title": "Contact"
+      }
+    ],
+    "projectId": "official-source-indie-creator-project",
+    "revision": 0,
+    "schemaVersion": 1,
+    "templatePackageId": "personal-site"
+  },
+  "effects": [
+    "scroll-reveal",
+    "spotlight-surface"
+  ],
+  "id": "official-template-03-indie-creator",
+  "name": "Indie Creator",
+  "packageId": "personal-site",
+  "packageVersion": "1.0.0",
+  "recommendedThemeIds": [
+    "citrus-grid",
+    "digital-studio"
+  ],
+  "slug": "indie-creator",
+  "templateVersion": 1
+}
