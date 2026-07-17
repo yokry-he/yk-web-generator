@@ -21,10 +21,6 @@ interface EffectDefinition {
   load: () => Promise<EffectControllerFactory>
 }
 
-const unavailableWebglEffect = async (): Promise<EffectControllerFactory> => {
-  throw new Error('webgl_effect_not_available: implementation is registered in Phase 3B Task 6')
-}
-
 const definitions: Record<PersonalEffectId, EffectDefinition> = {
   'scroll-reveal': {
     runtime: 'motion', fallback: 'Content stays visible in its natural document position.', performanceTier: 1,
@@ -48,19 +44,19 @@ const definitions: Record<PersonalEffectId, EffectDefinition> = {
   },
   'particle-field': {
     runtime: 'webgl', conflicts: ['shader-gradient'], fallback: 'The scene poster and all descriptive content remain visible.', performanceTier: 3,
-    load: unavailableWebglEffect,
+    load: () => import('./webgl/particleField').then((module) => module.loadEffect()).catch(() => staticLoader()),
   },
   'shader-gradient': {
     runtime: 'webgl', conflicts: ['particle-field'], fallback: 'The semantic theme background replaces the animated shader.', performanceTier: 3,
-    load: unavailableWebglEffect,
+    load: () => import('./webgl/shaderGradient').then((module) => module.loadEffect()).catch(() => staticLoader()),
   },
   'image-distortion': {
     runtime: 'webgl', fallback: 'The original image remains visible with its accessible alternative text.', performanceTier: 2,
-    load: unavailableWebglEffect,
+    load: () => import('./webgl/imageDistortion').then((module) => module.loadEffect()).catch(() => staticLoader()),
   },
   'project-orbit': {
     runtime: 'webgl', fallback: 'Projects remain available in the ordered static project grid.', performanceTier: 3,
-    load: unavailableWebglEffect,
+    load: () => import('./webgl/projectOrbit').then((module) => module.loadEffect()).catch(() => staticLoader()),
   },
   'terminal-sequence': {
     runtime: 'dom', fallback: 'Terminal content remains visible without timed decoration.', performanceTier: 1,

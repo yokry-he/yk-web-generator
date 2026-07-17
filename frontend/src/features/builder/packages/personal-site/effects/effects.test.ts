@@ -220,7 +220,7 @@ describe('personal effect registry', () => {
       const descriptor = registry.get(id)!
       expect(descriptor.runtime).toBe('webgl')
       expect(descriptor.fallback.length).toBeGreaterThan(12)
-      await expect(descriptor.load()).rejects.toThrowError(/webgl_effect_not_available/)
+      await expect(descriptor.load()).resolves.toBeTypeOf('function')
     }
   })
 })
