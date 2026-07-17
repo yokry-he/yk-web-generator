@@ -89,6 +89,25 @@ describe('official personal-site template catalog', () => {
     expect(() => validateOfficialTemplateCatalog([remoteAsset])).toThrow(/remote package asset/i)
   })
 
+  it('allows manifest paths only at schema-declared asset properties', () => {
+    const base = structuredClone(loadOfficialTemplates()[0]!) as any
+    const knownPath = '/personal-site/v1/assets/profile-portrait.svg'
+
+    const hiddenInData = structuredClone(base)
+    hiddenInData.document.dataSources.hidden = knownPath
+    expect(() => validateOfficialTemplateCatalog([hiddenInData])).toThrow(/outside.*asset schema/i)
+
+    const hiddenInText = structuredClone(base)
+    let node = hiddenInText.document.pages[0].root
+    while (node.children.default?.length) node = node.children.default[0]
+    node.props.heading = knownPath
+    expect(() => validateOfficialTemplateCatalog([hiddenInText])).toThrow(/outside.*asset schema/i)
+
+    const outOfOrder = structuredClone(base)
+    outOfOrder.document.assetIds.reverse()
+    expect(() => validateOfficialTemplateCatalog([outOfOrder])).toThrow(/canonical first-use order/i)
+  })
+
   it('descriptor-clones without reads and rejects accessors, proxies, sparse arrays, symbols, and cycles', () => {
     const accessor = structuredClone(loadOfficialTemplates()[0]!) as any
     let reads = 0

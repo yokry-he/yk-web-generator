@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="title desc">
+  <title id="title">Layered spatial practice map</title>
+  <desc id="desc">Three floating planes connect research, systems, and craft in a dark spatial grid.</desc>
+  <rect width="1600" height="1000" fill="#111827"/>
+  <path d="M80 840 800 120l720 720M224 840 800 264l576 576M368 840 800 408l432 432M512 840l288-288 288 288M656 840l144-144 144 144" fill="none" stroke="#334155" stroke-width="3"/>
+  <path d="M160 840h1280M304 696h992M448 552h704M592 408h416M736 264h128" stroke="#334155" stroke-width="3"/>
+  <path d="m304 588 368-182 246 138-370 194Z" fill="#38bdf8" stroke="#e0f2fe" stroke-width="5"/>
+  <path d="m680 410 280-140 260 146-284 148Z" fill="#a78bfa" stroke="#ede9fe" stroke-width="5"/>
+  <path d="m640 690 280-140 260 146-284 148Z" fill="#fb7185" stroke="#ffe4e6" stroke-width="5"/>
+  <circle cx="672" cy="406" r="28" fill="#fef08a"/>
+  <circle cx="960" cy="270" r="28" fill="#86efac"/>
+  <circle cx="920" cy="550" r="28" fill="#fef08a"/>
+</svg>

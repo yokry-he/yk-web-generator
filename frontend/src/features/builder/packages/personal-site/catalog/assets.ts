@@ -21,12 +21,6 @@ export interface PersonalSiteAssetManifest {
   packageVersion: string
 }
 
-interface TemplateAssetSource {
-  document: {
-    assetIds: string[]
-  }
-}
-
 const MANIFEST_FIELDS = ['assets', 'packageId', 'packageVersion'] as const
 const ASSET_FIELDS = [
   'alt', 'byteSize', 'height', 'id', 'license', 'licenseSource', 'mimeType', 'path',
@@ -143,43 +137,16 @@ export function validatePackageAssetManifest(value: unknown): PersonalSiteAssetM
 }
 
 export function loadPackageAssetManifest(): PersonalSiteAssetManifest {
-  return validatePackageAssetManifest(JSON.parse(assetManifestRaw) as unknown)
+  const parsed = JSON.parse(assetManifestRaw) as unknown
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical)
+    if (value !== null && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical((value as Record<string, unknown>)[key])]))
+    return value
+  }
+  if (`${JSON.stringify(canonical(parsed), null, 2)}\n` !== assetManifestRaw) throw new Error('package asset manifest is not canonical JSON')
+  return validatePackageAssetManifest(parsed)
 }
 
 export function loadPackageAssets(): readonly PersonalSitePackageAsset[] {
   return loadPackageAssetManifest().assets
-}
-
-function collectStrings(value: unknown, output: string[], active: WeakSet<object>): void {
-  if (typeof value === 'string') {
-    output.push(value)
-    return
-  }
-  if (typeof value !== 'object' || value === null || active.has(value)) return
-  active.add(value)
-  try {
-    if (Array.isArray(value)) {
-      for (const item of value) collectStrings(item, output, active)
-      return
-    }
-    for (const item of Object.values(value)) collectStrings(item, output, active)
-  } finally {
-    active.delete(value)
-  }
-}
-
-export function findUnknownTemplateAssetReferences(
-  templates: readonly TemplateAssetSource[],
-  assets: readonly PersonalSitePackageAsset[] = loadPackageAssets(),
-): string[] {
-  const ids = new Set(assets.map((asset) => asset.id))
-  const paths = new Set(assets.map((asset) => asset.path))
-  const unknown = new Set<string>()
-  for (const template of templates) {
-    for (const id of template.document.assetIds) if (!ids.has(id)) unknown.add(`assetId:${id}`)
-    const strings: string[] = []
-    collectStrings(template.document, strings, new WeakSet())
-    for (const value of strings) if (value.startsWith('/personal-site/') && !paths.has(value)) unknown.add(`path:${value}`)
-  }
-  return [...unknown].sort()
 }

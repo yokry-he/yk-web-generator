@@ -8,6 +8,7 @@ import technicalVanguardRaw from '../../../../../../../backend/internal/personal
 import assetManifestRaw from '../../../../../../../backend/internal/personalsite/catalog/assets.json?raw'
 
 import type { BuilderDocument, BuilderNode } from '../../../core/types'
+import type { ComponentPropertySchema } from '../../../core/registry'
 import { validateBuilderDocument } from '../../../core/validation'
 import { PERSONAL_PRESETS } from './presets'
 import { PERSONAL_THEMES } from './themes'
@@ -86,7 +87,7 @@ const UNSAFE_TEXT = /<\/?[a-z][^>]*>|javascript\s*:|data\s*:\s*text\/html/i
 const PACKAGE_ASSETS = loadPackageAssets()
 const PACKAGE_ASSET_IDS = new Set(PACKAGE_ASSETS.map((asset) => asset.id))
 const PACKAGE_ASSET_ID_BY_PATH = new Map(PACKAGE_ASSETS.map((asset) => [asset.path, asset.id]))
-const ASSET_PROPERTY_KEYS = new Set(['avatar', 'image', 'poster', 'src'])
+const PERSONAL_COMPONENT_REGISTRY = personalSiteComponentRegistry()
 
 const templateRawBySlug: Readonly<Record<string, string>> = Object.freeze({
   'technical-vanguard': technicalVanguardRaw,
@@ -221,33 +222,67 @@ function validateNodeBudgets(document: BuilderDocument, context: string): void {
   }
 }
 
-function collectAssetValue(value: unknown, key: string, output: string[], seen: Set<string>, context: string): void {
+function rejectAssetPathOutsideSchema(value: unknown, context: string): void {
   if (typeof value === 'string') {
-    const id = PACKAGE_ASSET_ID_BY_PATH.get(value)
-    if (id !== undefined && !seen.has(id)) {
-      seen.add(id)
-      output.push(id)
-    } else if (ASSET_PROPERTY_KEYS.has(key) && (value.startsWith('http:') || value.startsWith('https:') || value.startsWith('//'))) {
-      throw new Error(`${context}.${key} cannot reference a remote package asset`)
-    }
+    if (value.startsWith('/personal-site/')) throw new Error(`${context} contains a package asset path outside an asset schema`)
     return
   }
   if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index += 1) collectAssetValue(value[index], key, output, seen, `${context}[${index}]`)
+    for (let index = 0; index < value.length; index += 1) rejectAssetPathOutsideSchema(value[index], `${context}[${index}]`)
     return
   }
   if (value === null || typeof value !== 'object') return
-  for (const childKey of Object.keys(value).sort()) collectAssetValue((value as Record<string, unknown>)[childKey], childKey, output, seen, `${context}.${childKey}`)
+  for (const key of Object.keys(value).sort()) rejectAssetPathOutsideSchema((value as Record<string, unknown>)[key], `${context}.${key}`)
+}
+
+function collectSchemaAssetValue(value: unknown, schema: ComponentPropertySchema, output: string[], seen: Set<string>, context: string): void {
+  if (schema.kind === 'asset') {
+    if (value === '') return
+    if (typeof value !== 'string') throw new Error(`${context} asset value must be a manifest path`)
+    if (/^(?:https?:)?\/\//i.test(value)) throw new Error(`${context} cannot reference a remote package asset`)
+    const id = PACKAGE_ASSET_ID_BY_PATH.get(value)
+    if (id === undefined) throw new Error(`${context} asset value is unavailable in the asset manifest`)
+    if (!seen.has(id)) {
+      seen.add(id)
+      output.push(id)
+    }
+    return
+  }
+  if (schema.kind === 'object') {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return
+    for (const key of Object.keys(value).sort()) {
+      const field = schema.fields[key]
+      if (field === undefined) rejectAssetPathOutsideSchema((value as Record<string, unknown>)[key], `${context}.${key}`)
+      else collectSchemaAssetValue((value as Record<string, unknown>)[key], field, output, seen, `${context}.${key}`)
+    }
+    return
+  }
+  if (schema.kind === 'list') {
+    if (!Array.isArray(value)) return
+    for (let index = 0; index < value.length; index += 1) collectSchemaAssetValue(value[index], schema.item, output, seen, `${context}[${index}]`)
+    return
+  }
+  rejectAssetPathOutsideSchema(value, context)
 }
 
 function collectDocumentAssetIds(document: BuilderDocument): string[] {
   const output: string[] = []
   const seen = new Set<string>()
+  rejectAssetPathOutsideSchema(document.dataSources, 'document.dataSources')
+  rejectAssetPathOutsideSchema(document.globalSettings, 'document.globalSettings')
   for (const page of document.pages) {
+    rejectAssetPathOutsideSchema({ id: page.id, key: page.key, routePath: page.routePath, seo: page.seo, title: page.title }, `page ${page.id}`)
     const work = [page.root]
     while (work.length > 0) {
       const node = work.pop()!
-      collectAssetValue(node.props, 'props', output, seen, `node ${node.id}.props`)
+      const descriptor = PERSONAL_COMPONENT_REGISTRY.get(node.componentType, node.componentVersion)
+      if (descriptor === undefined) throw new Error(`node ${node.id} has no component schema`)
+      for (const key of Object.keys(node.props).sort()) {
+        const schema = descriptor.propertySchemas[key]
+        if (schema === undefined) rejectAssetPathOutsideSchema(node.props[key], `node ${node.id}.props.${key}`)
+        else collectSchemaAssetValue(node.props[key], schema, output, seen, `node ${node.id}.props.${key}`)
+      }
+      rejectAssetPathOutsideSchema({ bindings: node.bindings, editor: node.editor, effects: node.effects, responsive: node.responsive, styles: node.styles }, `node ${node.id}`)
       const slots = Object.keys(node.children).sort().reverse()
       for (const slot of slots) for (let index = node.children[slot]!.length - 1; index >= 0; index -= 1) work.push(node.children[slot]![index]!)
     }
@@ -447,8 +482,20 @@ const manifest = parseManifest()
 if (manifest.templates.map((entry) => entry.slug).join('|') !== OFFICIAL_TEMPLATE_SLUGS.join('|')) throw new Error('official template manifest order is invalid')
 
 export function loadOfficialTemplates(): OfficialPersonalSiteTemplate[] {
-  const parsed = manifest.templates.map((entry) => JSON.parse(templateRawBySlug[entry.slug]!))
+  if (canonicalJson(JSON.parse(manifestRaw)) !== manifestRaw) throw new Error('official template manifest is not canonical JSON')
+  if (canonicalJson(JSON.parse(assetManifestRaw)) !== assetManifestRaw) throw new Error('package asset manifest is not canonical JSON')
+  const parsed = manifest.templates.map((entry) => {
+    const raw = templateRawBySlug[entry.slug]!
+    if (canonicalJson(JSON.parse(raw)) !== raw) throw new Error(`${entry.slug} is not canonical JSON`)
+    return JSON.parse(raw)
+  })
   return validateOfficialTemplateCatalog(parsed)
+}
+
+/** Checks only the internally bundled, canonical snapshots; callers cannot substitute descriptors. */
+export function findUnknownTemplateAssetReferences(): string[] {
+  for (const template of loadOfficialTemplates()) collectDocumentAssetIds(template.document)
+  return []
 }
 
 export function structuralFingerprint(template: OfficialPersonalSiteTemplate): string {

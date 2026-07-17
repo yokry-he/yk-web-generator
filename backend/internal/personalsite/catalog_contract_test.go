@@ -224,6 +224,9 @@ func TestCatalogContractLoadsVerifiedPackageAssets(t *testing.T) {
 		if asset.MIMEType != "image/svg+xml" || asset.ByteSize < 1 || asset.ByteSize > MaxAssetBytes || asset.Width < 1 || asset.Height < 1 || asset.Alt == "" || asset.License == "" || asset.LicenseSource == "" {
 			t.Fatalf("incomplete asset metadata: %#v", asset)
 		}
+		if len(asset.CanonicalBytes) != asset.ByteSize {
+			t.Fatalf("asset %s canonical byte count = %d", asset.ID, len(asset.CanonicalBytes))
+		}
 		known[asset.ID] = true
 	}
 	for _, template := range catalog.Templates {
@@ -268,6 +271,47 @@ func TestCatalogContractRejectsEscapedRawHTML(t *testing.T) {
 	if err := rejectUnsafeJSON([]byte(`{"content":"\u003cstrong\u003eunsafe\u003c/strong\u003e"}`)); err == nil {
 		t.Fatal("Unicode-escaped raw HTML was accepted")
 	}
+}
+
+func TestCatalogContractAllowsAssetPathsOnlyAtSchemaDeclaredProperties(t *testing.T) {
+	catalog, err := LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, paths := packageAssetSets(catalog.Assets)
+	registry := builder.PersonalSiteRegistry()
+	document := catalog.Templates[0].Document
+	used, err := collectDocumentAssetIDs(document, registry, paths)
+	if err != nil || !sameStrings(used, document.AssetIDs) {
+		t.Fatalf("baseline asset usage = %v, %v", used, err)
+	}
+
+	hidden := document
+	hidden.DataSources = map[string]any{"hidden": "/personal-site/v1/assets/profile-portrait.svg"}
+	if _, err := collectDocumentAssetIDs(hidden, registry, paths); err == nil || !strings.Contains(err.Error(), "outside an asset schema") {
+		t.Fatalf("hidden data-source asset error = %v", err)
+	}
+
+	text := document
+	text.Pages = append([]builder.Page(nil), document.Pages...)
+	text.Pages[0].Root = cloneNodeForAssetTest(document.Pages[0].Root)
+	leaf := firstComponentNode(text.Pages[0].Root)
+	leaf.Props["heading"] = "/personal-site/v1/assets/profile-portrait.svg"
+	if _, err := collectDocumentAssetIDs(text, registry, paths); err == nil || !strings.Contains(err.Error(), "outside an asset schema") {
+		t.Fatalf("text-property asset error = %v", err)
+	}
+}
+
+func cloneNodeForAssetTest(node *builder.Node) *builder.Node {
+	raw, err := json.Marshal(node)
+	if err != nil {
+		panic(err)
+	}
+	var clone builder.Node
+	if err := json.Unmarshal(raw, &clone); err != nil {
+		panic(err)
+	}
+	return &clone
 }
 
 func documentStructuralFingerprint(document builder.Document) string {

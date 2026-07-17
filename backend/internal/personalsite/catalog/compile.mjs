@@ -54,6 +54,22 @@ const props = {
   'fluid-photo-gallery': (name) => ({ heading: `${name} — working fragments`, summary: 'Material studies and interface experiments behind the finished work.', items: [{ id: 'map', src: asset('gallery-map'), alt: 'Systems map showing connected product modules', width: 1200, height: 900, caption: 'Mapping relationships before changing the interface.' }, { id: 'prototype', src: asset('gallery-prototype'), alt: 'High fidelity interface prototype', width: 960, height: 1200, caption: 'Testing hierarchy through a working prototype.' }] }),
 }
 
+const assetValue = { kind: 'asset' }
+const assetObject = (fields) => ({ kind: 'object', fields })
+const assetList = (item) => ({ kind: 'list', item })
+const projectAssetSchema = assetObject({ image: assetValue })
+const componentAssetSchemas = {
+  'profile-summary': assetObject({ avatar: assetValue }),
+  'media-gallery': assetObject({ items: assetList(assetObject({ src: assetValue })) }),
+  'editorial-hero': assetObject({ image: assetValue }),
+  'split-hero': assetObject({ image: assetValue }),
+  'scene-hero-3d': assetObject({ poster: assetValue }),
+  'project-wall-3d': assetObject({ projects: assetList(projectAssetSchema) }),
+  'horizontal-case-gallery': assetObject({ cases: assetList(projectAssetSchema) }),
+  'bento-project-grid': assetObject({ projects: assetList(projectAssetSchema) }),
+  'fluid-photo-gallery': assetObject({ items: assetList(assetObject({ src: assetValue })) }),
+}
+
 const allowedEffects = {
   'profile-summary': ['scroll-reveal'], 'project-list': ['depth-tilt'], 'case-study': ['scroll-reveal'],
   'resume-timeline': ['scroll-reveal'], 'interactive-career-timeline': ['scroll-reveal'], 'skill-matrix': ['spotlight-surface'],
@@ -86,15 +102,35 @@ function wrap(spec, pageKey, types) {
   return node(`${prefix}-root`, 'page-root', 'layout.page-root', { default: [section] })
 }
 
-function collectAssetPaths(value, assets, assetSeen) {
+function rejectAssetPathsOutsideSchema(value, context) {
   if (typeof value === 'string') {
-    const id = assetIdByPath.get(value)
-    if (id && !assetSeen.has(id)) { assetSeen.add(id); assets.push(id) }
+    if (value.startsWith('/personal-site/')) throw new Error(`${context} contains a package asset path outside an asset schema`)
     return
   }
   if (!value || typeof value !== 'object') return
-  if (Array.isArray(value)) for (const item of value) collectAssetPaths(item, assets, assetSeen)
-  else for (const key of Object.keys(value).sort()) collectAssetPaths(value[key], assets, assetSeen)
+  if (Array.isArray(value)) for (let index = 0; index < value.length; index += 1) rejectAssetPathsOutsideSchema(value[index], `${context}[${index}]`)
+  else for (const key of Object.keys(value).sort()) rejectAssetPathsOutsideSchema(value[key], `${context}.${key}`)
+}
+
+function collectSchemaAssetPaths(value, schema, assets, assetSeen, context) {
+  if (schema.kind === 'asset') {
+    const id = assetIdByPath.get(value)
+    if (!id) throw new Error(`${context} must use a declared package asset path`)
+    if (!assetSeen.has(id)) { assetSeen.add(id); assets.push(id) }
+    return
+  }
+  if (schema.kind === 'list') {
+    if (!Array.isArray(value)) return
+    for (let index = 0; index < value.length; index += 1) collectSchemaAssetPaths(value[index], schema.item, assets, assetSeen, `${context}[${index}]`)
+    return
+  }
+  if (schema.kind === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return
+    for (const key of Object.keys(value).sort()) {
+      if (schema.fields[key]) collectSchemaAssetPaths(value[key], schema.fields[key], assets, assetSeen, `${context}.${key}`)
+      else rejectAssetPathsOutsideSchema(value[key], `${context}.${key}`)
+    }
+  }
 }
 
 function collect(document) {
@@ -105,7 +141,7 @@ function collect(document) {
       const current = work.pop()
       if (props[current.componentType] && !componentSeen.has(current.componentType)) { componentSeen.add(current.componentType); components.push(current.componentType) }
       for (const effect of current.effects) if (!effectSeen.has(effect.id)) { effectSeen.add(effect.id); effects.push(effect.id) }
-      collectAssetPaths(current.props, assets, assetSeen)
+      collectSchemaAssetPaths(current.props, componentAssetSchemas[current.componentType] ?? assetObject({}), assets, assetSeen, `${current.id}.props`)
       const slots = Object.keys(current.children).sort().reverse()
       for (const slot of slots) for (let index = current.children[slot].length - 1; index >= 0; index--) work.push(current.children[slot][index])
     }
@@ -132,6 +168,7 @@ for (let index = 0; index < specs.length; index += 1) {
     projectId: `${spec.slug}-project-source`, revision: 0, schemaVersion: 1, templatePackageId: 'personal-site',
   }
   const usage = collect(document)
+  rejectAssetPathsOutsideSchema(document.dataSources, `${spec.slug}.dataSources`)
   document.assetIds = usage.assets
   const template = { componentTypes: usage.components, cover: { alt: `${spec.name} template composition preview`, componentType: spec.pages[0][0], kind: 'component' }, defaultPresetId: spec.preset, description: spec.description, document, effects: usage.effects, id: `official-template-${String(index + 1).padStart(2, '0')}-${spec.slug}`, name: spec.name, packageId: 'personal-site', packageVersion, recommendedThemeIds: spec.themes, slug: spec.slug, templateVersion: 1 }
   const bytes = canonical(template)

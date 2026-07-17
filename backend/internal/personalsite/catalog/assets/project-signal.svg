@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900" role="img" aria-labelledby="title desc">
+  <title id="title">Signal System interface map</title>
+  <desc id="desc">A dark operations dashboard organizes signals into a clear triage flow.</desc>
+  <rect width="1200" height="900" rx="48" fill="#101827"/>
+  <rect x="72" y="64" width="1056" height="772" rx="24" fill="#17233a" stroke="#334a6f" stroke-width="4"/>
+  <rect x="112" y="112" width="236" height="676" rx="18" fill="#0b1220"/>
+  <circle cx="152" cy="160" r="14" fill="#38bdf8"/>
+  <rect x="184" y="148" width="112" height="24" rx="8" fill="#dbeafe"/>
+  <rect x="392" y="112" width="688" height="112" rx="18" fill="#243554"/>
+  <rect x="428" y="144" width="280" height="28" rx="8" fill="#f8fafc"/>
+  <rect x="392" y="260" width="324" height="220" rx="18" fill="#1e3a5f"/>
+  <rect x="756" y="260" width="324" height="220" rx="18" fill="#27344e"/>
+  <rect x="392" y="520" width="688" height="268" rx="18" fill="#0f2942"/>
+  <path d="m438 706 104-92 88 48 118-128 110 72 142-118" fill="none" stroke="#38bdf8" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="748" cy="534" r="16" fill="#fef08a"/>
+  <circle cx="1000" cy="488" r="16" fill="#86efac"/>
+</svg>

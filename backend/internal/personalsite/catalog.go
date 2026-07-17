@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"regexp"
 	"sort"
 	"strings"
@@ -33,7 +34,7 @@ var (
 	unsafeContent  = regexp.MustCompile(`(?i)</?[a-z][^>]*>|javascript\s*:|data\s*:\s*text/html`)
 )
 
-//go:embed catalog/manifest.json catalog/assets.json catalog/templates/*.json
+//go:embed catalog/manifest.json catalog/assets.json catalog/assets/*.svg catalog/templates/*.json
 var catalogFiles embed.FS
 
 type Catalog struct {
@@ -56,6 +57,8 @@ type PackageAsset struct {
 	SHA256          string `json:"sha256"`
 	StorageKey      string `json:"storageKey"`
 	Width           int    `json:"width"`
+
+	CanonicalBytes []byte `json:"-"`
 }
 
 type TemplateCover struct {
@@ -152,6 +155,9 @@ func LoadCatalog() (Catalog, error) {
 	if err := validatePackageAssets(assets.Assets, manifest.PackageVersion); err != nil {
 		return Catalog{}, err
 	}
+	if err := loadPackageAssetBytes(assets.Assets); err != nil {
+		return Catalog{}, err
+	}
 
 	registry := builder.PersonalSiteRegistry()
 	result := Catalog{PackageID: manifest.PackageID, PackageVersion: manifest.PackageVersion, Assets: append([]PackageAsset(nil), assets.Assets...), Templates: make([]Template, 0, len(manifest.Templates))}
@@ -190,6 +196,43 @@ func LoadCatalog() (Catalog, error) {
 		return Catalog{}, err
 	}
 	return result, nil
+}
+
+func loadPackageAssetBytes(assets []PackageAsset) error {
+	files, err := fs.Glob(catalogFiles, "catalog/assets/*.svg")
+	if err != nil {
+		return fmt.Errorf("list embedded package assets: %w", err)
+	}
+	expected := make(map[string]int, len(assets))
+	for index, asset := range assets {
+		expected["catalog/assets/"+asset.ID+".svg"] = index
+	}
+	if len(files) != len(expected) {
+		return fmt.Errorf("embedded package asset set does not match manifest")
+	}
+	for _, file := range files {
+		index, ok := expected[file]
+		if !ok {
+			return fmt.Errorf("embedded package asset %s is not declared", file)
+		}
+		raw, err := catalogFiles.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("read embedded package asset %s: %w", file, err)
+		}
+		asset := &assets[index]
+		if len(raw) != asset.ByteSize {
+			return fmt.Errorf("package asset %s byte size mismatch", asset.ID)
+		}
+		hash := sha256.Sum256(raw)
+		if hex.EncodeToString(hash[:]) != asset.SHA256 {
+			return fmt.Errorf("package asset %s SHA-256 mismatch", asset.ID)
+		}
+		if err := validateSVGAsset(raw, *asset); err != nil {
+			return err
+		}
+		asset.CanonicalBytes = append([]byte(nil), raw...)
+	}
+	return nil
 }
 
 func decodeManifestExact(raw []byte, target *catalogManifest) error {
@@ -431,7 +474,7 @@ func validateTemplate(template *Template, entry manifestEntry, packageVersion st
 	if !sameStrings(usedEffects, template.Effects) {
 		return fmt.Errorf("effects must list used effects in first-use order")
 	}
-	usedAssets, err := collectDocumentAssetIDs(template.Document, assetIDByPath)
+	usedAssets, err := collectDocumentAssetIDs(template.Document, registry, assetIDByPath)
 	if err != nil {
 		return err
 	}
@@ -533,35 +576,21 @@ func rejectUnsafeJSON(raw []byte, allowedPaths ...map[string]string) error {
 	return nil
 }
 
-func collectAssetValue(value any, key string, output *[]string, seen map[string]bool, assetIDByPath map[string]string) error {
+func rejectAssetPathOutsideSchema(value any) error {
 	switch current := value.(type) {
 	case string:
-		if id, ok := assetIDByPath[current]; ok {
-			if !seen[id] {
-				seen[id] = true
-				*output = append(*output, id)
-			}
-			return nil
-		}
-		if key == "avatar" || key == "image" || key == "poster" || key == "src" {
-			if strings.HasPrefix(current, "http:") || strings.HasPrefix(current, "https:") || strings.HasPrefix(current, "//") {
-				return fmt.Errorf("asset property %s cannot reference a remote package asset", key)
-			}
+		if strings.HasPrefix(current, "/personal-site/") {
+			return fmt.Errorf("package asset path appears outside an asset schema")
 		}
 	case []any:
 		for _, item := range current {
-			if err := collectAssetValue(item, key, output, seen, assetIDByPath); err != nil {
+			if err := rejectAssetPathOutsideSchema(item); err != nil {
 				return err
 			}
 		}
 	case map[string]any:
-		keys := make([]string, 0, len(current))
-		for childKey := range current {
-			keys = append(keys, childKey)
-		}
-		sort.Strings(keys)
-		for _, childKey := range keys {
-			if err := collectAssetValue(current[childKey], childKey, output, seen, assetIDByPath); err != nil {
+		for _, item := range current {
+			if err := rejectAssetPathOutsideSchema(item); err != nil {
 				return err
 			}
 		}
@@ -569,18 +598,117 @@ func collectAssetValue(value any, key string, output *[]string, seen map[string]
 	return nil
 }
 
-func collectDocumentAssetIDs(document builder.Document, assetIDByPath map[string]string) ([]string, error) {
+func rejectAssetPathsInJSON(value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("inspect non-asset document content: %w", err)
+	}
+	var generic any
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		return fmt.Errorf("inspect non-asset document content: %w", err)
+	}
+	return rejectAssetPathOutsideSchema(generic)
+}
+
+func collectSchemaAssetValue(value any, schema builder.PropertySchema, output *[]string, seen map[string]bool, assetIDByPath map[string]string) error {
+	switch schema.Kind {
+	case builder.PropertyAsset:
+		path, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("asset schema value must be a manifest path")
+		}
+		if path == "" {
+			return nil
+		}
+		if strings.HasPrefix(path, "http:") || strings.HasPrefix(path, "https:") || strings.HasPrefix(path, "//") {
+			return fmt.Errorf("asset schema cannot reference a remote package asset")
+		}
+		id, ok := assetIDByPath[path]
+		if !ok {
+			return fmt.Errorf("asset schema value is unavailable in the asset manifest")
+		}
+		if !seen[id] {
+			seen[id] = true
+			*output = append(*output, id)
+		}
+		return nil
+	case builder.PropertyObject:
+		record, ok := value.(map[string]any)
+		if !ok {
+			return nil
+		}
+		keys := make([]string, 0, len(record))
+		for key := range record {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			field, exists := schema.Fields[key]
+			if !exists {
+				if err := rejectAssetPathOutsideSchema(record[key]); err != nil {
+					return err
+				}
+			} else if err := collectSchemaAssetValue(record[key], field, output, seen, assetIDByPath); err != nil {
+				return err
+			}
+		}
+		return nil
+	case builder.PropertyList:
+		items, ok := value.([]any)
+		if !ok || schema.Item == nil {
+			return nil
+		}
+		for _, item := range items {
+			if err := collectSchemaAssetValue(item, *schema.Item, output, seen, assetIDByPath); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return rejectAssetPathOutsideSchema(value)
+	}
+}
+
+func collectDocumentAssetIDs(document builder.Document, registry *builder.Registry, assetIDByPath map[string]string) ([]string, error) {
 	result := []string{}
 	seen := map[string]bool{}
+	if err := rejectAssetPathsInJSON(document.DataSources); err != nil {
+		return nil, err
+	}
+	if err := rejectAssetPathsInJSON(document.GlobalSettings); err != nil {
+		return nil, err
+	}
 	for pageIndex := range document.Pages {
-		stack := []*builder.Node{document.Pages[pageIndex].Root}
+		page := &document.Pages[pageIndex]
+		if err := rejectAssetPathsInJSON(map[string]any{"id": page.ID, "key": page.Key, "routePath": page.RoutePath, "seo": page.SEO, "title": page.Title}); err != nil {
+			return nil, err
+		}
+		stack := []*builder.Node{page.Root}
 		for len(stack) > 0 {
 			node := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
 			if node == nil {
 				return nil, fmt.Errorf("document asset usage contains a missing node")
 			}
-			if err := collectAssetValue(node.Props, "props", &result, seen, assetIDByPath); err != nil {
+			descriptor, ok := registry.Get(node.ComponentType, node.ComponentVersion)
+			if !ok {
+				return nil, fmt.Errorf("node %s has no component schema", node.ID)
+			}
+			keys := make([]string, 0, len(node.Props))
+			for key := range node.Props {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				if schema, exists := descriptor.PropertySchemas[key]; !exists {
+					if err := rejectAssetPathOutsideSchema(node.Props[key]); err != nil {
+						return nil, err
+					}
+				} else if err := collectSchemaAssetValue(node.Props[key], schema, &result, seen, assetIDByPath); err != nil {
+					return nil, err
+				}
+			}
+			if err := rejectAssetPathsInJSON(map[string]any{"bindings": node.Bindings, "editor": node.Editor, "effects": node.Effects, "responsive": node.Responsive, "styles": node.Styles}); err != nil {
 				return nil, err
 			}
 			slots := sortedSlots(node.Children)

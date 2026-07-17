@@ -5,11 +5,10 @@ import { resolve, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
-  findUnknownTemplateAssetReferences,
   loadPackageAssets,
   validatePackageAssetManifest,
 } from './assets'
-import { loadOfficialTemplates } from './templates'
+import { findUnknownTemplateAssetReferences, loadOfficialTemplates } from './templates'
 
 const PUBLIC_ROOT = realpathSync(resolve(process.cwd(), 'public'))
 
@@ -52,7 +51,7 @@ describe('personal-site package asset catalog', () => {
     expect(totalBytes).toBeLessThanOrEqual(128 * 1024)
 
     const templates = loadOfficialTemplates()
-    expect(findUnknownTemplateAssetReferences(templates, assets)).toEqual([])
+    expect(findUnknownTemplateAssetReferences()).toEqual([])
     const referenced = new Set(templates.flatMap((template) => template.document.assetIds))
     expect([...referenced].sort()).toEqual(assets.map((asset) => asset.id).sort())
   })
