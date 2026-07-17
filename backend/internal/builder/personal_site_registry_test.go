@@ -18,6 +18,26 @@ type personalSiteComponentCase struct {
 	Effects   []EffectConfig `json:"effects"`
 }
 
+type personalSiteDescriptorCase struct {
+	Name       string          `json:"name"`
+	Valid      bool            `json:"valid"`
+	Descriptor json.RawMessage `json:"descriptor"`
+}
+
+type personalSiteSharedCases struct {
+	ComponentCases  []personalSiteComponentCase  `json:"componentCases"`
+	DescriptorCases []personalSiteDescriptorCase `json:"descriptorCases"`
+}
+
+func loadPersonalSiteSharedCases(t *testing.T) personalSiteSharedCases {
+	t.Helper()
+	var fixture personalSiteSharedCases
+	if err := json.Unmarshal(personalSiteComponentCasesJSON, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	return fixture
+}
+
 func TestPersonalSiteRegistryReturnsIndependentProductionRegistries(t *testing.T) {
 	first := PersonalSiteRegistry()
 	second := PersonalSiteRegistry()
@@ -36,11 +56,7 @@ func TestPersonalSiteRegistryReturnsIndependentProductionRegistries(t *testing.T
 }
 
 func TestPersonalSiteRegistryMatchesCrossLanguageComponentCases(t *testing.T) {
-	var cases []personalSiteComponentCase
-	if err := json.Unmarshal(personalSiteComponentCasesJSON, &cases); err != nil {
-		t.Fatal(err)
-	}
-	for _, testCase := range cases {
+	for _, testCase := range loadPersonalSiteSharedCases(t).ComponentCases {
 		t.Run(testCase.Name, func(t *testing.T) {
 			document := FixtureDocument()
 			hero, ok := locate(&document, "hero-main")
@@ -62,6 +78,31 @@ func TestPersonalSiteRegistryMatchesCrossLanguageComponentCases(t *testing.T) {
 				}
 			}
 			t.Fatalf("missing error %s: %+v", testCase.ErrorCode, errors)
+		})
+	}
+}
+
+func TestComponentRegistryMatchesCrossLanguageDescriptorPayloads(t *testing.T) {
+	for _, testCase := range loadPersonalSiteSharedCases(t).DescriptorCases {
+		t.Run(testCase.Name, func(t *testing.T) {
+			registry := NewRegistry()
+			if err := registry.RegisterEffect(ComponentEffectDescriptor{ID: "scroll-reveal", Conflicts: []string{}}); err != nil {
+				t.Fatal(err)
+			}
+			var descriptor ComponentDescriptor
+			err := json.Unmarshal(testCase.Descriptor, &descriptor)
+			if err == nil {
+				err = registry.Register(descriptor)
+			}
+			if err == nil {
+				err = registry.ValidateConfiguration()
+			}
+			if testCase.Valid && err != nil {
+				t.Fatalf("valid descriptor rejected: %v", err)
+			}
+			if !testCase.Valid && err == nil {
+				t.Fatal("invalid descriptor accepted")
+			}
 		})
 	}
 }

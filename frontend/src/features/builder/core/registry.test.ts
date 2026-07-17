@@ -32,6 +32,77 @@ function descriptor(
 
 describe('ComponentRegistry', () => {
   it.each([
+    ['component', () => Object.assign(descriptor('content.card'), { extra: true })],
+    ['slot', () => descriptor('content.card', { slots: { default: { accepts: [], min: 0, extra: true } as never } })],
+    ['property schema', () => descriptor('content.card', {
+      defaultProps: { title: 'Hello' },
+      propertySchemas: { title: { kind: 'text', required: true, maxLength: 20, extra: true } as never },
+    })],
+    ['accessibility', () => descriptor('content.card', {
+      accessibility: { label: 'Card', requiresAltText: false, keyboardOperable: false, extra: true } as never,
+    })],
+  ])('rejects unknown %s descriptor fields', (_label, createInvalid) => {
+    expect(() => new ComponentRegistry().register(createInvalid())).toThrow(/unknown|invalid/i)
+  })
+
+  it('rejects unknown effect descriptor fields', () => {
+    expect(() => new ComponentRegistry().registerEffect({
+      id: 'reveal',
+      conflicts: [],
+      extra: true,
+    } as never)).toThrow(/unknown|invalid/i)
+  })
+
+  it.each([
+    ['custom prototype', () => Object.setPrototypeOf(descriptor('content.card'), { polluted: true })],
+    ['symbol key', () => {
+      const candidate = descriptor('content.card')
+      Object.defineProperty(candidate, Symbol('polluted'), { enumerable: true, value: true })
+      return candidate
+    }],
+  ])('rejects a descriptor with a %s', (_label, createInvalid) => {
+    expect(() => new ComponentRegistry().register(createInvalid())).toThrow(/plain|symbol|invalid/i)
+  })
+
+  it('rejects an accessor descriptor without executing its getter', () => {
+    const candidate = descriptor('content.card')
+    let getterCalls = 0
+    Object.defineProperty(candidate, 'type', {
+      enumerable: true,
+      get() {
+        getterCalls += 1
+        return 'content.card'
+      },
+    })
+
+    expect(() => new ComponentRegistry().register(candidate)).toThrow(/data property|invalid/i)
+    expect(getterCalls).toBe(0)
+  })
+
+  it('rejects an accessor effect without executing its getter', () => {
+    let getterCalls = 0
+    const candidate = Object.create(null) as Record<string, unknown>
+    Object.defineProperties(candidate, {
+      id: { enumerable: true, value: 'reveal' },
+      conflicts: {
+        enumerable: true,
+        get() {
+          getterCalls += 1
+          return []
+        },
+      },
+    })
+
+    expect(() => new ComponentRegistry().registerEffect(candidate as never)).toThrow(/data property/i)
+    expect(getterCalls).toBe(0)
+  })
+
+  it('accepts exact null-prototype component records', () => {
+    const candidate = Object.assign(Object.create(null), descriptor('content.null-prototype')) as ComponentDescriptor
+    expect(() => new ComponentRegistry().register(candidate)).not.toThrow()
+  })
+
+  it.each([
     [{ kind: 'text', required: true, maxLength: 20 }, 'Hello'],
     [{ kind: 'number', min: 0, max: 10 }, 5],
     [{ kind: 'boolean' }, true],

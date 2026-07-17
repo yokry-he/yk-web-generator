@@ -1,7 +1,10 @@
 import { h } from 'vue'
 import { describe, expect, it } from 'vitest'
 
-import { ComponentRegistry } from '../core/registry'
+import {
+  ComponentRegistry,
+  type ComponentDescriptor,
+} from '../core/registry'
 import {
   MAX_INSPECTOR_FIELDS,
   MAX_INSPECTOR_HELPER_LENGTH,
@@ -43,6 +46,25 @@ function descriptor(type: string, version = 1): EditorComponentDescriptor {
     inspector: [],
     preview: async () => ({ name: `${type}-preview` }),
   }
+}
+
+function registerEditorCore(
+  registry: ComponentRegistry,
+  editor: EditorComponentDescriptor,
+): void {
+  const core: ComponentDescriptor = {
+    type: editor.type,
+    version: editor.version,
+    nodeKind: editor.nodeKind,
+    allowedParents: editor.allowedParents,
+    slots: editor.slots,
+    defaultProps: editor.defaultProps,
+    propertySchemas: editor.propertySchemas,
+    allowedEffects: editor.allowedEffects,
+    accessibility: editor.accessibility,
+    performanceTier: editor.performanceTier,
+  }
+  registry.register(core)
 }
 
 function dangerousDefaultProps(): Record<string, unknown> {
@@ -104,7 +126,7 @@ function createValuePackage(
         ? { kind: 'boolean' as const }
         : { kind: 'text' as const, required: false, maxLength: 1_000 }
   const components = new ComponentRegistry()
-  components.register({
+  registerEditorCore(components, {
     ...descriptor('content.value'),
     defaultProps: registeredDefaultProps,
     propertySchemas: { value: valueSchema },
@@ -350,7 +372,7 @@ describe('TemplatePackageProvider', () => {
     mutate(candidate)
     const registry = new ComponentRegistry()
 
-    expect(() => registry.register(candidate)).toThrow(message)
+    expect(() => registerEditorCore(registry, candidate)).toThrow(message)
   })
 
   it.each([
@@ -372,7 +394,7 @@ describe('TemplatePackageProvider', () => {
 
     let thrown: unknown
     try {
-      registry.register({
+      registerEditorCore(registry, {
         ...descriptor('content.invalid'),
         defaultProps: createDefaultProps(),
       })
@@ -391,7 +413,7 @@ describe('TemplatePackageProvider', () => {
     const registry = new ComponentRegistry()
 
     expect(() =>
-      registry.register({
+      registerEditorCore(registry, {
         ...descriptor('content.invalid'),
         defaultProps: accessorDefaultProps(() => {
           accessed = true
@@ -452,7 +474,7 @@ describe('TemplatePackageProvider', () => {
       ...descriptor('content.deep'),
       defaultProps: deepDefaultProps(5_000),
     }
-    expect(() => components.register(registered)).toThrow(
+    expect(() => registerEditorCore(components, registered)).toThrow(
       /Default property child is not declared/,
     )
   })
@@ -474,8 +496,8 @@ describe('TemplatePackageProvider', () => {
 
     expect(() => {
       const components = new ComponentRegistry()
-      components.register(descriptor('content.card', 1))
-      components.register(descriptor('content.card', 2))
+      registerEditorCore(components, descriptor('content.card', 1))
+      registerEditorCore(components, descriptor('content.card', 2))
       components.validateConfiguration()
       new TemplatePackageProvider([
         {
@@ -882,7 +904,7 @@ describe('TemplatePackageProvider', () => {
 
     source.version = '9.9.9'
     source.themeIds = ['mutated']
-    source.components.register(descriptor('content.injected'))
+    registerEditorCore(source.components, descriptor('content.injected'))
     source.editorComponents.get('content.hero')!.displayName = 'Mutated'
     source.editorComponents.get('content.hero')!.inspector[0]!.label = 'Mutated'
     source.editorComponents.clear()
@@ -905,7 +927,7 @@ describe('TemplatePackageProvider', () => {
 
     first.version = '9.9.9'
     ;(first.themeIds as string[])[0] = 'mutated'
-    first.components.register(descriptor('content.injected'))
+    registerEditorCore(first.components, descriptor('content.injected'))
     const firstHero = first.editorComponents.get('content.hero')!
     firstHero.allowedParents.push('content.injected')
     firstHero.slots.default!.accepts.push('content.injected')

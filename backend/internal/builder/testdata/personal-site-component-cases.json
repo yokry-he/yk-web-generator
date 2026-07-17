@@ -1,57 +1,269 @@
-[
-  {
-    "name": "valid hero",
-    "valid": true,
-    "props": { "eyebrow": "Personal site", "heading": "A clear introduction" },
-    "effects": []
-  },
-  {
-    "name": "unknown property",
-    "valid": false,
-    "errorCode": "component_property_unknown",
-    "props": { "eyebrow": "Personal site", "heading": "Hello", "rawHtml": "<script>" },
-    "effects": []
-  },
-  {
-    "name": "missing required property",
-    "valid": false,
-    "errorCode": "component_property_required",
-    "props": { "eyebrow": "Personal site" },
-    "effects": []
-  },
-  {
-    "name": "invalid property value",
-    "valid": false,
-    "errorCode": "component_property_invalid",
-    "props": { "eyebrow": "Personal site", "heading": 42 },
-    "effects": []
-  },
-  {
-    "name": "unknown effect",
-    "valid": false,
-    "errorCode": "effect_unknown",
-    "props": { "eyebrow": "Personal site", "heading": "Hello" },
-    "effects": [
-      { "id": "unknown-effect", "enabled": true, "intensity": "low", "options": {} }
-    ]
-  },
-  {
-    "name": "unsupported effect",
-    "valid": false,
-    "errorCode": "effect_unsupported",
-    "props": { "eyebrow": "Personal site", "heading": "Hello" },
-    "effects": [
-      { "id": "project-orbit", "enabled": true, "intensity": "low", "options": {} }
-    ]
-  },
-  {
-    "name": "conflicting effects",
-    "valid": false,
-    "errorCode": "effect_conflict",
-    "props": { "eyebrow": "Personal site", "heading": "Hello" },
-    "effects": [
-      { "id": "particle-field", "enabled": true, "intensity": "low", "options": {} },
-      { "id": "shader-gradient", "enabled": true, "intensity": "low", "options": {} }
-    ]
-  }
-]
+{
+  "componentCases": [
+    {
+      "name": "valid hero",
+      "valid": true,
+      "props": { "eyebrow": "Personal site", "heading": "A clear introduction" },
+      "effects": []
+    },
+    {
+      "name": "unknown property",
+      "valid": false,
+      "errorCode": "component_property_unknown",
+      "props": { "eyebrow": "Personal site", "heading": "Hello", "rawHtml": "<script>" },
+      "effects": []
+    },
+    {
+      "name": "missing required property",
+      "valid": false,
+      "errorCode": "component_property_required",
+      "props": { "eyebrow": "Personal site" },
+      "effects": []
+    },
+    {
+      "name": "invalid property value",
+      "valid": false,
+      "errorCode": "component_property_invalid",
+      "props": { "eyebrow": "Personal site", "heading": 42 },
+      "effects": []
+    },
+    {
+      "name": "unknown effect",
+      "valid": false,
+      "errorCode": "effect_unknown",
+      "props": { "eyebrow": "Personal site", "heading": "Hello" },
+      "effects": [
+        { "id": "unknown-effect", "enabled": true, "intensity": "low", "options": {} }
+      ]
+    },
+    {
+      "name": "unsupported effect",
+      "valid": false,
+      "errorCode": "effect_unsupported",
+      "props": { "eyebrow": "Personal site", "heading": "Hello" },
+      "effects": [
+        { "id": "project-orbit", "enabled": true, "intensity": "low", "options": {} }
+      ]
+    },
+    {
+      "name": "conflicting effects",
+      "valid": false,
+      "errorCode": "effect_conflict",
+      "props": { "eyebrow": "Personal site", "heading": "Hello" },
+      "effects": [
+        { "id": "particle-field", "enabled": true, "intensity": "low", "options": {} },
+        { "id": "shader-gradient", "enabled": true, "intensity": "low", "options": {} }
+      ]
+    }
+  ],
+  "descriptorCases": [
+    {
+      "name": "complete property schema union",
+      "valid": true,
+      "descriptor": {
+        "type": "content.contract-union",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": {
+          "title": "Hello",
+          "score": 10,
+          "featured": true,
+          "tone": "calm",
+          "cover": "asset_cover"
+        },
+        "propertySchemas": {
+          "title": { "kind": "text", "required": true, "maxLength": 20 },
+          "score": { "kind": "number", "min": 0, "max": 10 },
+          "featured": { "kind": "boolean" },
+          "tone": { "kind": "enum", "values": ["calm", "bold"] },
+          "cover": { "kind": "asset", "kinds": ["image", "svg"] }
+        },
+        "allowedEffects": ["scroll-reveal"],
+        "accessibility": {
+          "label": "Contract union",
+          "requiresAltText": true,
+          "keyboardOperable": true
+        },
+        "performanceTier": 3
+      }
+    },
+    {
+      "name": "missing descriptor field",
+      "valid": false,
+      "descriptor": {
+        "type": "content.missing-field",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": {},
+        "propertySchemas": {},
+        "allowedEffects": [],
+        "accessibility": { "label": "Missing", "requiresAltText": false, "keyboardOperable": false }
+      }
+    },
+    {
+      "name": "unknown descriptor field",
+      "valid": false,
+      "descriptor": {
+        "type": "content.unknown-field",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": {},
+        "propertySchemas": {},
+        "allowedEffects": [],
+        "accessibility": { "label": "Unknown", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1,
+        "extra": true
+      }
+    },
+    {
+      "name": "unknown property schema field",
+      "valid": false,
+      "descriptor": {
+        "type": "content.schema-extra",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": { "title": "Hello" },
+        "propertySchemas": { "title": { "kind": "text", "required": true, "maxLength": 20, "extra": true } },
+        "allowedEffects": [],
+        "accessibility": { "label": "Schema extra", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1
+      }
+    },
+    {
+      "name": "astral text at utf16 limit",
+      "valid": true,
+      "descriptor": {
+        "type": "content.astral-at-limit",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": { "title": "😀" },
+        "propertySchemas": { "title": { "kind": "text", "required": true, "maxLength": 2 } },
+        "allowedEffects": [],
+        "accessibility": { "label": "Astral", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1
+      }
+    },
+    {
+      "name": "astral text above utf16 limit",
+      "valid": false,
+      "descriptor": {
+        "type": "content.astral-over-limit",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": { "title": "😀" },
+        "propertySchemas": { "title": { "kind": "text", "required": true, "maxLength": 1 } },
+        "allowedEffects": [],
+        "accessibility": { "label": "Astral", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1
+      }
+    },
+    {
+      "name": "number at inclusive boundary",
+      "valid": true,
+      "descriptor": {
+        "type": "content.number-at-boundary",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": { "score": 10 },
+        "propertySchemas": { "score": { "kind": "number", "min": 0, "max": 10 } },
+        "allowedEffects": [],
+        "accessibility": { "label": "Number", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1
+      }
+    },
+    {
+      "name": "number above boundary",
+      "valid": false,
+      "descriptor": {
+        "type": "content.number-over-boundary",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": { "score": 10.01 },
+        "propertySchemas": { "score": { "kind": "number", "min": 0, "max": 10 } },
+        "allowedEffects": [],
+        "accessibility": { "label": "Number", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1
+      }
+    },
+    {
+      "name": "invalid accessibility contract",
+      "valid": false,
+      "descriptor": {
+        "type": "content.bad-accessibility",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": {},
+        "propertySchemas": {},
+        "allowedEffects": [],
+        "accessibility": { "label": "Bad", "requiresAltText": false },
+        "performanceTier": 1
+      }
+    },
+    {
+      "name": "invalid performance tier",
+      "valid": false,
+      "descriptor": {
+        "type": "content.bad-tier",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": {},
+        "propertySchemas": {},
+        "allowedEffects": [],
+        "accessibility": { "label": "Bad tier", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 4
+      }
+    },
+    {
+      "name": "unknown allowed effect",
+      "valid": false,
+      "descriptor": {
+        "type": "content.unknown-effect-contract",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": {},
+        "propertySchemas": {},
+        "allowedEffects": ["missing-effect"],
+        "accessibility": { "label": "Unknown effect", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1
+      }
+    },
+    {
+      "name": "duplicate allowed effects",
+      "valid": false,
+      "descriptor": {
+        "type": "content.duplicate-effects",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": {},
+        "propertySchemas": {},
+        "allowedEffects": ["scroll-reveal", "scroll-reveal"],
+        "accessibility": { "label": "Duplicate effects", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1
+      }
+    }
+  ]
+}

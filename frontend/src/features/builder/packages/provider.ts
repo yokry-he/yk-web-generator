@@ -159,7 +159,7 @@ function assertSnapshotShape(
 function cloneEditorDescriptor(
   descriptor: EditorComponentDescriptor,
 ): EditorComponentDescriptor {
-  const core = cloneComponentDescriptor(descriptor)
+  const core = cloneComponentDescriptor(coreDescriptorFromEditor(descriptor))
   const inspector = inspectDenseArray(
     descriptor.inspector,
     'inspector',
@@ -170,6 +170,23 @@ function cloneEditorDescriptor(
     ...descriptor,
     ...core,
     inspector: inspector.map((field) => cloneValidatedInspectorField(field as InspectorField)),
+  }
+}
+
+function coreDescriptorFromEditor(
+  descriptor: EditorComponentDescriptor,
+): ComponentDescriptor {
+  return {
+    type: descriptor.type,
+    version: descriptor.version,
+    nodeKind: descriptor.nodeKind,
+    allowedParents: descriptor.allowedParents,
+    slots: descriptor.slots,
+    defaultProps: descriptor.defaultProps,
+    propertySchemas: descriptor.propertySchemas,
+    allowedEffects: descriptor.allowedEffects,
+    accessibility: descriptor.accessibility,
+    performanceTier: descriptor.performanceTier,
   }
 }
 
@@ -544,7 +561,7 @@ function validateEditorDescriptor(
     (reason) => { throw new Error(`Invalid editor descriptor for package ${packageId}: ${reason}`) },
   ) as unknown as EditorComponentDescriptor
   try {
-    assertComponentDescriptor(snapshot)
+    assertComponentDescriptor(coreDescriptorFromEditor(snapshot))
   } catch (error) {
     const message = error instanceof Error ? error.message : 'descriptor validation failed'
     throw new Error(
@@ -594,7 +611,7 @@ function validateEditorDescriptor(
     keys.add(validated.key)
     validatedInspector.push(validated)
   }
-  const core = cloneComponentDescriptor(snapshot)
+  const core = cloneComponentDescriptor(coreDescriptorFromEditor(snapshot))
   return {
     ...core,
     displayName: snapshot.displayName,

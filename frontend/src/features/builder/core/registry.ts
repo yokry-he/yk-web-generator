@@ -50,6 +50,72 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+const COMPONENT_FIELDS = new Set([
+  'type', 'version', 'nodeKind', 'allowedParents', 'slots', 'defaultProps',
+  'propertySchemas', 'allowedEffects', 'accessibility', 'performanceTier',
+])
+const SLOT_FIELDS = new Set(['accepts', 'min', 'max'])
+const EFFECT_FIELDS = new Set(['id', 'conflicts'])
+const ACCESSIBILITY_FIELDS = new Set([
+  'label', 'requiresAltText', 'keyboardOperable',
+])
+const PROPERTY_SCHEMA_FIELDS = new Set([
+  'kind', 'required', 'maxLength', 'min', 'max', 'values', 'kinds',
+])
+
+/** Reads only enumerable own data properties and never invokes accessors. */
+function exactDataRecord(
+  value: unknown,
+  context: string,
+  allowed: ReadonlySet<string> | undefined,
+  required: readonly string[] = allowed === undefined ? [] : [...allowed],
+): Record<string, unknown> {
+  if (!isRecord(value)) throw new Error(`Invalid ${context}: expected a plain object`)
+
+  let prototype: object | null
+  let descriptors: PropertyDescriptorMap
+  let keys: (string | symbol)[]
+  try {
+    prototype = Object.getPrototypeOf(value)
+    descriptors = Object.getOwnPropertyDescriptors(value)
+    keys = Reflect.ownKeys(value)
+  } catch {
+    throw new Error(`Invalid ${context}: cannot be inspected safely`)
+  }
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new Error(`Invalid ${context}: expected a plain object`)
+  }
+
+  const snapshot: Record<string, unknown> = Object.create(prototype)
+  for (const key of keys) {
+    if (typeof key !== 'string') throw new Error(`Invalid ${context}: symbol keys are not allowed`)
+    if (DANGEROUS_OBJECT_KEYS.has(key)) throw new Error(`Invalid ${context}: dangerous key ${key}`)
+    if (allowed !== undefined && !allowed.has(key)) throw new Error(`Invalid ${context}: unknown field ${key}`)
+    const property = descriptors[key]!
+    if (!Object.hasOwn(property, 'value') || property.enumerable !== true) {
+      throw new Error(`Invalid ${context}.${key}: expected an enumerable data property`)
+    }
+    snapshot[key] = property.value
+  }
+  for (const field of required) {
+    if (!Object.hasOwn(snapshot, field)) throw new Error(`Invalid ${context}: missing field ${field}`)
+  }
+  return snapshot
+}
+
+function explicitRecord<T extends object>(source: object, fields: T): T {
+  const output = Object.create(Object.getPrototypeOf(source)) as T
+  for (const [key, value] of Object.entries(fields)) {
+    Object.defineProperty(output, key, {
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value,
+    })
+  }
+  return output
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
@@ -219,14 +285,76 @@ const BUILDER_NODE_KINDS = new Set<unknown>([
   'component',
 ] satisfies BuilderNodeKind[])
 
-export function assertComponentDescriptor(
-  descriptor: ComponentDescriptor,
-): void {
-  if (!isRecord(descriptor)) {
-    throw new Error(
-      'Invalid component descriptor: expected a non-null object',
-    )
+export function assertComponentDescriptor(descriptor: ComponentDescriptor): void {
+  validatedComponentDescriptor(descriptor)
+}
+
+function stringList(
+  value: unknown,
+  context: string,
+  duplicateMessage?: (value: string) => string,
+): string[] {
+  assertJsonCompatibleValue(value, context)
+  if (!Array.isArray(value) || !value.every(isNonEmptyString)) {
+    throw new Error(`Invalid ${context}: expected an array of non-empty strings`)
   }
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (seen.has(entry)) {
+      throw new Error(duplicateMessage?.(entry) ?? `Invalid ${context}: duplicate value`)
+    }
+    seen.add(entry)
+  }
+  return [...value]
+}
+
+function validatedPropertySchema(
+  value: unknown,
+  property: string,
+  componentId: string,
+): ComponentPropertySchema {
+  const context = `property schema ${property} for ${componentId}`
+  const broad = exactDataRecord(value, context, PROPERTY_SCHEMA_FIELDS, ['kind'])
+  switch (broad.kind) {
+    case 'text': {
+      const schema = exactDataRecord(value, context, new Set(['kind', 'required', 'maxLength']))
+      if (typeof schema.required !== 'boolean' || !isPositiveSafeInteger(schema.maxLength)) {
+        throw new Error(`Invalid text ${context}`)
+      }
+      return explicitRecord(schema, { kind: 'text' as const, required: schema.required, maxLength: schema.maxLength })
+    }
+    case 'number': {
+      const schema = exactDataRecord(value, context, new Set(['kind', 'min', 'max']))
+      if (typeof schema.min !== 'number' || typeof schema.max !== 'number' || !Number.isFinite(schema.min) || !Number.isFinite(schema.max) || schema.min > schema.max) {
+        throw new Error(`Invalid number ${context}`)
+      }
+      return explicitRecord(schema, { kind: 'number' as const, min: schema.min, max: schema.max })
+    }
+    case 'boolean':
+      exactDataRecord(value, context, new Set(['kind']))
+      return explicitRecord(broad, { kind: 'boolean' as const })
+    case 'enum': {
+      const schema = exactDataRecord(value, context, new Set(['kind', 'values']))
+      const values = stringList(schema.values, `${context} values`)
+      if (values.length === 0) throw new Error(`Invalid enum ${context}`)
+      return explicitRecord(schema, { kind: 'enum' as const, values })
+    }
+    case 'asset': {
+      const schema = exactDataRecord(value, context, new Set(['kind', 'kinds']))
+      const kinds = stringList(schema.kinds, `${context} kinds`)
+      const allowedKinds = new Set(['image', 'video', 'svg', 'model', 'hdr'])
+      if (kinds.length === 0 || !kinds.every((kind) => allowedKinds.has(kind))) {
+        throw new Error(`Invalid asset ${context}`)
+      }
+      return explicitRecord(schema, { kind: 'asset' as const, kinds: kinds as Array<'image' | 'video' | 'svg' | 'model' | 'hdr'> })
+    }
+    default:
+      throw new Error(`Invalid property schema kind for ${componentId}.${property}`)
+  }
+}
+
+function validatedComponentDescriptor(value: unknown): ComponentDescriptor {
+  const descriptor = exactDataRecord(value, 'component descriptor', COMPONENT_FIELDS)
   if (!isNonEmptyString(descriptor.type)) {
     throw new Error(
       'Invalid component descriptor type: expected a non-empty string',
@@ -242,102 +370,27 @@ export function assertComponentDescriptor(
       `Invalid nodeKind for ${descriptor.type}@${descriptor.version}: expected a supported builder node kind`,
     )
   }
-  if (!Array.isArray(descriptor.allowedParents)) {
-    throw new Error(
-      `Invalid allowedParents for ${descriptor.type}@${descriptor.version}: expected an array`,
-    )
-  }
-  if (!descriptor.allowedParents.every(isNonEmptyString)) {
-    throw new Error(
-      `Invalid allowedParents for ${descriptor.type}@${descriptor.version}: entries must be non-empty strings`,
-    )
-  }
-  if (!isRecord(descriptor.slots)) {
-    throw new Error(
-      `Invalid slots for ${descriptor.type}@${descriptor.version}: expected an object`,
-    )
-  }
-  if (!isRecord(descriptor.defaultProps)) {
-    throw new Error(
-      `Invalid defaultProps for ${descriptor.type}@${descriptor.version}: expected a non-null object`,
-    )
-  }
-  assertJsonCompatibleValue(
-    descriptor.defaultProps,
-    `${descriptor.type}@${descriptor.version}`,
+  const componentId = `${descriptor.type}@${descriptor.version}`
+  const allowedParents = stringList(
+    descriptor.allowedParents,
+    `allowedParents for ${componentId}`,
+    (parent) => `Duplicate allowed parent ${parent} for ${componentId}`,
   )
-  assertJsonCompatibleValue(
-    descriptor.propertySchemas,
-    `${descriptor.type}@${descriptor.version} propertySchemas`,
-  )
-  assertJsonCompatibleValue(
-    descriptor.allowedEffects,
-    `${descriptor.type}@${descriptor.version} allowedEffects`,
-  )
-  assertJsonCompatibleValue(
-    descriptor.accessibility,
-    `${descriptor.type}@${descriptor.version} accessibility`,
-  )
-  assertPropertySchemas(descriptor)
-  if (!Array.isArray(descriptor.allowedEffects) || !descriptor.allowedEffects.every(isNonEmptyString)) {
-    throw new Error(`Invalid allowedEffects for ${descriptor.type}@${descriptor.version}: expected an array of non-empty strings`)
-  }
-  if (new Set(descriptor.allowedEffects).size !== descriptor.allowedEffects.length) {
-    throw new Error(`Invalid allowedEffects for ${descriptor.type}@${descriptor.version}: duplicate effect ID`)
-  }
-  if (!isRecord(descriptor.accessibility) || !isNonEmptyString(descriptor.accessibility.label) || typeof descriptor.accessibility.requiresAltText !== 'boolean' || typeof descriptor.accessibility.keyboardOperable !== 'boolean') {
-    throw new Error(`Invalid accessibility metadata for ${descriptor.type}@${descriptor.version}`)
-  }
-  if (Object.keys(descriptor.accessibility).sort().join(',') !== 'keyboardOperable,label,requiresAltText') {
-    throw new Error(`Invalid accessibility metadata fields for ${descriptor.type}@${descriptor.version}`)
-  }
-  if (![1, 2, 3].includes(descriptor.performanceTier)) {
-    throw new Error(`Invalid performance tier for ${descriptor.type}@${descriptor.version}`)
-  }
-
-  const allowedParents = new Set<string>()
-  for (const parentType of descriptor.allowedParents) {
-    if (allowedParents.has(parentType)) {
-      throw new Error(
-        `Duplicate allowed parent ${parentType} for ${descriptor.type}@${descriptor.version}`,
-      )
-    }
-    allowedParents.add(parentType)
-  }
-
-  for (const [slotName, slotValue] of Object.entries(descriptor.slots)) {
+  const slotsSource = exactDataRecord(descriptor.slots, `slots for ${componentId}`, undefined)
+  const slots: Record<string, ComponentSlotDescriptor> = Object.create(Object.getPrototypeOf(slotsSource))
+  for (const [slotName, rawSlot] of Object.entries(slotsSource)) {
     if (!isNonEmptyString(slotName)) {
-      throw new Error(
-        `Invalid slot name for ${descriptor.type}@${descriptor.version}: expected a non-empty string`,
-      )
+      throw new Error(`Invalid slot name for ${componentId}: expected a non-empty string`)
     }
-    if (!isRecord(slotValue)) {
-      throw new Error(
-        `Invalid slot ${slotName} for ${descriptor.type}@${descriptor.version}: expected an object`,
-      )
-    }
-    if (!Array.isArray(slotValue.accepts)) {
-      throw new Error(
-        `Invalid accepted types for ${descriptor.type}@${descriptor.version} slot ${slotName}: expected an array`,
-      )
-    }
-    if (!slotValue.accepts.every(isNonEmptyString)) {
-      throw new Error(
-        `Invalid accepted types for ${descriptor.type}@${descriptor.version} slot ${slotName}: entries must be non-empty strings`,
-      )
-    }
-    const acceptedTypes = new Set<string>()
-    for (const acceptedType of slotValue.accepts) {
-      if (acceptedTypes.has(acceptedType)) {
-        throw new Error(
-          `Duplicate accepted type ${acceptedType} for ${descriptor.type}@${descriptor.version} slot ${slotName}`,
-        )
-      }
-      acceptedTypes.add(acceptedType)
-    }
+    const slotValue = exactDataRecord(rawSlot, `slot ${slotName} for ${componentId}`, SLOT_FIELDS, ['accepts', 'min'])
+    const accepts = stringList(
+      slotValue.accepts,
+      `accepted types for ${componentId} slot ${slotName}`,
+      (accepted) => `Duplicate accepted type ${accepted} for ${componentId} slot ${slotName}`,
+    )
     if (!isNonNegativeSafeInteger(slotValue.min)) {
       throw new Error(
-        `Invalid minimum for ${descriptor.type}@${descriptor.version} slot ${slotName}: expected a non-negative safe integer`,
+        `Invalid minimum for ${componentId} slot ${slotName}: expected a non-negative safe integer`,
       )
     }
     if (
@@ -345,57 +398,56 @@ export function assertComponentDescriptor(
       (!isNonNegativeSafeInteger(slotValue.max) || slotValue.max < slotValue.min)
     ) {
       throw new Error(
-        `Invalid maximum for ${descriptor.type}@${descriptor.version} slot ${slotName}: expected a safe integer greater than or equal to min`,
+        `Invalid maximum for ${componentId} slot ${slotName}: expected a safe integer greater than or equal to min`,
       )
     }
+    const slot = explicitRecord(slotValue, { accepts, min: slotValue.min }) as ComponentSlotDescriptor
+    if (slotValue.max !== undefined) slot.max = slotValue.max
+    slots[slotName] = slot
   }
-}
 
-function assertPropertySchemas(descriptor: ComponentDescriptor): void {
-  if (!isRecord(descriptor.propertySchemas)) {
-    throw new Error(`Invalid propertySchemas for ${descriptor.type}@${descriptor.version}: expected an object`)
+  const defaultPropsSource = exactDataRecord(descriptor.defaultProps, `defaultProps for ${componentId}`, undefined)
+  assertJsonCompatibleValue(defaultPropsSource, componentId)
+  const defaultProps = cloneJsonCompatibleValue(defaultPropsSource)
+  const propertySchemaSource = exactDataRecord(descriptor.propertySchemas, `propertySchemas for ${componentId}`, undefined)
+  const propertySchemas: Record<string, ComponentPropertySchema> = Object.create(Object.getPrototypeOf(propertySchemaSource))
+  for (const [property, rawSchema] of Object.entries(propertySchemaSource)) {
+    if (!isNonEmptyString(property)) throw new Error(`Invalid property name for ${componentId}`)
+    propertySchemas[property] = validatedPropertySchema(rawSchema, property, componentId)
   }
-  for (const [property, schema] of Object.entries(descriptor.propertySchemas)) {
-    if (!isNonEmptyString(property) || !isRecord(schema) || !isNonEmptyString(schema.kind)) {
-      throw new Error(`Invalid property schema ${property} for ${descriptor.type}@${descriptor.version}`)
-    }
-    const keys = Object.keys(schema).sort()
-    const exact = (expected: string[]) => keys.length === expected.length && expected.every((key) => keys.includes(key))
-    switch (schema.kind) {
-      case 'text':
-        if (!exact(['kind', 'required', 'maxLength']) || typeof schema.required !== 'boolean' || !isPositiveSafeInteger(schema.maxLength))
-          throw new Error(`Invalid text property schema ${property} for ${descriptor.type}@${descriptor.version}`)
-        break
-      case 'number':
-        if (!exact(['kind', 'min', 'max']) || typeof schema.min !== 'number' || typeof schema.max !== 'number' || !Number.isFinite(schema.min) || !Number.isFinite(schema.max) || schema.min > schema.max)
-          throw new Error(`Invalid number property schema ${property} for ${descriptor.type}@${descriptor.version}`)
-        break
-      case 'boolean':
-        if (!exact(['kind'])) throw new Error(`Invalid boolean property schema ${property} for ${descriptor.type}@${descriptor.version}`)
-        break
-      case 'enum':
-        if (!exact(['kind', 'values']) || !Array.isArray(schema.values) || schema.values.length === 0 || !schema.values.every(isNonEmptyString) || new Set(schema.values).size !== schema.values.length)
-          throw new Error(`Invalid enum property schema ${property} for ${descriptor.type}@${descriptor.version}`)
-        break
-      case 'asset': {
-        const kinds = new Set(['image', 'video', 'svg', 'model', 'hdr'])
-        if (!exact(['kind', 'kinds']) || !Array.isArray(schema.kinds) || schema.kinds.length === 0 || !schema.kinds.every((kind) => kinds.has(kind)) || new Set(schema.kinds).size !== schema.kinds.length)
-          throw new Error(`Invalid asset property schema ${property} for ${descriptor.type}@${descriptor.version}`)
-        break
-      }
-      default:
-        throw new Error(`Invalid property schema kind for ${descriptor.type}@${descriptor.version}.${property}`)
+  for (const property of Object.keys(defaultProps)) {
+    const schema = propertySchemas[property]
+    if (schema === undefined) throw new Error(`Default property ${property} is not declared by ${componentId}`)
+    if (!componentPropertyValueMatches(schema, defaultProps[property])) throw new Error(`Default property ${property} is invalid for ${componentId}`)
+  }
+  for (const [property, schema] of Object.entries(propertySchemas)) {
+    if (schema.kind === 'text' && schema.required && !Object.hasOwn(defaultProps, property)) {
+      throw new Error(`Required property ${property} has no default for ${componentId}`)
     }
   }
-  for (const property of Object.keys(descriptor.defaultProps)) {
-    const schema = descriptor.propertySchemas[property]
-    if (schema === undefined) throw new Error(`Default property ${property} is not declared by ${descriptor.type}@${descriptor.version}`)
-    if (!componentPropertyValueMatches(schema, descriptor.defaultProps[property]))
-      throw new Error(`Default property ${property} is invalid for ${descriptor.type}@${descriptor.version}`)
+
+  const allowedEffects = stringList(descriptor.allowedEffects, `allowedEffects for ${componentId}`)
+  const accessibilitySource = exactDataRecord(descriptor.accessibility, `accessibility for ${componentId}`, ACCESSIBILITY_FIELDS)
+  if (!isNonEmptyString(accessibilitySource.label) || typeof accessibilitySource.requiresAltText !== 'boolean' || typeof accessibilitySource.keyboardOperable !== 'boolean') {
+    throw new Error(`Invalid accessibility metadata for ${componentId}`)
   }
-  for (const [property, schema] of Object.entries(descriptor.propertySchemas)) {
-    if (schema.kind === 'text' && schema.required && !Object.hasOwn(descriptor.defaultProps, property))
-      throw new Error(`Required property ${property} has no default for ${descriptor.type}@${descriptor.version}`)
+  if (![1, 2, 3].includes(descriptor.performanceTier as number)) throw new Error(`Invalid performance tier for ${componentId}`)
+
+  return {
+    type: descriptor.type,
+    version: descriptor.version,
+    nodeKind: descriptor.nodeKind as BuilderNodeKind,
+    allowedParents,
+    slots,
+    defaultProps,
+    propertySchemas,
+    allowedEffects,
+    accessibility: explicitRecord(accessibilitySource, {
+      label: accessibilitySource.label,
+      requiresAltText: accessibilitySource.requiresAltText,
+      keyboardOperable: accessibilitySource.keyboardOperable,
+    }),
+    performanceTier: descriptor.performanceTier as 1 | 2 | 3,
   }
 }
 
@@ -567,27 +619,69 @@ export function componentDescriptorsAgree(
 export function cloneComponentDescriptor(
   descriptor: ComponentDescriptor,
 ): ComponentDescriptor {
-  assertComponentDescriptor(descriptor)
-  return cloneDescriptor(descriptor)
+  return validatedComponentDescriptor(descriptor)
 }
 
 function cloneDescriptor(
   descriptor: ComponentDescriptor,
 ): ComponentDescriptor {
-  return {
-    ...descriptor,
-    allowedParents: [...descriptor.allowedParents],
-    slots: Object.fromEntries(
-      Object.entries(descriptor.slots).map(([name, slot]) => [
-        name,
-        { ...slot, accepts: [...slot.accepts] },
-      ]),
-    ),
-    defaultProps: cloneJsonCompatibleValue(descriptor.defaultProps),
-    propertySchemas: cloneJsonCompatibleValue(descriptor.propertySchemas),
-    allowedEffects: [...descriptor.allowedEffects],
-    accessibility: { ...descriptor.accessibility },
+  const slots: Record<string, ComponentSlotDescriptor> = Object.create(Object.getPrototypeOf(descriptor.slots))
+  for (const [name, source] of Object.entries(descriptor.slots)) {
+    const slot = explicitRecord(source, {
+      accepts: [...source.accepts],
+      min: source.min,
+    }) as ComponentSlotDescriptor
+    if (source.max !== undefined) slot.max = source.max
+    slots[name] = slot
   }
+  const propertySchemas: Record<string, ComponentPropertySchema> = Object.create(Object.getPrototypeOf(descriptor.propertySchemas))
+  for (const [property, source] of Object.entries(descriptor.propertySchemas)) {
+    switch (source.kind) {
+      case 'text':
+        propertySchemas[property] = explicitRecord(source, { kind: 'text' as const, required: source.required, maxLength: source.maxLength })
+        break
+      case 'number':
+        propertySchemas[property] = explicitRecord(source, { kind: 'number' as const, min: source.min, max: source.max })
+        break
+      case 'boolean':
+        propertySchemas[property] = explicitRecord(source, { kind: 'boolean' as const })
+        break
+      case 'enum':
+        propertySchemas[property] = explicitRecord(source, { kind: 'enum' as const, values: [...source.values] })
+        break
+      case 'asset':
+        propertySchemas[property] = explicitRecord(source, { kind: 'asset' as const, kinds: [...source.kinds] })
+        break
+    }
+  }
+  return {
+    type: descriptor.type,
+    version: descriptor.version,
+    nodeKind: descriptor.nodeKind,
+    allowedParents: [...descriptor.allowedParents],
+    slots,
+    defaultProps: cloneJsonCompatibleValue(descriptor.defaultProps),
+    propertySchemas,
+    allowedEffects: [...descriptor.allowedEffects],
+    accessibility: explicitRecord(descriptor.accessibility, {
+      label: descriptor.accessibility.label,
+      requiresAltText: descriptor.accessibility.requiresAltText,
+      keyboardOperable: descriptor.accessibility.keyboardOperable,
+    }),
+    performanceTier: descriptor.performanceTier,
+  }
+}
+
+function validatedEffectDescriptor(value: unknown): ComponentEffectDescriptor {
+  const descriptor = exactDataRecord(value, 'component effect descriptor', EFFECT_FIELDS)
+  if (!isNonEmptyString(descriptor.id)) throw new Error('Invalid component effect descriptor ID')
+  const conflicts = stringList(descriptor.conflicts, `conflicts for effect ${descriptor.id}`)
+  if (conflicts.includes(descriptor.id)) throw new Error('Invalid component effect descriptor conflict')
+  return explicitRecord(descriptor, { id: descriptor.id, conflicts })
+}
+
+function cloneEffectDescriptor(descriptor: ComponentEffectDescriptor): ComponentEffectDescriptor {
+  return explicitRecord(descriptor, { id: descriptor.id, conflicts: [...descriptor.conflicts] })
 }
 
 /** Registry for exact component contracts and type-level placement checks. */
@@ -602,41 +696,36 @@ export class ComponentRegistry {
   readonly #effects = new Map<string, ComponentEffectDescriptor>()
 
   registerEffect(descriptor: ComponentEffectDescriptor): void {
-    if (!isRecord(descriptor) || !isNonEmptyString(descriptor.id) || !Array.isArray(descriptor.conflicts) || !descriptor.conflicts.every(isNonEmptyString) || new Set(descriptor.conflicts).size !== descriptor.conflicts.length || descriptor.conflicts.includes(descriptor.id)) {
-      throw new Error('Invalid component effect descriptor')
-    }
-    if (this.#effects.has(descriptor.id)) throw new Error(`Duplicate component effect descriptor: ${descriptor.id}`)
-    this.#effects.set(descriptor.id, { id: descriptor.id, conflicts: [...descriptor.conflicts] })
+    const stored = validatedEffectDescriptor(descriptor)
+    if (this.#effects.has(stored.id)) throw new Error(`Duplicate component effect descriptor: ${stored.id}`)
+    this.#effects.set(stored.id, stored)
   }
 
   getEffect(id: string): ComponentEffectDescriptor | undefined {
     const descriptor = this.#effects.get(id)
-    return descriptor === undefined ? undefined : { id: descriptor.id, conflicts: [...descriptor.conflicts] }
+    return descriptor === undefined ? undefined : cloneEffectDescriptor(descriptor)
   }
 
   listEffects(): ComponentEffectDescriptor[] {
-    return [...this.#effects.values()].map((descriptor) => ({
-      id: descriptor.id,
-      conflicts: [...descriptor.conflicts],
-    }))
+    return [...this.#effects.values()].map(cloneEffectDescriptor)
   }
 
   register(descriptor: ComponentDescriptor): void {
     const stored = cloneComponentDescriptor(descriptor)
-    const versions = this.#descriptors.get(descriptor.type)
-    if (versions?.has(descriptor.version)) {
+    const versions = this.#descriptors.get(stored.type)
+    if (versions?.has(stored.version)) {
       throw new Error(
-        `Duplicate component descriptor: ${descriptor.type}@${descriptor.version}`,
+        `Duplicate component descriptor: ${stored.type}@${stored.version}`,
       )
     }
 
     if (versions === undefined) {
       this.#descriptors.set(
-        descriptor.type,
-        new Map([[descriptor.version, stored]]),
+        stored.type,
+        new Map([[stored.version, stored]]),
       )
     } else {
-      versions.set(descriptor.version, stored)
+      versions.set(stored.version, stored)
     }
     this.#registrationOrder.push(stored)
   }

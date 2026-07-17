@@ -180,8 +180,12 @@ function uniqueId(id: string, ids: Set<string>, context: string): void {
  */
 export function validatePersonalSiteCatalog(
   value: unknown,
-  knownComponentIds?: ReadonlySet<string>,
+  knownComponentIds: ReadonlySet<string>,
+  allowedEffectsByComponent?: ReadonlyMap<string, readonly string[]>,
 ): asserts value is PersonalSiteCatalog {
+  if (knownComponentIds === undefined || knownComponentIds === null) {
+    throw new Error('personal-site catalog requires component registry IDs')
+  }
   exactRecord(value, CATALOG_FIELDS, 'personal-site catalog')
   if (value.packageId !== 'personal-site') {
     throw new Error('personal-site catalog requires packageId personal-site')
@@ -231,10 +235,17 @@ export function validatePersonalSiteCatalog(
       throw new Error(`effect ${entry.id} has invalid runtime`)
     }
     const compatible = exactStringArray(entry.compatibleComponents, `effect ${entry.id} compatibleComponents`)
-    if (knownComponentIds !== undefined) {
-      for (const componentId of compatible) {
-        if (!knownComponentIds.has(componentId)) {
-          throw new Error(`effect ${entry.id} references unknown component ${componentId}`)
+    for (const componentId of compatible) {
+      if (!knownComponentIds.has(componentId)) {
+        throw new Error(`effect ${entry.id} references unknown component ${componentId}`)
+      }
+      if (allowedEffectsByComponent !== undefined) {
+        if (!allowedEffectsByComponent.has(componentId)) {
+          throw new Error(`missing effect contract for component ${componentId}`)
+        }
+        const allowedEffects = allowedEffectsByComponent.get(componentId)!
+        if (!allowedEffects.includes(entry.id)) {
+          throw new Error(`component ${componentId} does not allow effect ${entry.id}`)
         }
       }
     }
@@ -248,6 +259,26 @@ export function validatePersonalSiteCatalog(
     }
     if (![1, 2, 3].includes(entry.performanceTier as number)) {
       throw new Error(`effect ${entry.id} has invalid performance tier`)
+    }
+  }
+
+  if (allowedEffectsByComponent !== undefined) {
+    const effectsById = new Map(
+      value.effects.map((effect) => [effect.id, effect] as const),
+    )
+    for (const [componentId, allowedEffects] of allowedEffectsByComponent) {
+      if (!knownComponentIds.has(componentId)) {
+        throw new Error(`component effect contract references unknown component ${componentId}`)
+      }
+      for (const effectId of allowedEffects) {
+        const effect = effectsById.get(effectId)
+        if (effect === undefined) {
+          throw new Error(`component ${componentId} allows unknown catalog effect ${effectId}`)
+        }
+        if (!effect.compatibleComponents.includes(componentId)) {
+          throw new Error(`effect ${effectId} does not declare compatible component ${componentId}`)
+        }
+      }
     }
   }
 
