@@ -13,7 +13,12 @@ import {
 import { createWebGLResourceTracker } from './resources'
 import { PARTICLE_CAPACITY, applyParticleBudget } from './particleField'
 import { ownOrbitMaterials } from './projectOrbit'
-import { createImageDistortionEffect } from './imageDistortion'
+import {
+  DISTORTION_FRAGMENT_SHADER,
+  DISTORTION_VERTEX_SHADER,
+  createImageDistortionEffect,
+  defaultAssetLoader,
+} from './imageDistortion'
 import type { EffectControllerContext, EffectEnvironment } from '../types'
 
 interface FakeEnvironment extends EffectEnvironment {
@@ -229,9 +234,22 @@ describe('WebGL controller lifecycle', () => {
       resources.ownGeometry(failedResource)
       throw new Error('shader compilation failed')
     })
-    expect(() => failed.mount(sizedRoot())).not.toThrow()
-    expect(failed.state).toBe('mounted')
+    const failedRoot = sizedRoot()
+    expect(() => failed.mount(failedRoot)).not.toThrow()
+    expect(failed.state).toBe('disposed')
+    expect(failedRoot.querySelector('canvas')).toBeNull()
     expect(failedResource.dispose).toHaveBeenCalledOnce()
+
+    const hostileRoot = sizedRoot()
+    let hostileCanvas: HTMLCanvasElement | undefined
+    const hostileRemoval = createWebGLController(context(), ({ canvas: owned }) => {
+      hostileCanvas = owned
+      owned.remove = () => { throw new Error('remove failed') }
+      throw new Error('enhancement failed')
+    })
+    hostileRemoval.mount(hostileRoot)
+    expect(hostileRemoval.state).toBe('disposed')
+    expect(hostileCanvas?.hidden).toBe(true)
   })
 
   it('stays disposed after observer or listener mount failures', () => {
@@ -335,7 +353,7 @@ describe('WebGL controller lifecycle', () => {
       }
     })
     failed.mount(sizedRoot())
-    expect(failed.state).toBe('mounted')
+    expect(failed.state).toBe('disposed')
     expect(failedSceneDispose).toHaveBeenCalledOnce()
     expect(failedResource.dispose).toHaveBeenCalledOnce()
 
@@ -356,7 +374,7 @@ describe('WebGL controller lifecycle', () => {
     renderController.mount(sizedRoot())
     expect(() => renderCtx.environment.flushFrame()).not.toThrow()
     expect(renderResource.dispose).toHaveBeenCalledOnce()
-    expect(renderController.state).toBe('mounted')
+    expect(renderController.state).toBe('disposed')
     expect(renderCtx.environment.pendingFrames()).toBe(0)
 
     const resizeResource = fakeDisposable()
@@ -368,7 +386,20 @@ describe('WebGL controller lifecycle', () => {
     resizeController.mount(sizedRoot())
     expect(() => resizeController.resize()).not.toThrow()
     expect(resizeResource.dispose).toHaveBeenCalledOnce()
-    expect(resizeController.state).toBe('mounted')
+    expect(resizeController.state).toBe('disposed')
+
+    const externalContext = context()
+    const externalCanvas = document.createElement('canvas')
+    externalCanvas.getBoundingClientRect = sizedRoot().getBoundingClientRect
+    document.body.append(externalCanvas)
+    const external = createWebGLController(externalContext, () => ({ render() { throw new Error('renderer failed') } }))
+    external.mount(externalCanvas)
+    externalContext.environment.flushFrame()
+    expect(external.state).toBe('disposed')
+    expect(externalCanvas.isConnected).toBe(true)
+    expect(externalCanvas.hidden).toBe(false)
+    expect(externalContext.environment.pendingFrames()).toBe(0)
+    expect(externalContext.environment.listenerBalance()).toBe(0)
   })
 
   it('caps DPR and particle density by viewport and performance tier', () => {
@@ -401,6 +432,8 @@ describe('WebGL controller lifecycle', () => {
     expect(resource.dispose).toHaveBeenCalledOnce()
     expect(canvas.isConnected).toBe(false)
     expect(root.hasAttribute('data-static-fallback')).toBe(true)
+    canvas.dispatchEvent(new Event('webglcontextrestored'))
+    expect(shaderController.state).toBe('disposed')
 
     const assetContext = context()
     const assetResource = fakeDisposable()
@@ -482,6 +515,65 @@ describe('effect-specific allocation helpers', () => {
     })).toThrowError(/material construction failed/)
     tracker.dispose()
     expect(first.dispose).toHaveBeenCalledOnce()
+  })
+
+  it('samples the loaded texture through bounded UV distortion shaders', () => {
+    expect(DISTORTION_VERTEX_SHADER).toMatch(/varying\s+vec2\s+vUv/)
+    expect(DISTORTION_VERTEX_SHADER).toMatch(/vUv\s*=\s*uv/)
+    expect(DISTORTION_FRAGMENT_SHADER).toMatch(/uniform\s+sampler2D\s+uTexture/)
+    expect(DISTORTION_FRAGMENT_SHADER).toMatch(/texture2D\s*\(\s*uTexture/)
+    expect(DISTORTION_FRAGMENT_SHADER).toContain('0.008')
+    expect(DISTORTION_FRAGMENT_SHADER).toMatch(/clamp\s*\(/)
+  })
+
+  it('disposes TextureLoader placeholders once on synchronous, async, and abort failures', async () => {
+    const syncDispose = vi.fn()
+    const syncThree = {
+      TextureLoader: class {
+        load(_url: string, _success: (texture: unknown) => void, _progress: undefined, fail: (error: unknown) => void) {
+          const placeholder = { dispose: syncDispose }
+          fail(new Error('sync failure'))
+          return placeholder
+        }
+      },
+    } as unknown as typeof import('three')
+    await expect(defaultAssetLoader(syncThree)('/sync.webp')).rejects.toThrowError(/image_distortion_asset_failed/)
+    expect(syncDispose).toHaveBeenCalledOnce()
+
+    const asyncDispose = vi.fn()
+    let rejectAsync: ((error: unknown) => void) | undefined
+    const asyncThree = {
+      TextureLoader: class {
+        load(_url: string, _success: (texture: unknown) => void, _progress: undefined, fail: (error: unknown) => void) {
+          rejectAsync = fail
+          return { dispose: asyncDispose }
+        }
+      },
+    } as unknown as typeof import('three')
+    const asyncLoad = defaultAssetLoader(asyncThree)('/async.webp')
+    rejectAsync?.(new DOMException('Aborted', 'AbortError'))
+    rejectAsync?.(new Error('late duplicate failure'))
+    await expect(asyncLoad).rejects.toThrowError(/image_distortion_asset_failed/)
+    expect(asyncDispose).toHaveBeenCalledOnce()
+  })
+
+  it('handles synchronous TextureLoader success without TDZ and transfers disposal ownership', async () => {
+    const texture = { dispose: vi.fn() }
+    const successThree = {
+      TextureLoader: class {
+        load(_url: string, success: (value: unknown) => void) {
+          success(texture)
+          return texture
+        }
+      },
+    } as unknown as typeof import('three')
+    const loaded = await defaultAssetLoader(successThree)('/success.webp')
+    expect(loaded).toBe(texture)
+    expect(texture.dispose).not.toHaveBeenCalled()
+    const tracker = createWebGLResourceTracker()
+    tracker.ownTexture(loaded)
+    tracker.dispose()
+    expect(texture.dispose).toHaveBeenCalledOnce()
   })
 })
 

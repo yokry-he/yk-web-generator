@@ -89,6 +89,12 @@ function isCanvasElement(value: Element): value is HTMLCanvasElement {
     typeof (value as unknown as { getContext?: unknown }).getContext === 'function'
 }
 
+function retireOwnedCanvas(canvas: HTMLCanvasElement): void {
+  canvas.hidden = true
+  canvas.setAttribute('aria-hidden', 'true')
+  canvas.remove()
+}
+
 export function resolveWebGLBudget(input: WebGLBudgetInput): WebGLBudget {
   const width = safeDimension(input.width)
   if (width === 0) return { dpr: 1, particleCount: 0 }
@@ -128,7 +134,6 @@ export function createWebGLController(
   let manuallyPaused = false
   let inViewport = true
   let contextLost = false
-  let sceneFailed = false
 
   const documentVisible = () => root?.ownerDocument.visibilityState !== 'hidden'
   const canRun = () => !manuallyPaused && inViewport && documentVisible() && !contextLost
@@ -164,14 +169,8 @@ export function createWebGLController(
       if (state !== 'mounted' || currentGeneration !== generation) return
       try {
         scene?.render?.(timestamp)
-      } catch (error) {
-        if (error instanceof WebGLEnhancementFailure) {
-          disableEnhancement()
-          return
-        }
-        sceneFailed = true
-        try { disposeScene() } catch { /* The registered static fallback remains visible. */ }
-        state = canRun() ? 'mounted' : 'paused'
+      } catch {
+        disableEnhancement()
         return
       }
       scheduleFrame()
@@ -193,7 +192,7 @@ export function createWebGLController(
   }
 
   const activate = () => {
-    if (scene !== undefined || sceneFailed || root === undefined || canvas === undefined) return
+    if (scene !== undefined || root === undefined || canvas === undefined) return
     const size = measure()
     if (size.width === 0 || size.height === 0) {
       state = 'mounted'
@@ -220,8 +219,7 @@ export function createWebGLController(
           if (scene === mountedScene && state !== 'disposed') disableEnhancement()
         })
       }
-    } catch (error) {
-      sceneFailed = true
+    } catch {
       scene = undefined
       sceneResources = undefined
       try {
@@ -230,11 +228,7 @@ export function createWebGLController(
           () => resources.dispose(),
         )
       } catch { /* Static content remains the authoritative fallback. */ }
-      if (error instanceof WebGLEnhancementFailure) {
-        disableEnhancement()
-        return
-      }
-      state = canRun() ? 'mounted' : 'paused'
+      disableEnhancement()
     }
   }
 
@@ -244,7 +238,7 @@ export function createWebGLController(
     const currentCanvas = canvas
     const cleanups: Array<() => void> = [disposeScene]
     if (currentLifecycle !== undefined) cleanups.push(() => currentLifecycle.dispose())
-    if (ownsCanvas && currentCanvas !== undefined) cleanups.push(() => currentCanvas.remove())
+    if (ownsCanvas && currentCanvas !== undefined) cleanups.push(() => retireOwnedCanvas(currentCanvas))
     try {
       cleanupAll(...cleanups)
     } catch (cleanupError) {
@@ -266,7 +260,7 @@ export function createWebGLController(
       cleanupAll(
         disposeScene,
         currentLifecycle === undefined ? undefined : () => currentLifecycle.dispose(),
-        ownsCanvas && currentCanvas !== undefined ? () => currentCanvas.remove() : undefined,
+        ownsCanvas && currentCanvas !== undefined ? () => retireOwnedCanvas(currentCanvas) : undefined,
       )
     } catch { /* Cleanup is best-effort; static DOM is already authoritative. */ }
     root = undefined
@@ -360,7 +354,6 @@ export function createWebGLController(
         })
         addListener(canvas, 'webglcontextrestored', () => {
           contextLost = false
-          sceneFailed = false
           activate()
           reconcile(false)
         })
@@ -385,9 +378,7 @@ export function createWebGLController(
         try {
           scene.resize?.(size)
         } catch {
-          sceneFailed = true
-          try { disposeScene() } catch { /* The registered static fallback remains visible. */ }
-          state = canRun() ? 'mounted' : 'paused'
+          disableEnhancement()
           return
         }
       }
@@ -413,7 +404,7 @@ export function createWebGLController(
         cleanupAll(
           disposeScene,
           currentLifecycle === undefined ? undefined : () => currentLifecycle.dispose(),
-          removeOwnedCanvas && currentCanvas !== undefined ? () => currentCanvas.remove() : undefined,
+          removeOwnedCanvas && currentCanvas !== undefined ? () => retireOwnedCanvas(currentCanvas) : undefined,
         )
       } finally {
         root = undefined
