@@ -22,7 +22,9 @@ func PersonalSiteRegistry() *Registry {
 	maxOne := 1
 	maxZero := 0
 	coreTypes := []string{"site-header", "site-footer", "profile-summary", "project-list", "case-study", "resume-timeline", "skill-matrix", "note-list", "contact-panel", "media-gallery"}
-	contentTypes := append([]string{"layout.grid", "layout.stack", "layout.slot", "content.hero"}, coreTypes...)
+	showcaseTypes := []string{"editorial-hero", "split-hero", "scene-hero-3d", "project-wall-3d", "horizontal-case-gallery", "bento-project-grid", "interactive-career-timeline", "skill-constellation", "contribution-heatmap", "fluid-photo-gallery"}
+	businessTypes := append(append([]string{}, coreTypes...), showcaseTypes...)
+	contentTypes := append([]string{"layout.grid", "layout.stack", "layout.slot", "content.hero"}, businessTypes...)
 	component := func(typ string, kind NodeKind, parents []string, slots map[string]SlotDescriptor, defaults map[string]any) ComponentDescriptor {
 		return ComponentDescriptor{
 			Type: typ, Version: 1, NodeKind: kind, AllowedParents: parents,
@@ -35,8 +37,8 @@ func PersonalSiteRegistry() *Registry {
 		component("layout.section", NodeSection, []string{"layout.page-root"}, map[string]SlotDescriptor{"default": {Accepts: []string{"layout.container", "layout.grid", "layout.stack", "layout.slot"}, Min: 1}}, map[string]any{}),
 		component("layout.container", NodeContainer, []string{"layout.section", "layout.grid", "layout.stack"}, map[string]SlotDescriptor{"default": {Accepts: contentTypes, Min: 0}}, map[string]any{}),
 		component("layout.grid", NodeGrid, []string{"layout.section", "layout.container", "layout.stack"}, map[string]SlotDescriptor{"default": {Accepts: []string{"layout.container", "layout.stack", "layout.slot"}, Min: 0}}, map[string]any{}),
-		component("layout.stack", NodeStack, []string{"layout.section", "layout.container", "layout.grid"}, map[string]SlotDescriptor{"default": {Accepts: append([]string{"layout.container", "layout.grid", "layout.slot", "content.hero"}, coreTypes...), Min: 0}}, map[string]any{}),
-		component("layout.slot", NodeSlot, []string{"layout.section", "layout.container", "layout.grid", "layout.stack"}, map[string]SlotDescriptor{"default": {Accepts: append([]string{"content.hero"}, coreTypes...), Min: 0}}, map[string]any{}),
+		component("layout.stack", NodeStack, []string{"layout.section", "layout.container", "layout.grid"}, map[string]SlotDescriptor{"default": {Accepts: append([]string{"layout.container", "layout.grid", "layout.slot", "content.hero"}, businessTypes...), Min: 0}}, map[string]any{}),
+		component("layout.slot", NodeSlot, []string{"layout.section", "layout.container", "layout.grid", "layout.stack"}, map[string]SlotDescriptor{"default": {Accepts: append([]string{"content.hero"}, businessTypes...), Min: 0}}, map[string]any{}),
 	}
 	hero := component("content.hero", NodeComponent, []string{"layout.container", "layout.stack", "layout.slot"}, map[string]SlotDescriptor{"default": {Accepts: []string{}, Min: 0, Max: &maxZero}}, map[string]any{"eyebrow": "Personal site", "heading": "Build a memorable personal presence"})
 	hero.PropertySchemas = map[string]PropertySchema{
@@ -55,6 +57,9 @@ func PersonalSiteRegistry() *Registry {
 	}
 	list := func(maxItems int, item PropertySchema) PropertySchema {
 		return PropertySchema{Kind: PropertyList, MaxItems: maxItems, Item: &item}
+	}
+	number := func(min, max float64) PropertySchema {
+		return PropertySchema{Kind: PropertyNumber, Min: min, Max: max}
 	}
 	core := func(typ, label string, defaults map[string]any, schemas map[string]PropertySchema, effects []string, tier int, alt bool) ComponentDescriptor {
 		descriptor := component(typ, NodeComponent, []string{"layout.container", "layout.stack", "layout.slot"}, map[string]SlotDescriptor{}, defaults)
@@ -97,6 +102,67 @@ func PersonalSiteRegistry() *Registry {
 		core("media-gallery", "Media gallery", map[string]any{"heading": "Gallery", "items": []any{}}, map[string]PropertySchema{
 			"heading": text(false, 100), "items": list(30, object(map[string]PropertySchema{"id": text(true, 80), "src": asset(), "alt": text(true, 180), "caption": text(false, 300)})),
 		}, []string{"scroll-reveal", "image-distortion"}, 2, true),
+	)
+	ctaSchema := object(map[string]PropertySchema{"label": text(false, 48), "to": text(false, 180)})
+	projectSchema := object(map[string]PropertySchema{
+		"id": text(true, 80), "slug": text(true, 100), "title": text(true, 140), "summary": text(true, 500),
+		"image": asset(), "imageAlt": text(true, 180), "year": text(false, 12),
+	})
+	descriptors = append(descriptors,
+		core("editorial-hero", "Editorial hero", map[string]any{
+			"heading": "Designing useful systems", "summary": "A focused introduction to a body of work.",
+			"cta":   map[string]any{"label": "View projects", "to": "/projects"},
+			"image": "/personal-site/assets/gallery-prototype.svg", "imageAlt": "Interface prototype arranged on a blue canvas",
+		}, map[string]PropertySchema{
+			"heading": text(false, 140), "summary": text(false, 420), "cta": ctaSchema,
+			"image": asset(), "imageAlt": text(true, 180),
+		}, []string{"kinetic-heading", "scroll-reveal"}, 1, true),
+		core("split-hero", "Split hero", map[string]any{
+			"heading": "Clear thinking, carefully made", "summary": "Introduce the work beside a strong visual.",
+			"cta":   map[string]any{"label": "About me", "to": "/about"},
+			"image": "/personal-site/assets/gallery-systems-map.svg", "imageAlt": "Connected modules forming a systems map",
+		}, map[string]PropertySchema{
+			"heading": text(false, 140), "summary": text(false, 420), "cta": ctaSchema,
+			"image": asset(), "imageAlt": text(true, 180),
+		}, []string{"scroll-reveal", "magnetic-pointer"}, 1, true),
+		core("scene-hero-3d", "Scene hero 3D", map[string]any{
+			"heading": "Spatial work, accessible first", "summary": "A poster remains visible before any optional scene loads.",
+			"poster": "/personal-site/assets/gallery-systems-map.svg", "posterAlt": "Layered spatial grid with connected project markers", "hotspots": []any{},
+		}, map[string]PropertySchema{
+			"heading": text(false, 140), "summary": text(false, 420), "poster": asset(), "posterAlt": text(true, 180),
+			"hotspots": list(8, object(map[string]PropertySchema{"id": text(true, 80), "label": text(true, 60), "detail": text(true, 240)})),
+		}, []string{"particle-field", "shader-gradient"}, 3, true),
+		core("project-wall-3d", "Project wall 3D", map[string]any{"heading": "Project wall", "projects": []any{}}, map[string]PropertySchema{
+			"heading": text(false, 120), "projects": list(18, projectSchema),
+		}, []string{"project-orbit", "depth-tilt"}, 3, true),
+		core("horizontal-case-gallery", "Horizontal case gallery", map[string]any{"heading": "Case studies", "cases": []any{}}, map[string]PropertySchema{
+			"heading": text(false, 120), "cases": list(16, projectSchema),
+		}, []string{"scroll-reveal"}, 2, true),
+		core("bento-project-grid", "Bento project grid", map[string]any{"heading": "Selected projects", "projects": []any{}}, map[string]PropertySchema{
+			"heading": text(false, 120), "projects": list(12, projectSchema),
+		}, []string{"spotlight-surface", "depth-tilt"}, 2, true),
+		core("interactive-career-timeline", "Interactive career timeline", map[string]any{"heading": "Career timeline", "entries": []any{}}, map[string]PropertySchema{
+			"heading": text(false, 120),
+			"entries": list(32, object(map[string]PropertySchema{"id": text(true, 80), "period": text(true, 40), "role": text(true, 120), "company": text(true, 120), "summary": text(true, 500)})),
+		}, []string{"scroll-reveal"}, 1, false),
+		core("skill-constellation", "Skill constellation", map[string]any{
+			"heading": "Skill constellation", "summary": "A connected view of practical capabilities.", "skills": []any{},
+		}, map[string]PropertySchema{
+			"heading": text(false, 120), "summary": text(false, 420),
+			"skills": list(24, object(map[string]PropertySchema{"id": text(true, 80), "name": text(true, 100), "group": text(true, 80)})),
+		}, []string{"spotlight-surface", "magnetic-pointer"}, 2, false),
+		core("contribution-heatmap", "Contribution heatmap", map[string]any{
+			"heading": "Contribution rhythm", "summary": "A readable summary of work over time.", "weeks": []any{},
+		}, map[string]PropertySchema{
+			"heading": text(false, 120), "summary": text(false, 420),
+			"weeks": list(53, object(map[string]PropertySchema{"id": text(true, 80), "label": text(true, 160), "count": number(0, 999)})),
+		}, []string{"scroll-reveal"}, 1, false),
+		core("fluid-photo-gallery", "Fluid photo gallery", map[string]any{
+			"heading": "Photo gallery", "summary": "Images that keep their natural proportions.", "items": []any{},
+		}, map[string]PropertySchema{
+			"heading": text(false, 120), "summary": text(false, 420),
+			"items": list(30, object(map[string]PropertySchema{"id": text(true, 80), "src": asset(), "alt": text(true, 180), "width": number(1, 10000), "height": number(1, 10000), "caption": text(false, 320)})),
+		}, []string{"image-distortion"}, 2, true),
 	)
 	for _, descriptor := range descriptors {
 		if err := registry.Register(descriptor); err != nil {

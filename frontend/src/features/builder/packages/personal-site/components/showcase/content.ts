@@ -1,0 +1,24 @@
+export function safeRoute(value: string): string | undefined {
+  const route = value.trim()
+  if (!route.startsWith('/') || route.startsWith('//') || /[\\\u0000-\u001f\u007f]/u.test(route)) return undefined
+  return route
+}
+
+export function safeImageSource(value: string): string | undefined {
+  const source = value.trim()
+  if (safeRoute(source) !== undefined) return source
+  try {
+    const parsed = new URL(source)
+    if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.username === '' && parsed.password === '') {
+      return parsed.href
+    }
+  } catch {
+    // Invalid user-authored assets are omitted while the surrounding content remains readable.
+  }
+  return undefined
+}
+
+export function safeAccessibleImageSource(value: string, alternativeText: string): string | undefined {
+  if (alternativeText.trim() === '') return undefined
+  return safeImageSource(value)
+}

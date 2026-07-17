@@ -11,6 +11,9 @@ import (
 //go:embed testdata/personal-site-component-cases.json
 var personalSiteComponentCasesJSON []byte
 
+//go:embed testdata/personal-site-business-component-ids.json
+var personalSiteBusinessComponentIDsJSON []byte
+
 type personalSiteComponentCase struct {
 	Name      string         `json:"name"`
 	Valid     bool           `json:"valid"`
@@ -163,6 +166,29 @@ func TestPersonalSiteRegistryIncludesCoreContentContracts(t *testing.T) {
 	}
 	if !registry.CanPlace("project-list", "layout.container", "default") || !registry.CanPlace("site-header", "layout.slot", "default") {
 		t.Fatal("core component placement contract is incomplete")
+	}
+}
+
+func TestPersonalSiteRegistryIncludesExactBusinessComponentCatalog(t *testing.T) {
+	var ids []string
+	if err := json.Unmarshal(personalSiteBusinessComponentIDsJSON, &ids); err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 20 {
+		t.Fatalf("business component catalog has %d IDs", len(ids))
+	}
+	registry := PersonalSiteRegistry()
+	for _, id := range ids {
+		descriptor, ok := registry.Get(id, 1)
+		if !ok {
+			t.Fatalf("business component %s@1 is missing", id)
+		}
+		if descriptor.NodeKind != NodeComponent || len(descriptor.PropertySchemas) == 0 || len(descriptor.AllowedEffects) == 0 {
+			t.Fatalf("business component %s has an incomplete contract: %#v", id, descriptor)
+		}
+		if descriptor.Accessibility.Label == "" || !descriptor.Accessibility.KeyboardOperable || descriptor.PerformanceTier < 1 || descriptor.PerformanceTier > 3 {
+			t.Fatalf("business component %s has invalid metadata: %#v", id, descriptor)
+		}
 	}
 }
 
