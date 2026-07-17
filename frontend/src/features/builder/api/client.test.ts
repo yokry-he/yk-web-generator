@@ -10,6 +10,8 @@ import type {
 import type { BuilderDocument } from '../core/types'
 import { createBuilderFixture } from '../core/fixtures'
 
+const cloneIdempotencyKey = 'clone-test-key'
+
 function document(): BuilderDocument {
   return {
     ...createBuilderFixture(),
@@ -204,7 +206,7 @@ describe('builder API client', () => {
     )
   })
 
-  it('clones a template without adding unsupported write headers', async () => {
+  it('clones a template with exactly one idempotency header', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse(
         {
@@ -235,7 +237,11 @@ describe('builder API client', () => {
     }
 
     await expect(
-      createBuilderApiClient(() => 'token').cloneTemplate('btpl_api', payload),
+      createBuilderApiClient(() => 'token').cloneTemplate(
+        'btpl_api',
+        payload,
+        'clone-request-1',
+      ),
     ).resolves.toMatchObject({
       document: {
         etag: 'builder-bdoc_api-r0',
@@ -249,7 +255,39 @@ describe('builder API client', () => {
     )
     expect(init).toMatchObject({ method: 'POST', body: JSON.stringify(payload) })
     expect(new Headers(init.headers).has('If-Match')).toBe(false)
-    expect(new Headers(init.headers).has('Idempotency-Key')).toBe(false)
+    expect(new Headers(init.headers).get('Idempotency-Key')).toBe(
+      'clone-request-1',
+    )
+    expect(
+      [...new Headers(init.headers).keys()].filter(
+        (header) => header === 'idempotency-key',
+      ),
+    ).toHaveLength(1)
+  })
+
+  it.each([
+    undefined,
+    '',
+    'Upper',
+    ' leading-space',
+    'two values',
+    'a'.repeat(191),
+  ])('rejects invalid clone idempotency key %j before fetch', async (key) => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(
+      createBuilderApiClient(() => 'token').cloneTemplate(
+        'btpl_api',
+        { versionNumber: 1, projectName: 'Clone' },
+        key as string,
+      ),
+    ).rejects.toMatchObject({
+      status: 0,
+      code: 'invalid_idempotency_key',
+      requestId: '',
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('accepts documented string boundaries in clone and document DTOs', async () => {
@@ -306,7 +344,7 @@ describe('builder API client', () => {
       createBuilderApiClient(() => 'token').cloneTemplate('btpl_api', {
         versionNumber: 1,
         projectName: 'Clone',
-      }),
+      }, cloneIdempotencyKey),
     ).resolves.toMatchObject({
       project: { createdBy: 'builder.user@example.com' },
       document: {
@@ -516,7 +554,7 @@ describe('builder API client', () => {
           ? client.cloneTemplate('btpl_api', {
               versionNumber: 1,
               projectName: 'Clone',
-            })
+            }, cloneIdempotencyKey)
           : client.restoreVersion(
               'bdoc_api',
               'bver_api',
@@ -882,7 +920,7 @@ describe('builder API client', () => {
       createBuilderApiClient(() => 'token').cloneTemplate('btpl_api', {
         versionNumber: 1,
         projectName: 'Clone',
-      }),
+      }, cloneIdempotencyKey),
     ).rejects.toMatchObject({
       code: 'invalid_success_response',
       requestId: 'req_clone_mismatch',

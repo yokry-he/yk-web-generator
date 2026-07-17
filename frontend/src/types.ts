@@ -5,6 +5,10 @@ export interface StackOption {
   tags: string[]
 }
 
+// Builder persistence templates are a separate HTTP DTO. They intentionally do
+// not extend the legacy generator TemplateOption below.
+export type { TemplateSummary as BuilderTemplateSummary } from './features/builder/api/types'
+
 export interface StackCatalog {
   frontends: StackOption[]
   backends: StackOption[]

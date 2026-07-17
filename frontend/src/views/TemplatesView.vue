@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, h, ref, watchEffect } from "vue";
+import { computed, h, nextTick, ref, watch, watchEffect } from "vue";
 import {
   NButton,
   NDataTable,
   NDrawer,
   NDrawerContent,
+  NEmpty,
   NSelect,
   NSpace,
+  NSpin,
   NTag,
 } from "naive-ui";
 import type { DataTableColumns } from "naive-ui";
@@ -14,7 +16,12 @@ import TableActionGroup, {
   type TableActionItem,
 } from "../components/TableActionGroup.vue";
 import { useWorkspaceContext } from "../features/workspace/workspaceContext";
-import type { TemplateOption } from "../types";
+import { createBuilderApiClient } from "../features/builder/api/client";
+import { BuilderApiError } from "../features/builder/api/types";
+import StartTemplateDialog, {
+  type StartTemplateDestination,
+} from "../features/builder/views/StartTemplateDialog.vue";
+import type { BuilderTemplateSummary, TemplateOption } from "../types";
 
 type TemplateDrawerMode = "detail" | "variables" | "files";
 
@@ -26,7 +33,10 @@ const {
   lc,
   listPreview,
   macroLabel,
+  platformSession,
+  platformToken,
   riskLabel,
+  router,
   statusLabel,
   t,
   templateFamilies,
@@ -35,6 +45,186 @@ const {
 const selectedTemplateFamilyId = ref("");
 const templateDrawerMode = ref<TemplateDrawerMode>("detail");
 const drawerTemplate = ref<TemplateOption | null>(null);
+type BuilderCatalogTab = "official" | "personal";
+type BuilderCatalogState = "loading" | "ready" | "empty" | "error" | "unavailable";
+
+const builderTab = ref<BuilderCatalogTab>("official");
+const builderTemplates = ref<BuilderTemplateSummary[]>([]);
+const builderCatalogState = ref<BuilderCatalogState>("loading");
+const builderCatalogMessage = ref("");
+const builderRequestId = ref("");
+const builderRetryGeneration = ref(0);
+const startDialogOpen = ref(false);
+const startTemplate = ref<BuilderTemplateSummary | null>(null);
+const startTrigger = ref<HTMLElement | undefined>(undefined);
+const builderTabList = ref<HTMLElement | null>(null);
+const safeRequestIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const builderFeatureEnabled = import.meta.env.VITE_BUILDER_EDITOR_ENABLED !== "false";
+let builderLoadGeneration = 0;
+
+const builderApi = createBuilderApiClient(() => platformToken.value);
+const builderActorId = computed(
+  () => platformSession.value?.user.id?.trim() ?? ""
+);
+const builderPermissionCodes = computed(
+  () => new Set((platformSession.value?.permissions ?? []).map((permission) => permission.code))
+);
+const canReadBuilderTemplates = computed(
+  () => builderPermissionCodes.value.has("builder.read") || builderPermissionCodes.value.has("builder.edit")
+);
+const canEditBuilderTemplates = computed(
+  () => builderPermissionCodes.value.has("builder.edit")
+);
+
+function safeBuilderRequestId(value: string) {
+  return safeRequestIdPattern.test(value) ? value : "";
+}
+
+function builderTemplateStartable(template: BuilderTemplateSummary) {
+  return Number.isSafeInteger(template.currentVersionNumber) &&
+    (template.currentVersionNumber ?? 0) > 0;
+}
+
+function builderTemplateMatchesScope(template: BuilderTemplateSummary) {
+  if (builderTab.value === "official") {
+    return template.kind === "official" &&
+      template.status === "published" &&
+      template.ownerId === undefined;
+  }
+  return template.kind === "personal" && template.ownerId === builderActorId.value;
+}
+
+async function loadBuilderTemplates() {
+  const generation = ++builderLoadGeneration;
+  builderTemplates.value = [];
+  builderRequestId.value = "";
+  if (!builderFeatureEnabled) {
+    builderCatalogState.value = "unavailable";
+    builderCatalogMessage.value = "Builder 功能当前未启用。";
+    return;
+  }
+  if (platformToken.value.trim() === "" || builderActorId.value === "") {
+    builderCatalogState.value = "unavailable";
+    builderCatalogMessage.value = "请先登录，再查看 Builder 模板。";
+    return;
+  }
+  if (!canReadBuilderTemplates.value) {
+    builderCatalogState.value = "unavailable";
+    builderCatalogMessage.value = "当前账号没有查看 Builder 模板的权限。";
+    return;
+  }
+  builderCatalogState.value = "loading";
+  builderCatalogMessage.value = "";
+  try {
+    const page = await builderApi.listTemplates(
+      builderTab.value === "official"
+        ? { kind: "official", status: "published" }
+        : { kind: "personal" }
+    );
+    if (generation !== builderLoadGeneration) return;
+    if (!page.templates.every(builderTemplateMatchesScope)) {
+      builderCatalogState.value = "error";
+      builderCatalogMessage.value = "模板暂时无法加载，请重试。";
+      builderRequestId.value = safeBuilderRequestId(page.requestId);
+      return;
+    }
+    builderTemplates.value = page.templates;
+    builderRequestId.value = safeBuilderRequestId(page.requestId);
+    builderCatalogState.value = page.templates.length ? "ready" : "empty";
+  } catch (error) {
+    if (generation !== builderLoadGeneration) return;
+    builderCatalogState.value = "error";
+    builderCatalogMessage.value = "模板暂时无法加载，请重试。";
+    builderRequestId.value = error instanceof BuilderApiError
+      ? safeBuilderRequestId(error.requestId)
+      : "";
+  }
+}
+
+function selectBuilderTab(tab: BuilderCatalogTab) {
+  if (builderTab.value === tab) return;
+  builderTab.value = tab;
+}
+
+function handleBuilderTabKeydown(event: KeyboardEvent) {
+  const current = event.target instanceof HTMLElement
+    ? event.target.closest<HTMLElement>("[data-builder-tab]")?.dataset.builderTab
+    : undefined;
+  if (current !== "official" && current !== "personal") return;
+  let next: BuilderCatalogTab | undefined;
+  if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+    next = current === "official" ? "personal" : "official";
+  } else if (event.key === "Home") {
+    next = "official";
+  } else if (event.key === "End") {
+    next = "personal";
+  }
+  if (next === undefined) return;
+  event.preventDefault();
+  selectBuilderTab(next);
+  void nextTick(() => {
+    builderTabList.value
+      ?.querySelector<HTMLElement>(`[data-builder-tab="${next}"]`)
+      ?.focus();
+  });
+}
+
+function retryBuilderCatalog() {
+  builderRetryGeneration.value += 1;
+}
+
+function openStartDialog(template: BuilderTemplateSummary, event: MouseEvent) {
+  if (!builderTemplateStartable(template) || !canEditBuilderTemplates.value) return;
+  startTrigger.value = event.currentTarget instanceof HTMLElement
+    ? event.currentTarget
+    : undefined;
+  startTemplate.value = template;
+  startDialogOpen.value = true;
+}
+
+function updateStartDialogOpen(show: boolean) {
+  startDialogOpen.value = show;
+  if (!show) startTemplate.value = null;
+}
+
+async function replaceAfterClone(
+  destination: StartTemplateDestination,
+  documentId: string
+) {
+  if (destination === "edit") {
+    await router.replace({
+      name: "builder-editor",
+      params: { documentId },
+    });
+  } else {
+    await router.replace({ name: "projects" });
+  }
+}
+
+watch(
+  [
+    builderTab,
+    builderRetryGeneration,
+    () => platformToken.value,
+    builderActorId,
+    canReadBuilderTemplates,
+  ],
+  () => { void loadBuilderTemplates(); },
+  { immediate: true }
+);
+
+watch(
+  [() => platformToken.value, builderActorId, canEditBuilderTemplates],
+  ([token, actor, canEdit], [previousToken, previousActor]) => {
+    if (
+      startDialogOpen.value &&
+      (!canEdit || token.trim() === "" || actor === "" ||
+        token !== previousToken || actor !== previousActor)
+    ) {
+      updateStartDialogOpen(false);
+    }
+  }
+);
 
 const templateFamilyOptions = computed(() =>
   templateFamilies.value.map((family) => ({
@@ -295,6 +485,111 @@ function openTemplateExample(template: TemplateOption) {
 <template>
   <div class="management-view">
     <section
+      class="panel management-panel builder-template-catalog"
+      aria-labelledby="builder-templates-title"
+    >
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">个人站点 Builder</p>
+          <h2 id="builder-templates-title">从模板开始</h2>
+        </div>
+        <span v-if="builderRequestId">请求编号：{{ builderRequestId }}</span>
+      </div>
+
+      <div
+        ref="builderTabList"
+        class="builder-template-catalog__tabs"
+        role="tablist"
+        aria-label="Builder 模板范围"
+        @keydown="handleBuilderTabKeydown"
+      >
+        <NButton
+          data-builder-tab="official"
+          role="tab"
+          :type="builderTab === 'official' ? 'primary' : 'default'"
+          :aria-selected="builderTab === 'official'"
+          :tabindex="builderTab === 'official' ? 0 : -1"
+          @click="selectBuilderTab('official')"
+        >
+          官方模板
+        </NButton>
+        <NButton
+          data-builder-tab="personal"
+          role="tab"
+          :type="builderTab === 'personal' ? 'primary' : 'default'"
+          :aria-selected="builderTab === 'personal'"
+          :tabindex="builderTab === 'personal' ? 0 : -1"
+          @click="selectBuilderTab('personal')"
+        >
+          我的模板
+        </NButton>
+      </div>
+
+      <div
+        v-if="builderCatalogState === 'loading'"
+        class="builder-template-catalog__state"
+        aria-live="polite"
+      >
+        <NSpin size="small" />
+        <span>正在加载模板</span>
+      </div>
+      <NEmpty
+        v-else-if="builderCatalogState === 'empty'"
+        class="builder-template-catalog__state"
+        description="暂无可用模板"
+      />
+      <div
+        v-else-if="builderCatalogState === 'error' || builderCatalogState === 'unavailable'"
+        class="builder-template-catalog__state"
+        :role="builderCatalogState === 'error' ? 'alert' : 'status'"
+      >
+        <span>{{ builderCatalogMessage }}</span>
+        <NButton
+          v-if="builderCatalogState === 'error'"
+          secondary
+          @click="retryBuilderCatalog"
+        >
+          重试
+        </NButton>
+      </div>
+      <div v-else class="builder-template-catalog__grid">
+        <article
+          v-for="template in builderTemplates"
+          :key="template.id"
+          class="builder-template-card"
+          :data-builder-template-id="template.id"
+        >
+          <div class="builder-template-card__copy">
+            <strong class="builder-template-card__name">{{ template.name }}</strong>
+            <span class="builder-template-card__description">
+              {{ template.description || '可视化个人站点模板' }}
+            </span>
+            <small class="builder-template-card__meta">
+              {{ template.status }} ·
+              {{ template.currentVersionNumber ? `v${template.currentVersionNumber}` : '暂无可用版本' }}
+            </small>
+          </div>
+          <NButton
+            type="primary"
+            :disabled="!builderTemplateStartable(template) || !canEditBuilderTemplates"
+            :aria-label="`开始使用 ${template.name}`"
+            @click="openStartDialog(template, $event)"
+          >
+            开始使用
+          </NButton>
+        </article>
+      </div>
+
+      <p
+        v-if="builderCatalogState === 'ready' && !canEditBuilderTemplates"
+        class="builder-template-catalog__permission"
+        role="status"
+      >
+        当前账号为只读权限，不能创建项目。
+      </p>
+    </section>
+
+    <section
       class="panel management-panel"
       aria-labelledby="templates-title"
     >
@@ -538,5 +833,79 @@ function openTemplateExample(template: TemplateOption) {
         </template>
       </NDrawerContent>
     </NDrawer>
+
+    <StartTemplateDialog
+      :show="startDialogOpen"
+      :template="startTemplate"
+      :clone-template="canEditBuilderTemplates ? builderApi.cloneTemplate.bind(builderApi) : undefined"
+      :replace-route="replaceAfterClone"
+      :return-focus="startTrigger"
+      @update:show="updateStartDialogOpen"
+    />
   </div>
 </template>
+
+<style scoped>
+.builder-template-catalog {
+  min-width: 0;
+}
+
+.builder-template-catalog__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.builder-template-catalog__state {
+  display: flex;
+  min-height: 112px;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.builder-template-catalog__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 16px;
+}
+
+.builder-template-card {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 14px;
+  background: var(--surface-color, #fff);
+}
+
+.builder-template-card__copy {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.builder-template-card__description,
+.builder-template-card__meta,
+.builder-template-catalog__permission {
+  color: var(--text-secondary, #667085);
+}
+
+.builder-template-catalog__permission {
+  margin: 16px 0 0;
+}
+
+@media (max-width: 560px) {
+  .builder-template-card {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+</style>

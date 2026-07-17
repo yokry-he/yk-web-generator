@@ -120,6 +120,7 @@ export interface BuilderApiClient {
   cloneTemplate(
     templateId: string,
     payload: CloneTemplatePayload,
+    idempotencyKey: string,
   ): Promise<CloneTemplateResult>
   createVersion(
     documentId: string,

@@ -22,6 +22,7 @@ interface RequestOptions {
   body?: unknown
   etag?: string
   idempotencyKey?: string
+  requireIdempotencyKey?: boolean
   requireEtag?: boolean
   validateBody?: (value: unknown) => boolean
   requestEtagDocumentId?: string
@@ -63,10 +64,13 @@ const INVALID_ERROR_MESSAGE =
 const INVALID_SUCCESS_MESSAGE =
   'Builder API returned an invalid success response.'
 const INVALID_ETAG_MESSAGE = 'Builder API request ETag is invalid.'
+const INVALID_IDEMPOTENCY_KEY_MESSAGE =
+  'Builder API idempotency key is invalid.'
 
 const repositoryIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const builderEtagPattern =
   /^builder-([A-Za-z0-9][A-Za-z0-9_-]{0,63})-r(0|[1-9][0-9]*)$/
+const idempotencyKeyPattern = /^[a-z0-9][a-z0-9._:-]{0,189}$/
 const checksumPattern = /^[a-f0-9]{64}$/
 const builderNodeKinds = new Set([
   'page-root',
@@ -518,6 +522,18 @@ export function createBuilderApiClient(
     path: string,
     options: RequestOptions = {},
   ): Promise<TransportResult<T>> {
+    if (
+      (options.requireIdempotencyKey && options.idempotencyKey === undefined) ||
+      (options.idempotencyKey !== undefined &&
+        !idempotencyKeyPattern.test(options.idempotencyKey))
+    ) {
+      throw new BuilderApiError(
+        0,
+        'invalid_idempotency_key',
+        INVALID_IDEMPOTENCY_KEY_MESSAGE,
+        '',
+      )
+    }
     const headers: Record<string, string> = {
       Authorization: `Bearer ${tokenProvider()}`,
     }
@@ -650,6 +666,7 @@ export function createBuilderApiClient(
         requestEtagDocumentId: documentId,
         requestEtagRevision: payload.baseRevision,
         idempotencyKey,
+        requireIdempotencyKey: true,
         requireEtag: true,
         validateBody: isDocumentBody,
         responseEtagDocumentId: documentId,
@@ -672,7 +689,11 @@ export function createBuilderApiClient(
       return { ...result.body, requestId: result.requestId }
     },
 
-    async cloneTemplate(templateId, payload: CloneTemplatePayload) {
+    async cloneTemplate(
+      templateId,
+      payload: CloneTemplatePayload,
+      idempotencyKey,
+    ) {
       const result = await request<
         Omit<CloneTemplateResult, 'document' | 'requestId'> & {
           document: Omit<BuilderDocumentEnvelope, 'etag' | 'requestId'>
@@ -680,6 +701,8 @@ export function createBuilderApiClient(
       >(`/api/builder/templates/${pathId(templateId)}/clone`, {
         method: 'POST',
         body: payload,
+        idempotencyKey,
+        requireIdempotencyKey: true,
         requireEtag: true,
         validateBody: isCloneBody,
         responseDocument: clonedDocumentBody,
