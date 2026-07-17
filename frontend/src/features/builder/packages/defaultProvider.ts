@@ -16,9 +16,9 @@ export function createDefaultBuilderPackageProvider(
   options: DefaultBuilderPackageProviderOptions,
 ): TemplatePackageProvider {
   return new TemplatePackageProvider([
-    createPersonalSitePackage(),
+    createPersonalSitePackage,
     ...(options.development && options.acceptancePackageEnabled
-      ? [createTestTemplatePackage()]
+      ? [createTestTemplatePackage]
       : []),
   ])
 }

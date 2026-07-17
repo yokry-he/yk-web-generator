@@ -8,7 +8,7 @@
 
 Themes 和 Presets 页在既有目录之前增量展示 8 个个人站点主题与 3 个身份预设。访客主题选择使用 `yk.personal-site.theme` 保存显式选择，恢复顺序为显式选择、follow-system、项目默认、安全默认 `editorial-minimal`。主题 runtime 只写自身 `data-theme` 和 `--personal-*` token，并在 dispose 时恢复原值。
 
-编辑器画布始终以文档 `defaultThemeId` 为权威，不读取访客偏好；访客主题选择器只在显式 visitor preview 边界启用。Assets 面板列出全部可信 package assets，并区分当前文档引用；用户上传仍属于后续资产里程碑。History 面板操作当前编辑会话的本地 command undo/redo，服务器版本继续从顶部和移动端“版本”入口管理。
+编辑器画布始终以文档 `defaultThemeId` 为权威，不读取访客偏好；访客主题选择器是 opt-in 协议，当前编辑器不会启用，后续生成输出或访客宿主必须在自身 visitor preview 边界显式传入 `visitorThemeSwitcher`。Assets 面板列出全部可信 package assets，并区分当前文档引用；用户上传仍属于后续资产里程碑。History 面板操作当前编辑会话的本地 command undo/redo，服务器版本继续从顶部和移动端“版本”入口管理。
 
 后端不会在服务启动时自动同步官方模板。先显式迁移/验证 003，再由运维人员运行：
 
@@ -27,10 +27,10 @@ go run ./backend/cmd/template-sync apply --package personal-site
 2026-07-18 本地 Step 4 结果：
 
 - 新增 package matrix/accessibility：2 个文件、56 个测试通过。48 个 canonical template×theme cell 均从后端 canonical JSON 装载完整 8 路由 node tree，经真实 `BuilderCanvas`、package registry/runtime 和 memory router 挂载；逐 cell 断言 validation/render errors、routes、缺失 token、全部 node ID、theme application，以及 package 声明的最小宽度/overflow contract。happy-dom 不具备布局引擎，真实 `scrollWidth` 仍归下方 OPEN 浏览器门禁，不能用该 contract 断言替代。
-- 其余 package 测试覆盖完整 pages/presets/themes/effects/assets/output/migrations 协议、provider 唯一注册和深层独立快照、runtime 函数隔离、clone 输入独立性、完整可信元数据门禁、主题持久化与存储异常、键盘主题切换、长内容焦点、effect mount/change/unmount cleanup、reduced-motion/WebGL static fallback 和重复 mount/dispose 稳定性。
-- 前端重点回归：8 个文件、247 个测试通过；全量 `npm test` 为 33 个文件、903 个测试通过。
-- 前端 production build 通过；`BuilderEditorView` 165.22 kB（gzip 45.77 kB），`BuilderDragProvider` 93.52 kB（gzip 31.40 kB），Three.js 为独立 `three.module` chunk 734.33 kB（gzip 189.46 kB）。构建后的 WebGL manifest gate 确认四个效果可达且非 WebGL 入口不静态包含 Three.js。
-- Go 全仓、指定 7 个 package 的 race、`go vet ./...` 全部通过。
+- 其余 package 测试覆盖完整 pages/presets/themes/effects/assets/output/migrations 协议、provider 唯一注册和深层独立快照、per-require runtime factory 隔离、clone 输入独立性、完整可信元数据门禁、主题持久化与存储异常、opt-in visitor 选择器的组件级键盘事件、长内容焦点、effect mount/change/unmount cleanup、reduced-motion/WebGL static fallback 和重复 mount/dispose 稳定性。真实生成/访客宿主尚未接入该 opt-in，浏览器键盘门禁因此仍保持 OPEN。
+- 前端重点回归：8 个文件、256 个测试通过；全量 `npm test` 为 33 个文件、912 个测试通过。
+- 前端 production build 通过；`BuilderEditorView` 166.35 kB（gzip 46.19 kB），`BuilderDragProvider` 93.52 kB（gzip 31.40 kB），Three.js 为独立 `three.module` chunk 734.33 kB（gzip 189.46 kB）。构建后的 WebGL manifest gate 确认四个效果可达且非 WebGL 入口不静态包含 Three.js。
+- Go 全仓测试、全仓 race、`go vet ./...` 全部通过。
 - standalone `templates/personal-homepage-vue/source` build 通过：57 modules，入口 JS 98.45 kB（gzip 40.07 kB），CSS 22.50 kB（gzip 5.32 kB）。
 
 基线警告：npm 会提示用户级 `electron_mirror`/`electron_builder_binaries_mirror` 配置将在下一主版本失效；Vite 构建仍打印现有第三方依赖的 `use client`/PURE 注释和部分主应用 chunk 大于 500 kB 的提示。它们未使构建失败，且 Three.js 仍保持隔离。

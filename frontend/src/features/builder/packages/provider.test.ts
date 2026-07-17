@@ -12,6 +12,7 @@ import {
   MAX_INSPECTOR_LABEL_LENGTH,
   MAX_SELECT_OPTIONS,
   MAX_TEXT_FIELD_LENGTH,
+  createTemplatePackageFactory,
   TemplatePackageProvider,
 } from './provider'
 import { createTestTemplatePackage } from './testPackage'
@@ -19,14 +20,17 @@ import { createDefaultBuilderPackageProvider } from './defaultProvider'
 import type {
   EditorComponentDescriptor,
   TemplatePackage,
+  TemplatePackageFactory,
 } from './types'
 
 function createPackage(
   mutate: (templatePackage: TemplatePackage) => void = () => undefined,
-): TemplatePackage {
-  const templatePackage = createTestTemplatePackage()
-  mutate(templatePackage)
-  return templatePackage
+): TemplatePackageFactory {
+  return () => {
+    const templatePackage = createTestTemplatePackage()
+    mutate(templatePackage)
+    return templatePackage
+  }
 }
 
 function descriptor(type: string, version = 1): EditorComponentDescriptor {
@@ -106,40 +110,42 @@ function nullPrototypeDefaultProps(value: unknown): Record<string, unknown> {
 function createValuePackage(
   registeredDefaultProps: Record<string, unknown>,
   editorDefaultProps: Record<string, unknown>,
-): TemplatePackage {
-  const value = registeredDefaultProps.value
-  const valueSchema =
-    typeof value === 'number'
-      ? { kind: 'number' as const, min: -Number.MAX_VALUE, max: Number.MAX_VALUE }
-      : typeof value === 'boolean'
-        ? { kind: 'boolean' as const }
-        : { kind: 'text' as const, required: false, maxLength: 1_000 }
-  const components = new ComponentRegistry()
-  registerEditorCore(components, {
-    ...descriptor('content.value'),
-    defaultProps: registeredDefaultProps,
-    propertySchemas: { value: valueSchema },
-  })
-  components.validateConfiguration()
+): TemplatePackageFactory {
+  return () => {
+    const value = registeredDefaultProps.value
+    const valueSchema =
+      typeof value === 'number'
+        ? { kind: 'number' as const, min: -Number.MAX_VALUE, max: Number.MAX_VALUE }
+        : typeof value === 'boolean'
+          ? { kind: 'boolean' as const }
+          : { kind: 'text' as const, required: false, maxLength: 1_000 }
+    const components = new ComponentRegistry()
+    registerEditorCore(components, {
+      ...descriptor('content.value'),
+      defaultProps: registeredDefaultProps,
+      propertySchemas: { value: valueSchema },
+    })
+    components.validateConfiguration()
 
-  const protocol = createTestTemplatePackage()
-  return {
-    id: 'value-package',
-    version: '1.0.0',
-    components,
-    editorComponents: new Map([
-      [
-        'content.value',
-        {
-          ...descriptor('content.value'),
-          defaultProps: editorDefaultProps,
-          propertySchemas: { value: valueSchema },
-        },
-      ],
-    ]),
-    themeIds: ['default'],
-    catalog: protocol.catalog,
-    runtime: protocol.runtime,
+    const protocol = createTestTemplatePackage()
+    return {
+      id: 'value-package',
+      version: '1.0.0',
+      components,
+      editorComponents: new Map([
+        [
+          'content.value',
+          {
+            ...descriptor('content.value'),
+            defaultProps: editorDefaultProps,
+            propertySchemas: { value: valueSchema },
+          },
+        ],
+      ]),
+      themeIds: ['default'],
+      catalog: { ...protocol.catalog, effects: [] },
+      runtime: protocol.runtime,
+    }
   }
 }
 
@@ -158,7 +164,7 @@ describe('TemplatePackageProvider', () => {
   })
 
   it('returns independent package registries and rejects unknown IDs', () => {
-    const provider = new TemplatePackageProvider([createTestTemplatePackage()])
+    const provider = new TemplatePackageProvider([createTestTemplatePackage])
     const first = provider.require('test-package')
     const second = provider.require('test-package')
 
@@ -181,17 +187,74 @@ describe('TemplatePackageProvider', () => {
     for (const mutate of malformed) {
       const templatePackage = createTestTemplatePackage()
       mutate(templatePackage)
-      expect(() => new TemplatePackageProvider([templatePackage])).toThrow(/Invalid catalog/)
+      expect(() => new TemplatePackageProvider([() => templatePackage])).toThrow(/Invalid catalog/)
     }
   })
 
   it('rejects accessor catalogs and runtime objects with extra mutable state', () => {
     const accessor = createTestTemplatePackage()
     Object.defineProperty(accessor.catalog, 'pages', { get: () => [], enumerable: true })
-    expect(() => new TemplatePackageProvider([accessor])).toThrow(/Invalid catalog/)
+    expect(() => new TemplatePackageProvider([() => accessor])).toThrow(/Invalid catalog/)
     const stateful = createTestTemplatePackage()
     ;(stateful.runtime.effects as unknown as Record<string, unknown>).cache = new Map()
-    expect(() => new TemplatePackageProvider([stateful])).toThrow(/Invalid runtime/)
+    expect(() => new TemplatePackageProvider([() => stateful])).toThrow(/Invalid runtime/)
+  })
+
+  it('accepts an existing dotted component type in compatibleComponents', () => {
+    expect(() => new TemplatePackageProvider([createTestTemplatePackage])).not.toThrow()
+  })
+
+  it.each([
+    ['missing component', (value: TemplatePackage) => { value.catalog.effects[0]!.compatibleComponents = ['content.missing'] }, /catalog descriptor/i],
+    ['duplicate compatible component', (value: TemplatePackage) => { value.catalog.effects[0]!.compatibleComponents = ['content.hero', 'content.hero'] }, /catalog descriptor/i],
+    ['self conflict', (value: TemplatePackage) => { value.catalog.effects[0]!.conflicts = ['scroll-reveal'] }, /catalog descriptor/i],
+    ['duplicate conflict', (value: TemplatePackage) => { value.catalog.effects[1]!.conflicts = ['shader-gradient', 'shader-gradient'] }, /catalog descriptor/i],
+    ['component-to-effect mismatch', (value: TemplatePackage) => { value.catalog.effects[0]!.compatibleComponents = [] }, /compatibility mismatch/i],
+    ['effect-to-component mismatch', (value: TemplatePackage) => { value.catalog.effects[0]!.compatibleComponents = ['content.hero', 'layout.container'] }, /compatibility mismatch/i],
+  ] as const)('rejects %s cross-reference metadata', (_name, mutate, error) => {
+    expect(() => new TemplatePackageProvider([createPackage(mutate)])).toThrow(error)
+  })
+
+  it('creates opaque runtime functions and closure state independently for every require', () => {
+    const opaque = Symbol('opaque-runtime-state')
+    const provider = new TemplatePackageProvider([() => {
+      const templatePackage = createTestTemplatePackage()
+      let applyCalls = 0
+      const apply = ((root: HTMLElement, themeId: string) => {
+        applyCalls += 1
+        root.dataset.runtimeCalls = String(applyCalls)
+        root.dataset.theme = themeId
+        return { dispose: () => undefined }
+      }) as TemplatePackage['runtime']['themes']['apply'] & Record<PropertyKey, unknown>
+      Object.defineProperty(apply, 'hiddenState', { value: { owner: 'factory-call' }, writable: true })
+      apply[opaque] = { owner: 'factory-call' }
+      templatePackage.runtime.themes.apply = apply
+      return templatePackage
+    }])
+
+    const first = provider.require('test-package')
+    const second = provider.require('test-package')
+    const firstRoot = { dataset: {} } as unknown as HTMLElement
+    const secondRoot = { dataset: {} } as unknown as HTMLElement
+    first.runtime.themes.apply(firstRoot, 'default')
+    first.runtime.themes.apply(firstRoot, 'default')
+    second.runtime.themes.apply(secondRoot, 'default')
+    expect(firstRoot.dataset.runtimeCalls).toBe('2')
+    expect(secondRoot.dataset.runtimeCalls).toBe('1')
+    expect(first.runtime.themes.apply).not.toBe(second.runtime.themes.apply)
+    expect((first.runtime.themes.apply as unknown as Record<PropertyKey, unknown>).hiddenState)
+      .not.toBe((second.runtime.themes.apply as unknown as Record<PropertyKey, unknown>).hiddenState)
+    expect((first.runtime.themes.apply as unknown as Record<PropertyKey, unknown>)[opaque])
+      .not.toBe((second.runtime.themes.apply as unknown as Record<PropertyKey, unknown>)[opaque])
+  })
+
+  it('fails closed when a package factory reuses runtime capabilities', () => {
+    const sharedRuntime = createTestTemplatePackage().runtime
+    const provider = new TemplatePackageProvider([() => ({
+      ...createTestTemplatePackage(),
+      runtime: sharedRuntime,
+    })])
+    expect(() => provider.require('test-package')).toThrow(/reused a runtime capability/)
   })
 
   it('rejects duplicate and invalid package IDs', () => {
@@ -199,7 +262,7 @@ describe('TemplatePackageProvider', () => {
 
     expect(
       () =>
-        new TemplatePackageProvider([first, createTestTemplatePackage()]),
+        new TemplatePackageProvider([() => first, createTestTemplatePackage]),
     ).toThrow('Duplicate template package ID test-package')
     expect(
       () =>
@@ -517,7 +580,7 @@ describe('TemplatePackageProvider', () => {
       components.validateConfiguration()
       const protocol = createTestTemplatePackage()
       new TemplatePackageProvider([
-        {
+        () => ({
           id: 'versioned-package',
           version: '1.0.0',
           components,
@@ -527,7 +590,7 @@ describe('TemplatePackageProvider', () => {
           themeIds: ['default'],
           catalog: protocol.catalog,
           runtime: protocol.runtime,
-        },
+        }),
       ])
     }).toThrow(
       'Package versioned-package cannot expose multiple versions of component type content.card',
@@ -739,7 +802,7 @@ describe('TemplatePackageProvider', () => {
   })
 
   it('returns independent inspector target metadata', () => {
-    const provider = new TemplatePackageProvider([createTestTemplatePackage()])
+    const provider = new TemplatePackageProvider([createTestTemplatePackage])
     const first = provider.require('test-package')
     const second = provider.require('test-package')
     const firstTarget = first.editorComponents.get('content.hero')!.inspector[0]!.target
@@ -919,7 +982,9 @@ describe('TemplatePackageProvider', () => {
 
   it('snapshots constructor input before callers can mutate it', () => {
     const source = createTestTemplatePackage()
-    const provider = new TemplatePackageProvider([source])
+    const provider = new TemplatePackageProvider([
+      createTemplatePackageFactory(source, () => createTestTemplatePackage().runtime),
+    ])
 
     source.version = '9.9.9'
     source.themeIds = ['mutated']
@@ -949,7 +1014,7 @@ describe('TemplatePackageProvider', () => {
   })
 
   it('defensively clones every mutable value returned by require', () => {
-    const provider = new TemplatePackageProvider([createTestTemplatePackage()])
+    const provider = new TemplatePackageProvider([createTestTemplatePackage])
     const first = provider.require('test-package')
 
     first.version = '9.9.9'
@@ -987,7 +1052,7 @@ describe('TemplatePackageProvider', () => {
   })
 
   it('loads the deterministic preview component', async () => {
-    const provider = new TemplatePackageProvider([createTestTemplatePackage()])
+    const provider = new TemplatePackageProvider([createTestTemplatePackage])
     const preview = await provider
       .require('test-package')
       .editorComponents.get('content.hero')!

@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { personalSiteBusinessDescriptors } from '../components/registry'
+import { personalSiteComponentRegistry } from '../components/registry'
 import {
   PERSONAL_EFFECT_IDS,
   createPersonalEffectRegistry,
@@ -130,7 +130,7 @@ describe('personal effect registry', () => {
     const registry = createPersonalEffectRegistry()
     expect(registry.list().map((effect) => effect.id)).toEqual(EXPECTED_IDS)
 
-    const descriptors = personalSiteBusinessDescriptors()
+    const descriptors = personalSiteComponentRegistry().list()
     const expected = new Map(EXPECTED_IDS.map((id) => [id, [] as string[]]))
     for (const component of descriptors) {
       for (const effectId of component.allowedEffects) expected.get(effectId as PersonalEffectId)!.push(component.type)

@@ -147,7 +147,7 @@ function createPackageEffectRuntime(): PackageEffectRuntime {
 }
 
 function buildCatalog(): PersonalSiteCatalog {
-  const components = personalSiteBusinessDescriptors()
+  const components = personalSiteComponentRegistry().list()
   const effects = createPersonalEffectRegistry().list()
   const catalog: PersonalSiteCatalog = {
     packageId: PACKAGE_ID,

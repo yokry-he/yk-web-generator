@@ -12,6 +12,7 @@ import type {
   TemplatePackageCatalog,
   TemplatePackageRuntime,
   TemplatePackage,
+  TemplatePackageFactory,
 } from './types'
 
 const STABLE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -710,7 +711,7 @@ function cloneAndValidatePackage(source: TemplatePackage): TemplatePackage {
     }
   }
 
-  const catalog = cloneAndValidateCatalog(source.catalog, packageId, themeIds)
+  const catalog = cloneAndValidateCatalog(source.catalog, packageId, themeIds, components)
   const runtime = cloneAndValidateRuntime(source.runtime, packageId)
 
   return {
@@ -728,6 +729,7 @@ function cloneAndValidateCatalog(
   source: TemplatePackageCatalog,
   packageId: string,
   themeIds: readonly string[],
+  components: ComponentRegistry,
 ): TemplatePackageCatalog {
   let catalog: TemplatePackageCatalog
   try { catalog = clonePlainJson(source, 'catalog') as unknown as TemplatePackageCatalog } catch {
@@ -763,6 +765,7 @@ function cloneAndValidateCatalog(
   const assetIds = catalog.assets.map((asset) => asset.id)
   const migrationIds = catalog.migrations.map((migration) => migration.id)
   const allUnique = (values: readonly string[]) => new Set(values).size === values.length
+  const componentTypes = new Set(components.list().map((component) => component.type))
   if (catalog.pages.some((page) => !STABLE_ID.test(page.key) || !isNonEmptyString(page.route) || !page.route.startsWith('/') || !isNonEmptyString(page.title)) ||
     !allUnique(pageKeys) || !allUnique(pageRoutes) ||
     catalog.presets.some((preset) => !STABLE_ID.test(preset.id) || !isNonEmptyString(preset.name) || !isRecord(preset.content)) ||
@@ -771,8 +774,10 @@ function cloneAndValidateCatalog(
       (theme.backgroundEffect !== null && (!isNonEmptyString(theme.backgroundEffect) || !effectIds.includes(theme.backgroundEffect))) || !isRecord(theme.tokens) ||
       Object.values(theme.tokens).some((token) => !isNonEmptyString(token))) ||
     catalog.effects.some((effect) => !STABLE_ID.test(effect.id) || !['motion', 'dom', 'webgl'].includes(effect.runtime) ||
-      !Array.isArray(effect.compatibleComponents) || effect.compatibleComponents.some((id: string) => !STABLE_ID.test(id)) ||
-      !Array.isArray(effect.conflicts) || effect.conflicts.some((id: string) => !effectIds.includes(id)) ||
+      !Array.isArray(effect.compatibleComponents) || effect.compatibleComponents.some((id: string) => !isNonEmptyString(id) || !componentTypes.has(id)) ||
+      !allUnique(effect.compatibleComponents) ||
+      !Array.isArray(effect.conflicts) || effect.conflicts.some((id: string) => !effectIds.includes(id) || id === effect.id) ||
+      !allUnique(effect.conflicts) ||
       !isNonEmptyString(effect.fallback) || ![1, 2, 3].includes(effect.performanceTier)) ||
     !allUnique(effectIds) ||
     catalog.assets.some((asset) => !STABLE_ID.test(asset.id) || !isNonEmptyString(asset.path) || !asset.path.startsWith('/') || !isNonEmptyString(asset.kind)) ||
@@ -784,6 +789,20 @@ function cloneAndValidateCatalog(
     !isNonEmptyString(catalog.output.entry) || !Number.isSafeInteger(catalog.output.minimumViewportWidth) ||
     catalog.output.minimumViewportWidth < 1 || catalog.output.horizontalOverflow !== 'contained') {
     throw new Error(`Invalid catalog descriptor for package ${packageId}`)
+  }
+  const compatibleEffectsByComponent = new Map<string, Set<string>>()
+  for (const componentType of componentTypes) compatibleEffectsByComponent.set(componentType, new Set())
+  for (const effect of catalog.effects) {
+    for (const componentType of effect.compatibleComponents) {
+      compatibleEffectsByComponent.get(componentType)!.add(effect.id)
+    }
+  }
+  for (const component of components.list()) {
+    const declared = new Set(component.allowedEffects)
+    const compatible = compatibleEffectsByComponent.get(component.type)!
+    if (declared.size !== compatible.size || [...declared].some((effectId) => !compatible.has(effectId))) {
+      throw new Error(`Package ${packageId} effect compatibility mismatch for component ${component.type}`)
+    }
   }
   return catalog
 }
@@ -825,25 +844,13 @@ function cloneAndValidateRuntime(
     !isRecord(source.themes) || Object.getPrototypeOf(source.themes) !== Object.prototype || Object.keys(source.themes).sort().join('|') !== 'apply|createPreference' ||
     !isRecord(source.effects) || Object.getPrototypeOf(source.effects) !== Object.prototype || Object.keys(source.effects).join('|') !== 'resolve' ||
     typeof source.themes.apply !== 'function' || typeof source.themes.createPreference !== 'function' ||
-    typeof source.effects.resolve !== 'function' ||
-    [source.themes.apply, source.themes.createPreference, source.effects.resolve].some((method) => Object.keys(method).length > 0)) {
+    typeof source.effects.resolve !== 'function') {
     throw new Error(`Invalid runtime for package ${packageId}`)
   }
-  const apply = source.themes.apply
-  const createPreference = source.themes.createPreference
-  const resolve = source.effects.resolve
-  return {
-    themes: {
-      apply: (root, themeId) => Reflect.apply(apply, undefined, [root, themeId]),
-      createPreference: (options) => Reflect.apply(createPreference, undefined, [options]),
-    },
-    effects: {
-      resolve: (componentId, effectIds, capabilities) => Reflect.apply(resolve, undefined, [componentId, [...effectIds], { ...capabilities }]),
-    },
-  }
+  return source
 }
 
-function clonePackage(source: TemplatePackage): TemplatePackage {
+function clonePackage(source: TemplatePackage, runtime: TemplatePackageRuntime): TemplatePackage {
   return {
     id: source.id,
     version: source.version,
@@ -856,29 +863,78 @@ function clonePackage(source: TemplatePackage): TemplatePackage {
     ),
     themeIds: [...source.themeIds],
     catalog: structuredClone(source.catalog),
-    runtime: cloneAndValidateRuntime(source.runtime, source.id),
+    runtime,
   }
 }
 
-/** Owns validated template-package snapshots for editor sessions. */
-export class TemplatePackageProvider {
-  readonly #packages = new Map<string, TemplatePackage>()
+interface RegisteredPackage {
+  snapshot: TemplatePackage
+  factory: TemplatePackageFactory
+  runtimeCapabilities: WeakSet<object>
+  runtimeFunctions: WeakSet<Function>
+}
 
-  constructor(packages: readonly TemplatePackage[]) {
-    for (const source of packages) {
+/**
+ * Explicit bridge for legacy callers that already own package metadata.
+ * Runtime cloning is intentionally unsupported: callers must provide a trusted
+ * loader that creates a new capability for every invocation.
+ */
+export function createTemplatePackageFactory(
+  source: TemplatePackage,
+  createRuntime: () => TemplatePackageRuntime,
+): TemplatePackageFactory {
+  if (typeof createRuntime !== 'function') throw new Error('Invalid template package runtime factory')
+  return () => ({ ...source, runtime: createRuntime() })
+}
+
+function runtimeIdentities(runtime: TemplatePackageRuntime): { objects: object[]; functions: Function[] } {
+  return {
+    objects: [runtime, runtime.themes, runtime.effects],
+    functions: [runtime.themes.apply, runtime.themes.createPreference, runtime.effects.resolve],
+  }
+}
+
+function claimFreshRuntime(registered: RegisteredPackage, runtime: TemplatePackageRuntime): void {
+  const identities = runtimeIdentities(runtime)
+  if (identities.objects.some((value) => registered.runtimeCapabilities.has(value)) ||
+    identities.functions.some((value) => registered.runtimeFunctions.has(value))) {
+    throw new Error(`Package ${registered.snapshot.id} factory reused a runtime capability`)
+  }
+  for (const value of identities.objects) registered.runtimeCapabilities.add(value)
+  for (const value of identities.functions) registered.runtimeFunctions.add(value)
+}
+
+/** Owns validated static snapshots and loads a fresh trusted runtime per editor session. */
+export class TemplatePackageProvider {
+  readonly #packages = new Map<string, RegisteredPackage>()
+
+  constructor(packages: readonly TemplatePackageFactory[]) {
+    for (const factory of packages) {
+      if (typeof factory !== 'function') throw new Error('Invalid template package factory')
+      const source = factory()
       const snapshot = cloneAndValidatePackage(source)
       if (this.#packages.has(snapshot.id)) {
         throw new Error(`Duplicate template package ID ${snapshot.id}`)
       }
-      this.#packages.set(snapshot.id, snapshot)
+      const registered: RegisteredPackage = {
+        snapshot,
+        factory,
+        runtimeCapabilities: new WeakSet(),
+        runtimeFunctions: new WeakSet(),
+      }
+      claimFreshRuntime(registered, source.runtime)
+      this.#packages.set(snapshot.id, registered)
     }
   }
 
   require(id: string): TemplatePackage {
-    const templatePackage = this.#packages.get(id)
-    if (templatePackage === undefined) {
+    const registered = this.#packages.get(id)
+    if (registered === undefined) {
       throw new Error(`Unsupported template package ${id}`)
     }
-    return clonePackage(templatePackage)
+    const loaded = registered.factory()
+    const runtime = cloneAndValidateRuntime(loaded.runtime, registered.snapshot.id)
+    claimFreshRuntime(registered, runtime)
+    return clonePackage(registered.snapshot, runtime)
   }
 }

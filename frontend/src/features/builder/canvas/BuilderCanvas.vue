@@ -143,11 +143,30 @@ function mountThemePreference(): void {
   selectedThemePreference.value = themePreference.preference
 }
 
-function selectTheme(event: Event): void {
-  const value = (event.currentTarget as HTMLSelectElement).value
+function applyThemePreference(value: string): void {
   themePreference?.select(value)
   selectedThemePreference.value = value
   if (value !== 'follow-system') emit('apply-theme', value)
+}
+
+function selectTheme(event: Event): void {
+  applyThemePreference((event.currentTarget as HTMLSelectElement).value)
+}
+
+function handleThemeKeydown(event: KeyboardEvent): void {
+  const supported = ['Home', 'End', 'ArrowUp', 'ArrowDown']
+  if (!supported.includes(event.key)) return
+  event.preventDefault()
+  const options = themeOptions.value
+  const current = Math.max(0, options.findIndex((theme) => theme.id === selectedThemePreference.value))
+  const next = event.key === 'Home'
+    ? 0
+    : event.key === 'End'
+      ? options.length - 1
+      : event.key === 'ArrowUp'
+        ? Math.max(0, current - 1)
+        : Math.min(options.length - 1, current + 1)
+  applyThemePreference(options[next]!.id)
 }
 
 function selectedElement(): HTMLElement | undefined {
@@ -249,6 +268,7 @@ onBeforeUnmount(() => {
           class="builder-canvas__theme-select"
           :value="selectedThemePreference"
           :aria-label="builderT('builder.theme.switcher')"
+          @keydown="handleThemeKeydown"
           @change="selectTheme"
         >
           <option v-for="theme in themeOptions" :key="theme.id" :value="theme.id">{{ theme.name }}</option>

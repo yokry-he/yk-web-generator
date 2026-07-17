@@ -77,7 +77,20 @@ export function createTestTemplatePackage(): TemplatePackage {
       pages: [{ key: 'home', route: '/', title: 'Home' }],
       presets: [],
       themes: [{ id: 'default', name: 'Default', mode: 'light', motionScale: 1, backgroundEffect: null, tokens: {} }],
-      effects: [],
+      effects: [
+        {
+          id: 'scroll-reveal', runtime: 'motion', compatibleComponents: ['content.hero'], conflicts: [],
+          fallback: 'Hero content remains visible.', performanceTier: 1,
+        },
+        {
+          id: 'particle-field', runtime: 'webgl', compatibleComponents: ['content.hero'], conflicts: ['shader-gradient'],
+          fallback: 'Hero content remains visible.', performanceTier: 3,
+        },
+        {
+          id: 'shader-gradient', runtime: 'webgl', compatibleComponents: ['content.hero'], conflicts: ['particle-field'],
+          fallback: 'Hero content remains visible.', performanceTier: 3,
+        },
+      ],
       assets: [],
       output: { routes: ['/'], entry: 'src/main.ts', minimumViewportWidth: 320, horizontalOverflow: 'contained' },
       migrations: [],

@@ -217,9 +217,9 @@ describe('BuilderCanvas', () => {
 
     const selectElement = wrapper.get('[data-theme-switcher] select')
     ;(selectElement.element as HTMLSelectElement).focus()
-    await selectElement.trigger('keydown', { key: 'Home' })
-    await selectElement.setValue('default')
+    await selectElement.trigger('keydown', { key: 'ArrowUp' })
     expect(document.activeElement).toBe(selectElement.element)
+    expect((selectElement.element as HTMLSelectElement).value).toBe('default')
     expect(select).toHaveBeenCalledWith('default')
     expect(wrapper.emitted('apply-theme')?.[0]).toEqual(['default'])
     wrapper.unmount()

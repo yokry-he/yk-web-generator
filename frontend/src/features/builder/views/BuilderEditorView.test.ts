@@ -133,7 +133,7 @@ function apiClient(initial = envelope()): BuilderApiClient {
 function runtime(api: BuilderApiClient, featureEnabled = true, storage: RecoveryStorage = memoryRecoveryStorage()): BuilderEditorRuntime {
   return {
     createApiClient: vi.fn(() => api),
-    packageProvider: new TemplatePackageProvider([createTestTemplatePackage()]),
+    packageProvider: new TemplatePackageProvider([createTestTemplatePackage]),
     storage,
     featureEnabled,
   }
@@ -376,11 +376,14 @@ describe('responsive builder workspace', () => {
   it('shows every trusted package asset and distinguishes document references', async () => {
     const initial = envelope()
     initial.document.assetIds = ['used-asset']
-    const templatePackage = createTestTemplatePackage()
-    templatePackage.catalog.assets = [
-      { id: 'used-asset', path: '/package/used.svg', kind: 'image' },
-      { id: 'available-asset', path: '/package/available.svg', kind: 'image' },
-    ]
+    const templatePackage = () => {
+      const value = createTestTemplatePackage()
+      value.catalog.assets = [
+        { id: 'used-asset', path: '/package/used.svg', kind: 'image' },
+        { id: 'available-asset', path: '/package/available.svg', kind: 'image' },
+      ]
+      return value
+    }
     const selectedRuntime = runtime(apiClient(initial))
     selectedRuntime.packageProvider = new TemplatePackageProvider([templatePackage])
     const wrapper = mountView({ runtime: selectedRuntime })
@@ -396,12 +399,15 @@ describe('responsive builder workspace', () => {
 
   it('applies a rail theme to the authoritative document and canvas immediately', async () => {
     localStorage.setItem('yk.personal-site.theme', 'default')
-    const templatePackage = createTestTemplatePackage()
-    templatePackage.themeIds = ['default', 'alternate']
-    templatePackage.catalog.themes = [
-      ...templatePackage.catalog.themes,
-      { id: 'alternate', name: 'Alternate', mode: 'dark', motionScale: 1, backgroundEffect: null, tokens: {} },
-    ]
+    const templatePackage = () => {
+      const value = createTestTemplatePackage()
+      value.themeIds = ['default', 'alternate']
+      value.catalog.themes = [
+        ...value.catalog.themes,
+        { id: 'alternate', name: 'Alternate', mode: 'dark', motionScale: 1, backgroundEffect: null, tokens: {} },
+      ]
+      return value
+    }
     const selectedRuntime = runtime(apiClient())
     selectedRuntime.packageProvider = new TemplatePackageProvider([templatePackage])
     const wrapper = mountView({ runtime: selectedRuntime })

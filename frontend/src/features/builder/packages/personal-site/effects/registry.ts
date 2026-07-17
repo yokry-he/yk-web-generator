@@ -1,4 +1,4 @@
-import { personalSiteBusinessDescriptors } from '../components/registry'
+import { personalSiteComponentRegistry } from '../components/registry'
 import {
   PERSONAL_EFFECT_ID_VALUES,
   type EffectCapabilities,
@@ -146,7 +146,7 @@ function staticLoader(): Promise<EffectControllerFactory> {
 
 export function createPersonalEffectRegistry(): PersonalEffectRegistry {
   const compatibility = new Map(PERSONAL_EFFECT_IDS.map((id) => [id, [] as string[]]))
-  const components = personalSiteBusinessDescriptors()
+  const components = personalSiteComponentRegistry().list()
   const knownComponents = new Set(components.map((component) => component.type))
   for (const component of components) {
     for (const effectId of component.allowedEffects) {

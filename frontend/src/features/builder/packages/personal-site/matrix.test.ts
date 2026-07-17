@@ -232,7 +232,7 @@ describe('personal-site package integration', () => {
   })
 
   it('registers once and returns independently owned package snapshots', () => {
-    const provider = new TemplatePackageProvider([createPersonalSitePackage()])
+    const provider = new TemplatePackageProvider([createPersonalSitePackage])
     const first = provider.require('personal-site')
     const second = provider.require('personal-site')
 
@@ -243,8 +243,8 @@ describe('personal-site package integration', () => {
     expect(first.catalog.themes[0]!.tokens).not.toBe(second.catalog.themes[0]!.tokens)
     expect(first.themeIds).toEqual(PERSONAL_THEMES.map((theme) => theme.id))
     expect(() => new TemplatePackageProvider([
-      createPersonalSitePackage(),
-      createPersonalSitePackage(),
+      createPersonalSitePackage,
+      createPersonalSitePackage,
     ])).toThrow('Duplicate template package ID personal-site')
   })
 

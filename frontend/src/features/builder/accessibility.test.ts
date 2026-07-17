@@ -122,7 +122,7 @@ function mountWorkspace(options: { width?: number; configure?: (document: Builde
   } as unknown as BuilderApiClient
   const runtime: BuilderEditorRuntime = {
     createApiClient: () => api,
-    packageProvider: new TemplatePackageProvider([createTestTemplatePackage()]),
+    packageProvider: new TemplatePackageProvider([createTestTemplatePackage]),
     storage: memoryRecoveryStorage(),
     featureEnabled: true,
   }

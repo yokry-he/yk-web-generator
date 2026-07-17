@@ -158,3 +158,6 @@ export interface TemplatePackage {
   catalog: TemplatePackageCatalog
   runtime: TemplatePackageRuntime
 }
+
+/** Trusted loader boundary. Every call must create a fresh runtime capability. */
+export type TemplatePackageFactory = () => TemplatePackage
