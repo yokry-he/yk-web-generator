@@ -90,4 +90,3 @@ export interface PersonalEffectRegistry {
     capabilities?: EffectCapabilities,
   ): readonly ResolvedPersonalEffect[]
 }
-

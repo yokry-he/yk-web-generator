@@ -86,4 +86,3 @@ export function restoreStyle(
   if (original === '') root.style.removeProperty(property)
   else root.style.setProperty(property, original)
 }
-
