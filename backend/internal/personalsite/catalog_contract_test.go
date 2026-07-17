@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"yk-web-generator/backend/internal/builder"
@@ -197,12 +198,56 @@ func TestCatalogContractLocksCanonicalHashesAndBudgets(t *testing.T) {
 		t.Fatalf("LoadCatalog() error = %v", err)
 	}
 	for _, template := range catalog.Templates {
-		if bytes.Contains(template.CanonicalJSON, []byte("/personal-site/")) {
-			t.Fatalf("template %s references a package asset before the asset manifest exists", template.Slug)
+		if bytes.Contains(template.CanonicalJSON, []byte("personal-site-placeholder")) {
+			t.Fatalf("template %s contains a deferred package asset placeholder", template.Slug)
 		}
 		if template.NodeCount > MaxTemplateNodes || template.MaxDepth > MaxTemplateDepth || template.ByteSize > MaxTemplateBytes {
 			t.Fatalf("template %s exceeds budget: bytes=%d nodes=%d depth=%d", template.Slug, template.ByteSize, template.NodeCount, template.MaxDepth)
 		}
+	}
+}
+
+func TestCatalogContractLoadsVerifiedPackageAssets(t *testing.T) {
+	catalog, err := LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Assets) != 8 {
+		t.Fatalf("asset count = %d, want 8", len(catalog.Assets))
+	}
+	known := map[string]bool{}
+	referenced := map[string]bool{}
+	for _, asset := range catalog.Assets {
+		if known[asset.ID] || asset.Path != "/personal-site/v1/assets/"+asset.ID+".svg" || asset.StorageKey != "personal-site/v1/assets/"+asset.ID+".svg" {
+			t.Fatalf("invalid or duplicate asset: %#v", asset)
+		}
+		if asset.MIMEType != "image/svg+xml" || asset.ByteSize < 1 || asset.ByteSize > MaxAssetBytes || asset.Width < 1 || asset.Height < 1 || asset.Alt == "" || asset.License == "" || asset.LicenseSource == "" {
+			t.Fatalf("incomplete asset metadata: %#v", asset)
+		}
+		known[asset.ID] = true
+	}
+	for _, template := range catalog.Templates {
+		for _, id := range template.Document.AssetIDs {
+			if !known[id] {
+				t.Fatalf("template %s references unknown asset %s", template.Slug, id)
+			}
+			referenced[id] = true
+		}
+	}
+	if len(referenced) != len(known) {
+		t.Fatalf("referenced assets = %v, known = %v", referenced, known)
+	}
+}
+
+func TestCatalogContractRejectsAssetManifestUnknownFieldsAndTraversal(t *testing.T) {
+	valid := []byte(`{"assets":[],"packageId":"personal-site","packageVersion":"1.0.0","rogue":true}`)
+	var manifest assetManifest
+	if err := decodeAssetManifestExact(valid, &manifest); err == nil {
+		t.Fatal("unknown asset manifest field was accepted")
+	}
+	asset := PackageAsset{ID: "safe", Path: "/personal-site/v1/assets/../escape.svg", StorageKey: "personal-site/v1/assets/safe.svg", SHA256: strings.Repeat("a", 64), MIMEType: "image/svg+xml", Width: 1, Height: 1, ByteSize: 1, License: "Project-authored; test", LicenseSource: "yk-web-generator; no third-party media", Alt: "Safe", PerformanceTier: 1}
+	if err := validatePackageAssets([]PackageAsset{asset}, "1.0.0"); err == nil {
+		t.Fatal("traversing package asset path was accepted")
 	}
 }
 
@@ -222,9 +267,6 @@ func TestCatalogContractRejectsUnknownMetadata(t *testing.T) {
 func TestCatalogContractRejectsEscapedRawHTML(t *testing.T) {
 	if err := rejectUnsafeJSON([]byte(`{"content":"\u003cstrong\u003eunsafe\u003c/strong\u003e"}`)); err == nil {
 		t.Fatal("Unicode-escaped raw HTML was accepted")
-	}
-	if err := rejectUnsafeJSON([]byte(`{"asset":"/personal-site/assets/untracked.svg"}`)); err == nil {
-		t.Fatal("package asset reference without a manifest was accepted")
 	}
 }
 

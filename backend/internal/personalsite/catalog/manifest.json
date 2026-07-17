@@ -1,41 +1,43 @@
 {
+  "assetsFile": "assets.json",
+  "assetsSha256": "790d701b66aa3d63d638262357855841836f0a13c433adc8ad4bf2695a71be4c",
   "packageId": "personal-site",
   "packageVersion": "1.0.0",
   "templates": [
     {
       "file": "templates/technical-vanguard.json",
       "id": "official-template-01-technical-vanguard",
-      "sha256": "bcd9b239961a5349d4e18d56515561b4c69095055aaf07db40fe850a4186985a",
+      "sha256": "7a6f1dcb412b63ccbebada35b38105beb7976ae9d1a0ef279bbc77461bfd64e1",
       "slug": "technical-vanguard"
     },
     {
       "file": "templates/open-source-builder.json",
       "id": "official-template-02-open-source-builder",
-      "sha256": "17f087446c902088f7e4f7b31c64080a93a8df85b003f39e6f2712b78fab51d6",
+      "sha256": "6bd58d68e7d6a454a1ff87b90b7b1375030a5cf70b2c23a7f7b6099872a153f7",
       "slug": "open-source-builder"
     },
     {
       "file": "templates/indie-creator.json",
       "id": "official-template-03-indie-creator",
-      "sha256": "678bbde1d8e659420719620afea6e5ae3086c68c53c25ca515e19a01ce90c2e3",
+      "sha256": "fb3c4321342f05f9ea1090a2a8026d7134f47686167d40f9eb89d16fb572e94f",
       "slug": "indie-creator"
     },
     {
       "file": "templates/digital-atelier.json",
       "id": "official-template-04-digital-atelier",
-      "sha256": "61155b349daa301adef1845b9da3497326acac7f8e07a4c18760cad4b0367dc3",
+      "sha256": "4e48e1a0355a3a30260aad4ca5d3e0ea2f2c20e526afbc7aedf324de9dd24659",
       "slug": "digital-atelier"
     },
     {
       "file": "templates/design-engineer-portfolio.json",
       "id": "official-template-05-design-engineer-portfolio",
-      "sha256": "7b2905fd659cfc94ef74e118790a5de644b7f1d34933c204bf38ec1a0f9abbf8",
+      "sha256": "7608913c80043fb18ad3ca92f03875e88731c81b47aceb489aeeef7bc68c3e44",
       "slug": "design-engineer-portfolio"
     },
     {
       "file": "templates/creative-archive.json",
       "id": "official-template-06-creative-archive",
-      "sha256": "9faa54498115d6ecf9bf92ff900110ead28d43abca692154aedbdb5a29c7cc77",
+      "sha256": "036aae975c12470bbc49da91c553878ffb38316fa4b88ffaae3b8341e1014cbd",
       "slug": "creative-archive"
     }
   ]

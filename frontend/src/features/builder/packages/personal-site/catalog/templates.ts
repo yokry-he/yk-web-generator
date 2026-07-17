@@ -5,6 +5,7 @@ import digitalAtelierRaw from '../../../../../../../backend/internal/personalsit
 import indieCreatorRaw from '../../../../../../../backend/internal/personalsite/catalog/templates/indie-creator.json?raw'
 import openSourceBuilderRaw from '../../../../../../../backend/internal/personalsite/catalog/templates/open-source-builder.json?raw'
 import technicalVanguardRaw from '../../../../../../../backend/internal/personalsite/catalog/templates/technical-vanguard.json?raw'
+import assetManifestRaw from '../../../../../../../backend/internal/personalsite/catalog/assets.json?raw'
 
 import type { BuilderDocument, BuilderNode } from '../../../core/types'
 import { validateBuilderDocument } from '../../../core/validation'
@@ -15,6 +16,7 @@ import {
   PERSONAL_SITE_BUSINESS_COMPONENT_IDS,
   personalSiteComponentRegistry,
 } from '../components/registry'
+import { loadPackageAssets } from './assets'
 
 export const OFFICIAL_TEMPLATE_SLUGS = Object.freeze([
   'technical-vanguard',
@@ -59,6 +61,8 @@ interface ManifestEntry {
 }
 
 interface Manifest {
+  assetsFile: 'assets.json'
+  assetsSha256: string
   packageId: 'personal-site'
   packageVersion: string
   templates: ManifestEntry[]
@@ -69,7 +73,7 @@ const TEMPLATE_FIELDS = [
   'id', 'name', 'packageId', 'packageVersion', 'recommendedThemeIds', 'slug', 'templateVersion',
 ] as const
 const COVER_FIELDS = ['alt', 'componentType', 'kind'] as const
-const MANIFEST_FIELDS = ['packageId', 'packageVersion', 'templates'] as const
+const MANIFEST_FIELDS = ['assetsFile', 'assetsSha256', 'packageId', 'packageVersion', 'templates'] as const
 const MANIFEST_ENTRY_FIELDS = ['file', 'id', 'sha256', 'slug'] as const
 const MAX_TEMPLATE_BYTES = 128 * 1024
 const MAX_TEMPLATE_NODES = 128
@@ -79,6 +83,10 @@ const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const SHA256 = /^[a-f0-9]{64}$/
 const SAFE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const UNSAFE_TEXT = /<\/?[a-z][^>]*>|javascript\s*:|data\s*:\s*text\/html/i
+const PACKAGE_ASSETS = loadPackageAssets()
+const PACKAGE_ASSET_IDS = new Set(PACKAGE_ASSETS.map((asset) => asset.id))
+const PACKAGE_ASSET_ID_BY_PATH = new Map(PACKAGE_ASSETS.map((asset) => [asset.path, asset.id]))
+const ASSET_PROPERTY_KEYS = new Set(['avatar', 'image', 'poster', 'src'])
 
 const templateRawBySlug: Readonly<Record<string, string>> = Object.freeze({
   'technical-vanguard': technicalVanguardRaw,
@@ -139,7 +147,7 @@ function cloneOwnedJson(value: unknown, context: string): unknown {
     if (entries > 20_000 || depth > 64) throw new Error(`${context} exceeds safe JSON budget`)
     if (typeof current === 'string') {
       if (UNSAFE_TEXT.test(current)) throw new Error(`${path} contains unsafe content`)
-      if (current.startsWith('/personal-site/')) throw new Error(`${path} package asset reference is unavailable before the asset manifest exists`)
+      if (current.startsWith('/personal-site/') && !PACKAGE_ASSET_ID_BY_PATH.has(current)) throw new Error(`${path} package asset reference is unavailable in the asset manifest`)
       return current
     }
     if (current === null || typeof current === 'boolean') return current
@@ -211,6 +219,40 @@ function validateNodeBudgets(document: BuilderDocument, context: string): void {
       for (let index = children.length - 1; index >= 0; index -= 1) work.push({ node: children[index]!, depth: depth + 1 })
     }
   }
+}
+
+function collectAssetValue(value: unknown, key: string, output: string[], seen: Set<string>, context: string): void {
+  if (typeof value === 'string') {
+    const id = PACKAGE_ASSET_ID_BY_PATH.get(value)
+    if (id !== undefined && !seen.has(id)) {
+      seen.add(id)
+      output.push(id)
+    } else if (ASSET_PROPERTY_KEYS.has(key) && (value.startsWith('http:') || value.startsWith('https:') || value.startsWith('//'))) {
+      throw new Error(`${context}.${key} cannot reference a remote package asset`)
+    }
+    return
+  }
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) collectAssetValue(value[index], key, output, seen, `${context}[${index}]`)
+    return
+  }
+  if (value === null || typeof value !== 'object') return
+  for (const childKey of Object.keys(value).sort()) collectAssetValue((value as Record<string, unknown>)[childKey], childKey, output, seen, `${context}.${childKey}`)
+}
+
+function collectDocumentAssetIds(document: BuilderDocument): string[] {
+  const output: string[] = []
+  const seen = new Set<string>()
+  for (const page of document.pages) {
+    const work = [page.root]
+    while (work.length > 0) {
+      const node = work.pop()!
+      collectAssetValue(node.props, 'props', output, seen, `node ${node.id}.props`)
+      const slots = Object.keys(node.children).sort().reverse()
+      for (const slot of slots) for (let index = node.children[slot]!.length - 1; index >= 0; index -= 1) work.push(node.children[slot]![index]!)
+    }
+  }
+  return output
 }
 
 export interface DocumentUsage {
@@ -347,6 +389,9 @@ function validateTemplate(value: unknown, index: number): OfficialPersonalSiteTe
   validateStructuralIdentities(document, context)
   validateNodeBudgets(document, context)
   const usage = collectDocumentUsage(document)
+  const assetIds = collectDocumentAssetIds(document)
+  if (document.assetIds.some((id) => !PACKAGE_ASSET_IDS.has(id))) throw new Error(`${context}.document.assetIds references an unknown package asset`)
+  if (JSON.stringify(document.assetIds) !== JSON.stringify(assetIds)) throw new Error(`${context}.document.assetIds must match referenced package assets in canonical first-use order`)
   validateRouteSemantics(usage, context)
   if (JSON.stringify(usage.components) !== JSON.stringify(componentTypes)) throw new Error(`${context}.componentTypes must list used components in canonical first-use order`)
   if (JSON.stringify(usage.effects) !== JSON.stringify(effects)) throw new Error(`${context}.effects must list used effects in canonical first-use order`)
@@ -384,6 +429,7 @@ function canonicalJson(value: unknown): string {
 function parseManifest(): Manifest {
   const record = exactRecord(JSON.parse(manifestRaw), MANIFEST_FIELDS, 'official template manifest')
   if (record.packageId !== 'personal-site' || typeof record.packageVersion !== 'string' || !SEMVER.test(record.packageVersion)) throw new Error('official template manifest has an invalid package identity')
+  if (record.assetsFile !== 'assets.json' || typeof record.assetsSha256 !== 'string' || !SHA256.test(record.assetsSha256)) throw new Error('official template manifest has an invalid asset manifest reference')
   if (!Array.isArray(record.templates)) throw new Error('official template manifest.templates must be an array')
   const templates = record.templates.map((entry, index) => {
     const item = exactRecord(entry, MANIFEST_ENTRY_FIELDS, `official template manifest.templates[${index}]`)
@@ -394,7 +440,7 @@ function parseManifest(): Manifest {
     if (file !== `templates/${slug}.json` || !SHA256.test(sha256)) throw new Error(`manifest entry ${index} has an invalid path or hash`)
     return { file, id, sha256, slug }
   })
-  return { packageId: 'personal-site', packageVersion: record.packageVersion, templates }
+  return { assetsFile: 'assets.json', assetsSha256: record.assetsSha256, packageId: 'personal-site', packageVersion: record.packageVersion, templates }
 }
 
 const manifest = parseManifest()
@@ -424,6 +470,8 @@ async function sha256Utf8(value: string): Promise<string> {
 
 export async function verifyOfficialTemplateCatalogIntegrity(): Promise<void> {
   if (canonicalJson(JSON.parse(manifestRaw)) !== manifestRaw) throw new Error('official template manifest is not canonical JSON')
+  if (canonicalJson(JSON.parse(assetManifestRaw)) !== assetManifestRaw) throw new Error('package asset manifest is not canonical JSON')
+  if (await sha256Utf8(assetManifestRaw) !== manifest.assetsSha256) throw new Error('package asset manifest SHA-256 mismatch')
   for (const entry of manifest.templates) {
     const raw = templateRawBySlug[entry.slug]!
     if (new TextEncoder().encode(raw).byteLength > MAX_TEMPLATE_BYTES) throw new Error(`${entry.slug} exceeds template byte budget`)

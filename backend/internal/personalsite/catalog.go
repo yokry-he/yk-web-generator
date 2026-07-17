@@ -16,9 +16,12 @@ import (
 )
 
 const (
-	MaxTemplateBytes = 128 * 1024
-	MaxTemplateNodes = 128
-	MaxTemplateDepth = 16
+	MaxTemplateBytes  = 128 * 1024
+	MaxTemplateNodes  = 128
+	MaxTemplateDepth  = 16
+	MaxAssetBytes     = 24 * 1024
+	MaxAssetTotal     = 128 * 1024
+	MaxAssetDimension = 4096
 )
 
 var (
@@ -30,13 +33,29 @@ var (
 	unsafeContent  = regexp.MustCompile(`(?i)</?[a-z][^>]*>|javascript\s*:|data\s*:\s*text/html`)
 )
 
-//go:embed catalog/manifest.json catalog/templates/*.json
+//go:embed catalog/manifest.json catalog/assets.json catalog/templates/*.json
 var catalogFiles embed.FS
 
 type Catalog struct {
 	PackageID      string
 	PackageVersion string
+	Assets         []PackageAsset
 	Templates      []Template
+}
+
+type PackageAsset struct {
+	Alt             string `json:"alt"`
+	ByteSize        int    `json:"byteSize"`
+	Height          int    `json:"height"`
+	ID              string `json:"id"`
+	License         string `json:"license"`
+	LicenseSource   string `json:"licenseSource"`
+	MIMEType        string `json:"mimeType"`
+	Path            string `json:"path"`
+	PerformanceTier int    `json:"performanceTier"`
+	SHA256          string `json:"sha256"`
+	StorageKey      string `json:"storageKey"`
+	Width           int    `json:"width"`
 }
 
 type TemplateCover struct {
@@ -68,9 +87,17 @@ type Template struct {
 }
 
 type catalogManifest struct {
+	AssetsFile     string          `json:"assetsFile"`
+	AssetsSHA256   string          `json:"assetsSha256"`
 	PackageID      string          `json:"packageId"`
 	PackageVersion string          `json:"packageVersion"`
 	Templates      []manifestEntry `json:"templates"`
+}
+
+type assetManifest struct {
+	Assets         []PackageAsset `json:"assets"`
+	PackageID      string         `json:"packageId"`
+	PackageVersion string         `json:"packageVersion"`
 }
 
 type manifestEntry struct {
@@ -97,12 +124,38 @@ func LoadCatalog() (Catalog, error) {
 	if manifest.PackageID != "personal-site" || !semver.MatchString(manifest.PackageVersion) {
 		return Catalog{}, fmt.Errorf("invalid personal-site manifest identity")
 	}
+	if manifest.AssetsFile != "assets.json" || !sha256Hex.MatchString(manifest.AssetsSHA256) {
+		return Catalog{}, fmt.Errorf("invalid personal-site asset manifest reference")
+	}
 	if len(manifest.Templates) != len(officialSlugs) {
 		return Catalog{}, fmt.Errorf("personal-site manifest must contain %d templates", len(officialSlugs))
 	}
 
+	assetsRaw, err := catalogFiles.ReadFile("catalog/" + manifest.AssetsFile)
+	if err != nil {
+		return Catalog{}, fmt.Errorf("read personal-site asset manifest: %w", err)
+	}
+	if err := requireCanonicalJSON(assetsRaw); err != nil {
+		return Catalog{}, fmt.Errorf("personal-site asset manifest: %w", err)
+	}
+	assetHash := sha256.Sum256(assetsRaw)
+	if hex.EncodeToString(assetHash[:]) != manifest.AssetsSHA256 {
+		return Catalog{}, fmt.Errorf("personal-site asset manifest SHA-256 mismatch")
+	}
+	var assets assetManifest
+	if err := decodeAssetManifestExact(assetsRaw, &assets); err != nil {
+		return Catalog{}, fmt.Errorf("decode personal-site asset manifest: %w", err)
+	}
+	if assets.PackageID != manifest.PackageID || assets.PackageVersion != manifest.PackageVersion {
+		return Catalog{}, fmt.Errorf("personal-site asset manifest identity mismatch")
+	}
+	if err := validatePackageAssets(assets.Assets, manifest.PackageVersion); err != nil {
+		return Catalog{}, err
+	}
+
 	registry := builder.PersonalSiteRegistry()
-	result := Catalog{PackageID: manifest.PackageID, PackageVersion: manifest.PackageVersion, Templates: make([]Template, 0, len(manifest.Templates))}
+	result := Catalog{PackageID: manifest.PackageID, PackageVersion: manifest.PackageVersion, Assets: append([]PackageAsset(nil), assets.Assets...), Templates: make([]Template, 0, len(manifest.Templates))}
+	assetByID, assetIDByPath := packageAssetSets(result.Assets)
 	for index, entry := range manifest.Templates {
 		if entry.Slug != officialSlugs[index] || entry.File != "templates/"+entry.Slug+".json" || !safeID.MatchString(entry.ID) || !sha256Hex.MatchString(entry.SHA256) {
 			return Catalog{}, fmt.Errorf("invalid personal-site manifest entry %d", index)
@@ -128,7 +181,7 @@ func LoadCatalog() (Catalog, error) {
 		template.SHA256 = entry.SHA256
 		template.CanonicalJSON = append(json.RawMessage(nil), raw...)
 		template.ByteSize = len(raw)
-		if err := validateTemplate(&template, entry, manifest.PackageVersion, registry); err != nil {
+		if err := validateTemplate(&template, entry, manifest.PackageVersion, registry, assetByID, assetIDByPath); err != nil {
 			return Catalog{}, fmt.Errorf("validate template %s: %w", entry.Slug, err)
 		}
 		result.Templates = append(result.Templates, template)
@@ -140,7 +193,7 @@ func LoadCatalog() (Catalog, error) {
 }
 
 func decodeManifestExact(raw []byte, target *catalogManifest) error {
-	fields, err := exactRawObject(raw, "manifest", []string{"packageId", "packageVersion", "templates"})
+	fields, err := exactRawObject(raw, "manifest", []string{"assetsFile", "assetsSha256", "packageId", "packageVersion", "templates"})
 	if err != nil {
 		return err
 	}
@@ -154,6 +207,63 @@ func decodeManifestExact(raw []byte, target *catalogManifest) error {
 		}
 	}
 	return decodeExactJSON(raw, target)
+}
+
+func decodeAssetManifestExact(raw []byte, target *assetManifest) error {
+	fields, err := exactRawObject(raw, "asset manifest", []string{"assets", "packageId", "packageVersion"})
+	if err != nil {
+		return err
+	}
+	var entries []json.RawMessage
+	if err := decodeExactJSON(fields["assets"], &entries); err != nil {
+		return fmt.Errorf("decode asset manifest assets: %w", err)
+	}
+	assetFields := []string{"alt", "byteSize", "height", "id", "license", "licenseSource", "mimeType", "path", "performanceTier", "sha256", "storageKey", "width"}
+	for index, entry := range entries {
+		if _, err := exactRawObject(entry, fmt.Sprintf("asset manifest.assets[%d]", index), assetFields); err != nil {
+			return err
+		}
+	}
+	return decodeExactJSON(raw, target)
+}
+
+func validatePackageAssets(assets []PackageAsset, packageVersion string) error {
+	if !semver.MatchString(packageVersion) || len(assets) == 0 {
+		return fmt.Errorf("personal-site package assets require a valid package version and non-empty catalog")
+	}
+	ids, paths, storageKeys, hashes := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	total := 0
+	for index, asset := range assets {
+		expectedStorageKey := "personal-site/v1/assets/" + asset.ID + ".svg"
+		if !safeID.MatchString(asset.ID) || len(asset.ID) > 80 || asset.Path != "/"+expectedStorageKey || asset.StorageKey != expectedStorageKey || strings.Contains(asset.Path, "..") || strings.Contains(asset.Path, `\`) {
+			return fmt.Errorf("package asset %d has an invalid path or stable ID", index)
+		}
+		if ids[asset.ID] || paths[asset.Path] || storageKeys[asset.StorageKey] || hashes[asset.SHA256] {
+			return fmt.Errorf("package asset identity, path, storage key, and hash values must be unique")
+		}
+		if asset.MIMEType != "image/svg+xml" || !sha256Hex.MatchString(asset.SHA256) || asset.ByteSize < 1 || asset.ByteSize > MaxAssetBytes || asset.Width < 1 || asset.Width > MaxAssetDimension || asset.Height < 1 || asset.Height > MaxAssetDimension || asset.PerformanceTier < 1 || asset.PerformanceTier > 3 {
+			return fmt.Errorf("package asset %s has invalid media metadata or exceeds its budget", asset.ID)
+		}
+		if strings.TrimSpace(asset.Alt) == "" || asset.Alt != strings.TrimSpace(asset.Alt) || !strings.HasPrefix(asset.License, "Project-authored;") || !strings.Contains(asset.LicenseSource, "yk-web-generator") || !strings.Contains(asset.LicenseSource, "no third-party") {
+			return fmt.Errorf("package asset %s must disclose project-authored license, source, and alt text", asset.ID)
+		}
+		ids[asset.ID], paths[asset.Path], storageKeys[asset.StorageKey], hashes[asset.SHA256] = true, true, true, true
+		total += asset.ByteSize
+	}
+	if total > MaxAssetTotal {
+		return fmt.Errorf("personal-site package assets exceed the total byte budget")
+	}
+	return nil
+}
+
+func packageAssetSets(assets []PackageAsset) (map[string]bool, map[string]string) {
+	ids := make(map[string]bool, len(assets))
+	pathToID := make(map[string]string, len(assets))
+	for _, asset := range assets {
+		ids[asset.ID] = true
+		pathToID[asset.Path] = asset.ID
+	}
+	return ids, pathToID
 }
 
 func decodeTemplateExact(raw []byte, target *Template) error {
@@ -254,7 +364,7 @@ func requireCanonicalJSON(raw []byte) error {
 	return nil
 }
 
-func validateTemplate(template *Template, entry manifestEntry, packageVersion string, registry *builder.Registry) error {
+func validateTemplate(template *Template, entry manifestEntry, packageVersion string, registry *builder.Registry, assetByID map[string]bool, assetIDByPath map[string]string) error {
 	if template.ID != entry.ID || template.Slug != entry.Slug || template.PackageID != "personal-site" || template.PackageVersion != packageVersion || template.TemplateVersion < 1 {
 		return fmt.Errorf("template identity does not match manifest")
 	}
@@ -291,10 +401,12 @@ func validateTemplate(template *Template, entry manifestEntry, packageVersion st
 			return fmt.Errorf("page %d route %q is invalid", index, page.RoutePath)
 		}
 	}
-	if len(template.Document.AssetIDs) != 0 {
-		return fmt.Errorf("Task 7 templates cannot reference package assets before the curated asset manifest")
+	for _, id := range template.Document.AssetIDs {
+		if !assetByID[id] {
+			return fmt.Errorf("document references unknown package asset %s", id)
+		}
 	}
-	if err := rejectUnsafeJSON(template.CanonicalJSON); err != nil {
+	if err := rejectUnsafeJSON(template.CanonicalJSON, assetIDByPath); err != nil {
 		return err
 	}
 	if validationErrors := builder.ValidateDocument(template.Document, registry); len(validationErrors) != 0 {
@@ -318,6 +430,13 @@ func validateTemplate(template *Template, entry manifestEntry, packageVersion st
 	}
 	if !sameStrings(usedEffects, template.Effects) {
 		return fmt.Errorf("effects must list used effects in first-use order")
+	}
+	usedAssets, err := collectDocumentAssetIDs(template.Document, assetIDByPath)
+	if err != nil {
+		return err
+	}
+	if !sameStrings(usedAssets, template.Document.AssetIDs) {
+		return fmt.Errorf("assetIds must match referenced package assets in first-use order")
 	}
 	if !containsString(template.ComponentTypes, template.Cover.ComponentType) {
 		return fmt.Errorf("cover component must be used by the template")
@@ -378,7 +497,11 @@ func validateDocumentStructuralIdentities(document builder.Document) error {
 	return nil
 }
 
-func rejectUnsafeJSON(raw []byte) error {
+func rejectUnsafeJSON(raw []byte, allowedPaths ...map[string]string) error {
+	knownPaths := map[string]string{}
+	if len(allowedPaths) > 0 {
+		knownPaths = allowedPaths[0]
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var root any
@@ -395,7 +518,9 @@ func rejectUnsafeJSON(raw []byte) error {
 				return fmt.Errorf("template contains unsafe content")
 			}
 			if strings.HasPrefix(current, "/personal-site/") {
-				return fmt.Errorf("package asset reference is unavailable before the asset manifest exists")
+				if _, ok := knownPaths[current]; !ok {
+					return fmt.Errorf("package asset reference is unavailable in the asset manifest")
+				}
 			}
 		case []any:
 			work = append(work, current...)
@@ -406,6 +531,68 @@ func rejectUnsafeJSON(raw []byte) error {
 		}
 	}
 	return nil
+}
+
+func collectAssetValue(value any, key string, output *[]string, seen map[string]bool, assetIDByPath map[string]string) error {
+	switch current := value.(type) {
+	case string:
+		if id, ok := assetIDByPath[current]; ok {
+			if !seen[id] {
+				seen[id] = true
+				*output = append(*output, id)
+			}
+			return nil
+		}
+		if key == "avatar" || key == "image" || key == "poster" || key == "src" {
+			if strings.HasPrefix(current, "http:") || strings.HasPrefix(current, "https:") || strings.HasPrefix(current, "//") {
+				return fmt.Errorf("asset property %s cannot reference a remote package asset", key)
+			}
+		}
+	case []any:
+		for _, item := range current {
+			if err := collectAssetValue(item, key, output, seen, assetIDByPath); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		keys := make([]string, 0, len(current))
+		for childKey := range current {
+			keys = append(keys, childKey)
+		}
+		sort.Strings(keys)
+		for _, childKey := range keys {
+			if err := collectAssetValue(current[childKey], childKey, output, seen, assetIDByPath); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func collectDocumentAssetIDs(document builder.Document, assetIDByPath map[string]string) ([]string, error) {
+	result := []string{}
+	seen := map[string]bool{}
+	for pageIndex := range document.Pages {
+		stack := []*builder.Node{document.Pages[pageIndex].Root}
+		for len(stack) > 0 {
+			node := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if node == nil {
+				return nil, fmt.Errorf("document asset usage contains a missing node")
+			}
+			if err := collectAssetValue(node.Props, "props", &result, seen, assetIDByPath); err != nil {
+				return nil, err
+			}
+			slots := sortedSlots(node.Children)
+			for slotIndex := len(slots) - 1; slotIndex >= 0; slotIndex-- {
+				children := node.Children[slots[slotIndex]]
+				for childIndex := len(children) - 1; childIndex >= 0; childIndex-- {
+					stack = append(stack, children[childIndex])
+				}
+			}
+		}
+	}
+	return result, nil
 }
 
 func businessComponentSet() map[string]bool {

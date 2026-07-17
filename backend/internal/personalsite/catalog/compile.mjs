@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -9,7 +9,15 @@ const packageVersion = '1.0.0'
 const routes = ['/', '/resume', '/projects', '/projects/:slug', '/gallery', '/notes', '/about', '/contact']
 const keys = ['home', 'resume', 'projects', 'project-detail', 'gallery', 'notes', 'about', 'contact']
 const titles = ['Home', 'Resume', 'Projects', 'Project detail', 'Gallery', 'Notes', 'About', 'Contact']
-const asset = (id) => `urn:yk-web-generator:personal-site-placeholder:${id}`
+const assetManifestBytes = await readFile(join(catalogDir, 'assets.json'))
+const assetManifest = JSON.parse(assetManifestBytes.toString('utf8'))
+const assetById = new Map(assetManifest.assets.map((entry) => [entry.id, entry]))
+const assetIdByPath = new Map(assetManifest.assets.map((entry) => [entry.path, entry.id]))
+const asset = (id) => {
+  const entry = assetById.get(id)
+  if (!entry) throw new Error(`unknown package asset ${id}`)
+  return entry.path
+}
 
 const specs = [
   { slug: 'technical-vanguard', name: 'Technical Vanguard', description: 'A systems-led portfolio for technical leaders.', preset: 'technical-leader', themes: ['dark-terminal', 'editorial-minimal'], layout: 'container-stack', pages: [['editorial-hero', 'profile-summary', 'project-list'], ['resume-timeline', 'skill-matrix'], ['project-list', 'bento-project-grid'], ['case-study'], ['media-gallery'], ['note-list'], ['profile-summary', 'skill-constellation'], ['contact-panel']] },
@@ -78,19 +86,31 @@ function wrap(spec, pageKey, types) {
   return node(`${prefix}-root`, 'page-root', 'layout.page-root', { default: [section] })
 }
 
+function collectAssetPaths(value, assets, assetSeen) {
+  if (typeof value === 'string') {
+    const id = assetIdByPath.get(value)
+    if (id && !assetSeen.has(id)) { assetSeen.add(id); assets.push(id) }
+    return
+  }
+  if (!value || typeof value !== 'object') return
+  if (Array.isArray(value)) for (const item of value) collectAssetPaths(item, assets, assetSeen)
+  else for (const key of Object.keys(value).sort()) collectAssetPaths(value[key], assets, assetSeen)
+}
+
 function collect(document) {
-  const components = [], effects = [], componentSeen = new Set(), effectSeen = new Set()
+  const components = [], effects = [], assets = [], componentSeen = new Set(), effectSeen = new Set(), assetSeen = new Set()
   for (const page of document.pages) {
     const work = [page.root]
     while (work.length) {
       const current = work.pop()
       if (props[current.componentType] && !componentSeen.has(current.componentType)) { componentSeen.add(current.componentType); components.push(current.componentType) }
       for (const effect of current.effects) if (!effectSeen.has(effect.id)) { effectSeen.add(effect.id); effects.push(effect.id) }
+      collectAssetPaths(current.props, assets, assetSeen)
       const slots = Object.keys(current.children).sort().reverse()
       for (const slot of slots) for (let index = current.children[slot].length - 1; index >= 0; index--) work.push(current.children[slot][index])
     }
   }
-  return { components, effects }
+  return { assets, components, effects }
 }
 
 function deepSort(value) {
@@ -112,10 +132,11 @@ for (let index = 0; index < specs.length; index += 1) {
     projectId: `${spec.slug}-project-source`, revision: 0, schemaVersion: 1, templatePackageId: 'personal-site',
   }
   const usage = collect(document)
+  document.assetIds = usage.assets
   const template = { componentTypes: usage.components, cover: { alt: `${spec.name} template composition preview`, componentType: spec.pages[0][0], kind: 'component' }, defaultPresetId: spec.preset, description: spec.description, document, effects: usage.effects, id: `official-template-${String(index + 1).padStart(2, '0')}-${spec.slug}`, name: spec.name, packageId: 'personal-site', packageVersion, recommendedThemeIds: spec.themes, slug: spec.slug, templateVersion: 1 }
   const bytes = canonical(template)
   const file = `templates/${spec.slug}.json`
   await writeFile(join(catalogDir, file), bytes, 'utf8')
   manifestEntries.push({ file, id: template.id, sha256: createHash('sha256').update(bytes, 'utf8').digest('hex'), slug: spec.slug })
 }
-await writeFile(join(catalogDir, 'manifest.json'), canonical({ packageId: 'personal-site', packageVersion, templates: manifestEntries }), 'utf8')
+await writeFile(join(catalogDir, 'manifest.json'), canonical({ assetsFile: 'assets.json', assetsSha256: createHash('sha256').update(assetManifestBytes).digest('hex'), packageId: 'personal-site', packageVersion, templates: manifestEntries }), 'utf8')

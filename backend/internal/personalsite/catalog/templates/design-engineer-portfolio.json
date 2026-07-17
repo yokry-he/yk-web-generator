@@ -20,7 +20,14 @@
   "defaultPresetId": "design-engineer",
   "description": "A precise case-study portfolio connecting systems and implementation.",
   "document": {
-    "assetIds": [],
+    "assetIds": [
+      "hero-split",
+      "profile-portrait",
+      "project-signal",
+      "project-atlas",
+      "gallery-map",
+      "gallery-prototype"
+    ],
     "dataSources": {
       "identity": {
         "introduction": "Design Engineer Portfolio brings clear thinking and careful craft to complex digital work. 作品注重清晰、可靠与长期价值。",
@@ -95,7 +102,7 @@
                                 "to": "/about"
                               },
                               "heading": "Design Engineer Portfolio turns complicated workflows into calm products",
-                              "image": "urn:yk-web-generator:personal-site-placeholder:hero-split",
+                              "image": "/personal-site/v1/assets/hero-split.svg",
                               "imageAlt": "Design Engineer Portfolio split hero systems composition",
                               "summary": "Research and implementation stay connected from the first sketch to the shipped experience."
                             },
@@ -131,7 +138,7 @@
                             "id": "design-engineer-portfolio-home-02-profile-summary",
                             "kind": "component",
                             "props": {
-                              "avatar": "urn:yk-web-generator:personal-site-placeholder:profile-portrait",
+                              "avatar": "/personal-site/v1/assets/profile-portrait.svg",
                               "avatarAlt": "Portrait illustration for Design Engineer Portfolio",
                               "name": "Design Engineer Portfolio",
                               "role": "Design engineer and systems maker",
@@ -173,7 +180,7 @@
                               "projects": [
                                 {
                                   "id": "signal",
-                                  "image": "urn:yk-web-generator:personal-site-placeholder:project-signal",
+                                  "image": "/personal-site/v1/assets/project-signal.svg",
                                   "imageAlt": "Signal System interface map",
                                   "slug": "signal-system",
                                   "summary": "Design Engineer Portfolio turns complex operational evidence into clear next actions.",
@@ -182,7 +189,7 @@
                                 },
                                 {
                                   "id": "atlas",
-                                  "image": "urn:yk-web-generator:personal-site-placeholder:project-atlas",
+                                  "image": "/personal-site/v1/assets/project-atlas.svg",
                                   "imageAlt": "Field Atlas research workspace",
                                   "slug": "field-atlas",
                                   "summary": "A durable research archive connecting observations, decisions, and outcomes.",
@@ -495,7 +502,7 @@
                               "projects": [
                                 {
                                   "id": "signal",
-                                  "image": "urn:yk-web-generator:personal-site-placeholder:project-signal",
+                                  "image": "/personal-site/v1/assets/project-signal.svg",
                                   "imageAlt": "Signal System interface map",
                                   "slug": "signal-system",
                                   "summary": "Design Engineer Portfolio turns complex operational evidence into clear next actions.",
@@ -504,7 +511,7 @@
                                 },
                                 {
                                   "id": "atlas",
-                                  "image": "urn:yk-web-generator:personal-site-placeholder:project-atlas",
+                                  "image": "/personal-site/v1/assets/project-atlas.svg",
                                   "imageAlt": "Field Atlas research workspace",
                                   "slug": "field-atlas",
                                   "summary": "A durable research archive connecting observations, decisions, and outcomes.",
@@ -811,13 +818,13 @@
                                   "alt": "A systems map connecting research, decisions, and delivery",
                                   "caption": "Mapping relationships before changing the interface.",
                                   "id": "map",
-                                  "src": "urn:yk-web-generator:personal-site-placeholder:gallery-map"
+                                  "src": "/personal-site/v1/assets/gallery-map.svg"
                                 },
                                 {
                                   "alt": "A high fidelity product prototype",
                                   "caption": "Testing hierarchy with a working prototype.",
                                   "id": "prototype",
-                                  "src": "urn:yk-web-generator:personal-site-placeholder:gallery-prototype"
+                                  "src": "/personal-site/v1/assets/gallery-prototype.svg"
                                 }
                               ]
                             },
@@ -1067,7 +1074,7 @@
                             "id": "design-engineer-portfolio-about-01-profile-summary",
                             "kind": "component",
                             "props": {
-                              "avatar": "urn:yk-web-generator:personal-site-placeholder:profile-portrait",
+                              "avatar": "/personal-site/v1/assets/profile-portrait.svg",
                               "avatarAlt": "Portrait illustration for Design Engineer Portfolio",
                               "name": "Design Engineer Portfolio",
                               "role": "Design engineer and systems maker",

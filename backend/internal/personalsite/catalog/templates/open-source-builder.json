@@ -19,7 +19,12 @@
   "defaultPresetId": "technical-leader",
   "description": "A transparent practice centered on shipped work and contribution.",
   "document": {
-    "assetIds": [],
+    "assetIds": [
+      "hero-split",
+      "profile-portrait",
+      "project-signal",
+      "project-atlas"
+    ],
     "dataSources": {
       "identity": {
         "introduction": "Open Source Builder brings clear thinking and careful craft to complex digital work. 作品注重清晰、可靠与长期价值。",
@@ -94,7 +99,7 @@
                                 "to": "/about"
                               },
                               "heading": "Open Source Builder turns complicated workflows into calm products",
-                              "image": "urn:yk-web-generator:personal-site-placeholder:hero-split",
+                              "image": "/personal-site/v1/assets/hero-split.svg",
                               "imageAlt": "Open Source Builder split hero systems composition",
                               "summary": "Research and implementation stay connected from the first sketch to the shipped experience."
                             },
@@ -130,7 +135,7 @@
                             "id": "open-source-builder-home-02-profile-summary",
                             "kind": "component",
                             "props": {
-                              "avatar": "urn:yk-web-generator:personal-site-placeholder:profile-portrait",
+                              "avatar": "/personal-site/v1/assets/profile-portrait.svg",
                               "avatarAlt": "Portrait illustration for Open Source Builder",
                               "name": "Open Source Builder",
                               "role": "Design engineer and systems maker",
@@ -799,7 +804,7 @@
                               "cases": [
                                 {
                                   "id": "signal",
-                                  "image": "urn:yk-web-generator:personal-site-placeholder:project-signal",
+                                  "image": "/personal-site/v1/assets/project-signal.svg",
                                   "imageAlt": "Signal System interface map",
                                   "slug": "signal-system",
                                   "summary": "Open Source Builder turns complex operational evidence into clear next actions.",
@@ -808,7 +813,7 @@
                                 },
                                 {
                                   "id": "atlas",
-                                  "image": "urn:yk-web-generator:personal-site-placeholder:project-atlas",
+                                  "image": "/personal-site/v1/assets/project-atlas.svg",
                                   "imageAlt": "Field Atlas research workspace",
                                   "slug": "field-atlas",
                                   "summary": "A durable research archive connecting observations, decisions, and outcomes.",
@@ -1064,7 +1069,7 @@
                             "id": "open-source-builder-about-01-profile-summary",
                             "kind": "component",
                             "props": {
-                              "avatar": "urn:yk-web-generator:personal-site-placeholder:profile-portrait",
+                              "avatar": "/personal-site/v1/assets/profile-portrait.svg",
                               "avatarAlt": "Portrait illustration for Open Source Builder",
                               "name": "Open Source Builder",
                               "role": "Design engineer and systems maker",

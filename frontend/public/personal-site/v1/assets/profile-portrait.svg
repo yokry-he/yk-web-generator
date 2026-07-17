@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 640 640" role="img" aria-labelledby="title desc">
+  <title id="title">Abstract profile portrait</title>
+  <desc id="desc">A warm geometric portrait framed by blue and coral shapes.</desc>
+  <rect width="640" height="640" rx="96" fill="#dff2ff"/>
+  <circle cx="320" cy="280" r="170" fill="#14213d"/>
+  <circle cx="320" cy="270" r="118" fill="#f6c7a5"/>
+  <path d="M202 271c20-116 217-159 239-5-43-23-70-57-85-96-33 55-83 88-154 101Z" fill="#273b71"/>
+  <path d="M136 640c16-146 87-220 184-220s168 74 184 220Z" fill="#ff715b"/>
+  <path d="M250 321c44 35 96 35 140 0-10 55-37 83-70 83s-60-28-70-83Z" fill="#fff7ed"/>
+  <circle cx="275" cy="280" r="9" fill="#14213d"/>
+  <circle cx="365" cy="280" r="9" fill="#14213d"/>
+</svg>
