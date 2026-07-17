@@ -329,3 +329,29 @@ func TestComponentPropertyValuesUseECMAScriptWhitespaceSemantics(t *testing.T) {
 		})
 	}
 }
+
+func TestComponentPropertyValuesRequireOwnBusinessKeys(t *testing.T) {
+	fields := map[string]PropertySchema{
+		"constructor": {Kind: PropertyText, Required: true, MaxLength: 20},
+		"__proto__":   {Kind: PropertyText, Required: true, MaxLength: 20},
+		"prototype":   {Kind: PropertyText, Required: true, MaxLength: 20},
+	}
+	schema := PropertySchema{Kind: PropertyObject, Fields: fields}
+	for _, missingKey := range []string{"constructor", "__proto__", "prototype"} {
+		t.Run(missingKey, func(t *testing.T) {
+			value := map[string]any{"constructor": "owned", "__proto__": "owned", "prototype": "owned"}
+			delete(value, missingKey)
+			if propertyValueMatches(schema, value) {
+				t.Fatal("missing required own business key was accepted")
+			}
+			value[missingKey] = "owned"
+			if !propertyValueMatches(schema, value) {
+				t.Fatal("present required own business key was rejected")
+			}
+			value[missingKey] = 42
+			if propertyValueMatches(schema, value) {
+				t.Fatal("invalid nested business-key value was accepted")
+			}
+		})
+	}
+}

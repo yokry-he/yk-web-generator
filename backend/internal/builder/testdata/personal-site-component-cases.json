@@ -643,6 +643,124 @@
     },
 
     {
+      "name": "business keys all present",
+      "valid": true,
+      "descriptor": {
+        "type": "content.business-keys-all-present",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": { "value": {
+              "constructor": "owned",
+              "__proto__": "owned",
+              "prototype": "owned"
+        } },
+        "propertySchemas": { "value": { "kind": "object", "fields": {
+              "constructor": { "kind": "text", "required": true, "maxLength": 20 },
+              "__proto__": { "kind": "text", "required": true, "maxLength": 20 },
+              "prototype": { "kind": "text", "required": true, "maxLength": 20 }
+        } } },
+        "allowedEffects": [],
+        "accessibility": { "label": "Business keys", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1
+      }
+    },
+    {
+      "name": "business key constructor missing",
+      "valid": false,
+      "descriptor": {
+        "type": "content.business-key-constructor-missing",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": { "value": {
+              "__proto__": "owned",
+              "prototype": "owned"
+        } },
+        "propertySchemas": { "value": { "kind": "object", "fields": {
+              "constructor": { "kind": "text", "required": true, "maxLength": 20 },
+              "__proto__": { "kind": "text", "required": true, "maxLength": 20 },
+              "prototype": { "kind": "text", "required": true, "maxLength": 20 }
+        } } },
+        "allowedEffects": [],
+        "accessibility": { "label": "Business keys", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1
+      }
+    },
+    {
+      "name": "business key __proto__ missing",
+      "valid": false,
+      "descriptor": {
+        "type": "content.business-key-proto-missing",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": { "value": {
+              "constructor": "owned",
+              "prototype": "owned"
+        } },
+        "propertySchemas": { "value": { "kind": "object", "fields": {
+              "constructor": { "kind": "text", "required": true, "maxLength": 20 },
+              "__proto__": { "kind": "text", "required": true, "maxLength": 20 },
+              "prototype": { "kind": "text", "required": true, "maxLength": 20 }
+        } } },
+        "allowedEffects": [],
+        "accessibility": { "label": "Business keys", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1
+      }
+    },
+    {
+      "name": "business key prototype missing",
+      "valid": false,
+      "descriptor": {
+        "type": "content.business-key-prototype-missing",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": { "value": {
+              "constructor": "owned",
+              "__proto__": "owned"
+        } },
+        "propertySchemas": { "value": { "kind": "object", "fields": {
+              "constructor": { "kind": "text", "required": true, "maxLength": 20 },
+              "__proto__": { "kind": "text", "required": true, "maxLength": 20 },
+              "prototype": { "kind": "text", "required": true, "maxLength": 20 }
+        } } },
+        "allowedEffects": [],
+        "accessibility": { "label": "Business keys", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1
+      }
+    },
+    {
+      "name": "business key nested value invalid",
+      "valid": false,
+      "descriptor": {
+        "type": "content.business-key-nested-value-invalid",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {},
+        "defaultProps": { "value": {
+              "constructor": 42,
+              "__proto__": "owned",
+              "prototype": "owned"
+        } },
+        "propertySchemas": { "value": { "kind": "object", "fields": {
+              "constructor": { "kind": "text", "required": true, "maxLength": 20 },
+              "__proto__": { "kind": "text", "required": true, "maxLength": 20 },
+              "prototype": { "kind": "text", "required": true, "maxLength": 20 }
+        } } },
+        "allowedEffects": [],
+        "accessibility": { "label": "Business keys", "requiresAltText": false, "keyboardOperable": false },
+        "performanceTier": 1
+      }
+    },
+
+    {
       "name": "dynamic business keys named like prototype fields",
       "valid": true,
       "descriptor": {

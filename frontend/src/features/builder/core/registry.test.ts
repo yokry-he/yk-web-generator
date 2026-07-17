@@ -228,6 +228,35 @@ describe('ComponentRegistry', () => {
     expect(titleInspections).toBe(1)
   })
 
+  it.each(['constructor', '__proto__', 'prototype'])(
+    'requires the structured business key %s as an own data property',
+    (missingKey) => {
+      const fields = JSON.parse(`{
+        "constructor":{"kind":"text","required":true,"maxLength":20},
+        "__proto__":{"kind":"text","required":true,"maxLength":20},
+        "prototype":{"kind":"text","required":true,"maxLength":20}
+      }`) as Record<string, ComponentPropertySchema>
+      const value = JSON.parse(`{
+        "constructor":"owned",
+        "__proto__":"owned",
+        "prototype":"owned"
+      }`) as Record<string, unknown>
+      delete value[missingKey]
+      const schema: ComponentPropertySchema = { kind: 'object', fields }
+
+      expect(componentPropertyValueMatches(schema, value)).toBe(false)
+      Object.defineProperty(value, missingKey, {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: 'owned',
+      })
+      expect(componentPropertyValueMatches(schema, value)).toBe(true)
+      value[missingKey] = 42
+      expect(componentPropertyValueMatches(schema, value)).toBe(false)
+    },
+  )
+
   it('enforces the exact structured object field limit', () => {
     const fields = Object.fromEntries(Array.from({ length: 100 }, (_, index) => [
       `field${index}`,

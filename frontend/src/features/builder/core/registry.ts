@@ -556,7 +556,7 @@ export function componentPropertyValueMatches(
           work.push({ schema: current.schema.fields[key]!, value: descriptor.value })
         }
         for (const [field, fieldSchema] of Object.entries(current.schema.fields)) {
-          if (fieldSchema.kind === 'text' && fieldSchema.required && descriptors[field] === undefined) return false
+          if (fieldSchema.kind === 'text' && fieldSchema.required && !Object.hasOwn(descriptors, field)) return false
         }
         break
       }
