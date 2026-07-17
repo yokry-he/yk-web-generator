@@ -40,6 +40,16 @@ describe('personal-site asset build gate', () => {
     expect(() => validateSvgText(safe, { ...meta, width: 101 })).toThrow(/dimensions/i)
   })
 
+  it('restricts fill and stroke to exact hexadecimal colors or none', () => {
+    const wrap = (paint: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" viewBox="0 0 100 50"><path fill="${paint}" stroke="#A1b2C3d4" d="M0 0"/></svg>`
+    for (const paint of ['\\75rl(/evil.svg)', 'u\\72l(/evil.svg)', 'u/**/rl(/evil.svg)', 'currentColor', 'rgb(0,0,0)', ' #fff', '#fff ', '#12', '#123456789']) {
+      expect(() => validateSvgText(wrap(paint), meta), paint).toThrow()
+    }
+    for (const paint of ['none', '#fff', '#A1b2C3', '#A1b2C3d4']) {
+      expect(() => validateSvgText(wrap(paint), meta), paint).not.toThrow()
+    }
+  })
+
   it('rejects missing, extra, incorrectly-cased, and symlinked generated assets', async () => {
     const root = await mkdtemp(join(tmpdir(), 'personal-assets-'))
     const expected = [{ filename: 'safe.svg', bytes: Buffer.from('safe') }]

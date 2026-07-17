@@ -15,6 +15,7 @@ const SVG_NAMESPACE = 'http://www.w3.org/2000/svg'
 const SVG_ELEMENTS = new Set(['svg', 'title', 'desc', 'rect', 'circle', 'path'])
 const SVG_ATTRIBUTES = new Set(['xmlns', 'width', 'height', 'viewBox', 'role', 'aria-labelledby', 'id', 'x', 'y', 'rx', 'fill', 'stroke', 'stroke-width', 'cx', 'cy', 'r', 'd', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray'])
 const UNSAFE_URL = /(?:https?:|data:|javascript:|\/\/|url\s*\()/i
+const SAFE_PAINT = /^(?:none|#[0-9A-Fa-f]{3,8})$/
 
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical)
@@ -151,6 +152,7 @@ export function validateSvgText(raw, asset) {
       if (encoded.includes('<')) throw new Error(`asset ${asset.id} contains invalid XML attribute content`)
       const decoded = decodeEntities(encoded, `asset ${asset.id}.${attribute}`)
       if (attribute !== 'xmlns' && UNSAFE_URL.test(decoded)) throw new Error(`asset ${asset.id} contains prohibited SVG URL content`)
+      if ((attribute === 'fill' || attribute === 'stroke') && !SAFE_PAINT.test(decoded)) throw new Error(`asset ${asset.id} contains unsupported SVG paint`)
       attributes[attribute] = decoded
       offset = end + 1
     }

@@ -13,6 +13,7 @@ import (
 const svgNamespace = "http://www.w3.org/2000/svg"
 
 var unsafeSVGURL = regexp.MustCompile(`(?i)(?:https?:|data:|javascript:|//|url\s*\()`)
+var safeSVGPaint = regexp.MustCompile(`^(?:none|#[0-9A-Fa-f]{3,8})$`)
 
 var allowedSVGElements = map[string]bool{
 	"svg": true, "title": true, "desc": true, "rect": true,
@@ -78,6 +79,9 @@ func validateSVGAsset(raw []byte, asset PackageAsset) error {
 				}
 				if attribute.Name.Local != "xmlns" && unsafeSVGURL.MatchString(attribute.Value) {
 					return fmt.Errorf("asset %s contains prohibited SVG URL content", asset.ID)
+				}
+				if (attribute.Name.Local == "fill" || attribute.Name.Local == "stroke") && !safeSVGPaint.MatchString(attribute.Value) {
+					return fmt.Errorf("asset %s contains unsupported SVG paint", asset.ID)
 				}
 				attributes[attribute.Name.Local] = attribute.Value
 			}

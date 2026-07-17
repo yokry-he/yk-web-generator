@@ -45,3 +45,20 @@ func TestValidateSVGAssetAcceptsMinimalSafeSVGAndLocksDimensions(t *testing.T) {
 		t.Fatalf("dimension mismatch error = %v", err)
 	}
 }
+
+func TestValidateSVGAssetRestrictsPaintToExactHexOrNone(t *testing.T) {
+	asset := PackageAsset{ID: "test", Width: 100, Height: 50, MIMEType: "image/svg+xml"}
+	wrap := func(paint string) string {
+		return `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" viewBox="0 0 100 50"><path fill="` + paint + `" stroke="#A1b2C3d4" d="M0 0"/></svg>`
+	}
+	for _, paint := range []string{`\75rl(/evil.svg)`, `u\72l(/evil.svg)`, `u/**/rl(/evil.svg)`, `currentColor`, `rgb(0,0,0)`, ` #fff`, `#fff `, `#12`, `#123456789`} {
+		if err := validateSVGAsset([]byte(wrap(paint)), asset); err == nil {
+			t.Fatalf("unsafe paint %q was accepted", paint)
+		}
+	}
+	for _, paint := range []string{"none", "#fff", "#A1b2C3", "#A1b2C3d4"} {
+		if err := validateSVGAsset([]byte(wrap(paint)), asset); err != nil {
+			t.Fatalf("safe paint %q rejected: %v", paint, err)
+		}
+	}
+}
