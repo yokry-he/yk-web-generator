@@ -3,6 +3,7 @@ import PaginatedDataTable from "../components/PaginatedDataTable.vue";
 import ColorThemeSwitcherBuilder from "../theme/ColorThemeSwitcherBuilder.vue";
 import { NButton, NDrawer, NDrawerContent, NSpace } from "naive-ui";
 import { useWorkspaceContext } from "../features/workspace/workspaceContext";
+import { PERSONAL_THEMES } from "../features/builder/packages/personal-site/catalog/themes";
 
 const {
   activeLanguage,
@@ -186,6 +187,31 @@ const {
 <template>
 
 <div class="management-view">
+  <section class="panel management-panel personal-site-theme-catalog" aria-labelledby="personal-site-themes-title">
+    <div class="panel-heading">
+      <div>
+        <p class="eyebrow">Personal Site</p>
+        <h2 id="personal-site-themes-title">个人主页内置主题</h2>
+      </div>
+      <span>{{ PERSONAL_THEMES.length }} 个主题，可在个人主页内随时切换</span>
+    </div>
+    <div class="asset-grid" role="list">
+      <article
+        v-for="theme in PERSONAL_THEMES"
+        :key="theme.id"
+        class="asset-card personal-site-theme-card"
+        role="listitem"
+        :data-personal-theme="theme.id"
+      >
+        <div class="personal-site-theme-card__swatch" :style="{ background: theme.tokens.colorCanvas, color: theme.tokens.colorText, borderColor: theme.tokens.colorBorder }">
+          <span class="personal-site-theme-card__accent" :style="{ background: theme.tokens.colorAccent }" aria-hidden="true" />
+          <strong>{{ theme.name }}</strong>
+        </div>
+        <p class="personal-site-theme-card__meta">{{ theme.mode === 'light' ? '浅色' : '深色' }} · {{ theme.id }}</p>
+      </article>
+    </div>
+  </section>
+
   <section class="theme-tabs" :aria-label="t('themeTabs')">
     <button
       v-for="tab in themeAssetTabOptions"
@@ -359,3 +385,26 @@ const {
   </section>
 </div>
 </template>
+
+<style scoped>
+.personal-site-theme-card__swatch {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 4.5rem;
+  padding: 1rem;
+  border: 1px solid;
+  border-radius: 0.75rem;
+}
+
+.personal-site-theme-card__accent {
+  flex: 0 0 auto;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 999px;
+}
+
+.personal-site-theme-card__meta {
+  overflow-wrap: anywhere;
+}
+</style>

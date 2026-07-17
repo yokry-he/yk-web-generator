@@ -59,6 +59,7 @@ import BuilderRecoveryDialog from './BuilderRecoveryDialog.vue'
 import BuilderVersionDrawer, { type BuilderVersionSnapshot } from './BuilderVersionDrawer.vue'
 import SavePersonalTemplateDialog from './SavePersonalTemplateDialog.vue'
 import { useBuilderViewport } from './useBuilderViewport'
+import '../packages/personal-site/runtime/themes.css'
 import '../styles/editor.css'
 
 const BuilderDndPassthrough = defineComponent({

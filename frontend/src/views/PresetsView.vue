@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useWorkspaceContext } from "../features/workspace/workspaceContext";
+import { PERSONAL_PRESETS } from "../features/builder/packages/personal-site/catalog/presets";
 
 const {
   activeLanguage,
@@ -175,11 +176,41 @@ const {
   updateColorThemeDialogOpen,
   updateComponentThemeVariable,
 } = useWorkspaceContext();
+
+function personalPresetHeadline(content: Record<string, unknown>): string {
+  const profile = content.profile
+  if (typeof profile !== 'object' || profile === null || Array.isArray(profile)) return ''
+  const headline = (profile as Record<string, unknown>).headline
+  return typeof headline === 'string' ? headline : ''
+}
 </script>
 
 <template>
 
 <div class="management-view">
+  <section class="panel management-panel personal-site-preset-catalog" aria-labelledby="personal-site-presets-title">
+    <div class="panel-heading">
+      <div>
+        <p class="eyebrow">Personal Site</p>
+        <h2 id="personal-site-presets-title">个人主页身份预设</h2>
+      </div>
+      <span>{{ PERSONAL_PRESETS.length }} 个预设</span>
+    </div>
+    <div class="asset-grid" role="list">
+      <article
+        v-for="preset in PERSONAL_PRESETS"
+        :key="preset.id"
+        class="asset-card personal-site-preset-card"
+        role="listitem"
+        :data-personal-preset="preset.id"
+      >
+        <p class="eyebrow">{{ preset.id }}</p>
+        <h3>{{ preset.name }}</h3>
+        <p>{{ personalPresetHeadline(preset.content) }}</p>
+      </article>
+    </div>
+  </section>
+
   <section
     class="panel management-panel"
     aria-labelledby="presets-title"

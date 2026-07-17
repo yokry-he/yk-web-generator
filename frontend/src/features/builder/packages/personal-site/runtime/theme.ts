@@ -7,6 +7,7 @@ import {
 export const FOLLOW_SYSTEM_THEME = 'follow-system' as const
 export const SAFE_PERSONAL_THEME_ID: PersonalThemeId = 'editorial-minimal'
 export const SYSTEM_DARK_THEME_ID: PersonalThemeId = 'dark-terminal'
+export const PERSONAL_SITE_VISITOR_THEME_KEY = 'yk.personal-site.theme'
 
 const TOKEN_VARIABLES: Record<SemanticThemeToken, `--personal-${string}`> = {
   colorCanvas: '--personal-color-canvas',
@@ -91,6 +92,20 @@ export interface VisitorThemeInput {
   project: string | null | undefined
 }
 
+export interface VisitorThemePreferenceOptions {
+  root: HTMLElement
+  storage: Pick<Storage, 'getItem' | 'setItem'>
+  projectThemeId: string | null | undefined
+  systemDark: boolean
+  key?: string
+}
+
+export interface VisitorThemePreference {
+  readonly themeId: PersonalThemeId
+  select(themeId: PersonalThemeId): void
+  dispose(): void
+}
+
 const ROOT_APPLICATIONS = new WeakMap<HTMLElement, RootThemeState>()
 
 export function themeTokenCssVariable(
@@ -111,6 +126,39 @@ export function resolveVisitorTheme(input: VisitorThemeInput): PersonalThemeId {
   }
   if (isPersonalThemeId(input.project)) return input.project
   return SAFE_PERSONAL_THEME_ID
+}
+
+/** Owns visitor theme application and explicit selection persistence. */
+export function createVisitorThemePreference(
+  options: VisitorThemePreferenceOptions,
+): VisitorThemePreference {
+  const key = options.key ?? PERSONAL_SITE_VISITOR_THEME_KEY
+  let saved: string | null = null
+  try { saved = options.storage.getItem(key) } catch { saved = null }
+  let themeId = resolveVisitorTheme({
+    saved,
+    systemDark: options.systemDark,
+    project: options.projectThemeId,
+  })
+  let application = applyTheme(options.root, themeId)
+  let active = true
+  return {
+    get themeId() { return themeId },
+    select(nextThemeId) {
+      if (!active) throw new Error('personal-site visitor theme preference is disposed')
+      if (!isPersonalThemeId(nextThemeId)) throw new Error(`Unknown personal-site theme ${String(nextThemeId)}`)
+      options.storage.setItem(key, nextThemeId)
+      const next = applyTheme(options.root, nextThemeId)
+      application.dispose()
+      application = next
+      themeId = nextThemeId
+    },
+    dispose() {
+      if (!active) return
+      active = false
+      application.dispose()
+    },
+  }
 }
 
 function assertSafeCssValue(value: unknown, context: string): asserts value is string {

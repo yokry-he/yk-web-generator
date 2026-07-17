@@ -177,7 +177,7 @@ Phase 2 尚不包含可视化编辑器 UI、实时协同、发布流水线、对
 
 Phase 3A 在模板库提供官方/个人 Builder 模板目录，并通过 `/templates -> 开始编辑 -> /builder/:documentId` 进入独立懒加载编辑器。编辑器包含页面、组件、图层、属性面板，响应式预览，命令历史与 autosave，以及显式的版本、冲突、恢复和“保存为个人模板”工作流。完整启用条件、权限、设备矩阵、键盘操作、回滚和排障见 [Builder 编辑器运行与验收手册](docs/builder-editor-runbook.md)。
 
-前端入口由 `VITE_BUILDER_EDITOR_ENABLED` 控制（仅显式设为 `false` 时关闭）；后端仍需 `BUILDER_PERSISTENCE_ENABLED=true`、最新 003 迁移、有效平台会话和 `builder.read`/`builder.edit` 权限。当前默认前端模板包 provider 会对未知包 fail closed。仅本地验收时，可在 development build 中显式设置 `VITE_BUILDER_ACCEPTANCE_PACKAGE_ENABLED=true` 注册确定性的 `test-package`；production build 始终忽略该验收包。真实个人主页模板包仍在 Phase 3B 注册。
+前端入口由 `VITE_BUILDER_EDITOR_ENABLED` 控制（仅显式设为 `false` 时关闭）；后端仍需 `BUILDER_PERSISTENCE_ENABLED=true`、最新 003 迁移、有效平台会话和 `builder.read`/`builder.edit` 权限。默认 provider 已注册正式 `personal-site@1.0.0`，并继续对未知包 fail closed。仅本地验收时，可在 development build 中显式设置 `VITE_BUILDER_ACCEPTANCE_PACKAGE_ENABLED=true` 额外注册确定性的 `test-package`；production build 始终忽略该验收包。
 
 Phase 3A 自动化验证：
 
@@ -197,6 +197,12 @@ npm run build
 cd ../../..
 git diff --check
 ```
+
+## 个人站点 Builder Phase 3B 模板包
+
+Phase 3B 已接入完整 `personal-site` 包：3 个身份预设、6 个不可变官方模板、8 个真实页面、20 个业务组件、8 个可持久化切换主题、10 个具备静态 fallback 的效果，以及 8 个受控 SVG 资产。模板库仍从 Builder API 读取官方/个人记录；可信 package metadata 只增量丰富命中的官方模板，旧生成器、非 personal 模板和个人模板不被覆盖。
+
+官方模板不会随服务启动隐式写库。应用 003 后，显式运行 `go run ./backend/cmd/template-sync apply --package personal-site`；重复运行应报告 6 个 `unchanged` 且不产生新版本。启用、完整验证、浏览器 OPEN gate、回滚和排障见 [Personal Site Package 运行与验收手册](docs/personal-site-package-runbook.md)。
 
 ## Run
 

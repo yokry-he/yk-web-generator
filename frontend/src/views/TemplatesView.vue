@@ -22,6 +22,7 @@ import { BuilderApiError } from "../features/builder/api/types";
 import StartTemplateDialog, {
   type StartTemplateDestination,
 } from "../features/builder/views/StartTemplateDialog.vue";
+import { getOfficialTemplateViewMetadata } from "../features/builder/packages/personal-site";
 import type { BuilderTemplateSummary, TemplateOption } from "../types";
 
 type TemplateDrawerMode = "detail" | "variables" | "files";
@@ -698,6 +699,16 @@ function openTemplateExample(template: TemplateOption) {
                 {{ template.status }} ·
                 {{ template.currentVersionNumber ? `v${template.currentVersionNumber}` : '暂无可用版本' }}
               </small>
+              <div
+                v-if="getOfficialTemplateViewMetadata(template.id)"
+                class="builder-template-card__package-meta"
+                :aria-label="`${template.name} 模板能力`"
+              >
+                <span class="builder-template-card__package-detail">{{ getOfficialTemplateViewMetadata(template.id)!.pageCount }} 个页面</span>
+                <span class="builder-template-card__package-detail">{{ getOfficialTemplateViewMetadata(template.id)!.recommendedThemeIds.length }} 个推荐主题</span>
+                <span class="builder-template-card__package-detail">{{ getOfficialTemplateViewMetadata(template.id)!.componentTypes.length }} 个组件</span>
+                <span class="builder-template-card__package-detail">{{ getOfficialTemplateViewMetadata(template.id)!.coverAlt }}</span>
+              </div>
             </div>
             <NButton
               type="primary"
@@ -1049,6 +1060,18 @@ function openTemplateExample(template: TemplateOption) {
 .builder-template-card__meta,
 .builder-template-catalog__permission {
   color: var(--text-secondary, #667085);
+}
+
+.builder-template-card__package-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  color: var(--text-secondary, #667085);
+  font-size: 0.75rem;
+}
+
+.builder-template-card__package-detail {
+  overflow-wrap: anywhere;
 }
 
 .builder-template-catalog__permission {
