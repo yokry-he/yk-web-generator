@@ -330,7 +330,7 @@ describe('responsive builder workspace', () => {
     expect(unavailable.get('[data-builder-state="unavailable"]').text()).not.toContain('secret')
   })
 
-  it('toggles desktop panels and exposes only the four mobile actions', async () => {
+  it('toggles desktop panels and exposes the five mobile actions', async () => {
     const desktop = mountView({ runtime: runtime(apiClient()) })
     await flushPromises()
     const pages = desktop.get('button[aria-controls="builder-resource-panel"]')
@@ -340,6 +340,22 @@ describe('responsive builder workspace', () => {
     const mobile = mountView({ width: 390, runtime: runtime(apiClient()) })
     await flushPromises()
     expect(mobile.get('[aria-label="移动编辑操作"]').findAll('button').map((button) => button.text())).toEqual(['内容', '主题', '版本', '模板', '保存'])
+  })
+
+  it.each([320, 390])('keeps five mobile actions in one bounded row at %dpx', async (width) => {
+    const wrapper = mountView({ width, runtime: runtime(apiClient()) })
+    await flushPromises()
+    const nav = wrapper.get('.builder-mobile-actions')
+    const body = wrapper.get('.builder-editor__body')
+    const buttons = nav.findAll('.builder-mobile-actions__button')
+    expect(buttons).toHaveLength(5)
+    expect(buttons.every((button) => button.attributes('tabindex') !== '-1')).toBe(true)
+    expect(resolvedCssProperty(nav.element, 'grid-template-columns', width)).toContain('repeat(5')
+    expect(resolvedCssProperty(nav.element, 'grid-template-rows', width)).not.toBe('')
+    expect(resolvedCssProperty(nav.element, 'min-height', width)).toBe('var(--builder-mobile-actions-height)')
+    expect(resolvedCssProperty(body.element, 'padding-bottom', width)).toBe('var(--builder-mobile-actions-height)')
+    expect(resolvedCssProperty(buttons[0]!.element, 'min-width', width)).toBe('0')
+    expect(resolvedCssProperty(buttons[0]!.element, 'block-size', width)).toBe('var(--builder-mobile-action-height)')
   })
 
   it('keeps the complete desktop workspace when the optional drag provider fails', async () => {

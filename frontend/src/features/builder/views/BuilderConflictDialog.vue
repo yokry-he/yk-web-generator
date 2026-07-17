@@ -25,15 +25,36 @@ const safeRequestId = computed(() => {
 })
 const actionLocked = ref(false)
 const disabled = computed(() => props.pending || actionLocked.value)
+let lockGeneration = 0
+let pendingObserved = false
 
-watch(() => [props.show, props.conflict] as const, () => { actionLocked.value = false })
+watch(() => [props.show, props.conflict] as const, () => {
+  lockGeneration += 1
+  pendingObserved = false
+  actionLocked.value = false
+})
+watch(() => props.pending, (pending) => {
+  if (pending) {
+    pendingObserved = true
+    return
+  }
+  pendingObserved = false
+  actionLocked.value = false
+})
 
 function action(name: 'reload' | 'export-recovery' | 'version-server'): void {
   if (disabled.value || name === 'version-server' && props.readOnly) return
   actionLocked.value = true
+  pendingObserved = false
+  const operationGeneration = ++lockGeneration
   if (name === 'reload') emit('reload')
   else if (name === 'export-recovery') emit('export-recovery')
   else emit('version-server')
+  void nextTick(() => {
+    if (operationGeneration === lockGeneration && !props.pending && !pendingObserved) {
+      actionLocked.value = false
+    }
+  })
 }
 
 function close(): void {

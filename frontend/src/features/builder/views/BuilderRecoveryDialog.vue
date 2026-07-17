@@ -79,13 +79,28 @@ function close(): void {
 }
 function restoreFocus(): void { void nextTick(() => props.returnFocus?.focus()) }
 
+function recoveryFromProp(value: BuilderRecoveryPayload | null | undefined): BuilderRecoveryPayload | null {
+  if (value === null || value === undefined) return null
+  try {
+    const serialized = exportRecovery(value)
+    return importRecovery(serialized, {
+      actorId: props.actorId,
+      documentId: props.documentId,
+      ...(props.now === undefined ? {} : { now: props.now }),
+    })
+  } catch {
+    errorMessage.value = '恢复副本无效，无法用于当前文档。'
+    return null
+  }
+}
+
 watch(() => [props.show, props.actorId, props.documentId, props.recovery] as const, () => {
   generation += 1
   busy.value = false
   errorMessage.value = ''
   statusMessage.value = ''
   confirmingDiscard.value = false
-  selected.value = props.recovery ?? null
+  selected.value = recoveryFromProp(props.recovery)
   serializedImport.value = ''
 }, { immediate: true })
 </script>

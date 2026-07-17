@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { markRaw, nextTick } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { NModal } from 'naive-ui'
 
@@ -97,6 +97,43 @@ describe('secure recovery import', () => {
 })
 
 describe('BuilderConflictDialog', () => {
+  it('unlocks a synchronous export on the next tick so reload remains available', async () => {
+    const wrapper = mount(BuilderConflictDialog, {
+      props: {
+        show: true,
+        conflict: { code: 'document_revision_conflict', requestId: '', serverRevision: 2 },
+      },
+      global: { stubs: { teleport: true } },
+    })
+    const action = (label: string) => wrapper.findAll('button').find((button) => button.text().includes(label))!
+    await Promise.all([action('导出本地').trigger('click'), action('导出本地').trigger('click')])
+    expect(wrapper.emitted('export-recovery')).toHaveLength(1)
+    await nextTick()
+    await action('重新载入').trigger('click')
+    expect(wrapper.emitted('reload')).toHaveLength(1)
+    expect(wrapper.emitted('update:show')).toBeUndefined()
+  })
+
+  it('keeps an async action locked while pending and unlocks when pending clears', async () => {
+    const wrapper = mount(BuilderConflictDialog, {
+      props: {
+        show: true,
+        conflict: { code: 'document_revision_conflict', requestId: '', serverRevision: 2 },
+      },
+      global: { stubs: { teleport: true } },
+    })
+    const action = (label: string) => wrapper.findAll('button').find((button) => button.text().includes(label))!
+    await action('服务端版本').trigger('click')
+    await wrapper.setProps({ pending: true })
+    await Promise.all([action('服务端版本').trigger('click'), action('服务端版本').trigger('click')])
+    expect(wrapper.emitted('version-server')).toHaveLength(1)
+    expect(action('重新载入').attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ pending: false })
+    await action('重新载入').trigger('click')
+    expect(wrapper.emitted('reload')).toHaveLength(1)
+    expect(wrapper.emitted('update:show')).toBeUndefined()
+  })
+
   it('offers only explicit non-overwriting actions for a node conflict', async () => {
     const conflict: BuilderConflict = {
       code: 'page_revision_conflict',
@@ -426,6 +463,56 @@ describe('SavePersonalTemplateDialog', () => {
 })
 
 describe('BuilderRecoveryDialog', () => {
+  it.each([
+    ['another actor', recovery({ actorId: 'actor_other' })],
+    ['another document', recovery({ documentId: 'builder-other' })],
+    ['expired', recovery({ timestamp: context.now - MAX_RECOVERY_AGE_MS - 1 })],
+    ['future', recovery({ timestamp: context.now + 5 * 60 * 1000 + 1 })],
+    ['unknown token', { ...recovery(), token: 'platform-secret' }],
+    ['oversized', recovery({
+      batches: [{
+        ...recovery().batches[0]!,
+        commands: [{ type: 'ApplyTheme', themeId: 'x'.repeat(257 * 1024) }],
+      }],
+    })],
+  ])('rejects an untrusted %s recovery prop without enabling actions', async (_label, untrusted) => {
+    const replay = vi.fn()
+    const discard = vi.fn()
+    const download = vi.fn()
+    const wrapper = mount(BuilderRecoveryDialog, {
+      props: {
+        show: true, actorId: context.actorId, documentId: context.documentId,
+        now: context.now, recovery: untrusted as never, replay, discard, download,
+      },
+      global: { stubs: { teleport: true } },
+    })
+    await nextTick()
+    expect(wrapper.text()).toContain('恢复副本无效')
+    const protectedActions = wrapper.findAll('button').filter((button) =>
+      ['重放', '下载', '丢弃'].some((label) => button.text().includes(label)),
+    )
+    expect(protectedActions.every((button) => button.attributes('disabled') !== undefined)).toBe(true)
+    expect(replay).not.toHaveBeenCalled()
+    expect(discard).not.toHaveBeenCalled()
+    expect(download).not.toHaveBeenCalled()
+  })
+
+  it('rejects a throwing recovery prop proxy with a generic alert', async () => {
+    const secret = 'proxy-secret'
+    const recoveryProxy = markRaw(new Proxy(recovery(), { ownKeys() { throw new Error(secret) } }))
+    const wrapper = mount(BuilderRecoveryDialog, {
+      props: {
+        show: true, actorId: context.actorId, documentId: context.documentId,
+        now: context.now, recovery: recovery(), replay: vi.fn(), discard: vi.fn(), download: vi.fn(),
+      },
+      global: { stubs: { teleport: true } },
+    })
+    await wrapper.setProps({ recovery: recoveryProxy })
+    await nextTick()
+    expect(wrapper.text()).toContain('恢复副本无效')
+    expect(wrapper.text()).not.toContain(secret)
+  })
+
   it('imports only the current recovery context and replays through its callback', async () => {
     const replay = vi.fn(async () => undefined)
     const wrapper = mount(BuilderRecoveryDialog, {
