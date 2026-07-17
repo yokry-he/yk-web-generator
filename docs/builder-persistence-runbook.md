@@ -129,18 +129,18 @@ CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
 
 脚本依次执行：
 
-1. 打印目标 host/database/container，用容器内 `SELECT DATABASE()` 确认运行中 schema 与 env 一致，再执行 `up 002 -> verify 002 -> status`。
-2. 要求 Compose `api` 已停止；仅此连接门使用容器 root 和 `information_schema.processlist` 检查目标库没有任何用户的其他连接，root 密码只按环境变量名转发且不进入 argv/日志。随后再检查 8 张 Builder 表行数和全部 16 张 001 表基线行数。
+1. 打印目标 host/database/container，用容器内 `SELECT DATABASE()` 确认运行中 schema 与 env 一致，再执行 `up 003 -> verify 003 -> status`，确保检查从最新迁移链开始。
+2. 要求 Compose `api` 已停止；仅此连接门使用容器 root 和 `information_schema.processlist` 检查目标库没有任何用户的其他连接，root 密码只按环境变量名转发且不进入 argv/日志。随后再检查包含 `yk_builder_creation_receipts` 的 9 张 Builder 表行数和全部 16 张 001 表基线行数。
 3. 只要发现 ID 不以精确小写保留前缀 `phase2_verify_` 开始的 Builder/媒体业务行，立即中止；前缀使用 binary 比较，不受表的大小写不敏感 collation 影响。
-4. 定向清理旧的 `phase2_verify_` 数据，插入覆盖 001 project、8 张 002 表及外键的合成记录，再次定向清理。
-5. 确认 Builder 表为空后，紧邻 down 再次检查其他连接和 non-synthetic 行；两者仍为零才以 CLI 执行 `down --to 001`，随后验证 8 张表消失且 001 行数完全不变。
-6. 执行 `up 002 -> verify 002 -> status` 恢复最终状态。
+4. 定向清理旧的 `phase2_verify_` 数据，插入覆盖 001 project、9 张 Builder 表及外键的合成记录，其中包括 `yk_builder_creation_receipts`，再验证并定向清理全部合成记录。
+5. 确认 9 张 Builder 表为空后，紧邻 down 再次检查其他连接和 non-synthetic 行；两者仍为零才以 CLI 执行 `down --to 001`。Migration runner 必须按逆版本顺序先执行 003 down、再执行 002 down，随后验证 9 张表消失且 001 行数完全不变。
+6. 执行 `up 003 -> verify 003 -> status` 恢复并校验最终 latest 状态。
 
 脚本要求 Compose `api` service 已停止，并从不对不具备精确小写 `phase2_verify_` 前缀的 Builder/媒体 ID 执行 `DELETE`。001 project 只允许删除固定 ID `phase2_verify_project`；发现其他同前缀 project 会在任何清理前 fail closed。该前缀是运维验证保留命名空间，业务代码和导入数据不得使用。脚本不能阻止 Compose 之外的 writer，因此数据库必须隔离且整个验证窗口不得有其他连接写入；最终空表检查到 DDL down 之间仍按这一运维前提执行。
 
 ### 6.1 partial-down 恢复
 
-002 DownSQL 是一个包含多条 DDL、最后才删除 ledger 的 multi-statement Exec。MySQL DDL 会隐式提交；如果中间语句失败，可能出现部分 Builder 表已删除但 002 ledger 仍为 applied 的状态。此时直接运行 `up --to 002` 会因 ledger applied 跳过 002，不能重建缺失表；不得手工删除 ledger 或直接编辑 schema。
+003 与 002 DownSQL 按逆版本顺序执行；其中 002 是一个包含多条 DDL、最后才删除 ledger 的 multi-statement Exec。MySQL DDL 会隐式提交；如果任一版本的中间语句失败，可能出现部分 Builder 表已删除但对应 ledger 仍为 applied 的状态。此时直接运行 `up` 会因 ledger applied 跳过缺失对象；恢复必须先按 003、002 的逆版本顺序完成 down 并确认两条 ledger 删除，再执行 `up --to 003 -> verify --to 003 -> status`，不得手工删除 ledger 或直接编辑 schema。
 
 EXIT trap 和显式 `--recover-latest` 使用相同的 fail-closed 恢复路径：再次确认 API 已停止、目标 database/port 匹配且没有其他目标库连接；逐张检查仍存在的 9 张 Builder 表没有 non-synthetic 行；随后以 `CONFIRM_DESTRUCTIVE_MIGRATION=003` 幂等重跑 `down --to 001`，按版本顺序完成 003 与 002 down 并确认两条 ledger 均删除，最后才执行 `up --to 003 -> verify --to 003 -> status`。`--recover-002` 为兼容旧自动化保留，但现在是 `--recover-latest` 的完全等价别名，不会停留在 002。显式恢复必须再次提供破坏性确认：
 
