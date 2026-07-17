@@ -4,6 +4,7 @@ import type { TemplatePackageProvider as RuntimeTemplatePackageProvider } from '
 import type { RecoveryStorage } from '../session/recovery'
 import type { Component, ShallowRef } from 'vue'
 import type { BuilderRecoveryPayload } from '../session/recovery'
+import type { PersonalEffectRegistry } from '../packages/personal-site/effects/types'
 
 export interface BuilderEditorRuntime {
   createApiClient: (tokenProvider: () => string) => RuntimeBuilderApiClient
@@ -12,6 +13,7 @@ export interface BuilderEditorRuntime {
   featureEnabled?: boolean
   loadDragProvider?: () => Promise<Component>
   downloadRecovery?: (serialized: string, filename: string) => void | Promise<void>
+  loadPersonalEffectRegistry?: () => Promise<PersonalEffectRegistry>
 }
 </script>
 
@@ -39,6 +41,7 @@ import { planDrop } from '../dnd/planner'
 import type { BuilderDropOperation } from '../dnd/types'
 import BuilderInspector from '../inspector/BuilderInspector.vue'
 import { createDefaultBuilderPackageProvider } from '../packages/defaultProvider'
+import { loadPersonalEffectRegistry } from '../packages/personal-site/effects/loader'
 import type { TemplatePackage } from '../packages/types'
 import { clearRecovery, exportRecovery, memoryRecoveryStorage, saveRecovery } from '../session/recovery'
 import { capabilityFor } from '../session/capabilities'
@@ -128,6 +131,7 @@ const defaultRuntime = markRaw<BuilderEditorRuntime>({
   createApiClient: createBuilderApiClient,
   packageProvider: defaultPackageProvider,
   storage: defaultRecovery.storage,
+  loadPersonalEffectRegistry,
 })
 const activeRuntime = computed<BuilderEditorRuntime>(() => props.runtime === undefined ? defaultRuntime : toRaw(props.runtime))
 const sessionState = computed(() => session.value?.state.value)

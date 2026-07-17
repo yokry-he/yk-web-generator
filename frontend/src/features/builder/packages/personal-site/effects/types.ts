@@ -21,6 +21,9 @@ export interface EffectEnvironment {
     callback: IntersectionObserverCallback,
     options?: IntersectionObserverInit,
   ) => Pick<IntersectionObserver, 'observe' | 'disconnect'>
+  ResizeObserver?: new (
+    callback: ResizeObserverCallback,
+  ) => Pick<ResizeObserver, 'observe' | 'disconnect'>
   requestAnimationFrame(callback: FrameRequestCallback): number
   cancelAnimationFrame(handle: number): void
   setTimeout(callback: () => void, delay: number): number

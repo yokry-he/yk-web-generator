@@ -1,14 +1,19 @@
 // @vitest-environment happy-dom
 
+import { Window } from 'happy-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createPersonalEffectRegistry } from '../registry'
 import {
   createWebGLController,
+  installShaderDiagnostics,
   resolveWebGLBudget,
   type WebGLEffectScene,
 } from './controller'
 import { createWebGLResourceTracker } from './resources'
+import { PARTICLE_CAPACITY, applyParticleBudget } from './particleField'
+import { ownOrbitMaterials } from './projectOrbit'
+import { createImageDistortionEffect } from './imageDistortion'
 import type { EffectControllerContext, EffectEnvironment } from '../types'
 
 interface FakeEnvironment extends EffectEnvironment {
@@ -18,10 +23,13 @@ interface FakeEnvironment extends EffectEnvironment {
   pendingFrames(): number
   listenerBalance(): number
   cancelledFrames(): number
+  resize(): void
+  resizeDisconnect: ReturnType<typeof vi.fn>
 }
 
 function fakeEnvironment(): FakeEnvironment {
   let intersectionCallback: IntersectionObserverCallback = () => undefined
+  let resizeCallback: ResizeObserverCallback = () => undefined
   let nextFrame = 1
   const frames = new Map<number, FrameRequestCallback>()
   const cancelled: FrameRequestCallback[] = []
@@ -32,8 +40,15 @@ function fakeEnvironment(): FakeEnvironment {
     observe = vi.fn()
     disconnect = vi.fn()
   }
+  const resizeDisconnect = vi.fn()
+  class FakeResizeObserver {
+    constructor(callback: ResizeObserverCallback) { resizeCallback = callback }
+    observe = vi.fn()
+    disconnect = resizeDisconnect
+  }
   return {
     IntersectionObserver: FakeObserver,
+    ResizeObserver: FakeResizeObserver,
     requestAnimationFrame(callback) {
       const handle = nextFrame++
       frames.set(handle, callback)
@@ -67,6 +82,8 @@ function fakeEnvironment(): FakeEnvironment {
     pendingFrames: () => frames.size,
     listenerBalance: () => listeners,
     cancelledFrames: () => cancelCalls,
+    resize() { resizeCallback([], {} as ResizeObserver) },
+    resizeDisconnect,
   }
 }
 
@@ -144,6 +161,16 @@ describe('WebGL resource ownership', () => {
     expect(renderer.dispose).toHaveBeenCalledOnce()
     expect(() => tracker.dispose()).not.toThrow()
   })
+
+  it('uses global object identity across categories and rejects ownership after disposal', () => {
+    const tracker = createWebGLResourceTracker()
+    const shared = fakeDisposable()
+    tracker.ownGeometry(shared)
+    tracker.ownTexture(shared)
+    tracker.dispose()
+    expect(shared.dispose).toHaveBeenCalledOnce()
+    expect(() => tracker.ownRenderer(fakeDisposable())).toThrowError(/resource_tracker_disposed/)
+  })
 })
 
 describe('WebGL controller lifecycle', () => {
@@ -205,6 +232,75 @@ describe('WebGL controller lifecycle', () => {
     expect(() => failed.mount(sizedRoot())).not.toThrow()
     expect(failed.state).toBe('mounted')
     expect(failedResource.dispose).toHaveBeenCalledOnce()
+  })
+
+  it('stays disposed after observer or listener mount failures', () => {
+    const observerContext = context()
+    observerContext.environment.IntersectionObserver = class {
+      constructor() { throw new Error('observer failed') }
+      observe() {}
+      disconnect() {}
+    }
+    const observerRoot = sizedRoot()
+    const observerController = createWebGLController(observerContext, () => ({}))
+    observerController.mount(observerRoot)
+    expect(observerController.state).toBe('disposed')
+    expect(observerRoot.querySelector('canvas')).toBeNull()
+    observerController.resize()
+    observerController.resume()
+    expect(observerController.state).toBe('disposed')
+
+    const listenerContext = context()
+    const originalAdd = listenerContext.environment.addEventListener
+    listenerContext.environment.addEventListener = (target, type, listener, options) => {
+      originalAdd(target, type, listener, options)
+      throw new Error('listener failed')
+    }
+    const listenerController = createWebGLController(listenerContext, () => ({}))
+    listenerController.mount(sizedRoot())
+    expect(listenerController.state).toBe('disposed')
+    expect(listenerContext.environment.listenerBalance()).toBe(0)
+
+    const resizeContext = context()
+    resizeContext.environment.ResizeObserver = class {
+      observe() { throw new Error('resize observe failed') }
+      disconnect() {}
+    }
+    const resizeRoot = sizedRoot()
+    const resizeFailure = createWebGLController(resizeContext, () => ({}))
+    resizeFailure.mount(resizeRoot)
+    expect(resizeFailure.state).toBe('disposed')
+    expect(resizeRoot.querySelector('canvas')).toBeNull()
+  })
+
+  it('uses the owner-window ResizeObserver and disconnects it once', () => {
+    const ctx = context()
+    const resize = vi.fn()
+    const controller = createWebGLController(ctx, () => ({ resize }))
+    controller.mount(sizedRoot())
+    expect(resize).toHaveBeenCalledOnce()
+    ctx.environment.resize()
+    expect(resize).toHaveBeenCalledTimes(2)
+    controller.dispose()
+    controller.dispose()
+    expect(ctx.environment.resizeDisconnect).toHaveBeenCalledOnce()
+  })
+
+  it('recognizes and preserves an external canvas from another realm', () => {
+    const foreignWindow = new Window()
+    const canvas = foreignWindow.document.createElement('canvas')
+    Object.defineProperty(canvas, 'getBoundingClientRect', {
+      value: () => ({ width: 640, height: 360, top: 0, left: 0, right: 640, bottom: 360, x: 0, y: 0, toJSON: () => ({}) }),
+    })
+    foreignWindow.document.body.append(canvas)
+    const controller = createWebGLController(context(), ({ canvas: mounted }) => {
+      expect(mounted).toBe(canvas)
+      return {}
+    })
+    controller.mount(canvas as unknown as HTMLElement)
+    expect(foreignWindow.document.querySelectorAll('canvas')).toHaveLength(1)
+    controller.dispose()
+    expect(canvas.isConnected).toBe(true)
   })
 
   it('falls back at zero size and recovers atomically after context restoration', () => {
@@ -279,6 +375,113 @@ describe('WebGL controller lifecycle', () => {
     expect(resolveWebGLBudget({ width: 480, devicePixelRatio: 3, performanceTier: 1 })).toEqual({ dpr: 1, particleCount: 64 })
     expect(resolveWebGLBudget({ width: 800, devicePixelRatio: 3, performanceTier: 2 })).toEqual({ dpr: 1.5, particleCount: 208 })
     expect(resolveWebGLBudget({ width: 1440, devicePixelRatio: 3, performanceTier: 3 })).toEqual({ dpr: 2, particleCount: 520 })
+    expect(resolveWebGLBudget({ width: Number.NaN, devicePixelRatio: Number.POSITIVE_INFINITY, performanceTier: 3 })).toEqual({ dpr: 1, particleCount: 0 })
+    expect(resolveWebGLBudget({ width: -10, devicePixelRatio: -2, performanceTier: 2 })).toEqual({ dpr: 1, particleCount: 0 })
+  })
+
+  it('fails closed on first-frame shader diagnostics and async asset rejection', async () => {
+    const root = sizedRoot()
+    const shaderContext = context()
+    const renderer = { debug: { onShaderError: vi.fn() }, compile: vi.fn() }
+    const diagnostics = installShaderDiagnostics(renderer)
+    const resource = fakeDisposable()
+    const shaderController = createWebGLController(shaderContext, ({ resources }) => {
+      resources.ownGeometry(resource)
+      return {
+        render() {
+          renderer.debug.onShaderError()
+          diagnostics.assertHealthy()
+        },
+      }
+    })
+    shaderController.mount(root)
+    const canvas = root.querySelector('canvas')!
+    expect(() => shaderContext.environment.flushFrame()).not.toThrow()
+    expect(shaderController.state).toBe('disposed')
+    expect(resource.dispose).toHaveBeenCalledOnce()
+    expect(canvas.isConnected).toBe(false)
+    expect(root.hasAttribute('data-static-fallback')).toBe(true)
+
+    const assetContext = context()
+    const assetResource = fakeDisposable()
+    const assetRoot = sizedRoot()
+    const assetController = createWebGLController(assetContext, ({ resources }) => {
+      resources.ownTexture(assetResource)
+      return { ready: Promise.reject(new Error('asset failed')) }
+    })
+    assetController.mount(assetRoot)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(assetController.state).toBe('disposed')
+    expect(assetResource.dispose).toHaveBeenCalledOnce()
+    expect(assetRoot.querySelector('canvas')).toBeNull()
+    expect(assetRoot.hasAttribute('data-static-fallback')).toBe(true)
+  })
+
+  it('uses the image-distortion asset loader and atomically cleans a real rejection path', async () => {
+    const rendererDispose = vi.fn()
+    const geometryDispose = vi.fn()
+    const materialDispose = vi.fn()
+    class Renderer {
+      debug: { onShaderError: unknown } = { onShaderError: null }
+      setPixelRatio() {}
+      setSize() {}
+      compile() {}
+      render() {}
+      dispose = rendererDispose
+    }
+    class Scene { add() {} }
+    class Camera {}
+    class Geometry { dispose = geometryDispose }
+    class Material { dispose = materialDispose }
+    class Mesh {}
+    const fakeThree = {
+      WebGLRenderer: Renderer,
+      Scene,
+      OrthographicCamera: Camera,
+      PlaneGeometry: Geometry,
+      ShaderMaterial: Material,
+      Mesh,
+    } as unknown as typeof import('three')
+    const loadAsset = vi.fn(async () => { throw new Error('texture rejected') })
+    const factory = createImageDistortionEffect(fakeThree, loadAsset)
+    const root = sizedRoot()
+    root.dataset.effectAsset = '/trusted/image.webp'
+    const controller = factory(context())
+    controller.mount(root)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(loadAsset).toHaveBeenCalledWith('/trusted/image.webp')
+    expect(controller.state).toBe('disposed')
+    expect(root.querySelector('canvas')).toBeNull()
+    expect(rendererDispose).toHaveBeenCalledOnce()
+    expect(geometryDispose).toHaveBeenCalledOnce()
+    expect(materialDispose).toHaveBeenCalledOnce()
+    expect(root.hasAttribute('data-static-fallback')).toBe(true)
+  })
+})
+
+describe('effect-specific allocation helpers', () => {
+  it('preallocates a bounded particle buffer and updates draw range in both directions', () => {
+    expect(PARTICLE_CAPACITY).toBe(520)
+    const geometry = { setDrawRange: vi.fn() }
+    applyParticleBudget(geometry, 64)
+    applyParticleBudget(geometry, 520)
+    applyParticleBudget(geometry, 208)
+    expect(geometry.setDrawRange.mock.calls).toEqual([[0, 64], [0, 520], [0, 208]])
+  })
+
+  it('owns each orbit material immediately when a later constructor fails', () => {
+    const tracker = createWebGLResourceTracker()
+    const first = fakeDisposable()
+    let calls = 0
+    expect(() => ownOrbitMaterials(tracker, () => {
+      calls += 1
+      if (calls === 2) throw new Error('material construction failed')
+      return first
+    })).toThrowError(/material construction failed/)
+    tracker.dispose()
+    expect(first.dispose).toHaveBeenCalledOnce()
   })
 })
 

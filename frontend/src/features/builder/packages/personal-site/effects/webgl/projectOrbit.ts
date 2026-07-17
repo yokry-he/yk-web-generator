@@ -1,10 +1,21 @@
 import type { EffectControllerFactory } from '../types'
-import { createWebGLEffectFactory } from './controller'
+import { createWebGLEffectFactory, installShaderDiagnostics } from './controller'
+import type { DisposableResource, WebGLResourceTracker } from './resources'
+
+const ORBIT_COLORS = [0x6e8fff, 0xff8b68, 0x5bd2a5] as const
+
+export function ownOrbitMaterials<T extends DisposableResource>(
+  resources: WebGLResourceTracker,
+  create: (color: number) => T,
+): T[] {
+  return ORBIT_COLORS.map((color) => resources.ownMaterial(create(color)))
+}
 
 export async function loadEffect(): Promise<EffectControllerFactory> {
   const THREE = await import('three')
   return createWebGLEffectFactory(({ canvas, resources, size }) => {
     const renderer = resources.ownRenderer(new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true }))
+    const diagnostics = installShaderDiagnostics(renderer)
     renderer.setPixelRatio(size.dpr)
     renderer.setSize(size.width, size.height, false)
     const scene = new THREE.Scene()
@@ -12,11 +23,8 @@ export async function loadEffect(): Promise<EffectControllerFactory> {
     camera.position.z = 7
     const group = new THREE.Group()
     const geometry = resources.ownGeometry(new THREE.BoxGeometry(1.15, 0.75, 0.08))
-    const materials = resources.ownMaterial([
-      new THREE.MeshBasicMaterial({ color: 0x6e8fff, wireframe: true }),
-      new THREE.MeshBasicMaterial({ color: 0xff8b68, wireframe: true }),
-      new THREE.MeshBasicMaterial({ color: 0x5bd2a5, wireframe: true }),
-    ])
+    const materials = ownOrbitMaterials(resources, (color) =>
+      new THREE.MeshBasicMaterial({ color, wireframe: true }))
     for (let index = 0; index < 6; index += 1) {
       const angle = (index / 6) * Math.PI * 2
       const card = new THREE.Mesh(geometry, materials[index % materials.length]!)
@@ -25,10 +33,12 @@ export async function loadEffect(): Promise<EffectControllerFactory> {
       group.add(card)
     }
     scene.add(group)
+    diagnostics.compile(scene, camera)
     return {
       render(timestamp) {
         group.rotation.y = timestamp * 0.00018
         renderer.render(scene, camera)
+        diagnostics.assertHealthy()
       },
       resize(next) {
         camera.aspect = next.width / next.height

@@ -28,6 +28,7 @@ export interface WebGLEffectScene {
   pause?(): void
   resume?(): void
   dispose?(): void
+  ready?: Promise<void>
 }
 
 export interface WebGLEffectSetupContext {
@@ -46,10 +47,54 @@ export interface WebGLEffectController extends EffectController {
   resize(): void
 }
 
+export class WebGLEnhancementFailure extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'WebGLEnhancementFailure'
+  }
+}
+
+interface ShaderDiagnosticRenderer { debug: { onShaderError: unknown }; compile?: unknown }
+
+export interface ShaderDiagnostics {
+  compile(scene: unknown, camera: unknown): void
+  assertHealthy(): void
+}
+
+export function installShaderDiagnostics(renderer: ShaderDiagnosticRenderer): ShaderDiagnostics {
+  let failed = false
+  renderer.debug.onShaderError = () => { failed = true }
+  return {
+    compile(scene, camera) {
+      try {
+        const compile = renderer.compile
+        if (typeof compile === 'function') compile.call(renderer, scene, camera)
+      } catch {
+        throw new WebGLEnhancementFailure('webgl_shader_compile_failed')
+      }
+      if (failed) throw new WebGLEnhancementFailure('webgl_shader_compile_failed')
+    },
+    assertHealthy() {
+      if (failed) throw new WebGLEnhancementFailure('webgl_shader_runtime_failed')
+    },
+  }
+}
+
+function safeDimension(value: number): number {
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+}
+
+function isCanvasElement(value: Element): value is HTMLCanvasElement {
+  return value.localName.toLowerCase() === 'canvas' &&
+    typeof (value as unknown as { getContext?: unknown }).getContext === 'function'
+}
+
 export function resolveWebGLBudget(input: WebGLBudgetInput): WebGLBudget {
+  const width = safeDimension(input.width)
+  if (width === 0) return { dpr: 1, particleCount: 0 }
   const tier = input.performanceTier
   const dprCap = tier === 1 ? 1 : tier === 2 ? 1.5 : 2
-  const base = input.width < 640 ? 184 : input.width < 1024 ? 320 : 520
+  const base = width < 640 ? 184 : width < 1024 ? 320 : 520
   const density = tier === 1 ? 0.35 : tier === 2 ? 0.65 : 1
   return {
     dpr: Math.min(Math.max(Number.isFinite(input.devicePixelRatio) ? input.devicePixelRatio : 1, 1), dprCap),
@@ -90,8 +135,8 @@ export function createWebGLController(
 
   const measure = (): WebGLEffectSize => {
     const bounds = (root ?? canvas)!.getBoundingClientRect()
-    const width = Math.max(0, Math.floor(bounds.width))
-    const height = Math.max(0, Math.floor(bounds.height))
+    const width = safeDimension(bounds.width)
+    const height = safeDimension(bounds.height)
     const devicePixelRatio = root?.ownerDocument.defaultView?.devicePixelRatio ?? 1
     return { width, height, ...resolveWebGLBudget({
       width,
@@ -119,7 +164,11 @@ export function createWebGLController(
       if (state !== 'mounted' || currentGeneration !== generation) return
       try {
         scene?.render?.(timestamp)
-      } catch {
+      } catch (error) {
+        if (error instanceof WebGLEnhancementFailure) {
+          disableEnhancement()
+          return
+        }
         sceneFailed = true
         try { disposeScene() } catch { /* The registered static fallback remains visible. */ }
         state = canRun() ? 'mounted' : 'paused'
@@ -165,7 +214,13 @@ export function createWebGLController(
         state = 'paused'
         nextScene.pause?.()
       }
-    } catch {
+      if (nextScene.ready !== undefined) {
+        const mountedScene = nextScene
+        void nextScene.ready.catch(() => {
+          if (scene === mountedScene && state !== 'disposed') disableEnhancement()
+        })
+      }
+    } catch (error) {
       sceneFailed = true
       scene = undefined
       sceneResources = undefined
@@ -175,6 +230,10 @@ export function createWebGLController(
           () => resources.dispose(),
         )
       } catch { /* Static content remains the authoritative fallback. */ }
+      if (error instanceof WebGLEnhancementFailure) {
+        disableEnhancement()
+        return
+      }
       state = canRun() ? 'mounted' : 'paused'
     }
   }
@@ -196,6 +255,23 @@ export function createWebGLController(
       lifecycleResources = undefined
     }
     throw error
+  }
+
+  const disableEnhancement = () => {
+    if (state === 'disposed') return
+    state = 'disposed'
+    const currentLifecycle = lifecycleResources
+    const currentCanvas = canvas
+    try {
+      cleanupAll(
+        disposeScene,
+        currentLifecycle === undefined ? undefined : () => currentLifecycle.dispose(),
+        ownsCanvas && currentCanvas !== undefined ? () => currentCanvas.remove() : undefined,
+      )
+    } catch { /* Cleanup is best-effort; static DOM is already authoritative. */ }
+    root = undefined
+    canvas = undefined
+    lifecycleResources = undefined
   }
 
   const reconcile = (allowThrow: boolean) => {
@@ -225,7 +301,16 @@ export function createWebGLController(
   }
 
   const addListener = (target: EventTarget, type: string, listener: EventListener) => {
-    context.environment.addEventListener(target, type, listener)
+    try {
+      context.environment.addEventListener(target, type, listener)
+    } catch (error) {
+      try {
+        context.environment.removeEventListener(target, type, listener)
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], `Failed to register ${type} listener`)
+      }
+      throw error
+    }
     lifecycleResources!.ownListener(() => context.environment.removeEventListener(target, type, listener))
   }
 
@@ -234,12 +319,17 @@ export function createWebGLController(
     mount(nextRoot) {
       if (state !== 'idle') return
       root = nextRoot
-      const existingCanvas = nextRoot instanceof HTMLCanvasElement ? nextRoot : nextRoot.querySelector('canvas')
+      const rootElement = nextRoot as Element
+      const matchingRoot = isCanvasElement(rootElement) ? rootElement : undefined
+      const queriedCanvas = matchingRoot === undefined ? nextRoot.querySelector('canvas') : null
+      const existingCanvas = matchingRoot ?? (queriedCanvas !== null && isCanvasElement(queriedCanvas) ? queriedCanvas : undefined)
       canvas = existingCanvas ?? nextRoot.ownerDocument.createElement('canvas')
-      ownsCanvas = existingCanvas === null
+      ownsCanvas = existingCanvas === undefined
       if (ownsCanvas) {
         canvas.setAttribute('aria-hidden', 'true')
         canvas.dataset.webglEffect = ''
+        const effectAsset = nextRoot.dataset.effectAsset?.trim()
+        if (effectAsset !== undefined && effectAsset !== '') canvas.dataset.effectAsset = effectAsset
         nextRoot.append(canvas)
       }
       lifecycleResources = createWebGLResourceTracker()
@@ -252,6 +342,14 @@ export function createWebGLController(
         })
         lifecycleResources.ownObserver(observer)
         observer.observe(nextRoot)
+
+        const ResizeObserverConstructor = context.environment.ResizeObserver
+          ?? nextRoot.ownerDocument.defaultView?.ResizeObserver
+        if (ResizeObserverConstructor !== undefined) {
+          const resizeObserver = new ResizeObserverConstructor(() => controller.resize())
+          lifecycleResources.ownObserver(resizeObserver)
+          resizeObserver.observe(nextRoot)
+        }
 
         addListener(nextRoot.ownerDocument, 'visibilitychange', () => reconcile(false))
         addListener(canvas, 'webglcontextlost', (event) => {
@@ -272,7 +370,6 @@ export function createWebGLController(
         activate()
       } catch (error) {
         try { failClosed(error) } catch { /* Mount failures atomically preserve the registered static fallback. */ }
-        state = 'mounted'
       }
     },
     resize() {
