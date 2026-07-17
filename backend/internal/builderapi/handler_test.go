@@ -596,7 +596,7 @@ func TestCloneTemplateStableFailurePreservesOriginalRequestIDBodyAndNoETag(t *te
 		RequestID string `json:"requestId"`
 	}{Code: "not_found", Message: builderapp.ErrNotFound.Error(), RequestID: "req_original"}})
 	service.clone = builderapp.CloneTemplateResult{Response: builderapp.ResponseRecord{Outcome: builderapp.ResponseRejected, ErrorCode: "not_found", JSON: body}}
-	service.errByCall["cloneTemplate"] = builderapp.ErrNotFound
+	service.errByCall["cloneTemplate"] = fmt.Errorf("wrapped clone failure: %w", builderapp.ErrNotFound)
 	handler := newTestHandler(t, service, "builder.edit")
 	call := func(requestID string) *httptest.ResponseRecorder {
 		return perform(handler, http.MethodPost, "/api/builder/templates/btpl_api/clone", `{"versionNumber":1,"projectName":"Clone"}`, map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "clone-failed", "X-Request-ID": requestID})
@@ -607,6 +607,38 @@ func TestCloneTemplateStableFailurePreservesOriginalRequestIDBodyAndNoETag(t *te
 	}
 	if service.lastClone.RequestID != "req_retry" {
 		t.Fatalf("request ID not passed to clone service: %#v", service.lastClone)
+	}
+}
+
+func TestCloneTemplateFailureResponseCodeMustMatchReturnedError(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		responseCode string
+		responseErr  error
+		returnedErr  error
+	}{
+		{name: "response not found error validation", responseCode: "not_found", responseErr: builderapp.ErrNotFound, returnedErr: builderapp.ErrValidation},
+		{name: "response validation error not found", responseCode: "validation_failed", responseErr: builderapp.ErrValidation, returnedErr: builderapp.ErrNotFound},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service := newFakeService()
+			body, _ := json.Marshal(map[string]any{"error": map[string]string{"code": test.responseCode, "message": test.responseErr.Error(), "requestId": "req_mismatch"}})
+			service.clone = builderapp.CloneTemplateResult{Response: builderapp.ResponseRecord{Outcome: builderapp.ResponseRejected, ErrorCode: test.responseCode, JSON: body}}
+			service.errByCall["cloneTemplate"] = test.returnedErr
+			handler := newTestHandler(t, service, "builder.edit")
+			response := perform(handler, http.MethodPost, "/api/builder/templates/btpl_api/clone", `{"versionNumber":1,"projectName":"Clone"}`, map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "clone-mismatch", "X-Request-ID": "req_mismatch"})
+			assertError(t, response, http.StatusServiceUnavailable, "internal_error")
+			if response.Body.String() == string(body) {
+				t.Fatalf("mismatched clone failure was raw-written: %s", response.Body.String())
+			}
+		})
+	}
+}
+
+func TestCloneFailureBudgetMaximumRequestIDIsTransportSafe(t *testing.T) {
+	maximum := strings.Repeat("r", builderapp.MaxCloneRequestIDBytes)
+	if !validRequestID(maximum) || validRequestID(maximum+"r") {
+		t.Fatalf("shared clone request ID boundary is not transport-safe: bytes=%d", len(maximum))
 	}
 }
 

@@ -9,12 +9,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"yk-web-generator/backend/internal/builder"
 )
 
 const templateCloneOperationScope = "template_clone"
+
+// MaxCloneRequestIDBytes is shared with the HTTP request-ID validator so the
+// failure-response budget is derived from the longest transport-safe ID.
+const MaxCloneRequestIDBytes = 128
 
 type cloneTemplateFingerprintInput struct {
 	TemplateID         string          `json:"templateId"`
@@ -72,8 +77,12 @@ type cloneFailureBody struct {
 }
 
 func validateCreationResponseLimit(maxBytes int) error {
-	if maxBytes <= 0 {
-		return fmt.Errorf("creation response JSON limit must be positive: %w", ErrInvalidArgument)
+	minimum, err := MinimumCreationResponseJSONBytes()
+	if err != nil {
+		return fmt.Errorf("derive minimum creation response JSON limit: %w", err)
+	}
+	if maxBytes < minimum {
+		return fmt.Errorf("creation response JSON limit must be at least %d bytes: %w", minimum, ErrInvalidArgument)
 	}
 	return nil
 }
@@ -107,7 +116,7 @@ func replayCreationReceipt(receipt CreationReceipt, maxBytes int) (CloneTemplate
 		if err := decoder.Decode(&envelope); err != nil {
 			return CloneTemplateResult{}, corruptCommandReplay("decode creation failure replay", err)
 		}
-		if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) || envelope.Error.Code != receipt.ErrorCode || envelope.Error.Message != stableErr.Error() || !validCloneRequestID(envelope.Error.RequestID) {
+		if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) || envelope.Error.Code != receipt.ErrorCode || envelope.Error.Message != stableErr.Error() || !ValidCloneRequestID(envelope.Error.RequestID) {
 			return CloneTemplateResult{}, corruptCommandReplay("creation failure replay is inconsistent", err)
 		}
 		canonical, err := json.Marshal(envelope)
@@ -148,7 +157,7 @@ func replayCreationReceipt(receipt CreationReceipt, maxBytes int) (CloneTemplate
 }
 
 func stableTemplateCloneFailure(err error) bool {
-	for _, candidate := range []error{ErrNotFound, ErrValidation, ErrLimitExceeded, ErrTemplatePackageUnsupported, ErrRevisionOutOfRange} {
+	for _, candidate := range stableTemplateCloneErrors() {
 		if errors.Is(err, candidate) {
 			return true
 		}
@@ -156,8 +165,18 @@ func stableTemplateCloneFailure(err error) bool {
 	return false
 }
 
-func validCloneRequestID(value string) bool {
-	if len(value) == 0 || len(value) > 128 {
+func stableTemplateCloneErrors() []error {
+	return []error{ErrNotFound, ErrValidation, ErrLimitExceeded, ErrTemplatePackageUnsupported, ErrRevisionOutOfRange}
+}
+
+func maxCloneRequestIDForBudget() string {
+	return strings.Repeat("r", MaxCloneRequestIDBytes)
+}
+
+// ValidCloneRequestID applies the same byte and character grammar at the
+// application and HTTP boundaries.
+func ValidCloneRequestID(value string) bool {
+	if len(value) == 0 || len(value) > MaxCloneRequestIDBytes {
 		return false
 	}
 	for _, character := range []byte(value) {
@@ -168,8 +187,8 @@ func validCloneRequestID(value string) bool {
 	return true
 }
 
-func canonicalCloneFailureResponse(err error, requestID string, maxBytes int) (ResponseRecord, error) {
-	if !stableTemplateCloneFailure(err) || !validCloneRequestID(requestID) {
+func marshalCanonicalCloneFailure(err error, requestID string) (ResponseRecord, error) {
+	if !stableTemplateCloneFailure(err) || !ValidCloneRequestID(requestID) {
 		return ResponseRecord{}, fmt.Errorf("template clone failure is not replayable: %w", err)
 	}
 	code := Code(err)
@@ -177,10 +196,38 @@ func canonicalCloneFailureResponse(err error, requestID string, maxBytes int) (R
 	if marshalErr != nil {
 		return ResponseRecord{}, fmt.Errorf("marshal template clone failure: %w", marshalErr)
 	}
-	if maxBytes <= 0 || len(body) > maxBytes {
+	return ResponseRecord{Outcome: ResponseRejected, ErrorCode: code, JSON: body}, nil
+}
+
+// MinimumCreationResponseJSONBytes derives the smallest safe configured limit
+// from every replayable failure and the longest valid request ID.
+func MinimumCreationResponseJSONBytes() (int, error) {
+	minimum := 0
+	requestID := maxCloneRequestIDForBudget()
+	for _, candidate := range stableTemplateCloneErrors() {
+		response, err := marshalCanonicalCloneFailure(candidate, requestID)
+		if err != nil {
+			return 0, err
+		}
+		if len(response.JSON) > minimum {
+			minimum = len(response.JSON)
+		}
+	}
+	if minimum == 0 {
+		return 0, fmt.Errorf("stable template clone failure set is empty: %w", ErrInvalidArgument)
+	}
+	return minimum, nil
+}
+
+func canonicalCloneFailureResponse(err error, requestID string, maxBytes int) (ResponseRecord, error) {
+	response, marshalErr := marshalCanonicalCloneFailure(err, requestID)
+	if marshalErr != nil {
+		return ResponseRecord{}, marshalErr
+	}
+	if maxBytes <= 0 || len(response.JSON) > maxBytes {
 		return ResponseRecord{}, fmt.Errorf("template clone failure response exceeds %d bytes: %w", maxBytes, ErrLimitExceeded)
 	}
-	return ResponseRecord{Outcome: ResponseRejected, ErrorCode: code, JSON: body}, nil
+	return response, nil
 }
 
 func (service *Service) completeFailedTemplateClone(ctx context.Context, actor Actor, request CloneTemplateRequest, reserved CreationReceipt, response ResponseRecord) error {

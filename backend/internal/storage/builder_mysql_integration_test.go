@@ -2136,22 +2136,26 @@ func TestMySQLCreationReceiptStableFailureReplayAndBudgetBoundaries(t *testing.T
 	if queryErr != nil || compactErr != nil || status != "failed" || errorCode != "not_found" || projectCount != 0 || documentCount != 0 || !bytes.Equal(compactStored.Bytes(), first.Response.JSON) {
 		t.Fatalf("stored stable failure status=%s code=%s projects=%d documents=%d response=%s queryErr=%v compactErr=%v", status, errorCode, projectCount, documentCount, storedResponse, queryErr, compactErr)
 	}
-	exactLimits := builderapp.DefaultLimits()
-	exactLimits.MaxCreationResponseJSONBytes = len(first.Response.JSON)
-	exactTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, exactLimits)
-	exactService, err := builderapp.NewService(exactTransactions, integrationClock{now.Add(-7 * 24 * time.Hour)}, &integrationIDGenerator{values: []string{"bcrec_failed_exact_first", "bcrec_failed_exact_token_first", "bcrec_failed_exact_replay", "bcrec_failed_exact_token_replay"}}, fixtureRegistryProvider{}, integrationAuditSink{}, exactLimits)
+	minimum, err := builderapp.MinimumCreationResponseJSONBytes()
 	if err != nil {
 		t.Fatal(err)
 	}
-	exactRequest := request
-	exactRequest.IdempotencyKey, exactRequest.RequestID = "task10-stable-failure-exact", "req-mysql-original"
-	exactRequest.RequestFingerprint, _ = builderapp.CloneTemplateRequestFingerprint(exactRequest)
-	exactFirst, exactFirstErr := exactService.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), exactRequest)
-	exactReplay, exactReplayErr := exactService.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), exactRequest)
-	if !errors.Is(exactFirstErr, builderapp.ErrNotFound) || !errors.Is(exactReplayErr, builderapp.ErrNotFound) || len(exactFirst.Response.JSON) != exactLimits.MaxCreationResponseJSONBytes || !exactReplay.Replay || !bytes.Equal(exactReplay.Response.JSON, exactFirst.Response.JSON) {
-		t.Fatalf("exact MySQL replay first=%#v firstErr=%v replay=%#v replayErr=%v", exactFirst, exactFirstErr, exactReplay, exactReplayErr)
+	minimumLimits := builderapp.DefaultLimits()
+	minimumLimits.MaxCreationResponseJSONBytes = minimum
+	minimumTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, minimumLimits)
+	minimumService, err := builderapp.NewService(minimumTransactions, integrationClock{now.Add(-7 * 24 * time.Hour)}, &integrationIDGenerator{values: []string{"bcrec_failed_minimum_first", "bcrec_failed_minimum_token_first", "bcrec_failed_minimum_replay", "bcrec_failed_minimum_token_replay"}}, fixtureRegistryProvider{}, integrationAuditSink{}, minimumLimits)
+	if err != nil {
+		t.Fatal(err)
 	}
-
+	minimumRequest := request
+	minimumRequest.IdempotencyKey = "task10-stable-failure-minimum"
+	minimumRequest.RequestID = strings.Repeat("r", builderapp.MaxCloneRequestIDBytes)
+	minimumRequest.RequestFingerprint, _ = builderapp.CloneTemplateRequestFingerprint(minimumRequest)
+	minimumFirst, minimumFirstErr := minimumService.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), minimumRequest)
+	minimumReplay, minimumReplayErr := minimumService.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), minimumRequest)
+	if !errors.Is(minimumFirstErr, builderapp.ErrNotFound) || !errors.Is(minimumReplayErr, builderapp.ErrNotFound) || len(minimumFirst.Response.JSON) > minimum || !minimumReplay.Replay || !bytes.Equal(minimumReplay.Response.JSON, minimumFirst.Response.JSON) {
+		t.Fatalf("minimum MySQL replay first=%#v firstErr=%v replay=%#v replayErr=%v", minimumFirst, minimumFirstErr, minimumReplay, minimumReplayErr)
+	}
 	reserveAndComplete := func(id, key, token string, payload json.RawMessage, limit int) error {
 		t.Helper()
 		limits := builderapp.DefaultLimits()

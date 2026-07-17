@@ -566,7 +566,7 @@ func (handler *Handler) cloneTemplate(w http.ResponseWriter, request *http.Reque
 	result, err := handler.service.CloneTemplate(request.Context(), context.actor, applicationRequest)
 	if err != nil {
 		if len(result.Response.JSON) != 0 {
-			handler.writeCloneFailureResponse(w, result.Response)
+			handler.writeCloneFailureResponse(w, context.requestID, err, result.Response)
 			return
 		}
 		handler.writeApplicationError(w, context.requestID, err)
@@ -590,9 +590,9 @@ func (handler *Handler) cloneTemplate(w http.ResponseWriter, request *http.Reque
 	handler.writeSuccessJSON(w, context.requestID, http.StatusCreated, payload, result.Document.ETag)
 }
 
-func (handler *Handler) writeCloneFailureResponse(w http.ResponseWriter, response builderapp.ResponseRecord) {
-	if response.Outcome != builderapp.ResponseRejected || response.ErrorCode == "" || response.ETag != "" || !json.Valid(response.JSON) {
-		handler.writeApplicationError(w, "request-id-unavailable", errors.New("invalid template clone failure response"))
+func (handler *Handler) writeCloneFailureResponse(w http.ResponseWriter, requestID string, cloneErr error, response builderapp.ResponseRecord) {
+	if response.Outcome != builderapp.ResponseRejected || response.ErrorCode == "" || builderapp.Code(cloneErr) != response.ErrorCode || response.ETag != "" || !json.Valid(response.JSON) {
+		handler.writeApplicationError(w, requestID, errors.New("invalid template clone failure response"))
 		return
 	}
 	status, allowed := replayStatus(response)
@@ -605,7 +605,7 @@ func (handler *Handler) writeCloneFailureResponse(w http.ResponseWriter, respons
 		} `json:"error"`
 	}
 	if !allowed || !messageOK || decodeCanonicalJSON(response.JSON, &envelope) != nil || envelope.Error.Code != response.ErrorCode || envelope.Error.Message != message || !validRequestID(envelope.Error.RequestID) {
-		handler.writeApplicationError(w, "request-id-unavailable", errors.New("invalid canonical template clone failure response"))
+		handler.writeApplicationError(w, requestID, errors.New("invalid canonical template clone failure response"))
 		return
 	}
 	w.Header().Del("ETag")
@@ -1015,16 +1015,7 @@ func lowerAlphaNumeric(character byte) bool {
 }
 
 func validRequestID(value string) bool {
-	if len(value) == 0 || len(value) > 128 {
-		return false
-	}
-	for index := range []byte(value) {
-		character := value[index]
-		if !lowerAlphaNumeric(character) && !(character >= 'A' && character <= 'Z') && character != '.' && character != '_' && character != ':' && character != '-' {
-			return false
-		}
-	}
-	return true
+	return builderapp.ValidCloneRequestID(value)
 }
 
 func validID(value string) bool { return builderapp.ValidRepositoryID(value) }

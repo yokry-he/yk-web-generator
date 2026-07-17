@@ -32,6 +32,49 @@ func TestDefaultLimitsMatchPublishedContract(t *testing.T) {
 	}
 }
 
+func TestNewServiceRequiresBudgetLargeEnoughForEveryStableCloneFailure(t *testing.T) {
+	maxRequestID := maxCloneRequestIDForBudget()
+	minimum, err := MinimumCreationResponseJSONBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	observedMaximum := 0
+	for _, candidate := range stableTemplateCloneErrors() {
+		response, err := canonicalCloneFailureResponse(candidate, maxRequestID, DefaultLimits().MaxCreationResponseJSONBytes)
+		if err != nil {
+			t.Fatalf("canonical failure %s: %v", Code(candidate), err)
+		}
+		var envelope cloneFailureEnvelope
+		if err := json.Unmarshal(response.JSON, &envelope); err != nil || envelope.Error.Code != Code(candidate) || envelope.Error.Message != candidate.Error() || envelope.Error.RequestID != maxRequestID {
+			t.Fatalf("stable failure %s response=%s err=%v", Code(candidate), response.JSON, err)
+		}
+		if len(response.JSON) > observedMaximum {
+			observedMaximum = len(response.JSON)
+		}
+	}
+	if minimum != observedMaximum || len(maxRequestID) != MaxCloneRequestIDBytes {
+		t.Fatalf("dynamic minimum=%d observed=%d requestIDBytes=%d", minimum, observedMaximum, len(maxRequestID))
+	}
+	transactions := newServiceTransactionsFake()
+	for _, test := range []struct {
+		name  string
+		limit int
+		valid bool
+	}{{"minimum", minimum, true}, {"below minimum", minimum - 1, false}} {
+		t.Run(test.name, func(t *testing.T) {
+			limits := DefaultLimits()
+			limits.MaxCreationResponseJSONBytes = test.limit
+			service, err := NewService(transactions, clockFake{}, &recordingIDGenerator{}, registryProviderFake{}, auditSinkFake{}, limits)
+			if test.valid && (err != nil || service == nil) {
+				t.Fatalf("minimum creation response budget rejected: service=%v err=%v", service, err)
+			}
+			if !test.valid && (!errors.Is(err, ErrInvalidArgument) || service != nil) {
+				t.Fatalf("below-minimum creation response budget accepted: service=%v err=%v", service, err)
+			}
+		})
+	}
+}
+
 func TestStableErrorCodesSurviveWrapping(t *testing.T) {
 	tests := []struct {
 		err  error

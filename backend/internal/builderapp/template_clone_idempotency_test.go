@@ -187,17 +187,30 @@ func TestCanonicalCloneResponsesEnforceIndependentInclusiveBudget(t *testing.T) 
 	_ = transactions
 }
 
-func TestCloneTemplateRejectsOversizedCanonicalSuccessBeforeProjectOrDocumentWrite(t *testing.T) {
+func TestCloneTemplateMinimumBudgetTerminalizesOversizedSuccessAsExactLimitFailure(t *testing.T) {
 	transactions, service, request := templateCloneIdempotencyFixture(t)
-	service.limits.MaxCreationResponseJSONBytes = 1
+	minimum, err := MinimumCreationResponseJSONBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.limits.MaxCreationResponseJSONBytes = minimum
 	request.RequestID = "req-budget-reject"
 	request.RequestFingerprint, _ = cloneTemplateFingerprint(request)
 	projectsBefore := len(transactions.store.projects)
-	if _, err := service.CloneTemplate(t.Context(), NewActor("actor_clone", nil), request); !errors.Is(err, ErrLimitExceeded) {
+	first, err := service.CloneTemplate(t.Context(), NewActor("actor_clone", nil), request)
+	if !errors.Is(err, ErrLimitExceeded) || first.Response.Outcome != ResponseRejected || first.Response.ErrorCode != Code(ErrLimitExceeded) || len(first.Response.JSON) > minimum {
 		t.Fatalf("oversized clone error=%v", err)
 	}
 	if transactions.store.createCalls != 0 || len(transactions.store.projects) != projectsBefore {
 		t.Fatalf("oversized response reached writes: documents=%d projects=%d", transactions.store.createCalls, len(transactions.store.projects)-projectsBefore)
+	}
+	receipt := transactions.store.creationReceipts[creationReceiptTestKey("actor_clone", templateCloneOperationScope, request.IdempotencyKey)]
+	if receipt.Status != ReceiptFailed || receipt.ErrorCode != Code(ErrLimitExceeded) || !bytes.Equal(receipt.ResponseJSON, first.Response.JSON) {
+		t.Fatalf("oversized success did not terminalize: %#v", receipt)
+	}
+	replay, replayErr := service.CloneTemplate(t.Context(), NewActor("actor_clone", nil), request)
+	if !errors.Is(replayErr, ErrLimitExceeded) || !replay.Replay || !bytes.Equal(replay.Response.JSON, first.Response.JSON) {
+		t.Fatalf("limit failure replay=%#v err=%v", replay, replayErr)
 	}
 }
 

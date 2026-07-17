@@ -202,7 +202,7 @@ func (service *Service) SavePersonalTemplate(ctx context.Context, actor Actor, r
 }
 
 func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request CloneTemplateRequest) (result CloneTemplateResult, returnErr error) {
-	if service == nil || strings.TrimSpace(actor.ID) == "" || !ValidRepositoryID(request.TemplateID) || request.TemplateVersion == nil || *request.TemplateVersion == 0 || *request.TemplateVersion > MaxJavaScriptSafeInteger || strings.TrimSpace(request.ProjectName) == "" || !validProjectCloneJSON(request) || validateIdempotencyKey(request.IdempotencyKey) != nil || request.RequestID != "" && !validCloneRequestID(request.RequestID) {
+	if service == nil || strings.TrimSpace(actor.ID) == "" || !ValidRepositoryID(request.TemplateID) || request.TemplateVersion == nil || *request.TemplateVersion == 0 || *request.TemplateVersion > MaxJavaScriptSafeInteger || strings.TrimSpace(request.ProjectName) == "" || !validProjectCloneJSON(request) || validateIdempotencyKey(request.IdempotencyKey) != nil || request.RequestID != "" && !ValidCloneRequestID(request.RequestID) {
 		return CloneTemplateResult{}, ErrInvalidArgument
 	}
 	wantFingerprint, err := cloneTemplateFingerprint(request)
