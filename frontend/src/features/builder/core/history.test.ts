@@ -156,12 +156,12 @@ describe('BuilderHistory', () => {
     }
     parent.children.default = [hero]
     const history = new BuilderHistory(document, createFixtureRegistry())
-    history.apply({ type: 'UpdateProps', nodeId: 'hero-main', patch: { deep: true } })
-    expect(findBuilderNode(history.document, 'hero-main')!.props.deep).toBe(true)
+    history.apply({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'Deep update' } })
+    expect(findBuilderNode(history.document, 'hero-main')!.props.heading).toBe('Deep update')
     history.undo()
-    expect(findBuilderNode(history.document, 'hero-main')!.props.deep).toBeUndefined()
+    expect(findBuilderNode(history.document, 'hero-main')!.props.heading).toBe('Build a memorable personal presence')
     history.redo()
-    expect(findBuilderNode(history.document, 'hero-main')!.props.deep).toBe(true)
+    expect(findBuilderNode(history.document, 'hero-main')!.props.heading).toBe('Deep update')
   })
 
   it('owns the redo command so caller mutation cannot change replay', () => {

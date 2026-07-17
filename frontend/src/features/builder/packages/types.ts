@@ -1,10 +1,19 @@
 import type { Component } from 'vue'
 
 import type {
+  ComponentAccessibilityDescriptor,
   ComponentDescriptor,
+  ComponentEffectDescriptor,
+  ComponentPropertySchema,
   ComponentRegistry,
 } from '../core/registry'
 import type { InspectorCapability } from '../session/capabilities'
+
+export type {
+  ComponentAccessibilityDescriptor,
+  ComponentEffectDescriptor,
+  ComponentPropertySchema,
+}
 
 export type InspectorGroup =
   | 'content'

@@ -353,7 +353,7 @@ describe('BuilderInspector', () => {
     document.dataSources.profile = {}
     const hero = findBuilderNode(document, 'hero-main')!
     hero.responsive.gap = { base: 8, tablet: 10 }
-    hero.effects = [{ id: 'reveal', enabled: true, intensity: 'low', options: {} }]
+    hero.effects = [{ id: 'scroll-reveal', enabled: true, intensity: 'low', options: {} }]
     const fields: InspectorField[] = [
       textField,
       { ...numberField, key: 'responsive-gap', group: 'responsive', target: { type: 'UpdateResponsiveValue', property: 'gap' } },
@@ -361,7 +361,7 @@ describe('BuilderInspector', () => {
       { kind: 'boolean', key: 'visible', label: '可见', group: 'accessibility', capability: 'content', target: { type: 'UpdateVisibility' } },
       { kind: 'select', key: 'intensity', label: '强度', group: 'motion', capability: 'content', options: [
         { label: '弱', value: 'low' }, { label: '中', value: 'medium' }, { label: '强', value: 'high' },
-      ], target: { type: 'UpdateEffects', effectId: 'reveal', property: 'intensity' } },
+      ], target: { type: 'UpdateEffects', effectId: 'scroll-reveal', property: 'intensity' } },
     ]
     const wrapper = mount(BuilderInspector, {
       props: { document, templatePackage: packageWithInspector(fields), selectedNodeId: 'hero-main', breakpoint: 'tablet' },

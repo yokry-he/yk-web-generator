@@ -6,6 +6,27 @@ export interface ComponentSlotDescriptor {
   max?: number
 }
 
+export type ComponentPropertySchema =
+  | { kind: 'text'; required: boolean; maxLength: number }
+  | { kind: 'number'; min: number; max: number }
+  | { kind: 'boolean' }
+  | { kind: 'enum'; values: string[] }
+  | {
+      kind: 'asset'
+      kinds: Array<'image' | 'video' | 'svg' | 'model' | 'hdr'>
+    }
+
+export interface ComponentAccessibilityDescriptor {
+  label: string
+  requiresAltText: boolean
+  keyboardOperable: boolean
+}
+
+export interface ComponentEffectDescriptor {
+  id: string
+  conflicts: string[]
+}
+
 /**
  * Describes one exact, versioned builder component contract.
  *
@@ -19,6 +40,10 @@ export interface ComponentDescriptor {
   allowedParents: string[]
   slots: Record<string, ComponentSlotDescriptor>
   defaultProps: Record<string, unknown>
+  propertySchemas: Record<string, ComponentPropertySchema>
+  allowedEffects: string[]
+  accessibility: ComponentAccessibilityDescriptor
+  performanceTier: 1 | 2 | 3
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -241,6 +266,34 @@ export function assertComponentDescriptor(
     descriptor.defaultProps,
     `${descriptor.type}@${descriptor.version}`,
   )
+  assertJsonCompatibleValue(
+    descriptor.propertySchemas,
+    `${descriptor.type}@${descriptor.version} propertySchemas`,
+  )
+  assertJsonCompatibleValue(
+    descriptor.allowedEffects,
+    `${descriptor.type}@${descriptor.version} allowedEffects`,
+  )
+  assertJsonCompatibleValue(
+    descriptor.accessibility,
+    `${descriptor.type}@${descriptor.version} accessibility`,
+  )
+  assertPropertySchemas(descriptor)
+  if (!Array.isArray(descriptor.allowedEffects) || !descriptor.allowedEffects.every(isNonEmptyString)) {
+    throw new Error(`Invalid allowedEffects for ${descriptor.type}@${descriptor.version}: expected an array of non-empty strings`)
+  }
+  if (new Set(descriptor.allowedEffects).size !== descriptor.allowedEffects.length) {
+    throw new Error(`Invalid allowedEffects for ${descriptor.type}@${descriptor.version}: duplicate effect ID`)
+  }
+  if (!isRecord(descriptor.accessibility) || !isNonEmptyString(descriptor.accessibility.label) || typeof descriptor.accessibility.requiresAltText !== 'boolean' || typeof descriptor.accessibility.keyboardOperable !== 'boolean') {
+    throw new Error(`Invalid accessibility metadata for ${descriptor.type}@${descriptor.version}`)
+  }
+  if (Object.keys(descriptor.accessibility).sort().join(',') !== 'keyboardOperable,label,requiresAltText') {
+    throw new Error(`Invalid accessibility metadata fields for ${descriptor.type}@${descriptor.version}`)
+  }
+  if (![1, 2, 3].includes(descriptor.performanceTier)) {
+    throw new Error(`Invalid performance tier for ${descriptor.type}@${descriptor.version}`)
+  }
 
   const allowedParents = new Set<string>()
   for (const parentType of descriptor.allowedParents) {
@@ -295,6 +348,67 @@ export function assertComponentDescriptor(
         `Invalid maximum for ${descriptor.type}@${descriptor.version} slot ${slotName}: expected a safe integer greater than or equal to min`,
       )
     }
+  }
+}
+
+function assertPropertySchemas(descriptor: ComponentDescriptor): void {
+  if (!isRecord(descriptor.propertySchemas)) {
+    throw new Error(`Invalid propertySchemas for ${descriptor.type}@${descriptor.version}: expected an object`)
+  }
+  for (const [property, schema] of Object.entries(descriptor.propertySchemas)) {
+    if (!isNonEmptyString(property) || !isRecord(schema) || !isNonEmptyString(schema.kind)) {
+      throw new Error(`Invalid property schema ${property} for ${descriptor.type}@${descriptor.version}`)
+    }
+    const keys = Object.keys(schema).sort()
+    const exact = (expected: string[]) => keys.length === expected.length && expected.every((key) => keys.includes(key))
+    switch (schema.kind) {
+      case 'text':
+        if (!exact(['kind', 'required', 'maxLength']) || typeof schema.required !== 'boolean' || !isPositiveSafeInteger(schema.maxLength))
+          throw new Error(`Invalid text property schema ${property} for ${descriptor.type}@${descriptor.version}`)
+        break
+      case 'number':
+        if (!exact(['kind', 'min', 'max']) || typeof schema.min !== 'number' || typeof schema.max !== 'number' || !Number.isFinite(schema.min) || !Number.isFinite(schema.max) || schema.min > schema.max)
+          throw new Error(`Invalid number property schema ${property} for ${descriptor.type}@${descriptor.version}`)
+        break
+      case 'boolean':
+        if (!exact(['kind'])) throw new Error(`Invalid boolean property schema ${property} for ${descriptor.type}@${descriptor.version}`)
+        break
+      case 'enum':
+        if (!exact(['kind', 'values']) || !Array.isArray(schema.values) || schema.values.length === 0 || !schema.values.every(isNonEmptyString) || new Set(schema.values).size !== schema.values.length)
+          throw new Error(`Invalid enum property schema ${property} for ${descriptor.type}@${descriptor.version}`)
+        break
+      case 'asset': {
+        const kinds = new Set(['image', 'video', 'svg', 'model', 'hdr'])
+        if (!exact(['kind', 'kinds']) || !Array.isArray(schema.kinds) || schema.kinds.length === 0 || !schema.kinds.every((kind) => kinds.has(kind)) || new Set(schema.kinds).size !== schema.kinds.length)
+          throw new Error(`Invalid asset property schema ${property} for ${descriptor.type}@${descriptor.version}`)
+        break
+      }
+      default:
+        throw new Error(`Invalid property schema kind for ${descriptor.type}@${descriptor.version}.${property}`)
+    }
+  }
+  for (const property of Object.keys(descriptor.defaultProps)) {
+    const schema = descriptor.propertySchemas[property]
+    if (schema === undefined) throw new Error(`Default property ${property} is not declared by ${descriptor.type}@${descriptor.version}`)
+    if (!componentPropertyValueMatches(schema, descriptor.defaultProps[property]))
+      throw new Error(`Default property ${property} is invalid for ${descriptor.type}@${descriptor.version}`)
+  }
+  for (const [property, schema] of Object.entries(descriptor.propertySchemas)) {
+    if (schema.kind === 'text' && schema.required && !Object.hasOwn(descriptor.defaultProps, property))
+      throw new Error(`Required property ${property} has no default for ${descriptor.type}@${descriptor.version}`)
+  }
+}
+
+export function componentPropertyValueMatches(
+  schema: ComponentPropertySchema,
+  value: unknown,
+): boolean {
+  switch (schema.kind) {
+    case 'text': return typeof value === 'string' && value.length <= schema.maxLength && (!schema.required || value.trim() !== '')
+    case 'number': return typeof value === 'number' && Number.isFinite(value) && value >= schema.min && value <= schema.max
+    case 'boolean': return typeof value === 'boolean'
+    case 'enum': return typeof value === 'string' && schema.values.includes(value)
+    case 'asset': return typeof value === 'string' && value.trim() !== ''
   }
 }
 
@@ -415,7 +529,9 @@ export function componentDescriptorsAgree(
     left.type !== right.type ||
     left.version !== right.version ||
     left.nodeKind !== right.nodeKind ||
-    !stringSetsEqual(left.allowedParents, right.allowedParents)
+    !stringSetsEqual(left.allowedParents, right.allowedParents) ||
+    !stringSetsEqual(left.allowedEffects, right.allowedEffects) ||
+    left.performanceTier !== right.performanceTier
   ) {
     return false
   }
@@ -440,7 +556,11 @@ export function componentDescriptorsAgree(
     }
   }
 
-  return jsonValuesEqual(left.defaultProps, right.defaultProps)
+  return (
+    jsonValuesEqual(left.defaultProps, right.defaultProps) &&
+    jsonValuesEqual(left.propertySchemas, right.propertySchemas) &&
+    jsonValuesEqual(left.accessibility, right.accessibility)
+  )
 }
 
 /** Validates and defensively clones a component descriptor. */
@@ -464,6 +584,9 @@ function cloneDescriptor(
       ]),
     ),
     defaultProps: cloneJsonCompatibleValue(descriptor.defaultProps),
+    propertySchemas: cloneJsonCompatibleValue(descriptor.propertySchemas),
+    allowedEffects: [...descriptor.allowedEffects],
+    accessibility: { ...descriptor.accessibility },
   }
 }
 
@@ -475,6 +598,28 @@ export class ComponentRegistry {
   >()
 
   readonly #registrationOrder: ComponentDescriptor[] = []
+
+  readonly #effects = new Map<string, ComponentEffectDescriptor>()
+
+  registerEffect(descriptor: ComponentEffectDescriptor): void {
+    if (!isRecord(descriptor) || !isNonEmptyString(descriptor.id) || !Array.isArray(descriptor.conflicts) || !descriptor.conflicts.every(isNonEmptyString) || new Set(descriptor.conflicts).size !== descriptor.conflicts.length || descriptor.conflicts.includes(descriptor.id)) {
+      throw new Error('Invalid component effect descriptor')
+    }
+    if (this.#effects.has(descriptor.id)) throw new Error(`Duplicate component effect descriptor: ${descriptor.id}`)
+    this.#effects.set(descriptor.id, { id: descriptor.id, conflicts: [...descriptor.conflicts] })
+  }
+
+  getEffect(id: string): ComponentEffectDescriptor | undefined {
+    const descriptor = this.#effects.get(id)
+    return descriptor === undefined ? undefined : { id: descriptor.id, conflicts: [...descriptor.conflicts] }
+  }
+
+  listEffects(): ComponentEffectDescriptor[] {
+    return [...this.#effects.values()].map((descriptor) => ({
+      id: descriptor.id,
+      conflicts: [...descriptor.conflicts],
+    }))
+  }
 
   register(descriptor: ComponentDescriptor): void {
     const stored = cloneComponentDescriptor(descriptor)
@@ -513,6 +658,7 @@ export class ComponentRegistry {
   /** Returns a validated registry with independent descriptor storage. */
   clone(): ComponentRegistry {
     const registry = new ComponentRegistry()
+    for (const effect of this.#effects.values()) registry.registerEffect(effect)
     for (const descriptor of this.#registrationOrder) {
       registry.register(descriptor)
     }
@@ -549,6 +695,11 @@ export class ComponentRegistry {
     const knownTypes = new Set(
       this.#registrationOrder.map((descriptor) => descriptor.type),
     )
+    for (const effect of this.#effects.values()) {
+      for (const conflict of effect.conflicts) {
+        if (!this.#effects.has(conflict)) throw new Error(`Effect ${effect.id} references unknown conflict ${conflict}`)
+      }
+    }
 
     for (const descriptor of this.#registrationOrder) {
       for (const parentType of descriptor.allowedParents) {
@@ -556,6 +707,11 @@ export class ComponentRegistry {
           throw new Error(
             `Component ${descriptor.type}@${descriptor.version} references unknown parent type ${parentType}`,
           )
+        }
+      }
+      for (const effectId of descriptor.allowedEffects) {
+        if (!this.#effects.has(effectId)) {
+          throw new Error(`Component ${descriptor.type}@${descriptor.version} allows unknown effect ${effectId}`)
         }
       }
 
@@ -588,8 +744,38 @@ export class ComponentRegistry {
 /** Creates the versioned layout/content registry used by the builder fixture. */
 export function createFixtureRegistry(): ComponentRegistry {
   const registry = new ComponentRegistry()
-  const register = (descriptor: Omit<ComponentDescriptor, 'version'>) =>
-    registry.register({ ...descriptor, version: 1 })
+  for (const id of [
+    'scroll-reveal', 'magnetic-pointer', 'spotlight-surface', 'kinetic-heading',
+    'depth-tilt', 'particle-field', 'shader-gradient', 'image-distortion',
+    'project-orbit', 'terminal-sequence',
+  ]) {
+    registry.registerEffect({
+      id,
+      conflicts:
+        id === 'particle-field'
+          ? ['shader-gradient']
+          : id === 'shader-gradient'
+            ? ['particle-field']
+            : [],
+    })
+  }
+  type FixtureDescriptor = Omit<
+    ComponentDescriptor,
+    'version' | 'propertySchemas' | 'allowedEffects' | 'accessibility' | 'performanceTier'
+  > & Partial<Pick<ComponentDescriptor, 'propertySchemas' | 'allowedEffects' | 'accessibility' | 'performanceTier'>>
+  const register = (descriptor: FixtureDescriptor) =>
+    registry.register({
+      propertySchemas: {},
+      allowedEffects: [],
+      accessibility: {
+        label: descriptor.type,
+        requiresAltText: false,
+        keyboardOperable: false,
+      },
+      performanceTier: 1,
+      ...descriptor,
+      version: 1,
+    })
 
   register({
     type: 'layout.page-root',
@@ -687,6 +873,16 @@ export function createFixtureRegistry(): ComponentRegistry {
     defaultProps: {
       eyebrow: 'Personal site',
       heading: 'Build a memorable personal presence',
+    },
+    propertySchemas: {
+      eyebrow: { kind: 'text', required: false, maxLength: 60 },
+      heading: { kind: 'text', required: true, maxLength: 120 },
+    },
+    allowedEffects: ['scroll-reveal', 'particle-field', 'shader-gradient'],
+    accessibility: {
+      label: 'Hero',
+      requiresAltText: false,
+      keyboardOperable: false,
     },
   })
 

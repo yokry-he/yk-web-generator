@@ -131,7 +131,7 @@ func TestPageCollectionRevisionMatrix(t *testing.T) {
 		}{
 			{"page", builder.Command{Type: builder.CommandUpdatePage, PageID: "second-page", PagePatch: &builder.PagePatch{Title: commandStringPointer("Moved and updated")}}},
 			{"visibility", builder.Command{Type: builder.CommandUpdateVisibility, NodeID: "hero-main-p2", Visibility: &builder.ResponsiveValue{Base: false}}},
-			{"effects", builder.Command{Type: builder.CommandUpdateEffects, NodeID: "hero-main-p2", Effects: []builder.EffectConfig{{ID: "reveal", Enabled: true, Intensity: "low", Options: map[string]any{}}}}},
+			{"effects", builder.Command{Type: builder.CommandUpdateEffects, NodeID: "hero-main-p2", Effects: []builder.EffectConfig{{ID: "scroll-reveal", Enabled: true, Intensity: "low", Options: map[string]any{}}}}},
 		}
 		for _, update := range updates {
 			t.Run(update.name, func(t *testing.T) {
@@ -258,7 +258,7 @@ func TestNewPageContentCommandsUsePageScopedRevisionAndSave(t *testing.T) {
 	}{
 		{"page", builder.Command{Type: builder.CommandUpdatePage, PageID: "second-page", PagePatch: &builder.PagePatch{Title: commandStringPointer("Updated")}}},
 		{"visibility", builder.Command{Type: builder.CommandUpdateVisibility, NodeID: "hero-main-p2", Visibility: &builder.ResponsiveValue{Base: false}}},
-		{"effects", builder.Command{Type: builder.CommandUpdateEffects, NodeID: "hero-main-p2", Effects: []builder.EffectConfig{{ID: "reveal", Enabled: true, Intensity: "low", Options: map[string]any{}}}}},
+		{"effects", builder.Command{Type: builder.CommandUpdateEffects, NodeID: "hero-main-p2", Effects: []builder.EffectConfig{{ID: "scroll-reveal", Enabled: true, Intensity: "low", Options: map[string]any{}}}}},
 		{"responsive clear", builder.Command{Type: builder.CommandUpdateResponsiveValue, NodeID: "hero-main-p2", Property: "gap", Breakpoint: builder.BreakpointTablet, Clear: true}},
 	}
 	for _, test := range commands {
@@ -366,7 +366,7 @@ func TestPlanningWorkBudgetBoundariesAndEarlyRejection(t *testing.T) {
 		t.Fatalf("overflow-safe decrement error=%v remaining=%d", err, overflowSafe.remaining)
 	}
 	largeDocument := builder.FixtureDocument()
-	largeDocument.Pages[0].Root.Props["budget"] = strings.Repeat("x", 9<<20)
+	largeDocument.DataSources["budget"] = strings.Repeat("x", 9<<20)
 	largeBudget := planningWorkBudget{remaining: maxPlanningWorkBytes}
 	for pass := 0; pass < 6; pass++ {
 		if err := largeBudget.consumeDocumentPass(largeDocument); err != nil {
@@ -375,7 +375,7 @@ func TestPlanningWorkBudgetBoundariesAndEarlyRejection(t *testing.T) {
 	}
 
 	fixture := newCommandServiceFixture(t, 4, 6)
-	fixture.store.document.Document.Pages[0].Root.Props["budget"] = strings.Repeat("x", 700<<10)
+	fixture.store.document.Document.DataSources["budget"] = strings.Repeat("x", 700<<10)
 	commands := make([]builder.Command, 100)
 	for index := range commands {
 		commands[index] = builder.Command{Type: builder.CommandApplyTheme, ThemeID: fmt.Sprintf("theme-%d", index)}
@@ -393,11 +393,11 @@ func TestPlanningWorkBudgetBoundariesAndEarlyRejection(t *testing.T) {
 func TestPlanningWorkBudgetTracksGrowingDocumentBeforeEachApply(t *testing.T) {
 	fixture := newCommandServiceFixture(t, 4, 6)
 	inserted := commandNodeClone(t, fixture.store.document.Document, "hero-main", "hero-budget-growth")
-	inserted.Props["budget"] = strings.Repeat("x", 1800<<10)
+	inserted.Responsive["budget"] = builder.ResponsiveValue{Base: strings.Repeat("x", 1800<<10)}
 	commands := make([]builder.Command, 100)
 	commands[0] = builder.Command{Type: builder.CommandInsertNode, ParentID: "home-hero-container", Slot: "default", Index: 1, Node: inserted}
 	for index := 1; index < len(commands)-1; index++ {
-		commands[index] = builder.Command{Type: builder.CommandUpdateProps, NodeID: inserted.ID, Patch: map[string]any{"iteration": index}}
+		commands[index] = builder.Command{Type: builder.CommandUpdateResponsiveValue, NodeID: inserted.ID, Property: "iteration", Breakpoint: builder.BreakpointMobile, Value: index}
 	}
 	// If planning reaches the final command, it returns validation rather than
 	// the expected work-limit error. This makes early termination observable.
@@ -601,7 +601,7 @@ func TestBatchPlansCommandsAgainstEvolvingTree(t *testing.T) {
 				wrapper := commandNodeClone(t, document, "home-hero-container", "hero-wrapper")
 				wrapper.Kind, wrapper.ComponentType = builder.NodeStack, "layout.stack"
 				wrapper.Children["default"] = []*builder.Node{}
-				return []builder.Command{{Type: builder.CommandWrapNodes, NodeIDs: []string{"hero-main"}, ParentID: "home-hero-container", Slot: "default", Index: 0, Wrapper: wrapper}, {Type: builder.CommandUpdateProps, NodeID: "hero-wrapper", Patch: map[string]any{"planned": true}}}
+				return []builder.Command{{Type: builder.CommandWrapNodes, NodeIDs: []string{"hero-main"}, ParentID: "home-hero-container", Slot: "default", Index: 0, Wrapper: wrapper}, {Type: builder.CommandUpdateResponsiveValue, NodeID: "hero-wrapper", Property: "planned", Breakpoint: builder.BreakpointMobile, Value: true}}
 			},
 			wantID: "hero-wrapper",
 		},
@@ -660,7 +660,7 @@ func TestSuccessfulBatchIncrementsGlobalAndAffectedPageOnce(t *testing.T) {
 	result, err := fixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: fixture.documentID, BaseRevision: 8, PageID: "home-page", BasePageRevision: &basePage, Commands: []builder.Command{
 		{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "one"}},
 		{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"eyebrow": "two"}},
-		{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"ctaLabel": "three"}},
+		{Type: builder.CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": "three"}},
 	}})
 	if err != nil {
 		t.Fatal(err)

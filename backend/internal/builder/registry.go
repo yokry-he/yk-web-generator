@@ -1,8 +1,13 @@
 package builder
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"reflect"
+	"sort"
 	"strings"
+	"unicode/utf16"
 )
 
 const maxSafeInteger = 9007199254740991
@@ -13,6 +18,156 @@ type SlotDescriptor struct {
 	Accepts []string `json:"accepts"`
 	Min     int      `json:"min"`
 	Max     *int     `json:"max,omitempty"`
+}
+
+type PropertyKind string
+
+const (
+	PropertyText    PropertyKind = "text"
+	PropertyNumber  PropertyKind = "number"
+	PropertyBoolean PropertyKind = "boolean"
+	PropertyEnum    PropertyKind = "enum"
+	PropertyAsset   PropertyKind = "asset"
+)
+
+// PropertySchema is the persistence-safe union used by both package registries
+// and server document validation. Only the fields belonging to Kind are valid.
+type PropertySchema struct {
+	Kind      PropertyKind
+	Required  bool
+	MaxLength int
+	Min       float64
+	Max       float64
+	Values    []string
+	Kinds     []string
+}
+
+func (s PropertySchema) MarshalJSON() ([]byte, error) {
+	switch s.Kind {
+	case PropertyText:
+		return json.Marshal(struct {
+			Kind      PropertyKind `json:"kind"`
+			Required  bool         `json:"required"`
+			MaxLength int          `json:"maxLength"`
+		}{s.Kind, s.Required, s.MaxLength})
+	case PropertyNumber:
+		return json.Marshal(struct {
+			Kind PropertyKind `json:"kind"`
+			Min  float64      `json:"min"`
+			Max  float64      `json:"max"`
+		}{s.Kind, s.Min, s.Max})
+	case PropertyBoolean:
+		return json.Marshal(struct {
+			Kind PropertyKind `json:"kind"`
+		}{s.Kind})
+	case PropertyEnum:
+		return json.Marshal(struct {
+			Kind   PropertyKind `json:"kind"`
+			Values []string     `json:"values"`
+		}{s.Kind, s.Values})
+	case PropertyAsset:
+		return json.Marshal(struct {
+			Kind  PropertyKind `json:"kind"`
+			Kinds []string     `json:"kinds"`
+		}{s.Kind, s.Kinds})
+	default:
+		return nil, fmt.Errorf("invalid property schema kind %q", s.Kind)
+	}
+}
+
+func (s *PropertySchema) UnmarshalJSON(data []byte) error {
+	var discriminator struct {
+		Kind PropertyKind `json:"kind"`
+	}
+	if err := unmarshalJSONUseNumber(data, &discriminator); err != nil {
+		return err
+	}
+	var next PropertySchema
+	switch discriminator.Kind {
+	case PropertyText:
+		if err := requireJSONFields(data, "text property schema", "kind", "required", "maxLength"); err != nil {
+			return err
+		}
+		var wire struct {
+			Kind      PropertyKind `json:"kind"`
+			Required  bool         `json:"required"`
+			MaxLength int          `json:"maxLength"`
+		}
+		if err := unmarshalJSONUseNumber(data, &wire); err != nil {
+			return err
+		}
+		next = PropertySchema{Kind: wire.Kind, Required: wire.Required, MaxLength: wire.MaxLength}
+	case PropertyNumber:
+		if err := requireJSONFields(data, "number property schema", "kind", "min", "max"); err != nil {
+			return err
+		}
+		var wire struct {
+			Kind PropertyKind `json:"kind"`
+			Min  float64      `json:"min"`
+			Max  float64      `json:"max"`
+		}
+		if err := unmarshalJSONUseNumber(data, &wire); err != nil {
+			return err
+		}
+		next = PropertySchema{Kind: wire.Kind, Min: wire.Min, Max: wire.Max}
+	case PropertyBoolean:
+		if err := requireJSONFields(data, "boolean property schema", "kind"); err != nil {
+			return err
+		}
+		next.Kind = discriminator.Kind
+	case PropertyEnum:
+		if err := requireJSONFields(data, "enum property schema", "kind", "values"); err != nil {
+			return err
+		}
+		var wire struct {
+			Kind   PropertyKind `json:"kind"`
+			Values []string     `json:"values"`
+		}
+		if err := unmarshalJSONUseNumber(data, &wire); err != nil {
+			return err
+		}
+		next = PropertySchema{Kind: wire.Kind, Values: wire.Values}
+	case PropertyAsset:
+		if err := requireJSONFields(data, "asset property schema", "kind", "kinds"); err != nil {
+			return err
+		}
+		var wire struct {
+			Kind  PropertyKind `json:"kind"`
+			Kinds []string     `json:"kinds"`
+		}
+		if err := unmarshalJSONUseNumber(data, &wire); err != nil {
+			return err
+		}
+		next = PropertySchema{Kind: wire.Kind, Kinds: wire.Kinds}
+	default:
+		return fmt.Errorf("invalid property schema kind %q", discriminator.Kind)
+	}
+	*s = next
+	return nil
+}
+
+type AccessibilityDescriptor struct {
+	Label            string `json:"label"`
+	RequiresAltText  bool   `json:"requiresAltText"`
+	KeyboardOperable bool   `json:"keyboardOperable"`
+}
+
+func (a *AccessibilityDescriptor) UnmarshalJSON(data []byte) error {
+	if err := requireJSONFields(data, "component accessibility", "label", "requiresAltText", "keyboardOperable"); err != nil {
+		return err
+	}
+	type alias AccessibilityDescriptor
+	var next alias
+	if err := unmarshalJSONUseNumber(data, &next); err != nil {
+		return err
+	}
+	*a = AccessibilityDescriptor(next)
+	return nil
+}
+
+type ComponentEffectDescriptor struct {
+	ID        string   `json:"id"`
+	Conflicts []string `json:"conflicts"`
 }
 
 func (s *SlotDescriptor) UnmarshalJSON(data []byte) error {
@@ -37,19 +192,26 @@ func (s *SlotDescriptor) UnmarshalJSON(data []byte) error {
 // ComponentDescriptor is one exact version of a component contract. Version is
 // part of registry identity; lookup never falls back to another version.
 type ComponentDescriptor struct {
-	Type           string                    `json:"type"`
-	Version        int                       `json:"version"`
-	NodeKind       NodeKind                  `json:"nodeKind"`
-	AllowedParents []string                  `json:"allowedParents"`
-	Slots          map[string]SlotDescriptor `json:"slots"`
-	DefaultProps   map[string]any            `json:"defaultProps"`
+	Type            string                    `json:"type"`
+	Version         int                       `json:"version"`
+	NodeKind        NodeKind                  `json:"nodeKind"`
+	AllowedParents  []string                  `json:"allowedParents"`
+	Slots           map[string]SlotDescriptor `json:"slots"`
+	DefaultProps    map[string]any            `json:"defaultProps"`
+	PropertySchemas map[string]PropertySchema `json:"propertySchemas"`
+	AllowedEffects  []string                  `json:"allowedEffects"`
+	Accessibility   AccessibilityDescriptor   `json:"accessibility"`
+	PerformanceTier int                       `json:"performanceTier"`
 }
 
 func (d *ComponentDescriptor) UnmarshalJSON(data []byte) error {
-	if err := requireJSONFields(data, "component descriptor", "type", "version", "nodeKind", "allowedParents", "slots", "defaultProps"); err != nil {
+	if err := requireJSONFields(data, "component descriptor", "type", "version", "nodeKind", "allowedParents", "slots", "defaultProps", "propertySchemas", "allowedEffects", "accessibility", "performanceTier"); err != nil {
 		return err
 	}
 	if err := rejectNullArrayElements(data, "component descriptor", "allowedParents"); err != nil {
+		return err
+	}
+	if err := rejectNullArrayElements(data, "component descriptor", "allowedEffects"); err != nil {
 		return err
 	}
 	type alias ComponentDescriptor
@@ -70,9 +232,12 @@ type registryKey struct {
 type Registry struct {
 	descriptors map[registryKey]ComponentDescriptor
 	order       []registryKey
+	effects     map[string]ComponentEffectDescriptor
 }
 
-func NewRegistry() *Registry { return &Registry{descriptors: map[registryKey]ComponentDescriptor{}} }
+func NewRegistry() *Registry {
+	return &Registry{descriptors: map[registryKey]ComponentDescriptor{}, effects: map[string]ComponentEffectDescriptor{}}
+}
 
 func validKind(k NodeKind) bool {
 	switch k {
@@ -94,22 +259,27 @@ func (r *Registry) Register(d ComponentDescriptor) error {
 	if strings.TrimSpace(d.Type) == "" || d.Version <= 0 || d.Version > maxSafeInteger || !validKind(d.NodeKind) {
 		return fmt.Errorf("invalid component descriptor %q@%d", d.Type, d.Version)
 	}
-	if d.AllowedParents == nil || d.Slots == nil || d.DefaultProps == nil {
+	if d.AllowedParents == nil || d.Slots == nil || d.DefaultProps == nil || d.PropertySchemas == nil || d.AllowedEffects == nil {
 		return fmt.Errorf("descriptor %s@%d has nil contract fields", d.Type, d.Version)
 	}
-	for _, p := range d.AllowedParents {
-		if strings.TrimSpace(p) == "" {
-			return fmt.Errorf("descriptor %s has empty parent", d.Type)
-		}
+	if err := validatePropertySchemas(d); err != nil {
+		return err
+	}
+	if strings.TrimSpace(d.Accessibility.Label) == "" || d.PerformanceTier < 1 || d.PerformanceTier > 3 {
+		return fmt.Errorf("descriptor %s@%d has invalid accessibility or performance metadata", d.Type, d.Version)
+	}
+	if duplicateOrBlank(d.AllowedEffects) {
+		return fmt.Errorf("descriptor %s@%d has invalid allowed effects", d.Type, d.Version)
+	}
+	if duplicateOrBlank(d.AllowedParents) {
+		return fmt.Errorf("descriptor %s has invalid parents", d.Type)
 	}
 	for name, s := range d.Slots {
 		if strings.TrimSpace(name) == "" || s.Accepts == nil || s.Min < 0 || s.Min > maxSafeInteger || (s.Max != nil && (*s.Max < s.Min || *s.Max > maxSafeInteger)) {
 			return fmt.Errorf("invalid slot %q for %s@%d", name, d.Type, d.Version)
 		}
-		for _, a := range s.Accepts {
-			if strings.TrimSpace(a) == "" {
-				return fmt.Errorf("slot %s has empty accepted type", name)
-			}
+		if duplicateOrBlank(s.Accepts) {
+			return fmt.Errorf("slot %s has invalid accepted types", name)
 		}
 	}
 	k := registryKey{d.Type, d.Version}
@@ -123,6 +293,36 @@ func (r *Registry) Register(d ComponentDescriptor) error {
 	r.descriptors[k] = c
 	r.order = append(r.order, k)
 	return nil
+}
+
+func (r *Registry) RegisterEffect(effect ComponentEffectDescriptor) error {
+	if r == nil {
+		return fmt.Errorf("registry is nil")
+	}
+	if r.effects == nil {
+		r.effects = map[string]ComponentEffectDescriptor{}
+	}
+	if strings.TrimSpace(effect.ID) == "" || effect.Conflicts == nil || duplicateOrBlank(effect.Conflicts) || contains(effect.Conflicts, effect.ID) {
+		return fmt.Errorf("invalid component effect descriptor")
+	}
+	if _, exists := r.effects[effect.ID]; exists {
+		return fmt.Errorf("duplicate component effect descriptor: %s", effect.ID)
+	}
+	effect.Conflicts = append([]string{}, effect.Conflicts...)
+	r.effects[effect.ID] = effect
+	return nil
+}
+
+func (r *Registry) GetEffect(id string) (ComponentEffectDescriptor, bool) {
+	if r == nil {
+		return ComponentEffectDescriptor{}, false
+	}
+	effect, ok := r.effects[id]
+	if !ok {
+		return ComponentEffectDescriptor{}, false
+	}
+	effect.Conflicts = append([]string{}, effect.Conflicts...)
+	return effect, true
 }
 func (r *Registry) Get(typ string, version int) (ComponentDescriptor, bool) {
 	if r == nil || strings.TrimSpace(typ) == "" || version <= 0 || version > maxSafeInteger {
@@ -178,8 +378,26 @@ func (r *Registry) ValidateConfiguration() error {
 		d := r.descriptors[key]
 		types[d.Type] = true
 	}
+	effectIDs := make([]string, 0, len(r.effects))
+	for effectID := range r.effects {
+		effectIDs = append(effectIDs, effectID)
+	}
+	sort.Strings(effectIDs)
+	for _, effectID := range effectIDs {
+		effect := r.effects[effectID]
+		for _, conflict := range effect.Conflicts {
+			if _, ok := r.effects[conflict]; !ok {
+				return fmt.Errorf("effect %s references unknown conflict %s", effect.ID, conflict)
+			}
+		}
+	}
 	for _, key := range r.order {
 		d := r.descriptors[key]
+		for _, effectID := range d.AllowedEffects {
+			if _, ok := r.effects[effectID]; !ok {
+				return fmt.Errorf("component %s@%d allows unknown effect %s", d.Type, d.Version, effectID)
+			}
+		}
 		for _, p := range d.AllowedParents {
 			if !types[p] {
 				return fmt.Errorf("component %s@%d references unknown parent type %s", d.Type, d.Version, p)
@@ -204,12 +422,127 @@ func contains(xs []string, v string) bool {
 	}
 	return false
 }
+func duplicateOrBlank(values []string) bool {
+	seen := map[string]bool{}
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" || seen[value] {
+			return true
+		}
+		seen[value] = true
+	}
+	return false
+}
+
+func validatePropertySchemas(d ComponentDescriptor) error {
+	assetKinds := map[string]bool{"image": true, "video": true, "svg": true, "model": true, "hdr": true}
+	for property, schema := range d.PropertySchemas {
+		if strings.TrimSpace(property) == "" {
+			return fmt.Errorf("descriptor %s has empty property name", d.Type)
+		}
+		switch schema.Kind {
+		case PropertyText:
+			if schema.MaxLength <= 0 || schema.MaxLength > maxSafeInteger {
+				return fmt.Errorf("invalid text property schema %s for %s", property, d.Type)
+			}
+		case PropertyNumber:
+			if math.IsNaN(schema.Min) || math.IsInf(schema.Min, 0) || math.IsNaN(schema.Max) || math.IsInf(schema.Max, 0) || schema.Min > schema.Max {
+				return fmt.Errorf("invalid number property schema %s for %s", property, d.Type)
+			}
+		case PropertyBoolean:
+		case PropertyEnum:
+			if len(schema.Values) == 0 || duplicateOrBlank(schema.Values) {
+				return fmt.Errorf("invalid enum property schema %s for %s", property, d.Type)
+			}
+		case PropertyAsset:
+			if len(schema.Kinds) == 0 || duplicateOrBlank(schema.Kinds) {
+				return fmt.Errorf("invalid asset property schema %s for %s", property, d.Type)
+			}
+			for _, kind := range schema.Kinds {
+				if !assetKinds[kind] {
+					return fmt.Errorf("invalid asset kind %s for %s", kind, property)
+				}
+			}
+		default:
+			return fmt.Errorf("invalid property schema kind %s for %s", schema.Kind, property)
+		}
+	}
+	for property, value := range d.DefaultProps {
+		schema, ok := d.PropertySchemas[property]
+		if !ok {
+			return fmt.Errorf("default property %s is not declared by %s@%d", property, d.Type, d.Version)
+		}
+		if !propertyValueMatches(schema, value) {
+			return fmt.Errorf("default property %s is invalid for %s@%d", property, d.Type, d.Version)
+		}
+	}
+	for property, schema := range d.PropertySchemas {
+		if schema.Kind == PropertyText && schema.Required {
+			if _, ok := d.DefaultProps[property]; !ok {
+				return fmt.Errorf("required property %s has no default for %s@%d", property, d.Type, d.Version)
+			}
+		}
+	}
+	return nil
+}
+
+func propertyValueMatches(schema PropertySchema, value any) bool {
+	switch schema.Kind {
+	case PropertyText:
+		text, ok := value.(string)
+		return ok && len(utf16.Encode([]rune(text))) <= schema.MaxLength && (!schema.Required || strings.TrimSpace(text) != "")
+	case PropertyNumber:
+		number, ok := finiteNumber(value)
+		return ok && number >= schema.Min && number <= schema.Max
+	case PropertyBoolean:
+		_, ok := value.(bool)
+		return ok
+	case PropertyEnum:
+		text, ok := value.(string)
+		return ok && contains(schema.Values, text)
+	case PropertyAsset:
+		text, ok := value.(string)
+		return ok && strings.TrimSpace(text) != ""
+	default:
+		return false
+	}
+}
+
+func finiteNumber(value any) (float64, bool) {
+	if number, ok := value.(json.Number); ok {
+		parsed, err := number.Float64()
+		return parsed, err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0)
+	}
+	reflected := reflect.ValueOf(value)
+	if !reflected.IsValid() {
+		return 0, false
+	}
+	var number float64
+	switch reflected.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		number = float64(reflected.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		number = float64(reflected.Uint())
+	case reflect.Float32, reflect.Float64:
+		number = reflected.Float()
+	default:
+		return 0, false
+	}
+	return number, !math.IsNaN(number) && !math.IsInf(number, 0)
+}
 func cloneDescriptor(d ComponentDescriptor) (ComponentDescriptor, error) {
 	p, err := cloneAnyMap(d.DefaultProps)
 	if err != nil {
 		return ComponentDescriptor{}, err
 	}
 	d.DefaultProps = p
+	sourceSchemas := d.PropertySchemas
+	d.PropertySchemas = make(map[string]PropertySchema, len(sourceSchemas))
+	for name, schema := range sourceSchemas {
+		schema.Values = append([]string(nil), schema.Values...)
+		schema.Kinds = append([]string(nil), schema.Kinds...)
+		d.PropertySchemas[name] = schema
+	}
+	d.AllowedEffects = append([]string{}, d.AllowedEffects...)
 	parents := make([]string, len(d.AllowedParents))
 	copy(parents, d.AllowedParents)
 	d.AllowedParents = parents

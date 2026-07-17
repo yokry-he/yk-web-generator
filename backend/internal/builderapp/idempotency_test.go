@@ -63,7 +63,7 @@ func TestCompletedDuplicateReturnsStoredStatusHeadersAndBody(t *testing.T) {
 func TestCompletedPageReplayRestoresTypedResultWithoutAliases(t *testing.T) {
 	fixture := newIdempotencyFixture(t)
 	batch := fixture.batch("typed-page-replay")
-	batch.Commands[0].Patch = map[string]any{"heading": "typed", "count": json.Number("9007199254740991")}
+	batch.Commands[0] = builder.Command{Type: builder.CommandUpdateEffects, NodeID: "hero-main", Effects: []builder.EffectConfig{{ID: "scroll-reveal", Enabled: true, Intensity: "low", Options: map[string]any{"count": json.Number("9007199254740991")}}}}
 	first, err := fixture.apply(t, batch)
 	if err != nil {
 		t.Fatal(err)
@@ -76,8 +76,8 @@ func TestCompletedPageReplayRestoresTypedResultWithoutAliases(t *testing.T) {
 		t.Fatalf("typed page replay mismatch: first=%#v replay=%#v", first, replay)
 	}
 	node := commandFindNode(replay.Document, "hero-main")
-	if number, ok := node.Props["count"].(json.Number); !ok || number.String() != "9007199254740991" {
-		t.Fatalf("replay number type/value = %T %v", node.Props["count"], node.Props["count"])
+	if number, ok := node.Effects[0].Options["count"].(json.Number); !ok || number.String() != "9007199254740991" {
+		t.Fatalf("replay number type/value = %T %v", node.Effects[0].Options["count"], node.Effects[0].Options["count"])
 	}
 	replay.Document.Pages[0].Title = "mutated replay"
 	replay.PageRevisions["home-page"] = 99

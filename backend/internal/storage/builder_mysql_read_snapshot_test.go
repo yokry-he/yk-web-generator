@@ -29,7 +29,7 @@ func TestMySQLBuilderReadStoreGetDocumentUsesOneConsistentSnapshot(t *testing.T)
 	}
 	after.Revision, after.Document.Revision = 1, 1
 	after.PageRevisions[after.Document.Pages[0].ID] = 1
-	after.Document.Pages[0].Root.Props["snapshotMarker"] = "after"
+	after.Document.Pages[0].Root.Responsive["snapshotMarker"] = builder.ResponsiveValue{Base: "after"}
 	encodedBefore, err := encodeStoredDocument(before, builderapp.DefaultLimits(), fixtureRegistryProvider{})
 	if err != nil {
 		t.Fatal(err)
@@ -71,8 +71,8 @@ func TestMySQLBuilderReadStoreGetDocumentUsesOneConsistentSnapshot(t *testing.T)
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
-	if got.document.Revision != 0 || got.document.PageRevisions[before.Document.Pages[0].ID] != 0 || got.document.Document.Pages[0].Root.Props["snapshotMarker"] != nil {
-		t.Fatalf("read tore across commits: revision=%d pageRevision=%d marker=%v", got.document.Revision, got.document.PageRevisions[before.Document.Pages[0].ID], got.document.Document.Pages[0].Root.Props["snapshotMarker"])
+	if _, hasMarker := got.document.Document.Pages[0].Root.Responsive["snapshotMarker"]; got.document.Revision != 0 || got.document.PageRevisions[before.Document.Pages[0].ID] != 0 || hasMarker {
+		t.Fatalf("read tore across commits: revision=%d pageRevision=%d marker=%v", got.document.Revision, got.document.PageRevisions[before.Document.Pages[0].ID], got.document.Document.Pages[0].Root.Responsive["snapshotMarker"])
 	}
 	if got := strings.Join(state.snapshotEvents(), ","); got != "begin-read-only-repeatable-read,document-query,page-query,commit" {
 		t.Fatalf("snapshot lifecycle=%s", got)

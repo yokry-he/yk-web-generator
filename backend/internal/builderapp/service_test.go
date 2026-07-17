@@ -553,6 +553,8 @@ func TestRegistryProviderContractReturnsSeparateRegistries(t *testing.T) {
 	if err := first.Register(builder.ComponentDescriptor{
 		Type: "test.extra", Version: 1, NodeKind: builder.NodeComponent,
 		AllowedParents: []string{}, Slots: map[string]builder.SlotDescriptor{}, DefaultProps: map[string]any{},
+		PropertySchemas: map[string]builder.PropertySchema{}, AllowedEffects: []string{},
+		Accessibility: builder.AccessibilityDescriptor{Label: "Test extra"}, PerformanceTier: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -805,7 +807,7 @@ func TestCreateDocumentRejectsMoreThan32PagesAndOversizedPage(t *testing.T) {
 	}
 
 	oversized := builder.FixtureDocument()
-	oversized.Pages[0].Root.Props["oversized"] = strings.Repeat("x", DefaultLimits().MaxPageJSONBytes)
+	oversized.Pages[0].Root.Responsive["oversized"] = builder.ResponsiveValue{Base: strings.Repeat("x", DefaultLimits().MaxPageJSONBytes)}
 	request.InitialDocument = &oversized
 	if _, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), request); !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("oversized page error = %v", err)

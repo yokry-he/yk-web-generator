@@ -175,6 +175,75 @@ func ValidateDocument(doc Document, registry *Registry) []ValidationError {
 					addErr(&errs, "node_kind_mismatch", pathString(f.path, ".kind"), fmt.Sprintf("Component %s@%d requires node kind %s.", n.ComponentType, n.ComponentVersion, desc.NodeKind))
 				}
 			}
+			if hasDesc {
+				propertyNames := make([]string, 0, len(n.Props))
+				for property := range n.Props {
+					propertyNames = append(propertyNames, property)
+				}
+				sort.Slice(propertyNames, func(i, j int) bool { return canonicalSlotLess(propertyNames[i], propertyNames[j]) })
+				for _, property := range propertyNames {
+					schema, ok := desc.PropertySchemas[property]
+					propertyPath := pathString(f.path, ".props."+property)
+					if !ok {
+						addErr(&errs, "component_property_unknown", propertyPath, fmt.Sprintf("Property %s is not declared by %s@%d.", property, desc.Type, desc.Version))
+					} else if !propertyValueMatches(schema, n.Props[property]) {
+						addErr(&errs, "component_property_invalid", propertyPath, fmt.Sprintf("Property %s is invalid for %s@%d.", property, desc.Type, desc.Version))
+					}
+				}
+				schemaNames := make([]string, 0, len(desc.PropertySchemas))
+				for property := range desc.PropertySchemas {
+					schemaNames = append(schemaNames, property)
+				}
+				sort.Slice(schemaNames, func(i, j int) bool { return canonicalSlotLess(schemaNames[i], schemaNames[j]) })
+				for _, property := range schemaNames {
+					schema := desc.PropertySchemas[property]
+					if schema.Kind == PropertyText && schema.Required {
+						if _, ok := n.Props[property]; !ok {
+							addErr(&errs, "component_property_required", pathString(f.path, ".props."+property), fmt.Sprintf("Property %s is required by %s@%d.", property, desc.Type, desc.Version))
+						}
+					}
+				}
+
+				enabledEffects := map[string]bool{}
+				for index, effect := range n.Effects {
+					effectPath := pathString(f.path, fmt.Sprintf(".effects[%d].id", index))
+					if _, ok := registry.GetEffect(effect.ID); !ok {
+						addErr(&errs, "effect_unknown", effectPath, fmt.Sprintf("Effect %s is not registered.", effect.ID))
+					} else if !contains(desc.AllowedEffects, effect.ID) {
+						addErr(&errs, "effect_unsupported", effectPath, fmt.Sprintf("Effect %s is not supported by %s@%d.", effect.ID, desc.Type, desc.Version))
+					}
+					if effect.Enabled {
+						enabledEffects[effect.ID] = true
+					}
+				}
+				effectIDs := make([]string, 0, len(enabledEffects))
+				for effectID := range enabledEffects {
+					effectIDs = append(effectIDs, effectID)
+				}
+				sort.Strings(effectIDs)
+				reported := map[string]bool{}
+				for _, effectID := range effectIDs {
+					effect, ok := registry.GetEffect(effectID)
+					if !ok {
+						continue
+					}
+					for _, conflict := range effect.Conflicts {
+						if !enabledEffects[conflict] {
+							continue
+						}
+						left, right := effectID, conflict
+						if right < left {
+							left, right = right, left
+						}
+						pair := left + "\x00" + right
+						if reported[pair] {
+							continue
+						}
+						reported[pair] = true
+						addErr(&errs, "effect_conflict", pathString(f.path, ".effects"), fmt.Sprintf("Effects %s and %s cannot be enabled together.", effectID, conflict))
+					}
+				}
+			}
 			if n.Children == nil {
 				addErr(&errs, "node_children_invalid", pathString(f.path, ".children"), "Node children must be an object of named slot arrays.")
 			}

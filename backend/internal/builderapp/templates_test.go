@@ -78,11 +78,11 @@ func TestSavePersonalTemplateRejectsVersionOverflowWithoutAllocatingID(t *testin
 	transactions := newServiceTransactionsFake()
 	document := builder.FixtureDocument()
 	document.ID, document.ProjectID = "bdoc_personal_max", "project_personal_max"
-	document.Pages[0].Root.Props["changed"] = true
+	document.DataSources["changed"] = true
 	transactions.store.projects[document.ProjectID] = StoredProject{ID: document.ProjectID, CreatedBy: "owner"}
 	transactions.store.documents[document.ID] = storedDocumentForTest(document, 1, "owner")
 	old := document
-	old.Pages[0].Root.Props["changed"] = false
+	old.DataSources["changed"] = false
 	payload, _ := json.Marshal(old)
 	latest := uint64(MaxJavaScriptSafeInteger)
 	version := StoredTemplateVersion{Template: TemplateSummary{ID: "btpl_max", TemplatePackageID: "personal-site", OwnerID: "owner", Kind: TemplatePersonal, Name: "Max", Slug: "max", Status: TemplateDraft, CurrentVersionNumber: &latest}, ID: "btplv_max", TemplateID: "btpl_max", VersionNumber: latest, SchemaVersion: 1, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)}

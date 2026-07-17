@@ -25,6 +25,15 @@ func (v namedBool) marker() string {
 	return "false"
 }
 
+func testComponentDescriptor(typ string) ComponentDescriptor {
+	return ComponentDescriptor{
+		Type: typ, Version: 1, NodeKind: NodeComponent,
+		AllowedParents: []string{}, Slots: map[string]SlotDescriptor{}, DefaultProps: map[string]any{},
+		PropertySchemas: map[string]PropertySchema{}, AllowedEffects: []string{},
+		Accessibility: AccessibilityDescriptor{Label: typ}, PerformanceTier: 1,
+	}
+}
+
 func TestFixtureValidates(t *testing.T) {
 	document := FixtureDocument()
 	if problems := ValidateDocument(document, FixtureRegistry()); len(problems) != 0 {
@@ -477,19 +486,12 @@ func TestCommandInvalidBoundariesAreAtomic(t *testing.T) {
 func TestCommandsOwnMapsAndRejectCycles(t *testing.T) {
 	before := FixtureDocument()
 	patch := map[string]any{"__proto__": map[string]any{"safe": true}}
-	after, _, err := ApplyCommand(before, FixtureRegistry(), Command{Type: CommandUpdateProps, NodeID: "hero-main", Patch: patch})
-	if err != nil {
-		t.Fatal(err)
-	}
-	patch["__proto__"].(map[string]any)["safe"] = false
-	got, _ := locate(&after, "hero-main")
-	if got.node.Props["__proto__"].(map[string]any)["safe"] != true {
-		t.Fatal("command leaked caller-owned map")
+	if _, _, err := ApplyCommand(before, FixtureRegistry(), Command{Type: CommandUpdateProps, NodeID: "hero-main", Patch: patch}); err == nil || !strings.Contains(err.Error(), "component_property_unknown") {
+		t.Fatalf("unknown component property was accepted: %v", err)
 	}
 	cycle := map[string]any{}
 	cycle["self"] = cycle
-	before.Pages[0].Root.Props = cycle
-	if _, _, err = ApplyCommand(before, FixtureRegistry(), Command{Type: CommandApplyTheme, ThemeID: "x"}); err == nil || !strings.Contains(err.Error(), "cycle") {
+	if _, _, err := ApplyCommand(before, FixtureRegistry(), Command{Type: CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"heading": cycle}}); err == nil || !strings.Contains(err.Error(), "cycle") {
 		t.Fatalf("expected cycle error, got %v", err)
 	}
 }
@@ -763,13 +765,16 @@ func TestValidationScalarErrorsShortCircuitRegistryLookup(t *testing.T) {
 func TestRegistryRejectsUnsafeSlotBoundsAndPreservesEmptySlices(t *testing.T) {
 	for _, slot := range []SlotDescriptor{{Accepts: []string{}, Min: maxSafeInteger + 1}, {Accepts: []string{}, Min: 0, Max: func() *int { v := maxSafeInteger + 1; return &v }()}} {
 		r := NewRegistry()
-		err := r.Register(ComponentDescriptor{Type: "x", Version: 1, NodeKind: NodeComponent, AllowedParents: []string{}, Slots: map[string]SlotDescriptor{"default": slot}, DefaultProps: map[string]any{}})
+		descriptor := testComponentDescriptor("x")
+		descriptor.Slots = map[string]SlotDescriptor{"default": slot}
+		err := r.Register(descriptor)
 		if err == nil {
 			t.Fatalf("unsafe slot bound accepted: %+v", slot)
 		}
 	}
 	r := NewRegistry()
-	d := ComponentDescriptor{Type: "x", Version: 1, NodeKind: NodeComponent, AllowedParents: []string{}, Slots: map[string]SlotDescriptor{"default": {Accepts: []string{}, Min: 0}}, DefaultProps: map[string]any{}}
+	d := testComponentDescriptor("x")
+	d.Slots = map[string]SlotDescriptor{"default": {Accepts: []string{}, Min: 0}}
 	if err := r.Register(d); err != nil {
 		t.Fatal(err)
 	}
@@ -913,7 +918,8 @@ func fmtInt(i int) string {
 
 func TestRegistryExactVersionsAndConfiguration(t *testing.T) {
 	r := NewRegistry()
-	d := ComponentDescriptor{Type: "x", Version: 1, NodeKind: NodeComponent, AllowedParents: []string{}, Slots: map[string]SlotDescriptor{"__proto__": {Accepts: []string{}, Min: 0}}, DefaultProps: map[string]any{}}
+	d := testComponentDescriptor("x")
+	d.Slots = map[string]SlotDescriptor{"__proto__": {Accepts: []string{}, Min: 0}}
 	if err := r.Register(d); err != nil {
 		t.Fatal(err)
 	}
@@ -927,7 +933,9 @@ func TestRegistryExactVersionsAndConfiguration(t *testing.T) {
 		t.Fatal("expected duplicate error")
 	}
 	bad := NewRegistry()
-	if err := bad.Register(ComponentDescriptor{Type: "bad", Version: 1, NodeKind: NodeKind("widget"), AllowedParents: []string{}, Slots: map[string]SlotDescriptor{}, DefaultProps: map[string]any{}}); err == nil {
+	badDescriptor := testComponentDescriptor("bad")
+	badDescriptor.NodeKind = NodeKind("widget")
+	if err := bad.Register(badDescriptor); err == nil {
 		t.Fatal("expected invalid node kind")
 	}
 }
@@ -1029,8 +1037,8 @@ func TestUpdatePropsRoundTrip(t *testing.T) {
 	after, inverse, err := ApplyCommand(before, FixtureRegistry(), Command{
 		Type:       CommandUpdateProps,
 		NodeID:     "hero-main",
-		Patch:      map[string]any{"alignment": "center"},
-		RemoveKeys: []string{"subtitle"},
+		Patch:      map[string]any{"heading": "Centered introduction"},
+		RemoveKeys: []string{"eyebrow"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1046,7 +1054,7 @@ func TestUpdatePropsRoundTrip(t *testing.T) {
 
 func TestUpdatePropsRemoveKeysWireAndValidation(t *testing.T) {
 	before := FixtureDocument()
-	raw := []byte(`{"type":"UpdateProps","nodeId":"hero-main","patch":{"alignment":"center"},"removeKeys":["subtitle"]}`)
+	raw := []byte(`{"type":"UpdateProps","nodeId":"hero-main","patch":{"heading":"Centered introduction"},"removeKeys":["eyebrow"]}`)
 	var command Command
 	if err := json.Unmarshal(raw, &command); err != nil {
 		t.Fatal(err)
@@ -1056,7 +1064,7 @@ func TestUpdatePropsRemoveKeysWireAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	hero, _ := locate(&after, "hero-main")
-	if _, ok := hero.node.Props["subtitle"]; ok {
+	if _, ok := hero.node.Props["eyebrow"]; ok {
 		t.Fatal("removeKeys did not delete property")
 	}
 	encoded, err := json.Marshal(command)
@@ -1082,12 +1090,11 @@ func TestUpdatePropsRemoveKeysWireAndValidation(t *testing.T) {
 }
 
 func TestCommandsHandleNilNodeMapsWithoutPanicking(t *testing.T) {
-	commands := []Command{{Type: CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"x": 1}}, {Type: CommandUpdateResponsiveValue, NodeID: "hero-main", Property: "width", Breakpoint: BreakpointMobile, Value: "100%"}, {Type: CommandBindDataSource, NodeID: "hero-main", Property: "heading", Binding: &DataBinding{SourceID: "profile", Path: "name"}}}
+	commands := []Command{{Type: CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"eyebrow": "Updated"}}, {Type: CommandUpdateResponsiveValue, NodeID: "hero-main", Property: "width", Breakpoint: BreakpointMobile, Value: "100%"}, {Type: CommandBindDataSource, NodeID: "hero-main", Property: "heading", Binding: &DataBinding{SourceID: "profile", Path: "name"}}}
 	for _, command := range commands {
 		t.Run(string(command.Type), func(t *testing.T) {
 			before := FixtureDocument()
 			hero, _ := locate(&before, "hero-main")
-			hero.node.Props = nil
 			hero.node.Responsive = nil
 			hero.node.Bindings = nil
 			snapshot, err := cloneDocument(before)
@@ -1143,7 +1150,7 @@ func TestCloneJSONValuePreservesDynamicTypesAndReturnsErrors(t *testing.T) {
 }
 
 func TestRegistriesAreZeroValueSafeAndNilReceiverSafe(t *testing.T) {
-	d := ComponentDescriptor{Type: "x", Version: 1, NodeKind: NodeComponent, AllowedParents: []string{}, Slots: map[string]SlotDescriptor{}, DefaultProps: map[string]any{}}
+	d := testComponentDescriptor("x")
 	var zero Registry
 	if err := zero.Register(d); err != nil {
 		t.Fatal(err)
@@ -1183,7 +1190,9 @@ func TestRegistriesAreZeroValueSafeAndNilReceiverSafe(t *testing.T) {
 func TestRegistryConfigurationErrorOrderIsStable(t *testing.T) {
 	for run := 0; run < 20; run++ {
 		r := NewRegistry()
-		_ = r.Register(ComponentDescriptor{Type: "x", Version: 1, NodeKind: NodeComponent, AllowedParents: []string{}, Slots: map[string]SlotDescriptor{"zeta": {Accepts: []string{"missing-z"}}, "alpha": {Accepts: []string{"missing-a"}}}, DefaultProps: map[string]any{}})
+		descriptor := testComponentDescriptor("x")
+		descriptor.Slots = map[string]SlotDescriptor{"zeta": {Accepts: []string{"missing-z"}}, "alpha": {Accepts: []string{"missing-a"}}}
+		_ = r.Register(descriptor)
 		err := r.ValidateConfiguration()
 		if err == nil || !strings.Contains(err.Error(), "slot alpha accepts unknown type missing-a") {
 			t.Fatalf("unstable first error on run %d: %v", run, err)

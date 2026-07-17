@@ -232,7 +232,7 @@ describe('builder session', () => {
     const api = new FakeBuilderApi(createBuilderFixture())
     const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage: memoryRecoveryStorage(), debounceMs: 0 })
     session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'One' } })
-    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { subheading: 'Two' } })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { eyebrow: 'Two' } })
     await session.flush()
     expect(api.commandCalls[0]!.commands).toHaveLength(2)
     expect(session.state.value).toMatchObject({ status: 'saved', acknowledgedRevision: 1 })
@@ -308,7 +308,7 @@ describe('builder session', () => {
     const api = new FakeBuilderApi(document)
     const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage: memoryRecoveryStorage(), debounceMs: 60_000 })
     for (let index = 0; index < 101; index += 1)
-      session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { [`field${index}`]: index } })
+      session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: `field${index}` } })
     session.dispatch({ type: 'UpdateProps', nodeId: 'about-hero', patch: { heading: 'About' } })
     session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })
     session.dispatch({ type: 'MovePage', pageId: 'about-page', index: 0 })
@@ -328,7 +328,7 @@ describe('builder session', () => {
     session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'A' } })
     const flushing = session.flush()
     await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
-    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { subheading: 'B' } })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { eyebrow: 'B' } })
     let canonical = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), api.commandCalls[0]!.commands[0]!).document
     canonical.revision = 1
     first.resolve({ document: canonical, revision: 1, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r1', requestId: 'req_A' })
@@ -336,7 +336,7 @@ describe('builder session', () => {
     expect(api.commandCalls).toHaveLength(2)
     expect(api.commandCalls[1]).toMatchObject({ baseRevision: 1, basePageRevision: 1, etag: 'builder-builder-fixture-v1-r1' })
     expect(api.commandCalls[1]!.idempotencyKey).not.toBe(api.commandCalls[0]!.idempotencyKey)
-    expect(findBuilderNode(session.state.value.optimistic, 'hero-main')!.props).toMatchObject({ heading: 'A', subheading: 'B' })
+    expect(findBuilderNode(session.state.value.optimistic, 'hero-main')!.props).toMatchObject({ heading: 'A', eyebrow: 'B' })
   })
 
   it.each([
@@ -843,7 +843,7 @@ describe('builder session', () => {
     session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'A' } })
     const flushing = session.flush()
     await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
-    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { subheading: 'B' } })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { eyebrow: 'B' } })
     const canonical = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), { type: 'RemoveNode', nodeId: 'hero-main' }).document
     canonical.revision = 1
     first.resolve({ document: canonical, revision: 1, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r1', requestId: 'req_rebase' })
@@ -855,7 +855,7 @@ describe('builder session', () => {
     expect(saved.baseRevision).toBe(1)
     expect(saved.batches).toHaveLength(1)
     expect(saved.batches[0]).toMatchObject({ frozen: false })
-    expect(saved.batches[0]!.commands[0]).toMatchObject({ type: 'UpdateProps', patch: { subheading: 'B' } })
+    expect(saved.batches[0]!.commands[0]).toMatchObject({ type: 'UpdateProps', patch: { eyebrow: 'B' } })
     expect(() => session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })).toThrowError(expect.objectContaining({ code: 'builder_session_rebase_failed', cause: undefined }))
     await expect(session.retry()).rejects.toMatchObject({ code: 'builder_session_rebase_failed', cause: undefined })
     expect(api.commandCalls).toHaveLength(1)
@@ -885,7 +885,7 @@ describe('builder session', () => {
     const flushing = session.flush()
     await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
     session.dispatch({ type: 'ApplyTheme', themeId: 'mint' })
-    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { subheading: 'blocked' } })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { eyebrow: 'blocked' } })
     const canonical = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), { type: 'RemoveNode', nodeId: 'hero-main' }).document
     canonical.revision = 1
     first.resolve({ document: canonical, revision: 1, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r1', requestId: 'req_partial' })
@@ -911,7 +911,7 @@ describe('builder session', () => {
     session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'A' } })
     const flushing = session.flush()
     await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
-    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { subheading: 'B' } })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { eyebrow: 'B' } })
     session.dispose()
     const canonical = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), api.commandCalls[0]!.commands[0]!).document
     canonical.revision = 1
@@ -924,7 +924,7 @@ describe('builder session', () => {
     expect(saved.batches).toHaveLength(2)
     expect(saved.batches[0]!.commands[0]).toMatchObject({ patch: { heading: 'A' } })
     expect(saved.batches[0]!.frozen).toBe(true)
-    expect(saved.batches[1]!.commands[0]).toMatchObject({ patch: { subheading: 'B' } })
+    expect(saved.batches[1]!.commands[0]).toMatchObject({ patch: { eyebrow: 'B' } })
   })
 
   it('does not overwrite a replacement recovery after disposal during conflict metadata lookup', async () => {
@@ -1100,14 +1100,14 @@ describe('builder session', () => {
     session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'A' } })
     const flushing = session.flush()
     await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
-    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { subheading: 'B' } })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { eyebrow: 'B' } })
     const canonical = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), api.commandCalls[0]!.commands[0]!).document
     canonical.revision = 1
     first.resolve({ document: canonical, revision: 1, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r1', requestId: 'req_A_storage' })
 
     await expect(flushing).rejects.toMatchObject({ code: 'recovery_storage_failed', cause: undefined })
     expect(session.state.value).toMatchObject({ status: 'error', acknowledgedRevision: 1, etag: 'builder-builder-fixture-v1-r1', pageRevisions: { 'home-page': 1 } })
-    expect(findBuilderNode(session.state.value.optimistic, 'hero-main')!.props).toMatchObject({ heading: 'A', subheading: 'B' })
+    expect(findBuilderNode(session.state.value.optimistic, 'hero-main')!.props).toMatchObject({ heading: 'A', eyebrow: 'B' })
     expect(api.commandCalls).toHaveLength(1)
     await expect(session.flush()).rejects.toMatchObject({ code: 'recovery_storage_failed' })
 
@@ -1118,7 +1118,7 @@ describe('builder session', () => {
       baseRevision: 1,
       basePageRevision: 1,
       etag: 'builder-builder-fixture-v1-r1',
-      commands: [{ type: 'UpdateProps', nodeId: 'hero-main', patch: { subheading: 'B' } }],
+      commands: [{ type: 'UpdateProps', nodeId: 'hero-main', patch: { eyebrow: 'B' } }],
     })
     expect(session.state.value).toMatchObject({ status: 'saved', acknowledgedRevision: 2 })
     expect(backing.entries.size).toBe(0)
@@ -1143,7 +1143,7 @@ describe('builder session', () => {
     session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'A' } })
     const flushing = session.flush()
     await vi.waitFor(() => expect(api.commandCalls).toHaveLength(1))
-    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { subheading: 'B' } })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { eyebrow: 'B' } })
     const canonical = executeBuilderCommand(createBuilderFixture(), createFixtureRegistry(), api.commandCalls[0]!.commands[0]!).document
     canonical.revision = 1
     first.resolve({ document: canonical, revision: 1, pageRevisions: { 'home-page': 1 }, etag: 'builder-builder-fixture-v1-r1', requestId: 'req_A_permanent' })
@@ -1153,7 +1153,7 @@ describe('builder session', () => {
     await expect(session.retry()).rejects.toMatchObject({ code: 'recovery_storage_failed', cause: undefined })
     expect(api.commandCalls).toHaveLength(1)
     expect(session.state.value).toMatchObject({ status: 'error', acknowledgedRevision: 1 })
-    expect(findBuilderNode(session.state.value.optimistic, 'hero-main')!.props.subheading).toBe('B')
+    expect(findBuilderNode(session.state.value.optimistic, 'hero-main')!.props.eyebrow).toBe('B')
   })
 
   it('owns the exact API response object after resolution', async () => {

@@ -4,6 +4,7 @@ import {
   ComponentRegistry,
   createFixtureRegistry,
   type ComponentDescriptor,
+  type ComponentPropertySchema,
 } from './registry'
 
 function descriptor(
@@ -18,10 +19,53 @@ function descriptor(
     slots: {},
     defaultProps: {},
     ...options,
+    propertySchemas: options.propertySchemas ?? {},
+    allowedEffects: options.allowedEffects ?? [],
+    accessibility: options.accessibility ?? {
+      label: type || 'Component',
+      requiresAltText: false,
+      keyboardOperable: false,
+    },
+    performanceTier: options.performanceTier ?? 1,
   }
 }
 
 describe('ComponentRegistry', () => {
+  it.each([
+    [{ kind: 'text', required: true, maxLength: 20 }, 'Hello'],
+    [{ kind: 'number', min: 0, max: 10 }, 5],
+    [{ kind: 'boolean' }, true],
+    [{ kind: 'enum', values: ['a', 'b'] }, 'a'],
+    [{ kind: 'asset', kinds: ['image', 'svg'] }, 'asset_hero'],
+  ] as Array<[ComponentPropertySchema, unknown]>)('accepts the complete property schema union %#', (schema, value) => {
+    const registry = new ComponentRegistry()
+    expect(() => registry.register(descriptor('content.value', {
+      defaultProps: { value },
+      propertySchemas: { value: schema },
+    }))).not.toThrow()
+  })
+
+  it('owns property, effect, and accessibility metadata', () => {
+    const registry = new ComponentRegistry()
+    registry.registerEffect({ id: 'reveal', conflicts: [] })
+    const source = descriptor('content.card', {
+      defaultProps: { tone: 'calm' },
+      propertySchemas: { tone: { kind: 'enum', values: ['calm'] } },
+      allowedEffects: ['reveal'],
+      accessibility: { label: 'Card', requiresAltText: false, keyboardOperable: true },
+    })
+    registry.register(source)
+    source.propertySchemas.tone = { kind: 'enum', values: ['mutated'] }
+    source.allowedEffects[0] = 'mutated'
+    source.accessibility.label = 'Mutated'
+
+    expect(registry.get('content.card', 1)).toMatchObject({
+      propertySchemas: { tone: { values: ['calm'] } },
+      allowedEffects: ['reveal'],
+      accessibility: { label: 'Card' },
+    })
+  })
+
   it('looks up exact component versions and returns a stable list copy', () => {
     const registry = new ComponentRegistry()
     const first = descriptor('content.card')

@@ -82,7 +82,8 @@ function canvasFixture(): {
   selectedNodeId: string | null
 } {
   const document = createBuilderFixture()
-  const descriptors = createFixtureRegistry().list().map((descriptor) => {
+  const fixtureRegistry = createFixtureRegistry()
+  const descriptors = fixtureRegistry.list().map((descriptor) => {
     const copy = structuredClone(descriptor) as ComponentDescriptor
     if (copy.type === 'content.hero') copy.type = 'personal-hero'
     copy.allowedParents = copy.allowedParents.map((type) =>
@@ -96,6 +97,7 @@ function canvasFixture(): {
     return copy
   })
   const registry = new ComponentRegistry()
+  for (const effect of fixtureRegistry.listEffects()) registry.registerEffect(effect)
   const editorComponents = new Map<string, EditorComponentDescriptor>()
   for (const descriptor of descriptors) {
     registry.register(descriptor)

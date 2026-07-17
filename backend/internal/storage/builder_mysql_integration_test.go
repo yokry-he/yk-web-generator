@@ -262,7 +262,7 @@ func TestMySQLBuilderRepositoryRoundTripsCanonicalDocument(t *testing.T) {
 	now := time.Date(2026, 7, 15, 2, 3, 4, 123456000, time.UTC)
 	document := builder.FixtureDocument()
 	document.DataSources["largeInteger"] = json.Number("9007199254740993")
-	document.Pages[0].Root.Props["preciseDecimal"] = json.Number("0.123456789012345678901")
+	document.Pages[0].Root.Responsive["preciseDecimal"] = builder.ResponsiveValue{Base: json.Number("0.123456789012345678901")}
 	stored := builderapp.StoredDocument{Document: document, Revision: 0, Status: builderapp.DocumentDraft, PageRevisions: map[string]uint64{}, CreatedBy: "user_test", UpdatedBy: "user_test", CreatedAt: now, UpdatedAt: now}
 	for _, page := range document.Pages {
 		stored.PageRevisions[page.ID] = 0
@@ -280,7 +280,7 @@ func TestMySQLBuilderRepositoryRoundTripsCanonicalDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Document.DataSources["largeInteger"] != document.DataSources["largeInteger"] || got.Document.Pages[0].Root.Props["preciseDecimal"] != document.Pages[0].Root.Props["preciseDecimal"] {
+	if got.Document.DataSources["largeInteger"] != document.DataSources["largeInteger"] || got.Document.Pages[0].Root.Responsive["preciseDecimal"].Base != document.Pages[0].Root.Responsive["preciseDecimal"].Base {
 		t.Fatalf("dynamic number round trip mismatch: got data=%#v props=%#v want data=%#v props=%#v", got.Document.DataSources, got.Document.Pages[0].Root.Props, document.DataSources, document.Pages[0].Root.Props)
 	}
 	if !reflect.DeepEqual(got, stored) {
@@ -704,7 +704,7 @@ func TestMySQLBuilderRepositoryEnforcesLogicalPageJSONLimit(t *testing.T) {
 	}
 	current.Revision, current.Document.Revision = 1, 1
 	current.PageRevisions[current.Document.Pages[0].ID] = 1
-	current.Document.Pages[0].Root.Props["escapeHeavy"] = strings.Repeat("<&\"", 256)
+	current.Document.Pages[0].Root.Responsive["escapeHeavy"] = builder.ResponsiveValue{Base: strings.Repeat("<&\"", 256)}
 	current.UpdatedAt = current.UpdatedAt.Add(time.Second)
 	pagePayload, err := json.Marshal(current.Document.Pages[0])
 	if err != nil {
@@ -1367,7 +1367,7 @@ func TestMySQLBuilderRepositoryVersionsRoundTripAndPage(t *testing.T) {
 	document2 := stored.Document
 	document2.GlobalSettings.SEODefaults.Description = "second snapshot"
 	document2.DataSources["largeInteger"] = json.Number("9007199254740993")
-	document2.Pages[0].Root.Props["preciseDecimal"] = json.Number("0.123456789012345678901")
+	document2.Pages[0].Root.Responsive["preciseDecimal"] = builder.ResponsiveValue{Base: json.Number("0.123456789012345678901")}
 	version2 := makeVersion("version_2", 2, document2)
 	for _, version := range []builderapp.StoredVersion{version1, version2} {
 		version := version
@@ -1419,7 +1419,7 @@ func TestMySQLBuilderRepositoryVersionsRoundTripAndPage(t *testing.T) {
 	if err := json.Unmarshal(preciseVersion.DocumentJSON, &preciseDocument); err != nil {
 		t.Fatal(err)
 	}
-	if preciseDocument.DataSources["largeInteger"] != json.Number("9007199254740993") || preciseDocument.Pages[0].Root.Props["preciseDecimal"] != json.Number("0.123456789012345678901") {
+	if preciseDocument.DataSources["largeInteger"] != json.Number("9007199254740993") || preciseDocument.Pages[0].Root.Responsive["preciseDecimal"].Base != json.Number("0.123456789012345678901") {
 		t.Fatalf("version snapshot numbers lost precision: data=%#v props=%#v", preciseDocument.DataSources, preciseDocument.Pages[0].Root.Props)
 	}
 	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_versions SET content_sha256=? WHERE id=?`, strings.Repeat("0", 64), version1.ID); err != nil {
@@ -1566,7 +1566,7 @@ func TestMySQLBuilderServiceConcurrentVersionCreationAllocatesOncePerSnapshot(t 
 	}
 	current.Revision, current.Document.Revision = 1, 1
 	current.PageRevisions[current.Document.Pages[0].ID] = 1
-	current.Document.Pages[0].Root.Props["versionMarker"] = "second"
+	current.Document.Pages[0].Root.Children["default"][0].Children["default"][0].Children["default"][0].Props["heading"] = "second"
 	current.UpdatedAt = now.Add(time.Second)
 	if err := firstTransactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
 		return store.SaveDocument(t.Context(), current, builderapp.SaveSet{Pages: builderapp.PageWriteChanged, ChangedPageIDs: []string{current.Document.Pages[0].ID}, AssetReferences: []builderapp.AssetReference{}})
@@ -1641,7 +1641,7 @@ func TestMySQLBuilderServiceRestoreRollsBackProtectionAndKeepsHistoryImmutable(t
 	}
 	current.Revision, current.Document.Revision = 1, 1
 	current.PageRevisions[current.Document.Pages[0].ID] = 1
-	current.Document.Pages[0].Root.Props["heading"] = "protect this current draft"
+	current.Document.Pages[0].Root.Children["default"][0].Children["default"][0].Children["default"][0].Props["heading"] = "protect this current draft"
 	current.UpdatedAt = stored.UpdatedAt.Add(2 * time.Second)
 	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
 		return store.SaveDocument(t.Context(), current, builderapp.SaveSet{Pages: builderapp.PageWriteChanged, ChangedPageIDs: []string{current.Document.Pages[0].ID}, AssetReferences: []builderapp.AssetReference{}})
@@ -1681,7 +1681,7 @@ func TestMySQLBuilderServiceRestoreKeepsRawHistoricalRowImmutable(t *testing.T) 
 	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
 	stored := createIntegrationDocument(t, transactions, "service_restore_raw")
 	targetDocument := stored.Document
-	targetDocument.Pages[0].Root.Props["heading"] = "historical raw snapshot"
+	targetDocument.Pages[0].Root.Children["default"][0].Children["default"][0].Children["default"][0].Props["heading"] = "historical raw snapshot"
 	targetPayload, err := json.Marshal(targetDocument)
 	if err != nil {
 		t.Fatal(err)
@@ -1696,7 +1696,7 @@ func TestMySQLBuilderServiceRestoreKeepsRawHistoricalRowImmutable(t *testing.T) 
 	}
 	current.Revision, current.Document.Revision = 1, 1
 	current.PageRevisions[current.Document.Pages[0].ID] = 1
-	current.Document.Pages[0].Root.Props["heading"] = "current draft"
+	current.Document.Pages[0].Root.Children["default"][0].Children["default"][0].Children["default"][0].Props["heading"] = "current draft"
 	current.UpdatedAt = stored.UpdatedAt.Add(2 * time.Second)
 	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
 		return store.SaveDocument(t.Context(), current, builderapp.SaveSet{Pages: builderapp.PageWriteChanged, ChangedPageIDs: []string{current.Document.Pages[0].ID}, AssetReferences: []builderapp.AssetReference{}})
@@ -1713,7 +1713,7 @@ func TestMySQLBuilderServiceRestoreKeepsRawHistoricalRowImmutable(t *testing.T) 
 		t.Fatal(err)
 	}
 	restored, err := service.RestoreVersion(t.Context(), builderapp.NewActor("user_test", nil), stored.Document.ID, target.ID, builderapp.RestoreVersionRequest{BaseRevision: 1})
-	if err != nil || restored.Revision != 2 || restored.Document.Pages[0].Root.Props["heading"] != "historical raw snapshot" {
+	if err != nil || restored.Revision != 2 || restored.Document.Pages[0].Root.Children["default"][0].Children["default"][0].Children["default"][0].Props["heading"] != "historical raw snapshot" {
 		t.Fatalf("raw restore result=%#v err=%v", restored, err)
 	}
 	var afterJSON []byte
@@ -1739,7 +1739,7 @@ func TestMySQLBuilderRepositoryTemplatesAppendAndProtectIdentity(t *testing.T) {
 		document := builder.FixtureDocument()
 		document.Revision = revision
 		document.DataSources["largeInteger"] = json.Number("9007199254740993")
-		document.Pages[0].Root.Props["preciseDecimal"] = json.Number("0.123456789012345678901")
+		document.Pages[0].Root.Responsive["preciseDecimal"] = builder.ResponsiveValue{Base: json.Number("0.123456789012345678901")}
 		payload, err := json.Marshal(document)
 		if err != nil {
 			t.Fatal(err)
@@ -1800,7 +1800,7 @@ func TestMySQLBuilderRepositoryTemplatesAppendAndProtectIdentity(t *testing.T) {
 	if err := json.Unmarshal(explicit.DocumentJSON, &preciseTemplateDocument); err != nil {
 		t.Fatal(err)
 	}
-	if preciseTemplateDocument.DataSources["largeInteger"] != json.Number("9007199254740993") || preciseTemplateDocument.Pages[0].Root.Props["preciseDecimal"] != json.Number("0.123456789012345678901") {
+	if preciseTemplateDocument.DataSources["largeInteger"] != json.Number("9007199254740993") || preciseTemplateDocument.Pages[0].Root.Responsive["preciseDecimal"].Base != json.Number("0.123456789012345678901") {
 		t.Fatalf("template snapshot numbers lost precision: data=%#v props=%#v", preciseTemplateDocument.DataSources, preciseTemplateDocument.Pages[0].Root.Props)
 	}
 	explicit.DocumentJSON[0] = 'x'
@@ -2328,7 +2328,7 @@ func TestMySQLBuilderServiceConcurrentPersonalTemplateSaveAllocatesOnce(t *testi
 	}
 	current.Revision, current.Document.Revision = 1, 1
 	current.PageRevisions[current.Document.Pages[0].ID] = 1
-	current.Document.Pages[0].Root.Props["concurrent"] = true
+	current.Document.Pages[0].Root.Children["default"][0].Children["default"][0].Children["default"][0].Props["heading"] = "concurrent"
 	current.UpdatedAt = now.Add(time.Second)
 	if err := firstTransactions.WithinTransaction(ctx, func(store builderapp.Store) error {
 		return store.SaveDocument(ctx, current, builderapp.SaveSet{Pages: builderapp.PageWriteChanged, ChangedPageIDs: []string{current.Document.Pages[0].ID}, AssetReferences: []builderapp.AssetReference{}})

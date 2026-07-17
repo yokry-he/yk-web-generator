@@ -533,6 +533,7 @@ function validateEditorDescriptor(
 ): EditorComponentDescriptor {
   const editorKeys = new Set([
     'type', 'version', 'nodeKind', 'allowedParents', 'slots', 'defaultProps',
+    'propertySchemas', 'allowedEffects', 'accessibility', 'performanceTier',
     'displayName', 'category', 'inspector', 'preview',
   ])
   const snapshot = inspectDataRecord(

@@ -15,7 +15,7 @@ import (
 func TestBuilderDocumentCodecRoundTripsCanonicalFixture(t *testing.T) {
 	fixture := builder.FixtureDocument()
 	fixture.DataSources["largeInteger"] = json.Number("900719925474099312345")
-	fixture.Pages[0].Root.Props["preciseDecimal"] = json.Number("0.123456789012345678901")
+	fixture.Pages[0].Root.Responsive["preciseDecimal"] = builder.ResponsiveValue{Base: json.Number("0.123456789012345678901")}
 	stored := builderapp.StoredDocument{
 		Document:      fixture,
 		Revision:      0,

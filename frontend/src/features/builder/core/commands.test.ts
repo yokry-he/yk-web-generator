@@ -128,7 +128,10 @@ function node(
     kind,
     componentType,
     componentVersion: 1,
-    props: { nested: { value: id } },
+    props:
+      componentType === 'content.hero'
+        ? { eyebrow: 'Personal site', heading: id }
+        : {},
     styles: {},
     responsive: {},
     effects: [],
@@ -362,12 +365,12 @@ describe('executeBuilderCommand', () => {
   it('keeps inverse visibility and effects isolated from input and output mutations', () => {
     const before = createBuilderFixture()
     const hero = findBuilderNode(before, 'hero-main')!
-    hero.effects = [{ id: 'old', enabled: true, intensity: 'low', options: { delay: 10 } }]
+    hero.effects = [{ id: 'scroll-reveal', enabled: true, intensity: 'low', options: { delay: 10 } }]
     const visibilityResult = executeBuilderCommand(before, registry, { type: 'UpdateVisibility', nodeId: 'hero-main', visibility: { base: false } })
     hero.visibility.base = false
     expect(findBuilderNode(executeBuilderCommand(visibilityResult.document, registry, visibilityResult.inverse).document, 'hero-main')!.visibility.base).toBe(true)
 
-    const effectsResult = executeBuilderCommand(before, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects: [{ id: 'new', enabled: true, intensity: 'medium', options: { delay: 20 } }] })
+    const effectsResult = executeBuilderCommand(before, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects: [{ id: 'scroll-reveal', enabled: true, intensity: 'medium', options: { delay: 20 } }] })
     ;(hero.effects[0]!.options as { delay: number }).delay = 999
     findBuilderNode(effectsResult.document, 'hero-main')!.effects[0]!.options.delay = 777
     const restored = executeBuilderCommand(effectsResult.document, registry, effectsResult.inverse).document
@@ -377,10 +380,10 @@ describe('executeBuilderCommand', () => {
   it('clones repeated effects and options into independent output entries', () => {
     const before = createBuilderFixture()
     const oldOptions = { delay: 5 }
-    const oldEffect = { id: 'old-shared', enabled: true, intensity: 'low' as const, options: oldOptions }
+    const oldEffect = { id: 'scroll-reveal', enabled: true, intensity: 'low' as const, options: oldOptions }
     findBuilderNode(before, 'hero-main')!.effects = [oldEffect, oldEffect]
     const options = { delay: 10 }
-    const effect = { id: 'shared', enabled: true, intensity: 'low' as const, options }
+    const effect = { id: 'scroll-reveal', enabled: true, intensity: 'low' as const, options }
     const effects = [effect, effect]
     const result = executeBuilderCommand(before, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects })
     const output = findBuilderNode(result.document, 'hero-main')!.effects
@@ -404,7 +407,7 @@ describe('executeBuilderCommand', () => {
       }
     }
     const options = { delay: 10 }
-    const effect = { id: 'subclassed', enabled: true, intensity: 'low' as const, options }
+    const effect = { id: 'scroll-reveal', enabled: true, intensity: 'low' as const, options }
     const effects = new EffectsArray<typeof effect>(effect, effect)
     const result = executeBuilderCommand(createBuilderFixture(), registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects })
     const output = findBuilderNode(result.document, 'hero-main')!.effects
@@ -418,20 +421,18 @@ describe('executeBuilderCommand', () => {
     const before = createBuilderFixture()
     const originalRoot = before.pages[0]!.root
     const hero = findBuilderNode(before, 'hero-main')!
-    hero.props.removed = 'old'
-
     const after = executeRoundTrip(before, {
       type: 'UpdateProps',
       nodeId: 'hero-main',
-      patch: { alignment: 'center' },
-      removeKeys: ['removed'],
+      patch: { heading: 'Centered introduction' },
+      removeKeys: ['eyebrow'],
     })
 
     expect(findBuilderNode(after, 'hero-main')!.props).toMatchObject({
-      alignment: 'center',
+      heading: 'Centered introduction',
     })
     expect(findBuilderNode(after, 'hero-main')!.props).not.toHaveProperty(
-      'removed',
+      'eyebrow',
     )
     expect(after.pages[0]!.root).not.toBe(originalRoot)
     expect(after.globalSettings).toBe(before.globalSettings)
@@ -514,12 +515,11 @@ describe('executeBuilderCommand', () => {
   })
 
   it('owns mutable prop and responsive command payloads', () => {
-    const propValue = { color: 'mint' }
     const responsiveValue = { columns: 3 }
     const withProps = executeBuilderCommand(createBuilderFixture(), registry, {
       type: 'UpdateProps',
       nodeId: 'hero-main',
-      patch: { appearance: propValue },
+      patch: { eyebrow: 'Updated' },
     }).document
     const withResponsive = executeBuilderCommand(withProps, registry, {
       type: 'UpdateResponsiveValue',
@@ -529,11 +529,10 @@ describe('executeBuilderCommand', () => {
       value: responsiveValue,
     }).document
 
-    propValue.color = 'externally-mutated'
     responsiveValue.columns = 9
     expect(
-      findBuilderNode(withResponsive, 'hero-main')!.props.appearance,
-    ).toEqual({ color: 'mint' })
+      findBuilderNode(withResponsive, 'hero-main')!.props.eyebrow,
+    ).toBe('Updated')
     expect(
       findBuilderNode(withResponsive, 'hero-main')!.responsive.layout!.desktop,
     ).toEqual({ columns: 3 })
@@ -565,38 +564,19 @@ describe('executeBuilderCommand', () => {
     },
   )
 
-  it('preserves prototype-like business keys as own data properties', () => {
+  it('rejects prototype-like props while preserving safe binding and responsive keys', () => {
     const before = createBuilderFixture()
     const patch: Record<string, BuilderJsonValue> = {
       constructor: 'ctor',
       prototype: 'proto',
     }
     defineOwn(patch, '__proto__', { safe: true })
-    const propsResult = executeBuilderCommand(before, registry, {
-      type: 'UpdateProps',
-      nodeId: 'hero-main',
-      patch,
-    })
-    const props = findBuilderNode(propsResult.document, 'hero-main')!.props
-    expect(Object.getPrototypeOf(props)).toBe(Object.prototype)
-    expect(Object.hasOwn(props, '__proto__')).toBe(true)
-    expect(props.__proto__).toEqual({ safe: true })
-    expect(props.constructor).toBe('ctor')
-    expect(props.prototype).toBe('proto')
-    const propsRestored = executeBuilderCommand(
-      propsResult.document,
-      registry,
-      propsResult.inverse,
-    ).document
-    expect(
-      Object.hasOwn(
-        findBuilderNode(propsRestored, 'hero-main')!.props,
-        '__proto__',
-      ),
-    ).toBe(false)
+    expect(() => executeBuilderCommand(before, registry, {
+      type: 'UpdateProps', nodeId: 'hero-main', patch,
+    })).toThrow(/component_property/)
 
     const bindingResult = executeBuilderCommand(
-      propsResult.document,
+      before,
       registry,
       {
         type: 'BindDataSource',
@@ -626,9 +606,6 @@ describe('executeBuilderCommand', () => {
     expect(Object.getPrototypeOf(hero.responsive)).toBe(Object.prototype)
     expect(Object.hasOwn(hero.responsive, '__proto__')).toBe(true)
     expect(hero.responsive.__proto__!.desktop).toBe('safe')
-    expect(JSON.parse(JSON.stringify(hero.props)).__proto__).toEqual({
-      safe: true,
-    })
 
     const responsiveRestored = executeBuilderCommand(
       responsiveResult.document,
@@ -659,15 +636,15 @@ describe('executeBuilderCommand', () => {
     const result = executeBuilderCommand(before, registry, {
       type: 'UpdateProps',
       nodeId: 'hero-main',
-      patch: { deep: true },
+      patch: { heading: 'Deep update' },
     })
-    expect(findBuilderNode(result.document, 'hero-main')!.props.deep).toBe(true)
+    expect(findBuilderNode(result.document, 'hero-main')!.props.heading).toBe('Deep update')
     const restored = executeBuilderCommand(
       result.document,
       registry,
       result.inverse,
     ).document
-    expect(findBuilderNode(restored, 'hero-main')!.props.deep).toBeUndefined()
+    expect(findBuilderNode(restored, 'hero-main')!.props.heading).toBe('Build a memorable personal presence')
     expect(validateBuilderDocument(restored, registry)).toEqual([])
     let depth = 0
     let current = container(restored)

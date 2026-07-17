@@ -106,7 +106,7 @@ func TestRestoreCreatesProtectionSnapshotBeforeNewDraftRevision(t *testing.T) {
 	fixture.service.audit = audit
 	targetDocument := fixture.transactions.state.document.Document
 	targetDocument.Revision = 2
-	targetDocument.Pages[0].Root.Children["default"][0].Children["default"][0].Props["heading"] = "historical"
+	targetDocument.Pages[0].Root.Children["default"][0].Children["default"][0].Children["default"][0].Props["heading"] = "historical"
 	target := versionForTest(t, "bver_target", 1, targetDocument, "owner-1", fixture.clock.Now().Add(-time.Hour))
 	fixture.transactions.state.versions = []StoredVersion{target}
 	originalTarget := append(json.RawMessage(nil), target.DocumentJSON...)
@@ -119,7 +119,7 @@ func TestRestoreCreatesProtectionSnapshotBeforeNewDraftRevision(t *testing.T) {
 	if result.Revision != 7 || result.Document.Revision != 7 || result.PageRevisions["home-page"] != 5 || fixture.transactions.createCalls != 1 || fixture.transactions.saveCalls != 1 {
 		t.Fatalf("restore result=%#v creates=%d saves=%d", result, fixture.transactions.createCalls, fixture.transactions.saveCalls)
 	}
-	if got := result.Document.Pages[0].Root.Children["default"][0].Children["default"][0].Props["heading"]; got != "historical" {
+	if got := result.Document.Pages[0].Root.Children["default"][0].Children["default"][0].Children["default"][0].Props["heading"]; got != "historical" {
 		t.Fatalf("restored heading = %v", got)
 	}
 	protection := fixture.transactions.state.versions[1]

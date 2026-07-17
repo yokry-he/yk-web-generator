@@ -1,0 +1,57 @@
+[
+  {
+    "name": "valid hero",
+    "valid": true,
+    "props": { "eyebrow": "Personal site", "heading": "A clear introduction" },
+    "effects": []
+  },
+  {
+    "name": "unknown property",
+    "valid": false,
+    "errorCode": "component_property_unknown",
+    "props": { "eyebrow": "Personal site", "heading": "Hello", "rawHtml": "<script>" },
+    "effects": []
+  },
+  {
+    "name": "missing required property",
+    "valid": false,
+    "errorCode": "component_property_required",
+    "props": { "eyebrow": "Personal site" },
+    "effects": []
+  },
+  {
+    "name": "invalid property value",
+    "valid": false,
+    "errorCode": "component_property_invalid",
+    "props": { "eyebrow": "Personal site", "heading": 42 },
+    "effects": []
+  },
+  {
+    "name": "unknown effect",
+    "valid": false,
+    "errorCode": "effect_unknown",
+    "props": { "eyebrow": "Personal site", "heading": "Hello" },
+    "effects": [
+      { "id": "unknown-effect", "enabled": true, "intensity": "low", "options": {} }
+    ]
+  },
+  {
+    "name": "unsupported effect",
+    "valid": false,
+    "errorCode": "effect_unsupported",
+    "props": { "eyebrow": "Personal site", "heading": "Hello" },
+    "effects": [
+      { "id": "project-orbit", "enabled": true, "intensity": "low", "options": {} }
+    ]
+  },
+  {
+    "name": "conflicting effects",
+    "valid": false,
+    "errorCode": "effect_conflict",
+    "props": { "eyebrow": "Personal site", "heading": "Hello" },
+    "effects": [
+      { "id": "particle-field", "enabled": true, "intensity": "low", "options": {} },
+      { "id": "shader-gradient", "enabled": true, "intensity": "low", "options": {} }
+    ]
+  }
+]

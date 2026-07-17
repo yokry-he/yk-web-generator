@@ -1,4 +1,8 @@
-import type { ComponentDescriptor, ComponentRegistry } from './registry'
+import {
+  componentPropertyValueMatches,
+  type ComponentDescriptor,
+  type ComponentRegistry,
+} from './registry'
 import {
   BUILDER_SCHEMA_VERSION,
   type BuilderDocument,
@@ -878,6 +882,67 @@ export function validateBuilderDocument(
       }
 
       if (descriptor !== undefined) {
+        const propertyNames = Object.keys(node.props).sort(compareCanonicalSlotName)
+        for (const property of propertyNames) {
+          const schema = descriptor.propertySchemas[property]
+          if (schema === undefined) {
+            addError(
+              errors,
+              'component_property_unknown',
+              formatPath(path, `.props.${property}`),
+              `Property ${property} is not declared by ${descriptor.type}@${descriptor.version}.`,
+            )
+          } else if (!componentPropertyValueMatches(schema, node.props[property])) {
+            addError(
+              errors,
+              'component_property_invalid',
+              formatPath(path, `.props.${property}`),
+              `Property ${property} is invalid for ${descriptor.type}@${descriptor.version}.`,
+            )
+          }
+        }
+        for (const property of Object.keys(descriptor.propertySchemas).sort(compareCanonicalSlotName)) {
+          const schema = descriptor.propertySchemas[property]!
+          if (schema.kind === 'text' && schema.required && !Object.hasOwn(node.props, property)) {
+            addError(
+              errors,
+              'component_property_required',
+              formatPath(path, `.props.${property}`),
+              `Property ${property} is required by ${descriptor.type}@${descriptor.version}.`,
+            )
+          }
+        }
+
+        const enabledEffects = new Set<string>()
+        for (let index = 0; index < node.effects.length; index += 1) {
+          const effect = node.effects[index]!
+          const effectPath = formatPath(path, `.effects[${index}].id`)
+          const effectDescriptor = registry.getEffect(effect.id)
+          if (effectDescriptor === undefined) {
+            addError(errors, 'effect_unknown', effectPath, `Effect ${effect.id} is not registered.`)
+          } else if (!descriptor.allowedEffects.includes(effect.id)) {
+            addError(errors, 'effect_unsupported', effectPath, `Effect ${effect.id} is not supported by ${descriptor.type}@${descriptor.version}.`)
+          }
+          if (effect.enabled) enabledEffects.add(effect.id)
+        }
+        const reportedConflicts = new Set<string>()
+        for (const effectId of enabledEffects) {
+          const effectDescriptor = registry.getEffect(effectId)
+          if (effectDescriptor === undefined) continue
+          for (const conflict of effectDescriptor.conflicts) {
+            if (!enabledEffects.has(conflict)) continue
+            const pair = [effectId, conflict].sort().join('\u0000')
+            if (reportedConflicts.has(pair)) continue
+            reportedConflicts.add(pair)
+            addError(
+              errors,
+              'effect_conflict',
+              formatPath(path, '.effects'),
+              `Effects ${effectId} and ${conflict} cannot be enabled together.`,
+            )
+          }
+        }
+
         const descriptorSlots = Object.entries(descriptor.slots).sort(
           ([left], [right]) => compareCanonicalSlotName(left, right),
         )

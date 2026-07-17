@@ -527,7 +527,9 @@ describe('validateBuilderDocument', () => {
 
   it('uses the child exact-version contract for placement validation', () => {
     const versionedRegistry = new ComponentRegistry()
-    for (const descriptor of createFixtureRegistry().list()) {
+    const fixtureRegistry = createFixtureRegistry()
+    for (const effect of fixtureRegistry.listEffects()) versionedRegistry.registerEffect(effect)
+    for (const descriptor of fixtureRegistry.list()) {
       versionedRegistry.register(
         descriptor.type === 'content.hero'
           ? { ...descriptor, allowedParents: [] }

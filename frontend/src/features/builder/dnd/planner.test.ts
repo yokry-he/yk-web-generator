@@ -44,7 +44,10 @@ function node(
     kind,
     componentType,
     componentVersion: 1,
-    props: {},
+    props:
+      componentType === 'content.hero'
+        ? { eyebrow: 'Personal site', heading: id }
+        : {},
     styles: {},
     responsive: {},
     effects: [],
@@ -124,7 +127,9 @@ function createCrossSlotFixture(): {
   }
 
   const registry = new ComponentRegistry()
-  for (const descriptor of createFixtureRegistry().list()) {
+  const fixtureRegistry = createFixtureRegistry()
+  for (const effect of fixtureRegistry.listEffects()) registry.registerEffect(effect)
+  for (const descriptor of fixtureRegistry.list()) {
     if (descriptor.type === 'layout.container') {
       descriptor.slots = {
         left: { accepts: descriptor.slots.default!.accepts, min: 0 },
@@ -141,7 +146,9 @@ function createRegistryWith(
   change: (descriptor: ComponentDescriptor) => void,
 ): ComponentRegistry {
   const registry = new ComponentRegistry()
-  for (const descriptor of createFixtureRegistry().list()) {
+  const fixtureRegistry = createFixtureRegistry()
+  for (const effect of fixtureRegistry.listEffects()) registry.registerEffect(effect)
+  for (const descriptor of fixtureRegistry.list()) {
     change(descriptor)
     registry.register(descriptor)
   }
@@ -509,6 +516,10 @@ describe('planDrop', () => {
         right: { accepts: ['content.hero'], min: 0 },
       },
       defaultProps: {},
+      propertySchemas: {},
+      allowedEffects: [],
+      accessibility: { label: 'Multi column', requiresAltText: false, keyboardOperable: false },
+      performanceTier: 1,
     })
     registry.register({
       type: 'content.hero',
@@ -517,6 +528,10 @@ describe('planDrop', () => {
       allowedParents: ['layout.multi'],
       slots: { default: { accepts: [], min: 0, max: 0 } },
       defaultProps: {},
+      propertySchemas: {},
+      allowedEffects: [],
+      accessibility: { label: 'Hero', requiresAltText: false, keyboardOperable: false },
+      performanceTier: 1,
     })
     registry.validateConfiguration()
 

@@ -34,6 +34,10 @@ function descriptor(type: string, version = 1): EditorComponentDescriptor {
     allowedParents: [],
     slots: {},
     defaultProps: {},
+    propertySchemas: {},
+    allowedEffects: [],
+    accessibility: { label: type, requiresAltText: false, keyboardOperable: false },
+    performanceTier: 1,
     displayName: type,
     category: 'content',
     inspector: [],
@@ -92,10 +96,18 @@ function createValuePackage(
   registeredDefaultProps: Record<string, unknown>,
   editorDefaultProps: Record<string, unknown>,
 ): TemplatePackage {
+  const value = registeredDefaultProps.value
+  const valueSchema =
+    typeof value === 'number'
+      ? { kind: 'number' as const, min: -Number.MAX_VALUE, max: Number.MAX_VALUE }
+      : typeof value === 'boolean'
+        ? { kind: 'boolean' as const }
+        : { kind: 'text' as const, required: false, maxLength: 1_000 }
   const components = new ComponentRegistry()
   components.register({
     ...descriptor('content.value'),
     defaultProps: registeredDefaultProps,
+    propertySchemas: { value: valueSchema },
   })
   components.validateConfiguration()
 
@@ -109,6 +121,7 @@ function createValuePackage(
         {
           ...descriptor('content.value'),
           defaultProps: editorDefaultProps,
+          propertySchemas: { value: valueSchema },
         },
       ],
     ]),
@@ -433,35 +446,15 @@ describe('TemplatePackageProvider', () => {
     expect(accessed).toBe(false)
   })
 
-  it('validates, compares, and clones deeply nested JSON without overflowing', () => {
+  it('rejects structured defaults that have no supported property schema', () => {
     const components = new ComponentRegistry()
     const registered = {
       ...descriptor('content.deep'),
       defaultProps: deepDefaultProps(5_000),
     }
-    expect(() => components.register(registered)).not.toThrow()
-    components.validateConfiguration()
-
-    expect(
-      () =>
-        new TemplatePackageProvider([
-          {
-            id: 'deep-package',
-            version: '1.0.0',
-            components,
-            editorComponents: new Map([
-              [
-                'content.deep',
-                {
-                  ...descriptor('content.deep'),
-                  defaultProps: deepDefaultProps(5_000),
-                },
-              ],
-            ]),
-            themeIds: ['default'],
-          },
-        ]),
-    ).not.toThrow()
+    expect(() => components.register(registered)).toThrow(
+      /Default property child is not declared/,
+    )
   })
 
   it('rejects editor descriptors absent from the registry and multiple versions of one type', () => {
