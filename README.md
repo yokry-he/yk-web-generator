@@ -173,6 +173,31 @@ go run ./backend/cmd/migrate status
 
 Phase 2 尚不包含可视化编辑器 UI、实时协同、发布流水线、对象存储上传 API、持久化平台 session 或事务型审计 outbox。完整表结构、备份、上线、checksum/schema 故障处理、幂等租约、冲突排查和破坏性回滚验证见 [Builder persistence 运维手册](docs/builder-persistence-runbook.md)。
 
+## 个人站点 Builder Phase 3A 编辑器
+
+Phase 3A 在模板库提供官方/个人 Builder 模板目录，并通过 `/templates -> 开始编辑 -> /builder/:documentId` 进入独立懒加载编辑器。编辑器包含页面、组件、图层、属性面板，响应式预览，命令历史与 autosave，以及显式的版本、冲突、恢复和“保存为个人模板”工作流。完整启用条件、权限、设备矩阵、键盘操作、回滚和排障见 [Builder 编辑器运行与验收手册](docs/builder-editor-runbook.md)。
+
+前端入口由 `VITE_BUILDER_EDITOR_ENABLED` 控制（仅显式设为 `false` 时关闭）；后端仍需 `BUILDER_PERSISTENCE_ENABLED=true`、最新 003 迁移、有效平台会话和 `builder.read`/`builder.edit` 权限。当前默认前端模板包 provider 会对未知包 fail closed；真实个人主页模板包在 Phase 3B 注册。
+
+Phase 3A 自动化验证：
+
+```bash
+cd backend
+go test -count=1 ./...
+go test -race ./cmd/server ./internal/builder ./internal/builderapi ./internal/builderapp ./internal/storage
+go vet ./...
+
+cd ../frontend
+npm test
+npm run build
+
+cd ../templates/personal-homepage-vue/source
+npm run build
+
+cd ../../..
+git diff --check
+```
+
 ## Run
 
 ```bash

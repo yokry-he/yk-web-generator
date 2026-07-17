@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { NButton } from 'naive-ui'
+import { i18n } from '../../../i18n'
 
 export type BuilderRailAction = 'pages' | 'components' | 'layers' | 'inspector'
 
@@ -12,12 +14,12 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ activate: [action: BuilderRailAction, trigger: HTMLElement] }>()
 
-const actions: Array<{ id: BuilderRailAction; label: string }> = [
-  { id: 'pages', label: '页面' },
-  { id: 'components', label: '组件' },
-  { id: 'layers', label: '图层' },
-  { id: 'inspector', label: '属性' },
-]
+const actions = computed<Array<{ id: BuilderRailAction; label: string }>>(() => [
+  { id: 'pages', label: i18n.global.t('builder.panels.pages') },
+  { id: 'components', label: i18n.global.t('builder.panels.components') },
+  { id: 'layers', label: i18n.global.t('builder.panels.layers') },
+  { id: 'inspector', label: i18n.global.t('builder.panels.inspector') },
+])
 
 function activate(action: BuilderRailAction, event: MouseEvent): void {
   emit('activate', action, event.currentTarget as HTMLElement)
@@ -36,7 +38,7 @@ function controls(action: BuilderRailAction): string | undefined {
 </script>
 
 <template>
-  <nav class="builder-tool-rail" aria-label="编辑工具">
+  <nav class="builder-tool-rail" :aria-label="i18n.global.t('builder.toolRail')">
     <NButton
       v-for="action in actions"
       :key="action.id"

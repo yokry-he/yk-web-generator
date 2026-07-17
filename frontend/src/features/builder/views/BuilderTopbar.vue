@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { NButton, NButtonGroup, NInputNumber, NSelect } from 'naive-ui'
 
+import { i18n } from '../../../i18n'
 import type { BreakpointId } from '../core/types'
 import type { SaveStatus } from '../session/types'
 
@@ -30,13 +32,13 @@ const emit = defineEmits<{
   recovery: [trigger?: HTMLElement]
 }>()
 
-const statusLabels: Record<SaveStatus, string> = {
-  saved: '已保存',
-  saving: '保存中',
-  retrying: '正在重试',
-  conflict: '存在冲突',
-  error: '保存失败',
-}
+const statusLabels = computed<Record<SaveStatus, string>>(() => ({
+  saved: i18n.global.t('builder.save.saved'),
+  saving: i18n.global.t('builder.save.saving'),
+  retrying: i18n.global.t('builder.save.retrying'),
+  conflict: i18n.global.t('builder.save.conflict'),
+  error: i18n.global.t('builder.save.error'),
+}))
 const breakpointOptions = [
   { label: '手机', value: 'mobile' },
   { label: '平板', value: 'tablet' },

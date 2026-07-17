@@ -841,7 +841,7 @@ describe('BuilderLayers', () => {
     await root.trigger('keydown', { key: 'Enter' })
     expect(wrapper.emitted('action')?.[0]).toEqual([
       'home-page-root',
-      'duplicate',
+      'move-up',
     ])
     wrapper.unmount()
   })

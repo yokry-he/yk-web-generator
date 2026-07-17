@@ -6,19 +6,21 @@ import BuilderComponentBrowser from '../canvas/BuilderComponentBrowser.vue'
 import BuilderLayers from '../canvas/BuilderLayers.vue'
 import BuilderPagesPanel from '../canvas/BuilderPagesPanel.vue'
 import { findBuilderNode, type PublicBuilderCommand } from '../core/commands'
-import type { BuilderDocument, BuilderPage } from '../core/types'
+import type { BreakpointId, BuilderDocument, BuilderNode, BuilderPage } from '../core/types'
+import { planDrop } from '../dnd/planner'
 import type { TemplatePackage } from '../packages/types'
 
 export type BuilderResourceKind = 'pages' | 'components' | 'layers'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   kind: BuilderResourceKind
   document: BuilderDocument
   selectedPageId: string
   selectedNodeId: string | null
   templatePackage: TemplatePackage
   createPage: (sortOrder: number) => BuilderPage
-}>()
+  breakpoint?: BreakpointId
+}>(), { breakpoint: 'desktop' })
 
 const emit = defineEmits<{
   dispatch: [command: PublicBuilderCommand]
@@ -48,9 +50,75 @@ watch(slotOptions, (options) => {
   if (selectedSlot.value !== null && !options.some((option) => option.value === selectedSlot.value)) selectedSlot.value = null
 })
 
+interface LayerLocation {
+  node: BuilderNode
+  parent?: BuilderNode
+  slot?: string
+  index?: number
+}
+
+function locateLayerNode(root: BuilderNode, nodeId: string): LayerLocation | undefined {
+  const pending: LayerLocation[] = [{ node: root }]
+  while (pending.length > 0) {
+    const current = pending.pop()!
+    if (current.node.id === nodeId) return current
+    for (const [slot, children] of Object.entries(current.node.children)) {
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        pending.push({ node: children[index]!, parent: current.node, slot, index })
+      }
+    }
+  }
+  return undefined
+}
+
+function layerMoveOperation(nodeId: string, action: string) {
+  const currentPage = page.value
+  if (currentPage === undefined) return undefined
+  const active = locateLayerNode(currentPage.root, nodeId)
+  if (active?.parent === undefined || active.slot === undefined || active.index === undefined) return undefined
+  const siblings = active.parent.children[active.slot]!
+  if (action === 'move-up' && active.index > 0) {
+    return { activeNodeId: nodeId, targetNodeId: siblings[active.index - 1]!.id, targetSlot: null, placement: 'before' as const }
+  }
+  if (action === 'move-down' && active.index + 1 < siblings.length) {
+    return { activeNodeId: nodeId, targetNodeId: siblings[active.index + 1]!.id, targetSlot: null, placement: 'after' as const }
+  }
+  if (action === 'move-inside' && active.index > 0) {
+    return { activeNodeId: nodeId, targetNodeId: siblings[active.index - 1]!.id, targetSlot: null, placement: 'inside' as const }
+  }
+  if (action === 'move-outside') {
+    const parent = locateLayerNode(currentPage.root, active.parent.id)
+    if (parent?.parent !== undefined) {
+      return { activeNodeId: nodeId, targetNodeId: active.parent.id, targetSlot: null, placement: 'after' as const }
+    }
+  }
+  return undefined
+}
+
 function handleLayerAction(nodeId: string, action: string): void {
-  if (action === 'remove') emit('dispatch', { type: 'RemoveNode', nodeId })
-  else emit('unavailable', '复制操作暂不可用。')
+  if (action === 'remove') {
+    emit('dispatch', { type: 'RemoveNode', nodeId })
+    return
+  }
+  if (action === 'duplicate') {
+    emit('unavailable', '复制操作暂不可用。')
+    return
+  }
+  const operation = layerMoveOperation(nodeId, action)
+  if (operation === undefined) {
+    emit('unavailable', '当前组件无法向该方向移动。')
+    return
+  }
+  try {
+    emit('dispatch', planDrop(
+      props.document,
+      props.templatePackage.components,
+      props.breakpoint,
+      operation,
+    ) as PublicBuilderCommand)
+  } catch {
+    emit('unavailable', '当前组件无法移动到目标位置。')
+  }
 }
 </script>
 

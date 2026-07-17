@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { NButton, NDropdown, type DropdownOption } from 'naive-ui'
 
+import { i18n } from '../../../i18n'
 import type { BuilderNode, BuilderPage } from '../core/types'
 import {
   BUILDER_LAYER_MAX_INDENT,
@@ -25,10 +26,15 @@ const collapsed = ref(new Set<string>())
 const focusedNodeId = ref(props.selectedNodeId ?? props.page.root.id)
 const treeRoot = ref<HTMLElement | null>(null)
 const activeMenuNodeId = ref<string | null>(null)
-const menuOptions: DropdownOption[] = [
-  { label: '复制', key: 'duplicate' },
-  { label: '删除', key: 'remove' },
-]
+const moveAnnouncement = ref('')
+const menuOptions = computed<DropdownOption[]>(() => [
+  { label: i18n.global.t('builder.layers.menu.moveUp'), key: 'move-up' },
+  { label: i18n.global.t('builder.layers.menu.moveDown'), key: 'move-down' },
+  { label: i18n.global.t('builder.layers.menu.moveInside'), key: 'move-inside' },
+  { label: i18n.global.t('builder.layers.menu.moveOutside'), key: 'move-outside' },
+  { label: i18n.global.t('builder.layers.menu.duplicate'), key: 'duplicate' },
+  { label: i18n.global.t('builder.layers.menu.remove'), key: 'remove' },
+])
 
 const visibleTree = computed(() =>
   buildVisibleLayerEntries(props.page.root, collapsed.value),
@@ -167,9 +173,29 @@ function handleMenuClick(event: MouseEvent, nodeId: string): void {
   activeMenuNodeId.value = activeMenuNodeId.value === nodeId ? null : nodeId
 }
 
-function handleMenuSelect(nodeId: string, key: string | number): void {
+async function handleMenuSelect(nodeId: string, key: string | number): Promise<void> {
+  const action = String(key)
+  const before = visibleEntries.value.find((entry) => entry.node.id === nodeId)
   activeMenuNodeId.value = null
-  emit('action', nodeId, String(key))
+  emit('action', nodeId, action)
+  await nextTick()
+  const after = visibleEntries.value.find((entry) => entry.node.id === nodeId)
+  if (
+    action.startsWith('move-') &&
+    before !== undefined &&
+    after !== undefined &&
+    (before.parentId !== after.parentId || before.positionInSet !== after.positionInSet)
+  ) {
+    const parent = after.parentId === undefined
+      ? undefined
+      : visibleEntries.value.find((entry) => entry.node.id === after.parentId)
+    moveAnnouncement.value = i18n.global.t('builder.drag.moved', {
+      label: labelOf(after.node),
+      parent: parent === undefined ? props.page.title : labelOf(parent.node),
+      position: after.positionInSet,
+    })
+  }
+  focusNode(nodeId)
 }
 
 function closeMenu(): void {
@@ -186,13 +212,13 @@ function stopInternalKeydown(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <nav class="builder-layers" aria-label="页面图层">
-    <p class="builder-layers__title">图层</p>
+  <nav class="builder-layers" :aria-label="i18n.global.t('builder.layers.title')">
+    <p class="builder-layers__title">{{ i18n.global.t('builder.layers.title') }}</p>
     <ul
       ref="treeRoot"
       class="builder-layers__tree"
       role="tree"
-      aria-label="页面节点"
+      :aria-label="i18n.global.t('builder.layers.tree')"
     >
       <li
         v-for="entry in visibleEntries"
@@ -247,7 +273,7 @@ function stopInternalKeydown(event: KeyboardEvent): void {
               quaternary
               size="tiny"
               :tabindex="-1"
-              :aria-label="`打开 ${labelOf(entry.node)} 操作菜单`"
+              :aria-label="i18n.global.t('builder.layers.menu.open', { label: labelOf(entry.node) })"
               aria-haspopup="menu"
               @click="handleMenuClick($event, entry.node.id)"
               @keydown="stopInternalKeydown"
@@ -258,6 +284,15 @@ function stopInternalKeydown(event: KeyboardEvent): void {
         </div>
       </li>
     </ul>
+    <p
+      class="builder-visually-hidden"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      data-builder-move-announcement
+    >
+      {{ moveAnnouncement }}
+    </p>
     <p
       v-if="visibleTree.hasMore"
       class="builder-layers__truncated"

@@ -45,6 +45,7 @@ import { capabilityFor } from '../session/capabilities'
 import { createBuilderSession, type BuilderSession } from '../session/session'
 import { BuilderSessionTransportError } from '../session/types'
 import { useWorkspaceContext } from '../../workspace/workspaceContext'
+import { i18n } from '../../../i18n'
 import BuilderMobileActions from './BuilderMobileActions.vue'
 import BuilderResourcePanel, { type BuilderResourceKind } from './BuilderResourcePanel.vue'
 import BuilderToolRail, { type BuilderRailAction } from './BuilderToolRail.vue'
@@ -582,7 +583,7 @@ onBeforeUnmount(() => {
     v-else-if="document && templatePackage && selectedPage"
     class="builder-editor"
     data-testid="builder-workspace"
-    aria-label="页面搭建器"
+    :aria-label="i18n.global.t('builder.title')"
     :data-editor-mode="viewport.mode.value"
     :data-previewing="previewing ? '' : undefined"
   >
@@ -650,6 +651,7 @@ onBeforeUnmount(() => {
           :selected-node-id="selectedNodeId"
           :template-package="templatePackage"
           :create-page="createPage"
+          :breakpoint="viewport.mode.value"
           @dispatch="dispatch"
           @select-page="selectPage"
           @select-node="selectNode"
@@ -696,6 +698,7 @@ onBeforeUnmount(() => {
           :selected-node-id="selectedNodeId"
           :template-package="templatePackage"
           :create-page="createPage"
+          :breakpoint="viewport.mode.value"
           @dispatch="dispatch"
           @select-page="selectPage"
           @select-node="selectNode"

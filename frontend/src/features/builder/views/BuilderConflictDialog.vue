@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { NButton, NCard, NModal, NSpace } from 'naive-ui'
 
+import { i18n } from '../../../i18n'
 import type { BuilderConflict } from '../session/types'
 
 const props = withDefaults(defineProps<{
@@ -75,7 +76,7 @@ function restoreFocus(): void {
     aria-modal="true"
     @after-leave="restoreFocus"
   >
-    <NCard class="builder-conflict-dialog" title="检测到保存冲突" closable @close="close">
+    <NCard class="builder-conflict-dialog" :title="i18n.global.t('builder.conflict.title')" closable @close="close">
       <p>服务端已有更新（修订 {{ conflict?.serverRevision ?? '未知' }}）。请选择一种明确的安全处理方式。</p>
       <p v-if="safeRequestId">请求编号：{{ safeRequestId }}</p>
       <NSpace vertical>
