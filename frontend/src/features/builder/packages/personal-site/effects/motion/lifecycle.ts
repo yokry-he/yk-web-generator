@@ -103,9 +103,12 @@ export function createLifecycleController(
       if (state !== 'mounted') return
       try {
         stopCurrent()
-      } finally {
-        state = 'paused'
+      } catch (error) {
+        root = undefined
+        state = 'disposed'
+        throw error
       }
+      state = 'paused'
     },
     resume() {
       if (state !== 'paused') return

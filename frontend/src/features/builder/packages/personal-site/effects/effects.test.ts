@@ -454,19 +454,24 @@ describe('lifecycle terminal states', () => {
     mountFailure.dispose()
   })
 
-  it('commits pause/dispose state even when cleanup throws and runs all cleanups', () => {
+  it('disposes permanently when pause cleanup throws and runs all cleanups', () => {
+    let starts = 0
     const cleanup = vi.fn(() => { throw new Error('cleanup failed') })
     const controller = createLifecycleController({ environment: fakeEnvironment() }, {
-      start: () => cleanup,
+      start: () => {
+        starts += 1
+        return cleanup
+      },
     })
     controller.mount(document.createElement('div'))
     expect(() => controller.pause()).toThrowError('cleanup failed')
-    expect(controller.state).toBe('paused')
+    expect(controller.state).toBe('disposed')
     controller.resume()
-    expect(() => controller.dispose()).toThrowError('cleanup failed')
+    controller.dispose()
     expect(controller.state).toBe('disposed')
     controller.dispose()
-    expect(cleanup).toHaveBeenCalledTimes(2)
+    expect(starts).toBe(1)
+    expect(cleanup).toHaveBeenCalledOnce()
 
     const first = vi.fn(() => { throw new Error('first') })
     const second = vi.fn(() => { throw new Error('second') })
