@@ -101,7 +101,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("outdated deployment detail: %w", storage.ErrMigrationTargetNotApplied)
 			},
-			wantError: "Builder persistence requires applied migration 002",
+			wantError: "Builder persistence requires applied migration 003",
 		},
 		{
 			name: "schema outdated",
@@ -114,7 +114,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("unsafe table detail: %w", storage.ErrMigrationSchemaMismatch)
 			},
-			wantError: "Builder persistence migration 002 verification failed",
+			wantError: "Builder persistence migration 003 verification failed",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -585,11 +585,11 @@ func TestPrivateDeploymentMigrationUsesVersionedRunner(t *testing.T) {
 	if response.Code != http.StatusOK || !called {
 		t.Fatalf("expected runner success, code=%d called=%v body=%s", response.Code, called, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"version":"002"`) {
-		t.Fatalf("expected 002 response, got %s", response.Body.String())
+	if !strings.Contains(response.Body.String(), `"version":"003"`) {
+		t.Fatalf("expected 003 response, got %s", response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/002_builder_persistence.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":8`) {
-		t.Fatalf("expected backward-compatible migration response metadata, got %s", response.Body.String())
+	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/003_builder_creation_receipts.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":1`) {
+		t.Fatalf("expected latest migration response metadata, got %s", response.Body.String())
 	}
 	if !strings.Contains(response.Body.String(), `"seedStatements":42`) {
 		t.Fatalf("expected real seed count, got %s", response.Body.String())

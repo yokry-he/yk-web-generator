@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-sql-driver/mysql"
 	"yk-web-generator/backend/internal/builder"
 	"yk-web-generator/backend/internal/builderapp"
 )
@@ -202,6 +203,104 @@ func (s *mySQLBuilderStore) CreateTemplateVersion(ctx context.Context, template 
 	}
 	_, err = s.exec.ExecContext(ctx, `INSERT INTO yk_builder_template_versions (id,template_id,version_number,schema_version,document_json,content_sha256,release_notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)`, version.ID, version.TemplateID, version.VersionNumber, version.SchemaVersion, storedJSON, version.ContentSHA256, nullableString(version.ReleaseNotes), nullableString(version.CreatedBy), utcTime(version.CreatedAt))
 	return mapWriteError("create builder template version", err, builderapp.ErrValidation)
+}
+
+func (s *mySQLBuilderStore) ReserveCreationReceipt(ctx context.Context, request builderapp.CreationReceiptReservation) (builderapp.CreationReceiptReservationResult, error) {
+	if err := s.requireTransaction(); err != nil {
+		return builderapp.CreationReceiptReservationResult{}, err
+	}
+	if !builderapp.ValidRepositoryID(request.ID) || !builderapp.ValidRepositoryID(request.ActorID) || request.OperationScope != "template_clone" || request.IdempotencyKey == "" || len(request.RequestFingerprint) != 64 || len(request.ProcessingToken) != 64 || request.ProcessingExpiresAt.IsZero() || request.ExpiresAt.Before(request.ProcessingExpiresAt) {
+		return builderapp.CreationReceiptReservationResult{}, fmt.Errorf("creation receipt reservation is invalid: %w", builderapp.ErrValidation)
+	}
+	_, err := s.exec.ExecContext(ctx, `INSERT INTO yk_builder_creation_receipts (id,actor_id,operation_scope,idempotency_key,request_fingerprint,status,project_id,document_id,processing_token,processing_expires_at,response_json,error_code,expires_at,created_at,completed_at) VALUES (?,?,?,?,?,'processing',NULL,NULL,?,?,NULL,NULL,?,UTC_TIMESTAMP(6),NULL)`, request.ID, request.ActorID, request.OperationScope, request.IdempotencyKey, request.RequestFingerprint, request.ProcessingToken, utcTime(request.ProcessingExpiresAt), utcTime(request.ExpiresAt))
+	if err == nil {
+		receipt := builderapp.CreationReceipt{CreationReceiptReservation: request, Status: builderapp.ReceiptProcessing}
+		return builderapp.CreationReceiptReservationResult{Disposition: builderapp.ReceiptReserved, Receipt: receipt}, nil
+	}
+	if !isCreationReceiptBusinessKeyDuplicate(err) {
+		return builderapp.CreationReceiptReservationResult{}, mapWriteError("reserve builder creation receipt", err, builderapp.ErrValidation)
+	}
+	existing, lockErr := s.LockCreationReceipt(ctx, request.ActorID, request.OperationScope, request.IdempotencyKey)
+	if lockErr != nil {
+		return builderapp.CreationReceiptReservationResult{}, lockErr
+	}
+	if existing.RequestFingerprint != request.RequestFingerprint {
+		return builderapp.CreationReceiptReservationResult{}, builderapp.ErrIdempotencyKeyReused
+	}
+	if existing.Status != builderapp.ReceiptProcessing {
+		return builderapp.CreationReceiptReservationResult{Disposition: builderapp.ReceiptReplay, Receipt: existing.Clone()}, nil
+	}
+	var leaseActive bool
+	if err := s.exec.QueryRowContext(ctx, `SELECT processing_expires_at > UTC_TIMESTAMP(6) FROM yk_builder_creation_receipts WHERE id=?`, existing.ID).Scan(&leaseActive); err != nil {
+		return builderapp.CreationReceiptReservationResult{}, persistenceError("read builder creation receipt lease", err)
+	}
+	if leaseActive {
+		return builderapp.CreationReceiptReservationResult{Disposition: builderapp.ReceiptBusy, Receipt: existing.Clone()}, nil
+	}
+	result, updateErr := s.exec.ExecContext(ctx, `UPDATE yk_builder_creation_receipts SET processing_token=?,processing_expires_at=?,expires_at=? WHERE id=? AND status='processing' AND request_fingerprint=? AND processing_expires_at<=UTC_TIMESTAMP(6)`, request.ProcessingToken, utcTime(request.ProcessingExpiresAt), utcTime(request.ExpiresAt), existing.ID, request.RequestFingerprint)
+	if updateErr != nil {
+		return builderapp.CreationReceiptReservationResult{}, mapWriteError("take over builder creation receipt", updateErr, builderapp.ErrValidation)
+	}
+	count, countErr := affected(result)
+	if countErr != nil || count != 1 {
+		return builderapp.CreationReceiptReservationResult{}, builderapp.ErrRequestInProgress
+	}
+	existing.ProcessingToken, existing.ProcessingExpiresAt, existing.ExpiresAt = request.ProcessingToken, request.ProcessingExpiresAt, request.ExpiresAt
+	return builderapp.CreationReceiptReservationResult{Disposition: builderapp.ReceiptReserved, Receipt: existing.Clone()}, nil
+}
+
+func isCreationReceiptBusinessKeyDuplicate(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 && duplicateKeyName(mysqlErr.Message) == "uq_builder_creation_receipts_actor_scope_key"
+}
+
+func (s *mySQLBuilderStore) LockCreationReceipt(ctx context.Context, actorID, scope, key string) (builderapp.CreationReceipt, error) {
+	if err := s.requireTransaction(); err != nil {
+		return builderapp.CreationReceipt{}, err
+	}
+	var receipt builderapp.CreationReceipt
+	var projectID, documentID, token, responseJSON, errorCode sql.NullString
+	var processingExpiresAt, completedAt sql.NullTime
+	err := s.exec.QueryRowContext(ctx, `SELECT id,actor_id,operation_scope,idempotency_key,request_fingerprint,status,project_id,document_id,processing_token,processing_expires_at,response_json,error_code,expires_at,completed_at FROM yk_builder_creation_receipts WHERE actor_id=? AND operation_scope=? AND idempotency_key=? FOR UPDATE`, actorID, scope, key).Scan(&receipt.ID, &receipt.ActorID, &receipt.OperationScope, &receipt.IdempotencyKey, &receipt.RequestFingerprint, &receipt.Status, &projectID, &documentID, &token, &processingExpiresAt, &responseJSON, &errorCode, &receipt.ExpiresAt, &completedAt)
+	if err != nil {
+		return builderapp.CreationReceipt{}, mapQueryError("lock builder creation receipt", err)
+	}
+	receipt.ProjectID, receipt.DocumentID, receipt.ProcessingToken, receipt.ErrorCode = projectID.String, documentID.String, token.String, errorCode.String
+	if processingExpiresAt.Valid {
+		receipt.ProcessingExpiresAt = processingExpiresAt.Time.UTC()
+	}
+	if responseJSON.Valid {
+		receipt.ResponseJSON = json.RawMessage(responseJSON.String)
+	}
+	if completedAt.Valid {
+		value := completedAt.Time.UTC()
+		receipt.CompletedAt = &value
+	}
+	receipt.ExpiresAt = receipt.ExpiresAt.UTC()
+	return receipt.Clone(), nil
+}
+
+func (s *mySQLBuilderStore) CompleteCreationReceipt(ctx context.Context, receipt builderapp.CreationReceipt) error {
+	if err := s.requireTransaction(); err != nil {
+		return err
+	}
+	completed := receipt.Status == builderapp.ReceiptCompleted && receipt.ProjectID != "" && receipt.DocumentID != "" && receipt.ErrorCode == ""
+	failed := receipt.Status == builderapp.ReceiptFailed && receipt.ProjectID == "" && receipt.DocumentID == "" && receipt.ErrorCode != ""
+	if (!completed && !failed) || !json.Valid(receipt.ResponseJSON) || receipt.CompletedAt == nil || receipt.ProcessingToken == "" {
+		return fmt.Errorf("creation receipt completion is invalid: %w", builderapp.ErrValidation)
+	}
+	result, err := s.exec.ExecContext(ctx, `UPDATE yk_builder_creation_receipts SET status=?,project_id=?,document_id=?,processing_token=NULL,processing_expires_at=NULL,response_json=?,error_code=?,expires_at=?,completed_at=? WHERE id=? AND actor_id=? AND operation_scope=? AND idempotency_key=? AND request_fingerprint=? AND processing_token=? AND status='processing'`, receipt.Status, nullableString(receipt.ProjectID), nullableString(receipt.DocumentID), receipt.ResponseJSON, nullableString(receipt.ErrorCode), utcTime(receipt.ExpiresAt), utcTime(*receipt.CompletedAt), receipt.ID, receipt.ActorID, receipt.OperationScope, receipt.IdempotencyKey, receipt.RequestFingerprint, receipt.ProcessingToken)
+	if err != nil {
+		return mapWriteError("complete builder creation receipt", err, builderapp.ErrValidation)
+	}
+	count, err := affected(result)
+	if err != nil {
+		return persistenceError("read creation receipt completion count", err)
+	}
+	if count != 1 {
+		return builderapp.ErrProcessingTokenLost
+	}
+	return nil
 }
 
 // Template cursor is opaque base64url("updated_at_unix_micro:id") and denotes

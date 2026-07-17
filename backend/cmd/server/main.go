@@ -127,7 +127,7 @@ var (
 	openPrivateMigrationDatabase = storage.OpenMySQL
 	applyPrivateMigrations       = func(ctx context.Context, db *sql.DB) error {
 		runner := storage.MigrationRunner{DB: db, Migrations: storage.DefaultMigrations()}
-		return runner.Up(ctx, "002")
+		return runner.Up(ctx, "003")
 	}
 	applyPrivateSeeds = func(ctx context.Context, db *sql.DB) (int, error) {
 		plan := storage.PrivateAssetSeedPlan()
@@ -270,9 +270,9 @@ func runServer(ctx context.Context, logger *slog.Logger, getenv func(string) str
 func safeBuilderStartupError(err error) error {
 	switch {
 	case errors.Is(err, storage.ErrMigrationTargetNotApplied):
-		return errors.New("Builder persistence requires applied migration 002")
+		return errors.New("Builder persistence requires applied migration 003")
 	case errors.Is(err, storage.ErrMigrationChecksumMismatch), errors.Is(err, storage.ErrMigrationSchemaMismatch):
-		return errors.New("Builder persistence migration 002 verification failed")
+		return errors.New("Builder persistence migration 003 verification failed")
 	case errors.Is(err, storage.ErrMySQLConnect):
 		return errors.New("Builder persistence MySQL is unavailable")
 	default:
@@ -290,7 +290,7 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 		return builderRuntime{}, err
 	}
 	runner := storage.MigrationRunner{DB: db, Migrations: storage.DefaultMigrations()}
-	if err := runner.Verify(ctx, "002"); err != nil {
+	if err := runner.Verify(ctx, "003"); err != nil {
 		return closeOnError(err)
 	}
 	limits := builderapp.DefaultLimits()
@@ -471,7 +471,7 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 
 	seedCount, err := runPrivateMigration(r.Context())
 	if err != nil {
-		recordRequestAudit(r, "private_deployment.migrate", "migration", "002", "failure", map[string]string{
+		recordRequestAudit(r, "private_deployment.migrate", "migration", "003", "failure", map[string]string{
 			"error": err.Error(),
 		})
 		status, code := http.StatusInternalServerError, "migration_failed"
@@ -489,21 +489,21 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 			status, code = http.StatusBadGateway, "mysql_connect_failed"
 		case errors.Is(err, storage.ErrPrivateAssetSeed):
 			status, code = http.StatusInternalServerError, "private_asset_seed_failed"
-			message = "Migration 002 schema is applied, but idempotent seed failed; it is safe to retry this endpoint. " + err.Error()
+			message = "Migration 003 schema is applied, but idempotent seed failed; it is safe to retry this endpoint. " + err.Error()
 		}
 		writeError(w, status, code, message)
 		return
 	}
 
-	migration := generator.BuilderPersistenceMigration()
+	migration := generator.BuilderCreationReceiptMigration()
 	tableCount := strings.Count(migration.UpSQL, "CREATE TABLE ")
-	recordRequestAudit(r, "private_deployment.migrate", "migration", "002", "success", map[string]string{
+	recordRequestAudit(r, "private_deployment.migrate", "migration", "003", "success", map[string]string{
 		"tables":         strconv.Itoa(tableCount),
 		"seedStatements": strconv.Itoa(seedCount),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"engine":         "mysql",
-		"version":        "002",
+		"version":        "003",
 		"migrationPath":  migration.UpPath,
 		"tables":         tableCount,
 		"seedStatements": seedCount,

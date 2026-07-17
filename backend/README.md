@@ -77,7 +77,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - `PLATFORM_ADMIN_NAME`：平台初始管理员显示名称。
 - `PLATFORM_ADMIN_PASSWORD`：平台初始管理员密码。生产或演示环境必须显式设置。
 - `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`：MySQL 连接配置。
-- `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有 002 已应用且 `verify --to 002` 成功后才可设为 `true`。
+- `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有最新 003 已应用且 `verify --to 003` 成功后才可设为 `true`。
 - `ALLOW_PRIVATE_DB_MIGRATION`：只有设置为 `true` 时，`POST /api/private-deployment/migrate` 才会执行数据库迁移。
 - `PREVIEW_WORKSPACE_DIR`、`PREVIEW_BASE_URL`、`PREVIEW_TTL_MINUTES`、`PREVIEW_BIND_HOST`、`PREVIEW_PYTHON_PATH`：预览 worker 配置。
 - `DEPLOYMENT_WORKSPACE_DIR`、`DEPLOYMENT_BIND_HOST`、`DEPLOYMENT_PYTHON_PATH`：部署 worker 配置。
@@ -102,25 +102,27 @@ MySQL 建表脚本位于：
 deployments/mysql/001_private_asset_model.sql
 deployments/mysql/002_builder_persistence.up.sql
 deployments/mysql/002_builder_persistence.down.sql
+deployments/mysql/003_builder_creation_receipts.up.sql
+deployments/mysql/003_builder_creation_receipts.down.sql
 ```
 
-后端接口返回和执行的 schema 由 `internal/generator/asset_schema.go` 动态生成。维护表结构时需要同时保持迁移文件和 schema 生成器一致，避免文档脚本与实际迁移接口产生差异。
+后端执行的 schema 由 `internal/generator/asset_schema.go`、`builder_schema.go` 和 `builder_creation_receipt_schema.go` 的静态契约生成；测试锁定生成 SQL 与 `deployments/mysql` 审计副本逐字一致，禁止只修改其中一份。
 
 Builder API 启用前的标准命令是：
 
 ```bash
-go run ./backend/cmd/migrate up --to 002
-go run ./backend/cmd/migrate verify --to 002
+go run ./backend/cmd/migrate up --to 003
+go run ./backend/cmd/migrate verify --to 003
 go run ./backend/cmd/migrate status
 ```
 
-`verify` 不执行 DDL，也不创建 ledger；它只检查 002 已记账、checksum 未漂移且 live schema 符合契约。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空 Compose 数据库中运行：
+`verify` 不执行 DDL，也不创建 ledger；它只检查截至 003 的版本已记账、checksum 未漂移且 live schema 符合契约。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空数据库中运行：
 
 ```bash
 CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 ./scripts/verify-builder-migration.sh
 ```
 
-脚本会拒绝任何非 `phase2_verify_` Builder/媒体业务行，并在 down 后异常退出时尝试恢复 002。生产回滚应用代码时应保留 002 数据表，不要运行 migration down。
+脚本会拒绝任何非 `phase2_verify_` Builder/媒体业务行，并在 down 后异常退出时恢复完整 latest 链到 003。`--recover-002` 仅是 `--recover-latest` 的兼容别名。生产回滚应用代码时应保留 002/003 数据表，只回滚应用，不要运行破坏性的 migration down。
 
 所有私有化部署物理表统一使用 `yk_` 前缀，例如 `yk_users`、`yk_roles`、`yk_projects`、`yk_deployment_runs`。API 路由和权限编码不使用数据库前缀，仍保持 `/api/users`、`projects.generate` 这类业务语义命名。
 

@@ -28,14 +28,15 @@ var (
 	ErrCommandScopeInvalid        error = &codedError{"command_scope_invalid", "命令作用域与请求不一致"}
 	// ErrCommandScope 是命令作用域错误的简洁名称。保留旧名称作为同一 sentinel
 	// 的兼容别名，确保 errors.Is 和稳定错误编码在两种名称下完全一致。
-	ErrCommandScope        error = ErrCommandScopeInvalid
-	ErrIdempotencyReuse    error = &codedError{"idempotency_key_reused", "幂等键已用于不同请求"}
-	ErrRequestInProgress   error = &codedError{"request_in_progress", "相同请求正在处理中"}
-	ErrProcessingTokenLost error = &codedError{"processing_token_lost", "请求处理租约已失效"}
-	ErrTemplateImmutable   error = &codedError{"template_immutable", "模板版本不可修改"}
-	ErrRevisionOutOfRange  error = &codedError{"revision_out_of_range", "修订号超出安全范围"}
-	ErrLimitExceeded       error = &codedError{"limit_exceeded", "请求超过允许限制"}
-	ErrRepositoryConflict  error = &codedError{"repository_conflict", "数据已被并发修改"}
+	ErrCommandScope         error = ErrCommandScopeInvalid
+	ErrIdempotencyReuse     error = &codedError{"idempotency_key_reused", "幂等键已用于不同请求"}
+	ErrIdempotencyKeyReused       = ErrIdempotencyReuse
+	ErrRequestInProgress    error = &codedError{"request_in_progress", "相同请求正在处理中"}
+	ErrProcessingTokenLost  error = &codedError{"processing_token_lost", "请求处理租约已失效"}
+	ErrTemplateImmutable    error = &codedError{"template_immutable", "模板版本不可修改"}
+	ErrRevisionOutOfRange   error = &codedError{"revision_out_of_range", "修订号超出安全范围"}
+	ErrLimitExceeded        error = &codedError{"limit_exceeded", "请求超过允许限制"}
+	ErrRepositoryConflict   error = &codedError{"repository_conflict", "数据已被并发修改"}
 )
 
 // Code 提取可跨 API、任务和日志边界持久使用的应用错误编码。它只通过 errors.As

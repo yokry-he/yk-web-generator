@@ -104,9 +104,11 @@ type appliedMigration struct {
 func DefaultMigrations() []Migration {
 	baseline := generator.AssetSchema()
 	builder := generator.BuilderPersistenceMigration()
+	creationReceipts := generator.BuilderCreationReceiptMigration()
 	return []Migration{
 		{Version: baseline.Version, Name: "private_asset_model", Checksum: checksum(baseline.SQL), UpSQL: baseline.SQL, DownSQL: "", schemaTables: assetSchemaTables()},
 		{Version: builder.Version, Name: builder.Name, Checksum: builder.UpChecksum, UpSQL: builder.UpSQL, DownSQL: builder.DownSQL, schemaTables: builder.Tables},
+		{Version: creationReceipts.Version, Name: creationReceipts.Name, Checksum: creationReceipts.UpChecksum, UpSQL: creationReceipts.UpSQL, DownSQL: creationReceipts.DownSQL, schemaTables: creationReceipts.Tables},
 	}
 }
 

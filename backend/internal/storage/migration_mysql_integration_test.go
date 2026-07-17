@@ -198,7 +198,7 @@ func TestMigrationRunnerMySQL84Integration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("status after clean up: %v", err)
 		}
-		if len(statuses) != 2 || !statuses[0].Applied || !statuses[1].Applied || statuses[0].Version != "001" || statuses[1].Version != "002" {
+		if len(statuses) != 3 || !statuses[0].Applied || !statuses[1].Applied || !statuses[2].Applied || statuses[0].Version != "001" || statuses[1].Version != "002" || statuses[2].Version != "003" {
 			t.Fatalf("unexpected clean ledger status: %+v", statuses)
 		}
 	})

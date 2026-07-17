@@ -1146,6 +1146,7 @@ type serviceStoreFake struct {
 	createCalls         int
 	templateCreateCalls int
 	lockOrder           []string
+	creationReceipts    map[string]CreationReceipt
 }
 
 func (store *serviceStoreFake) GetProject(_ context.Context, id string, lock LockMode) (StoredProject, error) {
@@ -1193,6 +1194,52 @@ func (store *serviceStoreFake) CreateProject(_ context.Context, project StoredPr
 		return ErrRepositoryConflict
 	}
 	store.projects[project.ID] = project.Clone()
+	return nil
+}
+
+func creationReceiptTestKey(actorID, scope, key string) string {
+	return actorID + "\x00" + scope + "\x00" + key
+}
+
+func (store *serviceStoreFake) ReserveCreationReceipt(_ context.Context, request CreationReceiptReservation) (CreationReceiptReservationResult, error) {
+	key := creationReceiptTestKey(request.ActorID, request.OperationScope, request.IdempotencyKey)
+	existing, ok := store.creationReceipts[key]
+	if !ok {
+		receipt := CreationReceipt{CreationReceiptReservation: request, Status: ReceiptProcessing}
+		store.creationReceipts[key] = receipt
+		return CreationReceiptReservationResult{Disposition: ReceiptReserved, Receipt: receipt.Clone()}, nil
+	}
+	if existing.RequestFingerprint != request.RequestFingerprint {
+		return CreationReceiptReservationResult{}, ErrIdempotencyKeyReused
+	}
+	if existing.Status != ReceiptProcessing {
+		return CreationReceiptReservationResult{Disposition: ReceiptReplay, Receipt: existing.Clone()}, nil
+	}
+	if existing.ProcessingExpiresAt.After(request.ProcessingExpiresAt.Add(-DefaultLimits().ProcessingLease)) {
+		return CreationReceiptReservationResult{Disposition: ReceiptBusy, Receipt: existing.Clone()}, nil
+	}
+	existing.ProcessingToken, existing.ProcessingExpiresAt, existing.ExpiresAt = request.ProcessingToken, request.ProcessingExpiresAt, request.ExpiresAt
+	store.creationReceipts[key] = existing
+	return CreationReceiptReservationResult{Disposition: ReceiptReserved, Receipt: existing.Clone()}, nil
+}
+
+func (store *serviceStoreFake) LockCreationReceipt(_ context.Context, actorID, scope, key string) (CreationReceipt, error) {
+	receipt, ok := store.creationReceipts[creationReceiptTestKey(actorID, scope, key)]
+	if !ok {
+		return CreationReceipt{}, ErrNotFound
+	}
+	return receipt.Clone(), nil
+}
+
+func (store *serviceStoreFake) CompleteCreationReceipt(_ context.Context, receipt CreationReceipt) error {
+	key := creationReceiptTestKey(receipt.ActorID, receipt.OperationScope, receipt.IdempotencyKey)
+	existing, ok := store.creationReceipts[key]
+	if !ok || existing.Status != ReceiptProcessing || existing.ProcessingToken != receipt.ProcessingToken {
+		return ErrProcessingTokenLost
+	}
+	receipt.ProcessingToken = ""
+	receipt.ProcessingExpiresAt = time.Time{}
+	store.creationReceipts[key] = receipt.Clone()
 	return nil
 }
 
@@ -1331,7 +1378,7 @@ func (transactions readStoreTransactionsFake) ReadStore() ReadStore { return tra
 
 func newServiceTransactionsFake() *serviceTransactionsFake {
 	templates := map[string]StoredTemplateVersion{}
-	store := &serviceStoreFake{projects: map[string]StoredProject{}, documents: map[string]StoredDocument{}, templateVersions: templates, lockedTemplates: map[string]StoredTemplateVersion{}}
+	store := &serviceStoreFake{projects: map[string]StoredProject{}, documents: map[string]StoredDocument{}, templateVersions: templates, lockedTemplates: map[string]StoredTemplateVersion{}, creationReceipts: map[string]CreationReceipt{}}
 	return &serviceTransactionsFake{store: store, read: &serviceReadStoreFake{store: store, templates: templates, templateErrors: map[string]error{}, documentProjects: map[string]DocumentProjectAccess{}, documentErrors: map[string]error{}}}
 }
 
@@ -1373,7 +1420,14 @@ func (storeFake) LockReceipt(context.Context, string, string) (CommandReceipt, e
 	return CommandReceipt{}, nil
 }
 func (storeFake) CompleteReceipt(context.Context, CommandReceipt) error { return nil }
-func (storeFake) CreateVersion(context.Context, StoredVersion) error    { return nil }
+func (storeFake) ReserveCreationReceipt(context.Context, CreationReceiptReservation) (CreationReceiptReservationResult, error) {
+	return CreationReceiptReservationResult{}, nil
+}
+func (storeFake) LockCreationReceipt(context.Context, string, string, string) (CreationReceipt, error) {
+	return CreationReceipt{}, nil
+}
+func (storeFake) CompleteCreationReceipt(context.Context, CreationReceipt) error { return nil }
+func (storeFake) CreateVersion(context.Context, StoredVersion) error             { return nil }
 func (storeFake) ListVersions(context.Context, string, PageRequest) ([]VersionSummary, error) {
 	return nil, nil
 }

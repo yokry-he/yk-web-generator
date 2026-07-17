@@ -150,11 +150,11 @@ Phase 2 已在该核心之上交付 MySQL repository、应用用例、HTTP API�
 
 ## 个人站点 Builder Phase 2 persistence/API
 
-Builder persistence 兼容默认值为 `BUILDER_PERSISTENCE_ENABLED=false`。关闭时 `/api/builder/*` 返回 503，但健康检查和原有生成/预览/部署 API 不受影响。启用前必须显式执行迁移并通过只读验证；API 启动只验证 002 ledger/checksum/live schema，不会自动迁移：
+Builder persistence 兼容默认值为 `BUILDER_PERSISTENCE_ENABLED=false`。关闭时 `/api/builder/*` 返回 503，但健康检查和原有生成/预览/部署 API 不受影响。启用前必须显式执行迁移并通过只读验证；API 启动只验证最新 003 ledger/checksum/live schema，不会自动迁移：
 
 ```bash
-go run ./backend/cmd/migrate up --to 002
-go run ./backend/cmd/migrate verify --to 002
+go run ./backend/cmd/migrate up --to 003
+go run ./backend/cmd/migrate verify --to 003
 go run ./backend/cmd/migrate status
 ```
 

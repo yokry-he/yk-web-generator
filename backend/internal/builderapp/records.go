@@ -322,6 +322,47 @@ func (status ReceiptStatus) Valid() bool {
 	return status == ReceiptProcessing || status == ReceiptCompleted || status == ReceiptFailed
 }
 
+// CreationReceiptReservation 是创建型操作的短事务租约请求。模板克隆使用固定
+// operation_scope=template_clone；模板身份属于请求指纹而不是幂等命名空间。
+type CreationReceiptReservation struct {
+	ID                  string
+	ActorID             string
+	OperationScope      string
+	IdempotencyKey      string
+	RequestFingerprint  string
+	ProcessingToken     string
+	ProcessingExpiresAt time.Time
+	ExpiresAt           time.Time
+}
+
+// CreationReceipt 保存创建操作的租约和可确定重放终态。ResponseJSON 由应用层按
+// HTTP 成功 DTO 的规范字段编码，仓储不得重编码或修改其字节。
+type CreationReceipt struct {
+	CreationReceiptReservation
+	Status       ReceiptStatus
+	ProjectID    string
+	DocumentID   string
+	ResponseJSON json.RawMessage
+	ErrorCode    string
+	CompletedAt  *time.Time
+}
+
+func (r CreationReceipt) Clone() CreationReceipt {
+	r.ResponseJSON = cloneBytes(r.ResponseJSON)
+	r.CompletedAt = cloneTimePointer(r.CompletedAt)
+	return r
+}
+
+type CreationReceiptReservationResult struct {
+	Disposition ReceiptReservationDisposition
+	Receipt     CreationReceipt
+}
+
+func (r CreationReceiptReservationResult) Clone() CreationReceiptReservationResult {
+	r.Receipt = r.Receipt.Clone()
+	return r
+}
+
 // ReceiptReservation 描述第一次短事务的原子租约请求。ProcessingExpiresAt 和
 // ExpiresAt 都是 UTC 绝对时间；RequestJSON 必须是计算 RequestFingerprint 的规范字节。
 type ReceiptReservation struct {

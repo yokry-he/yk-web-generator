@@ -152,7 +152,7 @@ func printMigrationError(stderr io.Writer, err error) int {
 func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  migrate status")
-	fmt.Fprintln(w, "  migrate verify --to 002")
-	fmt.Fprintln(w, "  migrate up --to 002")
-	fmt.Fprintln(w, "  CONFIRM_DESTRUCTIVE_MIGRATION=002 migrate down --to 001")
+	fmt.Fprintln(w, "  migrate verify --to 003")
+	fmt.Fprintln(w, "  migrate up --to 003")
+	fmt.Fprintln(w, "  CONFIRM_DESTRUCTIVE_MIGRATION=003 migrate down --to 001")
 }

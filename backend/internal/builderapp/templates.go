@@ -37,11 +37,15 @@ type CloneTemplateRequest struct {
 	FeaturesJSON       json.RawMessage
 	VariablesJSON      json.RawMessage
 	ProjectStatus      string
+	IdempotencyKey     string
+	RequestFingerprint string
 }
 
 type CloneTemplateResult struct {
 	Project  StoredProject
 	Document DocumentResult
+	Replay   bool
+	Response ResponseRecord
 }
 
 type TemplatePage struct {
@@ -197,8 +201,19 @@ func (service *Service) SavePersonalTemplate(ctx context.Context, actor Actor, r
 }
 
 func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request CloneTemplateRequest) (CloneTemplateResult, error) {
-	if service == nil || strings.TrimSpace(actor.ID) == "" || !ValidRepositoryID(request.TemplateID) || request.TemplateVersion == nil || *request.TemplateVersion == 0 || *request.TemplateVersion > MaxJavaScriptSafeInteger || strings.TrimSpace(request.ProjectName) == "" || !validProjectCloneJSON(request) {
+	if service == nil || strings.TrimSpace(actor.ID) == "" || !ValidRepositoryID(request.TemplateID) || request.TemplateVersion == nil || *request.TemplateVersion == 0 || *request.TemplateVersion > MaxJavaScriptSafeInteger || strings.TrimSpace(request.ProjectName) == "" || !validProjectCloneJSON(request) || validateIdempotencyKey(request.IdempotencyKey) != nil {
 		return CloneTemplateResult{}, ErrInvalidArgument
+	}
+	wantFingerprint, err := cloneTemplateFingerprint(request)
+	if err != nil || request.RequestFingerprint != wantFingerprint {
+		return CloneTemplateResult{}, ErrInvalidArgument
+	}
+	creationReceipt, replay, err := service.reserveTemplateClone(ctx, actor, request)
+	if err != nil {
+		return CloneTemplateResult{}, err
+	}
+	if replay != nil {
+		return *replay, nil
 	}
 	preflight, err := service.read.GetTemplateVersion(ctx, request.TemplateID, request.TemplateVersion)
 	if err != nil {
@@ -266,7 +281,22 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 		pageRevisions[page.ID] = 0
 	}
 	stored := StoredDocument{Document: document, Revision: 0, Status: DocumentDraft, SourceTemplateID: preflight.TemplateID, SourceTemplateVersionNumber: cloneUint64Pointer(&preflight.VersionNumber), PageRevisions: pageRevisions, CreatedBy: actor.ID, UpdatedBy: actor.ID, CreatedAt: now, UpdatedAt: now}
+	documentResult, err := documentResult(stored)
+	if err != nil {
+		return CloneTemplateResult{}, err
+	}
+	response, err := canonicalCloneResponse(project, documentResult)
+	if err != nil {
+		return CloneTemplateResult{}, err
+	}
 	err = service.transactions.WithinTransaction(ctx, func(store Store) error {
+		lockedReceipt, err := store.LockCreationReceipt(ctx, actor.ID, templateCloneOperationScope, request.IdempotencyKey)
+		if err != nil {
+			return err
+		}
+		if lockedReceipt.Status != ReceiptProcessing || lockedReceipt.RequestFingerprint != request.RequestFingerprint || lockedReceipt.ProcessingToken != creationReceipt.ProcessingToken {
+			return ErrProcessingTokenLost
+		}
 		locked, err := store.GetTemplateVersionForUpdate(ctx, request.TemplateID, request.TemplateVersion)
 		if err != nil || !templateCloneVisible(locked, actor) || !sameTemplateVersionIdentity(preflight, locked) {
 			return ErrNotFound
@@ -274,17 +304,20 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 		if err := store.CreateProject(ctx, project); err != nil {
 			return err
 		}
-		return store.CreateDocument(ctx, stored)
+		if err := store.CreateDocument(ctx, stored); err != nil {
+			return err
+		}
+		completedAt := service.clock.Now().UTC()
+		lockedReceipt.Status, lockedReceipt.ProjectID, lockedReceipt.DocumentID = ReceiptCompleted, project.ID, stored.Document.ID
+		lockedReceipt.ResponseJSON, lockedReceipt.ErrorCode, lockedReceipt.CompletedAt = cloneBytes(response.JSON), "", &completedAt
+		lockedReceipt.ExpiresAt = completedAt.Add(service.limits.ReceiptRetention)
+		return store.CompleteCreationReceipt(ctx, lockedReceipt)
 	})
 	if err != nil {
 		return CloneTemplateResult{}, service.withConflictAudit(ctx, actor, request.TemplateID, err)
 	}
-	documentResult, err := documentResult(stored)
-	if err != nil {
-		return CloneTemplateResult{}, err
-	}
 	service.recordBestEffortAudit(ctx, actor, auditTemplateCloned, documentResult.Document.ID, AuditOutcomeSuccess, map[string]string{"templateId": request.TemplateID, "templateVersion": auditRevision(*request.TemplateVersion), "projectId": project.ID})
-	return CloneTemplateResult{Project: project.Clone(), Document: documentResult}, nil
+	return CloneTemplateResult{Project: project.Clone(), Document: documentResult, Response: response}, nil
 }
 
 func (service *Service) migrateTemplateRaw(version StoredTemplateVersion) (builder.Document, error) {

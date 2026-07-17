@@ -38,6 +38,32 @@ func TestBuilderMigrationDefinesEveryGovernedTable(t *testing.T) {
 	}
 }
 
+func TestBuilderCreationReceiptMigrationContract(t *testing.T) {
+	migration := BuilderCreationReceiptMigration()
+	assertMigrationFileMatches(t, migration.UpPath, migration.UpSQL)
+	assertMigrationFileMatches(t, migration.DownPath, migration.DownSQL)
+	if migration.Version != "003" || migration.Name != "builder_creation_receipts" {
+		t.Fatalf("unexpected creation receipt migration identity: %#v", migration)
+	}
+	if got := createTableNames(migration.UpSQL); !reflect.DeepEqual(got, []string{"yk_builder_creation_receipts"}) {
+		t.Fatalf("unexpected creation receipt tables: %v", got)
+	}
+	for _, required := range []string{
+		"actor_id", "operation_scope", "idempotency_key", "request_fingerprint",
+		"response_json", "project_id", "document_id", "processing_token",
+		"processing_expires_at", "expires_at", "created_at", "completed_at",
+		"UNIQUE KEY uq_builder_creation_receipts_actor_scope_key (actor_id, operation_scope, idempotency_key)",
+		"COMMENT '",
+	} {
+		if !strings.Contains(migration.UpSQL, required) {
+			t.Errorf("003 up SQL is missing %q", required)
+		}
+	}
+	if strings.Contains(migration.UpSQL, "ALTER TABLE") || strings.TrimSpace(migration.DownSQL) != "DROP TABLE IF EXISTS yk_builder_creation_receipts;\n\nDELETE FROM yk_schema_migrations WHERE version = '003';" {
+		t.Fatalf("003 must be additive and down in reverse order:\n%s\n---down---\n%s", migration.UpSQL, migration.DownSQL)
+	}
+}
+
 func TestBuilderMigrationReturnsIndependentSchemaMetadata(t *testing.T) {
 	first := BuilderPersistenceMigration()
 	first.Tables[0].Columns[0].Name = "mutated"

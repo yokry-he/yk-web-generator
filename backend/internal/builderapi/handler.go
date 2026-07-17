@@ -1,6 +1,7 @@
 package builderapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -537,6 +538,15 @@ func (handler *Handler) listTemplates(w http.ResponseWriter, request *http.Reque
 }
 
 func (handler *Handler) cloneTemplate(w http.ResponseWriter, request *http.Request, context requestContext) {
+	keys := request.Header.Values("Idempotency-Key")
+	if len(keys) == 0 || keys[0] == "" {
+		handler.writeTransportError(w, context.requestID, badRequest("idempotency_key_required", "Idempotency-Key is required."))
+		return
+	}
+	if len(keys) != 1 || !validIdempotencyKey(keys[0]) {
+		handler.writeTransportError(w, context.requestID, badRequest("invalid_idempotency_key", "Idempotency-Key must contain exactly one valid value."))
+		return
+	}
 	var body CloneTemplateRequest
 	if err := decodeStrictJSON(w, request, handler.maxBodyBytes, &body); err != nil {
 		handler.writeTransportError(w, context.requestID, err)
@@ -546,7 +556,14 @@ func (handler *Handler) cloneTemplate(w http.ResponseWriter, request *http.Reque
 		handler.writeTransportError(w, context.requestID, badRequest("invalid_request", "Template clone request is invalid."))
 		return
 	}
-	result, err := handler.service.CloneTemplate(request.Context(), context.actor, builderapp.CloneTemplateRequest{TemplateID: context.route.templateID, TemplateVersion: body.VersionNumber, ProjectName: body.ProjectName, ProjectDescription: body.ProjectDescription, StackJSON: json.RawMessage(`{"frontend":"vue","language":"typescript"}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft"})
+	applicationRequest := builderapp.CloneTemplateRequest{TemplateID: context.route.templateID, TemplateVersion: body.VersionNumber, ProjectName: body.ProjectName, ProjectDescription: body.ProjectDescription, StackJSON: json.RawMessage(`{"frontend":"vue","language":"typescript"}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft", IdempotencyKey: keys[0]}
+	fingerprint, fingerprintErr := builderapp.CloneTemplateRequestFingerprint(applicationRequest)
+	if fingerprintErr != nil {
+		handler.writeApplicationError(w, context.requestID, fingerprintErr)
+		return
+	}
+	applicationRequest.RequestFingerprint = fingerprint
+	result, err := handler.service.CloneTemplate(request.Context(), context.actor, applicationRequest)
 	if err != nil {
 		handler.writeApplicationError(w, context.requestID, err)
 		return
@@ -555,7 +572,18 @@ func (handler *Handler) cloneTemplate(w http.ResponseWriter, request *http.Reque
 		handler.writeApplicationError(w, context.requestID, errors.New("invalid cloned builder document response"))
 		return
 	}
-	handler.writeSuccessJSON(w, context.requestID, http.StatusCreated, cloneResponse{Project: projectDTO(result.Project), Document: documentDTO(result.Document)}, result.Document.ETag)
+	payload := cloneResponse{Project: projectDTO(result.Project), Document: documentDTO(result.Document)}
+	if len(result.Response.JSON) != 0 {
+		expected, marshalErr := json.Marshal(payload)
+		if marshalErr != nil || result.Response.Outcome != builderapp.ResponseSucceeded || result.Response.ErrorCode != "" || result.Response.ETag != result.Document.ETag || !bytes.Equal(expected, result.Response.JSON) {
+			handler.writeApplicationError(w, context.requestID, errors.New("invalid cloned builder replay response"))
+			return
+		}
+		w.Header().Set("ETag", strconv.Quote(result.Document.ETag))
+		_ = writeRawJSON(w, http.StatusCreated, result.Response.JSON)
+		return
+	}
+	handler.writeSuccessJSON(w, context.requestID, http.StatusCreated, payload, result.Document.ETag)
 }
 
 func (handler *Handler) writeDocument(w http.ResponseWriter, status int, requestID, expectedDocumentID, expectedProjectID, expectedTemplatePackageID string, result builderapp.DocumentResult) {

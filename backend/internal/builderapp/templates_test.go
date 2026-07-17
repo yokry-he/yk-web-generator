@@ -136,17 +136,21 @@ func TestCloneTemplateCreatesNewProjectAndRemapsEveryStructuralID(t *testing.T) 
 	transactions.store.templateVersions[serviceTemplateKey(template.ID, 1)] = old
 	transactions.read.templates[serviceTemplateKey(template.ID, 1)] = old
 	version := uint64(1)
-	values := append([]string{"project_clone_a", "bdoc_clone_a", "bpage_clone_a1", "bnode_clone_a1", "bnode_clone_a2", "bnode_clone_a3", "bnode_clone_a4", "bpage_clone_a2", "bnode_clone_a5", "bnode_clone_a6", "bnode_clone_a7", "bnode_clone_a8"}, []string{"project_clone_b", "bdoc_clone_b", "bpage_clone_b1", "bnode_clone_b1", "bnode_clone_b2", "bnode_clone_b3", "bnode_clone_b4", "bpage_clone_b2", "bnode_clone_b5", "bnode_clone_b6", "bnode_clone_b7", "bnode_clone_b8"}...)
+	values := append([]string{"bcrec_clone_a", "bcrec_token_a", "project_clone_a", "bdoc_clone_a", "bpage_clone_a1", "bnode_clone_a1", "bnode_clone_a2", "bnode_clone_a3", "bnode_clone_a4", "bpage_clone_a2", "bnode_clone_a5", "bnode_clone_a6", "bnode_clone_a7", "bnode_clone_a8"}, []string{"bcrec_clone_b", "bcrec_token_b", "project_clone_b", "bdoc_clone_b", "bpage_clone_b1", "bnode_clone_b1", "bnode_clone_b2", "bnode_clone_b3", "bnode_clone_b4", "bpage_clone_b2", "bnode_clone_b5", "bnode_clone_b6", "bnode_clone_b7", "bnode_clone_b8"}...)
 	ids := &recordingIDGenerator{values: values}
 	service := mustService(t, transactions, ids, DefaultLimits())
 	audit := &recordingAuditSink{}
 	service.audit = audit
 	request := CloneTemplateRequest{TemplateID: template.ID, TemplateVersion: &version, ProjectName: "Cloned", ProjectDescription: "Exact", StackJSON: json.RawMessage(`{"runtime":"vue"}`), FeaturesJSON: json.RawMessage(`{"cms":true}`), VariablesJSON: json.RawMessage(`{"brand":"blue"}`), ProjectStatus: "draft"}
+	request.IdempotencyKey = "clone-a"
+	request.RequestFingerprint, _ = cloneTemplateFingerprint(request)
 
 	first, err := service.CloneTemplate(t.Context(), NewActor("reader", nil), request)
 	if err != nil {
 		t.Fatal(err)
 	}
+	request.IdempotencyKey = "clone-b"
+	request.RequestFingerprint, _ = cloneTemplateFingerprint(request)
 	second, err := service.CloneTemplate(t.Context(), NewActor("reader", nil), request)
 	if err != nil {
 		t.Fatal(err)
@@ -166,13 +170,17 @@ func TestCloneTemplateCreatesNewProjectAndRemapsEveryStructuralID(t *testing.T) 
 	if first.Document.Revision != 0 || firstStored.Revision != 0 || firstStored.PageRevisions[first.Document.Document.Pages[0].ID] != 0 {
 		t.Fatalf("clone revisions=%#v stored=%#v", first.Document, firstStored)
 	}
-	ids.values = []string{"project_clone_conflict", "bdoc_clone_conflict", "bpage_clone_c1", "bnode_clone_c1", "bnode_clone_c2", "bnode_clone_c3", "bnode_clone_c4", "bpage_clone_c2", "bnode_clone_c5", "bnode_clone_c6", "bnode_clone_c7", "bnode_clone_c8"}
+	request.IdempotencyKey = "clone-conflict"
+	request.RequestFingerprint, _ = cloneTemplateFingerprint(request)
+	ids.values = []string{"bcrec_clone_conflict", "bcrec_token_conflict", "project_clone_conflict", "bdoc_clone_conflict", "bpage_clone_c1", "bnode_clone_c1", "bnode_clone_c2", "bnode_clone_c3", "bnode_clone_c4", "bpage_clone_c2", "bnode_clone_c5", "bnode_clone_c6", "bnode_clone_c7", "bnode_clone_c8", "bcrec_archived", "bcrec_token_archived"}
 	transactions.store.createErr = ErrRepositoryConflict
 	if _, err := service.CloneTemplate(t.Context(), NewActor("reader", nil), request); !errors.Is(err, ErrRepositoryConflict) {
 		t.Fatalf("clone repository conflict error=%v", err)
 	}
 	assertAuditEvent(t, audit, 3, "builder.conflict", template.ID)
 	transactions.store.createErr = nil
+	request.IdempotencyKey = "clone-archived"
+	request.RequestFingerprint, _ = cloneTemplateFingerprint(request)
 	archived := old
 	archived.Template.Kind, archived.Template.OwnerID, archived.Template.Status = TemplatePersonal, "reader", TemplateArchived
 	transactions.read.templates[serviceTemplateKey(template.ID, 1)] = archived
@@ -220,9 +228,12 @@ func TestCloneTemplateRejectsGeneratedIDCollidingWithUnvisitedSource(t *testing.
 	} {
 		t.Run(name, func(t *testing.T) {
 			transactions.withinCalls = 0
+			request.IdempotencyKey = "collision-" + strings.ReplaceAll(name, " ", "-")
+			request.RequestFingerprint, _ = cloneTemplateFingerprint(request)
+			values = append([]string{"bcrec_collision", "bcrec_token_collision"}, values...)
 			service := mustService(t, transactions, &recordingIDGenerator{values: values}, DefaultLimits())
 			_, err := service.CloneTemplate(t.Context(), NewActor("reader", nil), request)
-			if err == nil || !strings.Contains(err.Error(), "structural identity") || transactions.withinCalls != 0 {
+			if err == nil || !strings.Contains(err.Error(), "structural identity") || transactions.withinCalls != 1 {
 				t.Fatalf("source ID collision err=%v transactions=%d", err, transactions.withinCalls)
 			}
 		})

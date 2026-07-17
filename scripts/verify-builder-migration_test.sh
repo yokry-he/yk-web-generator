@@ -135,7 +135,7 @@ if [[ "${arguments}" == *"phase=001_after"* ]]; then
   exit 0
 fi
 if [[ "${arguments}" == *"phase=before_schema"* ]]; then
-  printf '8\n'
+  printf '9\n'
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_table_exists_yk_builder_documents"* ]]; then
@@ -218,19 +218,19 @@ done
 assert_contains "${CASE_EVENTS}" "phase=synthetic_cleanup"
 assert_contains "${CASE_EVENTS}" "phase2_verify_"
 assert_contains "${CASE_EVENTS}" "LEFT(BINARY id,OCTET_LENGTH('phase2_verify_'))"
-assert_contains "${CASE_EVENTS}" "go confirm=002 run ./backend/cmd/migrate down --to 001"
+assert_contains "${CASE_EVENTS}" "go confirm=003 run ./backend/cmd/migrate down --to 001"
 assert_sequence "${CASE_EVENTS}" \
-  "go confirm= run ./backend/cmd/migrate up --to 002" \
-  "go confirm= run ./backend/cmd/migrate verify --to 002" \
+  "go confirm= run ./backend/cmd/migrate up --to 003" \
+  "go confirm= run ./backend/cmd/migrate verify --to 003" \
   "go confirm= run ./backend/cmd/migrate status" \
   "phase=before_schema" \
   "phase=synthetic_integration" \
   "phase=writer_connections_final" \
   "phase=foreign_rows_final" \
-  "go confirm=002 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=003 run ./backend/cmd/migrate down --to 001" \
   "phase=after_down_schema" \
-  "go confirm= run ./backend/cmd/migrate up --to 002" \
-  "go confirm= run ./backend/cmd/migrate verify --to 002" \
+  "go confirm= run ./backend/cmd/migrate up --to 003" \
+  "go confirm= run ./backend/cmd/migrate verify --to 003" \
   "go confirm= run ./backend/cmd/migrate status"
 
 cleanup_events="$(tr '\n' ' ' <"${CASE_EVENTS}")"
@@ -275,20 +275,20 @@ assert_not_contains "${CASE_EVENTS}" "down --to 001"
 
 run_case trap 1
 [[ "${CASE_STATUS}" -eq 42 ]] || fail "trap scenario status=${CASE_STATUS}, want original inspection status 42"
-assert_contains "${CASE_OUTPUT}" "attempting final migration up to 002"
+assert_contains "${CASE_OUTPUT}" "attempting final migration up to 003"
 assert_contains "${CASE_OUTPUT}" "Manual recovery"
-assert_contains "${CASE_OUTPUT}" "--recover-002"
+assert_contains "${CASE_OUTPUT}" "--recover-latest"
 assert_contains "${CASE_OUTPUT}" "BUILDER_MIGRATION_ENV_FILE="
 assert_contains "${CASE_OUTPUT}" "host=127.0.0.1:3307 database=contract_builder"
 assert_not_contains "${CASE_OUTPUT}" "contract-secret"
 assert_sequence "${CASE_EVENTS}" \
-  "go confirm=002 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=003 run ./backend/cmd/migrate down --to 001" \
   "phase=after_down_schema" \
   "phase=writer_connections_recovery" \
   "phase=foreign_rows_recovery" \
-  "go confirm=002 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=003 run ./backend/cmd/migrate down --to 001" \
   "phase=recovery_ledger" \
-  "go confirm= run ./backend/cmd/migrate up --to 002"
+  "go confirm= run ./backend/cmd/migrate up --to 003"
 
 run_case api_running 1
 [[ "${CASE_STATUS}" -ne 0 ]] || fail "api-running gate unexpectedly succeeded"
@@ -383,11 +383,24 @@ assert_not_contains "${RECOVERY_OUTPUT}" "contract-secret"
 assert_sequence "${RECOVERY_EVENTS}" \
   "phase=writer_connections_recovery" \
   "phase=foreign_rows_recovery" \
-  "go confirm=002 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=003 run ./backend/cmd/migrate down --to 001" \
   "phase=recovery_ledger" \
-  "go confirm= run ./backend/cmd/migrate up --to 002" \
-  "go confirm= run ./backend/cmd/migrate verify --to 002" \
+  "go confirm= run ./backend/cmd/migrate up --to 003" \
+  "go confirm= run ./backend/cmd/migrate verify --to 003" \
   "go confirm= run ./backend/cmd/migrate status"
 assert_not_contains "${RECOVERY_EVENTS}" "phase=synthetic_integration"
+
+cp "${RECOVERY_EVENTS}" "${TEMP_DIR}/recover-002.events"
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-latest >"${RECOVERY_OUTPUT}" 2>&1
+cmp -s "${TEMP_DIR}/recover-002.events" "${RECOVERY_EVENTS}" || fail "--recover-002 and --recover-latest produced different recovery operations"
 
 echo "verify-builder-migration contract passed"

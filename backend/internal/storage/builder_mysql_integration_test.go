@@ -129,7 +129,7 @@ func cleanBuilderIntegrationRows(ctx context.Context, db *sql.DB) error {
 	}
 	defer cleanupConn.Close()
 	for _, statement := range []string{
-		`DELETE FROM yk_builder_asset_references`, `DELETE FROM yk_builder_command_receipts`,
+		`DELETE FROM yk_builder_creation_receipts`, `DELETE FROM yk_builder_asset_references`, `DELETE FROM yk_builder_command_receipts`,
 		`DELETE FROM yk_builder_template_versions`, `DELETE FROM yk_builder_templates`,
 		`DELETE FROM yk_builder_versions`, `DELETE FROM yk_builder_pages`,
 		`DELETE FROM yk_builder_documents`, `DELETE FROM yk_media_assets`, `DELETE FROM yk_projects`,
@@ -232,7 +232,7 @@ func builderIntegrationDB(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	runner := MigrationRunner{DB: db, Migrations: DefaultMigrations(), Now: func() time.Time { return time.Now().UTC() }}
-	if err := runner.Up(t.Context(), "002"); err != nil {
+	if err := runner.Up(t.Context(), "003"); err != nil {
 		t.Fatalf("apply builder migrations: %v", err)
 	}
 	if err := cleanBuilderIntegrationRows(t.Context(), db); err != nil {
@@ -1837,7 +1837,7 @@ func TestMySQLBuilderServiceSavesAndClonesPersonalTemplateAtomically(t *testing.
 	db := builderIntegrationDB(t)
 	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
 	stored := createIntegrationDocument(t, transactions, "task10_personal")
-	now := stored.UpdatedAt.Add(time.Minute)
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	saveService, err := builderapp.NewService(transactions, integrationClock{now}, &integrationIDGenerator{values: []string{"btpl_task10_personal", "btplv_task10_v1"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
@@ -1857,13 +1857,15 @@ func TestMySQLBuilderServiceSavesAndClonesPersonalTemplateAtomically(t *testing.
 		t.Fatalf("template versions=%d err=%v", versionCount, err)
 	}
 
-	cloneIDs := []string{"project_task10_clone", "bdoc_task10_clone", "bpage_task10_clone", "bnode_task10_root", "bnode_task10_section", "bnode_task10_container", "bnode_task10_hero"}
+	cloneIDs := []string{"bcrec_task10_clone", "bcrec_task10_token", "project_task10_clone", "bdoc_task10_clone", "bpage_task10_clone", "bnode_task10_root", "bnode_task10_section", "bnode_task10_container", "bnode_task10_hero"}
 	cloneService, err := builderapp.NewService(transactions, integrationClock{now.Add(time.Minute)}, &integrationIDGenerator{values: cloneIDs}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
 	version := uint64(1)
 	cloneRequest := builderapp.CloneTemplateRequest{TemplateID: first.TemplateID, TemplateVersion: &version, ProjectName: "Clone", ProjectDescription: "exact", StackJSON: json.RawMessage(`{"runtime":"vue"}`), FeaturesJSON: json.RawMessage(`{"cms":true}`), VariablesJSON: json.RawMessage(`{"brand":"blue"}`), ProjectStatus: "draft"}
+	cloneRequest.IdempotencyKey = "task10-clone"
+	cloneRequest.RequestFingerprint, _ = builderapp.CloneTemplateRequestFingerprint(cloneRequest)
 	clone, err := cloneService.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), cloneRequest)
 	if err != nil {
 		t.Fatal(err)
@@ -1873,11 +1875,13 @@ func TestMySQLBuilderServiceSavesAndClonesPersonalTemplateAtomically(t *testing.
 		t.Fatalf("persisted clone=%#v err=%v", persisted, err)
 	}
 
-	rollbackIDs := []string{"project_task10_rollback", clone.Document.Document.ID, "bpage_task10_rollback", "bnode_task10_rollback_root", "bnode_task10_rollback_section", "bnode_task10_rollback_container", "bnode_task10_rollback_hero"}
+	rollbackIDs := []string{"bcrec_task10_rollback", "bcrec_task10_rollback_token", "project_task10_rollback", clone.Document.Document.ID, "bpage_task10_rollback", "bnode_task10_rollback_root", "bnode_task10_rollback_section", "bnode_task10_rollback_container", "bnode_task10_rollback_hero"}
 	rollbackService, err := builderapp.NewService(transactions, integrationClock{now.Add(2 * time.Minute)}, &integrationIDGenerator{values: rollbackIDs}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
+	cloneRequest.IdempotencyKey = "task10-rollback"
+	cloneRequest.RequestFingerprint, _ = builderapp.CloneTemplateRequestFingerprint(cloneRequest)
 	if _, err := rollbackService.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), cloneRequest); err == nil {
 		t.Fatal("clone collision unexpectedly succeeded")
 	}
@@ -1921,7 +1925,9 @@ func TestMySQLBuilderCloneRejectsLegacyRawWithoutMutatingTemplateSnapshot(t *tes
 	}
 
 	requested := uint64(1)
-	_, err = service.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), builderapp.CloneTemplateRequest{TemplateID: version.TemplateID, TemplateVersion: &requested, ProjectName: "Rejected", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft"})
+	cloneRequest := builderapp.CloneTemplateRequest{TemplateID: version.TemplateID, TemplateVersion: &requested, ProjectName: "Rejected", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft", IdempotencyKey: "task10-legacy-rejected"}
+	cloneRequest.RequestFingerprint, _ = builderapp.CloneTemplateRequestFingerprint(cloneRequest)
+	_, err = service.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), cloneRequest)
 	if !errors.Is(err, builderapp.ErrValidation) || !strings.Contains(err.Error(), "migrate raw template version") {
 		t.Fatalf("legacy template did not reach raw migration boundary: %v", err)
 	}
@@ -1933,6 +1939,72 @@ func TestMySQLBuilderCloneRejectsLegacyRawWithoutMutatingTemplateSnapshot(t *tes
 	var projectCount int
 	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM yk_projects WHERE name='Rejected'`).Scan(&projectCount); err != nil || projectCount != 0 {
 		t.Fatalf("rejected clone persisted project=%d err=%v", projectCount, err)
+	}
+}
+
+func TestMySQLBuilderTemplateCloneConcurrentExactReplayCreatesOnce(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "task10_clone_concurrent")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	seed, err := builderapp.NewService(transactions, integrationClock{now}, &integrationIDGenerator{values: []string{"btpl_task10_clone_concurrent", "btplv_task10_clone_concurrent"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := seed.SavePersonalTemplate(t.Context(), builderapp.NewActor("user_test", nil), builderapp.SavePersonalTemplateRequest{DocumentID: stored.Document.ID, BaseRevision: 0, Name: "Concurrent Clone", Slug: "task10-clone-concurrent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	number := uint64(1)
+	request := builderapp.CloneTemplateRequest{TemplateID: version.TemplateID, TemplateVersion: &number, ProjectName: "Concurrent Clone Result", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft", IdempotencyKey: "task10-concurrent-clone"}
+	request.RequestFingerprint, _ = builderapp.CloneTemplateRequestFingerprint(request)
+	makeService := func(suffix string) *builderapp.Service {
+		ids := []string{"bcrec_" + suffix, "bcrec_token_" + suffix, "project_" + suffix, "bdoc_" + suffix, "bpage_" + suffix, "bnode_root_" + suffix, "bnode_section_" + suffix, "bnode_container_" + suffix, "bnode_hero_" + suffix}
+		service, serviceErr := builderapp.NewService(transactions, integrationClock{now.Add(time.Minute)}, &integrationIDGenerator{values: ids}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+		if serviceErr != nil {
+			t.Fatal(serviceErr)
+		}
+		return service
+	}
+	type outcome struct {
+		result builderapp.CloneTemplateResult
+		err    error
+	}
+	start := make(chan struct{})
+	outcomes := make(chan outcome, 2)
+	for _, service := range []*builderapp.Service{makeService("clone_owner_a"), makeService("clone_owner_b")} {
+		go func(service *builderapp.Service) {
+			<-start
+			result, cloneErr := service.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), request)
+			outcomes <- outcome{result, cloneErr}
+		}(service)
+	}
+	close(start)
+	var winner builderapp.CloneTemplateResult
+	for range 2 {
+		current := <-outcomes
+		if current.err == nil {
+			winner = current.result
+		} else if !errors.Is(current.err, builderapp.ErrRequestInProgress) {
+			t.Fatalf("concurrent clone error=%v", current.err)
+		}
+	}
+	if winner.Project.ID == "" {
+		t.Fatal("concurrent clone produced no owner result")
+	}
+	replay, err := makeService("clone_replay").CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), request)
+	if err != nil || replay.Project.ID != winner.Project.ID || replay.Document.Document.ID != winner.Document.Document.ID || !bytes.Equal(replay.Response.JSON, winner.Response.JSON) {
+		t.Fatalf("replay=%#v winner=%#v err=%v", replay, winner, err)
+	}
+	changed := request
+	changed.ProjectName = "Changed"
+	changed.RequestFingerprint, _ = builderapp.CloneTemplateRequestFingerprint(changed)
+	if _, err := makeService("clone_changed").CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), changed); !errors.Is(err, builderapp.ErrIdempotencyKeyReused) {
+		t.Fatalf("changed payload error=%v", err)
+	}
+	var projects, documents, receipts int
+	if err := db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM yk_projects WHERE name='Concurrent Clone Result'),(SELECT COUNT(*) FROM yk_builder_documents WHERE source_template_id=?),(SELECT COUNT(*) FROM yk_builder_creation_receipts WHERE actor_id='user_test' AND operation_scope='template_clone' AND idempotency_key='task10-concurrent-clone' AND status='completed')`, version.TemplateID).Scan(&projects, &documents, &receipts); err != nil || projects != 1 || documents != 1 || receipts != 1 {
+		t.Fatalf("counts projects=%d documents=%d receipts=%d err=%v", projects, documents, receipts, err)
 	}
 }
 

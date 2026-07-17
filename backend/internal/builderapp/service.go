@@ -23,6 +23,7 @@ const (
 	pageIDPrefix            = "bpage_"
 	nodeIDPrefix            = "bnode_"
 	receiptIDPrefix         = "brec_"
+	creationReceiptIDPrefix = "bcrec_"
 
 	adminPermission          = "settings.manage"
 	templatesWritePermission = "templates.write"
@@ -381,7 +382,7 @@ func (service *Service) actorCanAccessProject(actor Actor, project StoredProject
 
 func (service *Service) newID(prefix string) (string, error) {
 	switch prefix {
-	case documentIDPrefix, versionIDPrefix, templateIDPrefix, templateVersionIDPrefix, projectIDPrefix, pageIDPrefix, nodeIDPrefix, receiptIDPrefix:
+	case documentIDPrefix, versionIDPrefix, templateIDPrefix, templateVersionIDPrefix, projectIDPrefix, pageIDPrefix, nodeIDPrefix, receiptIDPrefix, creationReceiptIDPrefix:
 	default:
 		return "", fmt.Errorf("unsupported builder ID prefix %q: %w", prefix, ErrInvalidArgument)
 	}
@@ -390,7 +391,7 @@ func (service *Service) newID(prefix string) (string, error) {
 		return "", fmt.Errorf("generate builder ID: %w", err)
 	}
 	if !strings.HasPrefix(id, prefix) || len(id) == len(prefix) || !ValidRepositoryID(id) {
-		return "", fmt.Errorf("generated builder ID has invalid prefix: %w", ErrInvalidArgument)
+		return "", fmt.Errorf("generated builder ID %q for %s has invalid prefix: %w", id, prefix, ErrInvalidArgument)
 	}
 	return id, nil
 }

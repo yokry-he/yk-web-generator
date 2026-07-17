@@ -373,7 +373,7 @@ func TestAllRouteOutputsRejectCrossResourceMirrors(t *testing.T) {
 		}},
 		{name: "list template filter mirror", method: http.MethodGet, path: "/api/builder/templates?kind=personal", mutate: func(*fakeService) {}},
 		{name: "list template cursor", method: http.MethodGet, path: "/api/builder/templates", mutate: func(service *fakeService) { service.templates.NextCursor = "not allowed!" }},
-		{name: "clone project document mirror", method: http.MethodPost, path: "/api/builder/templates/btpl_api/clone", body: `{"versionNumber":1,"projectName":"Clone"}`, mutate: func(service *fakeService) { service.clone.Document.Document.ProjectID = "project_other" }},
+		{name: "clone project document mirror", method: http.MethodPost, path: "/api/builder/templates/btpl_api/clone", body: `{"versionNumber":1,"projectName":"Clone"}`, headers: map[string]string{"Idempotency-Key": "clone-mirror"}, mutate: func(service *fakeService) { service.clone.Document.Document.ProjectID = "project_other" }},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -436,7 +436,7 @@ func TestExactRoutesMethodsDTOsFiltersAndActorSource(t *testing.T) {
 		{name: "restore", method: http.MethodPost, path: "/api/builder/documents/bdoc_api/versions/bver_api/restore", body: `{"baseRevision":0}`, headers: map[string]string{"If-Match": `"builder-bdoc_api-r0"`}, call: "restoreVersion", status: http.StatusOK},
 		{name: "save template", method: http.MethodPost, path: "/api/builder/documents/bdoc_api/templates", body: `{"name":"Mine","slug":"mine","description":"personal","baseRevision":0}`, headers: map[string]string{"If-Match": `"builder-bdoc_api-r0"`}, call: "saveTemplate", status: http.StatusCreated},
 		{name: "list templates", method: http.MethodGet, path: "/api/builder/templates?kind=official&status=published&templatePackageId=personal-site&limit=20&cursor=opaque", call: "listTemplates", status: http.StatusOK},
-		{name: "clone template", method: http.MethodPost, path: "/api/builder/templates/btpl_api/clone", body: `{"versionNumber":1,"projectName":"Clone","projectDescription":"copy"}`, call: "cloneTemplate", status: http.StatusCreated},
+		{name: "clone template", method: http.MethodPost, path: "/api/builder/templates/btpl_api/clone", body: `{"versionNumber":1,"projectName":"Clone","projectDescription":"copy"}`, headers: map[string]string{"Idempotency-Key": "clone-route"}, call: "cloneTemplate", status: http.StatusCreated},
 	}
 	for _, route := range routes {
 		t.Run(route.name, func(t *testing.T) {
@@ -506,6 +506,8 @@ func TestRequestValidationAndTemplateFiltersFailClosed(t *testing.T) {
 		{name: "missing zero revision presence", method: http.MethodPost, path: "/api/builder/documents/bdoc_api/versions", body: `{"label":"v1"}`, headers: map[string]string{"If-Match": `"builder-bdoc_api-r0"`}, code: "invalid_request"},
 		{name: "bad idempotency grammar", method: http.MethodPost, path: "/api/builder/documents/bdoc_api/commands", body: `{"baseRevision":0,"commands":[{"type":"ApplyTheme","themeId":"theme-midnight"}]}`, headers: map[string]string{"If-Match": `"builder-bdoc_api-r0"`, "Idempotency-Key": "Upper"}, code: "invalid_idempotency_key"},
 		{name: "commands over limit", method: http.MethodPost, path: "/api/builder/documents/bdoc_api/commands", body: commandBody(101), headers: map[string]string{"If-Match": `"builder-bdoc_api-r0"`, "Idempotency-Key": "commands-limit"}, code: "limit_exceeded", status: http.StatusUnprocessableEntity},
+		{name: "clone unknown field", method: http.MethodPost, path: "/api/builder/templates/btpl_api/clone", body: `{"versionNumber":1,"projectName":"Clone","unknown":true}`, headers: map[string]string{"Idempotency-Key": "clone-unknown"}, code: "unknown_field"},
+		{name: "clone trailing json", method: http.MethodPost, path: "/api/builder/templates/btpl_api/clone", body: `{"versionNumber":1,"projectName":"Clone"}{}`, headers: map[string]string{"Idempotency-Key": "clone-trailing"}, code: "multiple_json_values"},
 		{name: "bad template kind", method: http.MethodGet, path: "/api/builder/templates?kind=marketplace", code: "invalid_filter"},
 		{name: "unknown filter", method: http.MethodGet, path: "/api/builder/templates?ownerId=attacker", code: "invalid_filter"},
 		{name: "query on non-list route", method: http.MethodGet, path: "/api/builder/documents/bdoc_api?limit=1", code: "invalid_query"},
@@ -532,6 +534,51 @@ func TestRequestValidationAndTemplateFiltersFailClosed(t *testing.T) {
 				t.Fatalf("service called: %v", service.calls)
 			}
 		})
+	}
+}
+
+func TestCloneTemplateRequiresExactlyOneIdempotencyKey(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		values []string
+		code   string
+	}{
+		{name: "missing", code: "idempotency_key_required"},
+		{name: "repeated", values: []string{"clone-one", "clone-two"}, code: "invalid_idempotency_key"},
+		{name: "comma combined", values: []string{"clone-one,clone-two"}, code: "invalid_idempotency_key"},
+		{name: "whitespace", values: []string{" clone-one"}, code: "invalid_idempotency_key"},
+		{name: "invalid", values: []string{"Upper"}, code: "invalid_idempotency_key"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service := newFakeService()
+			handler := newTestHandler(t, service, "builder.edit")
+			request := httptest.NewRequest(http.MethodPost, "/api/builder/templates/btpl_api/clone", strings.NewReader(`{"versionNumber":1,"projectName":"Clone"}`))
+			request.Header.Set("Authorization", "Bearer valid")
+			for _, value := range test.values {
+				request.Header.Add("Idempotency-Key", value)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			assertError(t, response, http.StatusBadRequest, test.code)
+			if len(service.calls) != 0 {
+				t.Fatalf("service called: %v", service.calls)
+			}
+		})
+	}
+}
+
+func TestCloneTemplateExactReplayPreservesStatusBodyAndETag(t *testing.T) {
+	service := newFakeService()
+	handler := newTestHandler(t, service, "builder.edit")
+	call := func() *httptest.ResponseRecorder {
+		return perform(handler, http.MethodPost, "/api/builder/templates/btpl_api/clone", `{"versionNumber":1,"projectName":"Clone","projectDescription":"copy"}`, map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "clone-exact"})
+	}
+	first, replay := call(), call()
+	if first.Code != replay.Code || first.Body.String() != replay.Body.String() || first.Header().Get("ETag") != replay.Header().Get("ETag") {
+		t.Fatalf("first=%d/%q/%s replay=%d/%q/%s", first.Code, first.Body.String(), first.Header().Get("ETag"), replay.Code, replay.Body.String(), replay.Header().Get("ETag"))
+	}
+	if service.lastClone.IdempotencyKey != "clone-exact" || len(service.lastClone.RequestFingerprint) != 64 {
+		t.Fatalf("clone request lacks key/fingerprint: %#v", service.lastClone)
 	}
 }
 

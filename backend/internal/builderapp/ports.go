@@ -30,6 +30,9 @@ type Store interface {
 	ReserveReceipt(context.Context, ReceiptReservation) (ReceiptReservationResult, error)
 	LockReceipt(context.Context, string, string) (CommandReceipt, error)
 	CompleteReceipt(context.Context, CommandReceipt) error
+	ReserveCreationReceipt(context.Context, CreationReceiptReservation) (CreationReceiptReservationResult, error)
+	LockCreationReceipt(context.Context, string, string, string) (CreationReceipt, error)
+	CompleteCreationReceipt(context.Context, CreationReceipt) error
 	CreateVersion(context.Context, StoredVersion) error
 	ListVersions(context.Context, string, PageRequest) ([]VersionSummary, error)
 	GetVersion(context.Context, string, string) (StoredVersion, error)

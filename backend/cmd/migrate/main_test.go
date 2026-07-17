@@ -45,7 +45,7 @@ func TestRunCLIRejectsInvalidSyntaxBeforeOpeningDatabase(t *testing.T) {
 }
 
 func TestRunCLIDownRequiresExactConfirmation(t *testing.T) {
-	for _, confirmation := range []string{"", "001", " 002 ", "true"} {
+	for _, confirmation := range []string{"", "001", "002", " 003 ", "true"} {
 		var stdout, stderr bytes.Buffer
 		opened := false
 		code := runCLIWithRunner(context.Background(), []string{"down", "--to", "001"}, func(key string) string {
@@ -55,7 +55,7 @@ func TestRunCLIDownRequiresExactConfirmation(t *testing.T) {
 			return ""
 		}, &stdout, &stderr,
 			func(context.Context, storage.MySQLConfig) (*sql.DB, error) { opened = true; return nil, nil }, nil)
-		if code != 2 || opened || !strings.Contains(stderr.String(), "CONFIRM_DESTRUCTIVE_MIGRATION=002") {
+		if code != 2 || opened || !strings.Contains(stderr.String(), "CONFIRM_DESTRUCTIVE_MIGRATION=003") {
 			t.Fatalf("confirmation=%q code=%d opened=%v stderr=%q", confirmation, code, opened, stderr.String())
 		}
 	}
@@ -70,9 +70,9 @@ func TestRunCLIStatusVerifyUpAndDownCallRunner(t *testing.T) {
 		wantOutput string
 	}{
 		{"status", []string{"status"}, "", "status", "001\tprivate_asset_model\tapplied"},
-		{"verify", []string{"verify", "--to", "002"}, "", "verify:002", "verified migration target 002"},
-		{"up", []string{"up", "--to", "002"}, "", "up:002", "up migration target 002 completed"},
-		{"down", []string{"down", "--to", "001"}, "002", "down:001", "down migration target 001 completed"},
+		{"verify", []string{"verify", "--to", "003"}, "", "verify:003", "verified migration target 003"},
+		{"up", []string{"up", "--to", "003"}, "", "up:003", "up migration target 003 completed"},
+		{"down", []string{"down", "--to", "001"}, "003", "down:001", "down migration target 001 completed"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			db := openNoopDB(t)
