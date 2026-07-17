@@ -789,6 +789,94 @@ describe('builder API client', () => {
     })
   })
 
+  it('rejects extra keys on a version page response', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(
+      { versions: [], unexpected: true },
+      { headers: { 'X-Request-ID': 'req_version_page_extra' } },
+    )))
+
+    await expect(
+      createBuilderApiClient(() => 'token').listVersions('bdoc_api'),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_version_page_extra',
+    })
+  })
+
+  it('rejects a summary item carrying the stored-version document field', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(
+      { versions: [storedVersionBody()] },
+      { headers: { 'X-Request-ID': 'req_version_summary_extra' } },
+    )))
+
+    await expect(
+      createBuilderApiClient(() => 'token').listVersions('bdoc_api'),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_version_summary_extra',
+    })
+  })
+
+  it('rejects extra keys on a stored version response', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(
+      { ...storedVersionBody(), unexpected: true },
+      { status: 201, headers: { 'X-Request-ID': 'req_stored_version_extra' } },
+    )))
+
+    await expect(
+      createBuilderApiClient(() => 'token').createVersion(
+        'bdoc_api', { baseRevision: 0 }, 'builder-bdoc_api-r0',
+      ),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_stored_version_extra',
+    })
+  })
+
+  it('rejects a created version whose source revision differs from the request baseline', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(
+      {
+        ...storedVersionBody(),
+        sourceRevision: 1,
+        document: { ...document(), revision: 1 },
+      },
+      { status: 201, headers: { 'X-Request-ID': 'req_version_source_mismatch' } },
+    )))
+
+    await expect(
+      createBuilderApiClient(() => 'token').createVersion(
+        'bdoc_api', { baseRevision: 0 }, 'builder-bdoc_api-r0',
+      ),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: 'req_version_source_mismatch',
+    })
+  })
+
+  it.each([
+    ['does not advance', 0],
+    ['skips a revision', 2],
+  ])('rejects a restore response that %s', async (_label, responseRevision) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(
+      documentBody(responseRevision),
+      {
+        headers: {
+          ETag: `"builder-bdoc_api-r${responseRevision}"`,
+          'X-Request-ID': `req_restore_revision_${responseRevision}`,
+        },
+      },
+    )))
+
+    await expect(
+      createBuilderApiClient(() => 'token').restoreVersion(
+        'bdoc_api', 'bver_api', { baseRevision: 0 }, 'builder-bdoc_api-r0',
+      ),
+    ).rejects.toMatchObject({
+      code: 'invalid_success_response',
+      requestId: `req_restore_revision_${responseRevision}`,
+    })
+  })
+
   it('rejects a Builder document with malformed nested settings', async () => {
     const validDocument = document()
     const malformed = {

@@ -437,9 +437,14 @@ function isCloneBody(value: unknown): boolean {
   )
 }
 
-function isVersionSummary(value: unknown): value is VersionSummary {
+const versionSummaryRequiredKeys = [
+  'id', 'documentId', 'versionNumber', 'sourceRevision', 'schemaVersion',
+  'contentSha256', 'createdAt',
+] as const
+const versionSummaryOptionalKeys = ['label', 'description', 'createdBy'] as const
+
+function hasVersionSummaryFields(value: Record<string, unknown>): boolean {
   return (
-    isRecord(value) &&
     isRepositoryId(value.id) &&
     isRepositoryId(value.documentId) &&
     isPositiveSafeInteger(value.versionNumber) &&
@@ -454,10 +459,20 @@ function isVersionSummary(value: unknown): value is VersionSummary {
   )
 }
 
+function isVersionSummary(value: unknown): value is VersionSummary {
+  return isRecord(value)
+    && hasOnlyKeys(value, versionSummaryRequiredKeys, versionSummaryOptionalKeys)
+    && hasVersionSummaryFields(value)
+}
+
 function isStoredVersionBody(
   value: unknown,
 ): value is Omit<StoredVersion, 'requestId'> {
-  if (!isRecord(value) || !isVersionSummary(value)) return false
+  if (!isRecord(value) || !hasOnlyKeys(
+    value,
+    [...versionSummaryRequiredKeys, 'document'],
+    versionSummaryOptionalKeys,
+  ) || !hasVersionSummaryFields(value)) return false
   const document = value.document
   return (
     isBuilderDocument(document) &&
@@ -472,6 +487,7 @@ function isVersionPageBody(
 ): value is Omit<VersionPage, 'requestId'> {
   return (
     isRecord(value) &&
+    hasOnlyKeys(value, ['versions'], ['nextCursor']) &&
     Array.isArray(value.versions) &&
     value.versions.every(isVersionSummary) &&
     (value.nextCursor === undefined || typeof value.nextCursor === 'string')
@@ -538,8 +554,12 @@ function clonedDocumentBody(
 function isStoredVersionForDocument(
   value: unknown,
   documentId: string,
+  sourceRevision: number,
 ): boolean {
-  return isStoredVersionBody(value) && value.documentId === documentId
+  return isStoredVersionBody(value)
+    && value.documentId === documentId
+    && value.sourceRevision === sourceRevision
+    && value.document.revision === sourceRevision
 }
 
 function isVersionPageForDocument(
@@ -779,7 +799,7 @@ export function createBuilderApiClient(
           requestEtagDocumentId: documentId,
           requestEtagRevision: payload.baseRevision,
           validateBody: (value) =>
-            isStoredVersionForDocument(value, documentId),
+            isStoredVersionForDocument(value, documentId, payload.baseRevision),
         },
       )
       return { ...result.body, requestId: result.requestId }
@@ -813,7 +833,8 @@ export function createBuilderApiClient(
           requestEtagDocumentId: documentId,
           requestEtagRevision: payload.baseRevision,
           requireEtag: true,
-          validateBody: isDocumentBody,
+          validateBody: (value) => isDocumentBody(value)
+            && value.revision === payload.baseRevision + 1,
           responseEtagDocumentId: documentId,
           responseDocument: directDocumentBody,
         },
