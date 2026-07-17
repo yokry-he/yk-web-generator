@@ -72,6 +72,11 @@ export interface PersonalSiteCatalog {
   effects: PersonalEffectDescriptor[]
 }
 
+export interface PersonalSiteCatalogValidationContext {
+  knownComponentIds: ReadonlySet<string>
+  allowedEffectsByComponent: ReadonlyMap<string, readonly string[]>
+}
+
 const CATALOG_FIELDS = [
   'packageId',
   'packageVersion',
@@ -159,13 +164,39 @@ function nonEmptyString(value: unknown, context: string): asserts value is strin
 }
 
 function exactStringArray(value: unknown, context: string): string[] {
-  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string' && item.trim() !== '')) {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) {
     throw new Error(`${context} must be an array of non-empty strings`)
   }
-  if (new Set(value).size !== value.length) {
+  let descriptors: Record<string, PropertyDescriptor>
+  let keys: (string | symbol)[]
+  try {
+    descriptors = Object.getOwnPropertyDescriptors(value)
+    keys = Reflect.ownKeys(value)
+  } catch {
+    throw new Error(`${context} cannot be inspected safely`)
+  }
+  const output: string[] = []
+  for (const key of keys) {
+    if (key === 'length') continue
+    if (typeof key !== 'string' || !/^(0|[1-9]\d*)$/.test(key) || Number(key) >= value.length) {
+      throw new Error(`${context} has an invalid index`)
+    }
+    const descriptor = descriptors[key]!
+    if (!Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true) {
+      throw new Error(`${context}[${key}] must be an enumerable data property`)
+    }
+    if (typeof descriptor.value !== 'string' || descriptor.value.trim() === '') {
+      throw new Error(`${context} must be an array of non-empty strings`)
+    }
+    output[Number(key)] = descriptor.value
+  }
+  if (Object.keys(output).length !== value.length) {
+    throw new Error(`${context} must be a dense array`)
+  }
+  if (new Set(output).size !== output.length) {
     throw new Error(`${context} contains duplicate IDs`)
   }
-  return value
+  return output
 }
 
 function uniqueId(id: string, ids: Set<string>, context: string): void {
@@ -175,16 +206,44 @@ function uniqueId(id: string, ids: Set<string>, context: string): void {
 
 /**
  * Fails closed when package metadata drifts from the trusted catalog protocol.
- * Component references are checked when the caller supplies its registry IDs;
- * this keeps the catalog independent of the editor core during bootstrapping.
+ * Callers must provide the complete component/effect contract so compatibility
+ * is always checked in both directions during package bootstrapping.
  */
 export function validatePersonalSiteCatalog(
   value: unknown,
-  knownComponentIds: ReadonlySet<string>,
-  allowedEffectsByComponent?: ReadonlyMap<string, readonly string[]>,
+  context: PersonalSiteCatalogValidationContext,
 ): asserts value is PersonalSiteCatalog {
-  if (knownComponentIds === undefined || knownComponentIds === null) {
-    throw new Error('personal-site catalog requires component registry IDs')
+  if (context === undefined || context === null) {
+    throw new Error('personal-site catalog requires a validation context')
+  }
+  exactRecord(
+    context,
+    ['knownComponentIds', 'allowedEffectsByComponent'],
+    'personal-site catalog validation context',
+  )
+  if (!(context.knownComponentIds instanceof Set) || Object.getPrototypeOf(context.knownComponentIds) !== Set.prototype) {
+    throw new Error('personal-site catalog validation context requires knownComponentIds Set')
+  }
+  if (!(context.allowedEffectsByComponent instanceof Map) || Object.getPrototypeOf(context.allowedEffectsByComponent) !== Map.prototype) {
+    throw new Error('personal-site catalog validation context requires allowedEffectsByComponent Map')
+  }
+  const knownComponentIds = context.knownComponentIds
+  for (const componentId of knownComponentIds) {
+    nonEmptyString(componentId, 'known component ID')
+    if (!context.allowedEffectsByComponent.has(componentId)) {
+      throw new Error(`missing effect contract for component ${componentId}`)
+    }
+  }
+  const allowedEffectsByComponent = new Map<string, string[]>()
+  for (const [componentId, allowedEffects] of context.allowedEffectsByComponent) {
+    nonEmptyString(componentId, 'component effect contract ID')
+    if (!knownComponentIds.has(componentId)) {
+      throw new Error(`component effect contract references unknown component ${componentId}`)
+    }
+    allowedEffectsByComponent.set(
+      componentId,
+      exactStringArray(allowedEffects, `component ${componentId} allowedEffects`),
+    )
   }
   exactRecord(value, CATALOG_FIELDS, 'personal-site catalog')
   if (value.packageId !== 'personal-site') {
@@ -239,14 +298,9 @@ export function validatePersonalSiteCatalog(
       if (!knownComponentIds.has(componentId)) {
         throw new Error(`effect ${entry.id} references unknown component ${componentId}`)
       }
-      if (allowedEffectsByComponent !== undefined) {
-        if (!allowedEffectsByComponent.has(componentId)) {
-          throw new Error(`missing effect contract for component ${componentId}`)
-        }
-        const allowedEffects = allowedEffectsByComponent.get(componentId)!
-        if (!allowedEffects.includes(entry.id)) {
-          throw new Error(`component ${componentId} does not allow effect ${entry.id}`)
-        }
+      const allowedEffects = allowedEffectsByComponent.get(componentId)!
+      if (!allowedEffects.includes(entry.id)) {
+        throw new Error(`component ${componentId} does not allow effect ${entry.id}`)
       }
     }
     const conflicts = exactStringArray(entry.conflicts, `effect ${entry.id} conflicts`)
@@ -262,22 +316,17 @@ export function validatePersonalSiteCatalog(
     }
   }
 
-  if (allowedEffectsByComponent !== undefined) {
-    const effectsById = new Map(
-      value.effects.map((effect) => [effect.id, effect] as const),
-    )
-    for (const [componentId, allowedEffects] of allowedEffectsByComponent) {
-      if (!knownComponentIds.has(componentId)) {
-        throw new Error(`component effect contract references unknown component ${componentId}`)
+  const effectsById = new Map(
+    value.effects.map((effect) => [effect.id, effect] as const),
+  )
+  for (const [componentId, allowedEffects] of allowedEffectsByComponent) {
+    for (const effectId of allowedEffects) {
+      const effect = effectsById.get(effectId)
+      if (effect === undefined) {
+        throw new Error(`component ${componentId} allows unknown catalog effect ${effectId}`)
       }
-      for (const effectId of allowedEffects) {
-        const effect = effectsById.get(effectId)
-        if (effect === undefined) {
-          throw new Error(`component ${componentId} allows unknown catalog effect ${effectId}`)
-        }
-        if (!effect.compatibleComponents.includes(componentId)) {
-          throw new Error(`effect ${effectId} does not declare compatible component ${componentId}`)
-        }
+      if (!effect.compatibleComponents.includes(componentId)) {
+        throw new Error(`effect ${effectId} does not declare compatible component ${componentId}`)
       }
     }
   }

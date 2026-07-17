@@ -90,6 +90,38 @@
       }
     },
     {
+      "name": "dynamic business keys named like prototype fields",
+      "valid": true,
+      "descriptor": {
+        "type": "content.dynamic-business-keys",
+        "version": 1,
+        "nodeKind": "component",
+        "allowedParents": [],
+        "slots": {
+          "__proto__": { "accepts": [], "min": 0 },
+          "constructor": { "accepts": [], "min": 0 },
+          "prototype": { "accepts": [], "min": 0 }
+        },
+        "defaultProps": {
+          "__proto__": true,
+          "constructor": false,
+          "prototype": true
+        },
+        "propertySchemas": {
+          "__proto__": { "kind": "boolean" },
+          "constructor": { "kind": "boolean" },
+          "prototype": { "kind": "boolean" }
+        },
+        "allowedEffects": [],
+        "accessibility": {
+          "label": "Dynamic business keys",
+          "requiresAltText": false,
+          "keyboardOperable": false
+        },
+        "performanceTier": 1
+      }
+    },
+    {
       "name": "missing descriptor field",
       "valid": false,
       "descriptor": {

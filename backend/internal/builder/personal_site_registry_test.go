@@ -103,6 +103,19 @@ func TestComponentRegistryMatchesCrossLanguageDescriptorPayloads(t *testing.T) {
 			if !testCase.Valid && err == nil {
 				t.Fatal("invalid descriptor accepted")
 			}
+			if testCase.Name == "dynamic business keys named like prototype fields" && err == nil {
+				for _, key := range []string{"__proto__", "constructor", "prototype"} {
+					if _, ok := descriptor.Slots[key]; !ok {
+						t.Fatalf("slot business key %q was not preserved", key)
+					}
+					if _, ok := descriptor.DefaultProps[key]; !ok {
+						t.Fatalf("default property business key %q was not preserved", key)
+					}
+					if _, ok := descriptor.PropertySchemas[key]; !ok {
+						t.Fatalf("property schema business key %q was not preserved", key)
+					}
+				}
+			}
 		})
 	}
 }

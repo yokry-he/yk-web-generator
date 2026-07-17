@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import sharedCases from '../../../../../../../backend/internal/builder/testdata/personal-site-component-cases.json'
+import sharedCasesJson from '../../../../../../../backend/internal/builder/testdata/personal-site-component-cases.json?raw'
 import {
   ComponentRegistry,
   createFixtureRegistry,
@@ -13,7 +13,28 @@ import {
   SEMANTIC_THEME_TOKENS,
   validatePersonalSiteCatalog,
   type PersonalSiteCatalog,
+  type PersonalSiteCatalogValidationContext,
 } from './types'
+
+interface SharedCases {
+  componentCases: Array<{
+    name: string
+    valid: boolean
+    errorCode?: string
+    props: BuilderNode['props']
+    effects: BuilderNode['effects']
+  }>
+  descriptorCases: Array<{
+    name: string
+    valid: boolean
+    descriptor: Record<string, unknown> & {
+      type?: string
+      slots?: Record<string, unknown>
+    }
+  }>
+}
+
+const sharedCases = JSON.parse(sharedCasesJson) as SharedCases
 
 function completeTokens(): Record<(typeof SEMANTIC_THEME_TOKENS)[number], string> {
   return Object.fromEntries(
@@ -52,11 +73,18 @@ function minimalCatalog(): PersonalSiteCatalog {
   }
 }
 
-const knownComponentIds = new Set(['content.hero'])
+function validationContext(
+  allowedEffects: readonly string[] = [],
+): PersonalSiteCatalogValidationContext {
+  return {
+    knownComponentIds: new Set(['content.hero']),
+    allowedEffectsByComponent: new Map([['content.hero', allowedEffects]]),
+  }
+}
 
 describe('personal-site catalog descriptors', () => {
   it('accepts an exact catalog with complete semantic tokens and references', () => {
-    expect(() => validatePersonalSiteCatalog(minimalCatalog(), knownComponentIds)).not.toThrow()
+    expect(() => validatePersonalSiteCatalog(minimalCatalog(), validationContext())).not.toThrow()
   })
 
   it('rejects package descriptors with incomplete themes or effect fallback', () => {
@@ -64,13 +92,13 @@ describe('personal-site catalog descriptors', () => {
     missingToken.themes[0]!.tokens = {
       colorCanvas: '#fff',
     } as PersonalSiteCatalog['themes'][number]['tokens']
-    expect(() => validatePersonalSiteCatalog(missingToken, knownComponentIds)).toThrow(
+    expect(() => validatePersonalSiteCatalog(missingToken, validationContext())).toThrow(
       'theme editorial-minimal is missing semantic token colorText',
     )
 
     const missingFallback = minimalCatalog()
     missingFallback.effects[0]!.fallback = ''
-    expect(() => validatePersonalSiteCatalog(missingFallback, knownComponentIds)).toThrow(
+    expect(() => validatePersonalSiteCatalog(missingFallback, validationContext())).toThrow(
       'effect scroll-reveal requires a fallback',
     )
   })
@@ -84,17 +112,17 @@ describe('personal-site catalog descriptors', () => {
   ])('rejects %s', (_label, mutate) => {
     const catalog = minimalCatalog()
     mutate(catalog)
-    expect(() => validatePersonalSiteCatalog(catalog, knownComponentIds)).toThrow()
+    expect(() => validatePersonalSiteCatalog(catalog, validationContext())).toThrow()
   })
 
   it('rejects unknown descriptor keys instead of silently accepting drift', () => {
     const catalog = minimalCatalog() as PersonalSiteCatalog & { unknown?: true }
     catalog.unknown = true
-    expect(() => validatePersonalSiteCatalog(catalog, knownComponentIds)).toThrow(/unknown field/i)
+    expect(() => validatePersonalSiteCatalog(catalog, validationContext())).toThrow(/unknown field/i)
   })
 
   it('fails closed when component registry IDs are unavailable', () => {
-    expect(() => validatePersonalSiteCatalog(minimalCatalog(), undefined as never)).toThrow(/component registry/i)
+    expect(() => validatePersonalSiteCatalog(minimalCatalog(), undefined as never)).toThrow(/validation context/i)
   })
 
   it('rejects effect references outside the supplied component registry', () => {
@@ -102,7 +130,7 @@ describe('personal-site catalog descriptors', () => {
     catalog.effects[0]!.compatibleComponents = ['content.missing']
 
     expect(() =>
-      validatePersonalSiteCatalog(catalog, new Set(['content.hero'])),
+      validatePersonalSiteCatalog(catalog, validationContext()),
     ).toThrow(
       'effect scroll-reveal references unknown component content.missing',
     )
@@ -111,25 +139,39 @@ describe('personal-site catalog descriptors', () => {
   it('enforces compatible effects in both catalog and component contracts', () => {
     const catalog = minimalCatalog()
     catalog.effects[0]!.compatibleComponents = ['content.hero']
-    const matching = new Map([['content.hero', ['scroll-reveal']]])
-    expect(() => validatePersonalSiteCatalog(catalog, knownComponentIds, matching)).not.toThrow()
+    expect(() => validatePersonalSiteCatalog(catalog, validationContext(['scroll-reveal']))).not.toThrow()
 
     expect(() => validatePersonalSiteCatalog(
       catalog,
-      knownComponentIds,
-      new Map(),
+      {
+        knownComponentIds: new Set(['content.hero']),
+        allowedEffectsByComponent: new Map(),
+      },
     )).toThrow(/missing effect contract for component content.hero/i)
 
     expect(() => validatePersonalSiteCatalog(
       catalog,
-      knownComponentIds,
-      new Map([['content.hero', []]]),
+      validationContext(),
     )).toThrow(/does not allow effect scroll-reveal/i)
 
     catalog.effects[0]!.compatibleComponents = []
-    expect(() => validatePersonalSiteCatalog(catalog, knownComponentIds, matching)).toThrow(
+    expect(() => validatePersonalSiteCatalog(catalog, validationContext(['scroll-reveal']))).toThrow(
       /effect scroll-reveal does not declare compatible component content.hero/i,
     )
+  })
+
+  it.each([
+    ['extra component', new Map([['content.hero', []], ['content.unknown', []]])],
+    ['duplicate effect', new Map([['content.hero', ['scroll-reveal', 'scroll-reveal']]])],
+    ['unknown effect', new Map([['content.hero', ['missing-effect']]])],
+    ['blank effect', new Map([['content.hero', ['']]])],
+    ['sparse effect list', new Map([['content.hero', new Array(1) as string[]]])],
+    ['invalid effect list', new Map([['content.hero', 'scroll-reveal' as never]])],
+  ])('rejects an incomplete or invalid component effect contract: %s', (_label, contract) => {
+    expect(() => validatePersonalSiteCatalog(minimalCatalog(), {
+      knownComponentIds: new Set(['content.hero']),
+      allowedEffectsByComponent: contract,
+    })).toThrow()
   })
 })
 
@@ -158,13 +200,28 @@ describe('personal-site component descriptor parity fixture', () => {
   it.each(sharedCases.descriptorCases)('descriptor parity: $name', (testCase) => {
     const registry = new ComponentRegistry()
     registry.registerEffect({ id: 'scroll-reveal', conflicts: [] })
+    const sourceSlotsPrototype = Object.getPrototypeOf(testCase.descriptor.slots!)
     const register = () => {
       registry.register(testCase.descriptor as unknown as ComponentDescriptor)
       registry.validateConfiguration()
     }
 
-    if (testCase.valid) expect(register).not.toThrow()
-    else expect(register).toThrow()
+    if (testCase.valid) {
+      expect(register).not.toThrow()
+      if (testCase.name === 'dynamic business keys named like prototype fields') {
+        const stored = registry.get('content.dynamic-business-keys', 1)!
+        expect(Object.getPrototypeOf(testCase.descriptor.slots!)).toBe(sourceSlotsPrototype)
+        expect(Object.getPrototypeOf(stored.slots)).toBeNull()
+        expect(Object.getPrototypeOf(stored.defaultProps)).toBeNull()
+        expect(Object.getPrototypeOf(stored.propertySchemas)).toBeNull()
+        for (const key of ['__proto__', 'constructor', 'prototype']) {
+          expect(Object.hasOwn(stored.slots, key)).toBe(true)
+          expect(Object.hasOwn(stored.defaultProps, key)).toBe(true)
+          expect(Object.hasOwn(stored.propertySchemas, key)).toBe(true)
+        }
+        expect(Object.getPrototypeOf(Object.prototype)).toBeNull()
+      }
+    } else expect(register).toThrow()
   })
 
   it('requires schema, effect, accessibility, and performance metadata', () => {

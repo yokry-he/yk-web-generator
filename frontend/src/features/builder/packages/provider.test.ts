@@ -67,17 +67,6 @@ function registerEditorCore(
   registry.register(core)
 }
 
-function dangerousDefaultProps(): Record<string, unknown> {
-  const value = Object.create(null) as Record<string, unknown>
-  Object.defineProperty(value, '__proto__', {
-    enumerable: true,
-    configurable: true,
-    writable: true,
-    value: 'polluted',
-  })
-  return value
-}
-
 function cyclicDefaultProps(): Record<string, unknown> {
   const value: Record<string, unknown> = {}
   value.self = value
@@ -293,17 +282,18 @@ describe('TemplatePackageProvider', () => {
     )
   })
 
-  it('distinguishes null-prototype and ordinary objects during agreement', () => {
-    expect(
-      () =>
-        new TemplatePackageProvider([
-          createValuePackage(nullPrototypeDefaultProps('same'), {
-            value: 'same',
-          }),
-        ]),
-    ).toThrow(
-      'Package value-package editor descriptor content.value@1 does not match registry content.value@1',
-    )
+  it('normalizes null-prototype and ordinary objects before agreement', () => {
+    const provider = new TemplatePackageProvider([
+      createValuePackage(nullPrototypeDefaultProps('same'), { value: 'same' }),
+    ])
+    const templatePackage = provider.require('value-package')
+
+    expect(Object.getPrototypeOf(
+      templatePackage.components.get('content.value', 1)!.defaultProps,
+    )).toBeNull()
+    expect(Object.getPrototypeOf(
+      templatePackage.editorComponents.get('content.value')!.defaultProps,
+    )).toBeNull()
   })
 
   it('accepts and preserves matching negative zero and null prototypes', () => {
@@ -385,7 +375,6 @@ describe('TemplatePackageProvider', () => {
       'non-plain object',
       () => ({ value: new (class NonPlainValue {})() }),
     ],
-    ['dangerous key', dangerousDefaultProps],
   ])('rejects %s in registry defaultProps with a stable error', (
     _case,
     createDefaultProps,
@@ -433,7 +422,6 @@ describe('TemplatePackageProvider', () => {
       'non-plain object',
       () => ({ value: new (class NonPlainValue {})() }),
     ],
-    ['dangerous key', dangerousDefaultProps],
   ])('rejects %s in editor descriptor defaultProps', (
     _case,
     createDefaultProps,

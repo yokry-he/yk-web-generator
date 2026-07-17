@@ -86,16 +86,16 @@ function exactDataRecord(
     throw new Error(`Invalid ${context}: expected a plain object`)
   }
 
-  const snapshot: Record<string, unknown> = Object.create(prototype)
+  const snapshot: Record<string, unknown> = Object.create(null)
   for (const key of keys) {
     if (typeof key !== 'string') throw new Error(`Invalid ${context}: symbol keys are not allowed`)
-    if (DANGEROUS_OBJECT_KEYS.has(key)) throw new Error(`Invalid ${context}: dangerous key ${key}`)
+    if (allowed !== undefined && DANGEROUS_OBJECT_KEYS.has(key)) throw new Error(`Invalid ${context}: dangerous key ${key}`)
     if (allowed !== undefined && !allowed.has(key)) throw new Error(`Invalid ${context}: unknown field ${key}`)
     const property = descriptors[key]!
     if (!Object.hasOwn(property, 'value') || property.enumerable !== true) {
       throw new Error(`Invalid ${context}.${key}: expected an enumerable data property`)
     }
-    snapshot[key] = property.value
+    defineOwnDataProperty(snapshot, key, property.value)
   }
   for (const field of required) {
     if (!Object.hasOwn(snapshot, field)) throw new Error(`Invalid ${context}: missing field ${field}`)
@@ -103,15 +103,23 @@ function exactDataRecord(
   return snapshot
 }
 
-function explicitRecord<T extends object>(source: object, fields: T): T {
-  const output = Object.create(Object.getPrototypeOf(source)) as T
+function defineOwnDataProperty(
+  target: object,
+  key: string,
+  value: unknown,
+): void {
+  Object.defineProperty(target, key, {
+    configurable: true,
+    enumerable: true,
+    writable: true,
+    value,
+  })
+}
+
+function explicitRecord<T extends object>(_source: object, fields: T): T {
+  const output = Object.create(null) as T
   for (const [key, value] of Object.entries(fields)) {
-    Object.defineProperty(output, key, {
-      configurable: true,
-      enumerable: true,
-      writable: true,
-      value,
-    })
+    defineOwnDataProperty(output, key, value)
   }
   return output
 }
@@ -253,12 +261,6 @@ function assertJsonCompatibleValue(value: unknown, context: string): void {
       if (typeof key !== 'string') {
         invalidDefaultProps(context, `${item.path} contains a symbol key`)
       }
-      if (DANGEROUS_OBJECT_KEYS.has(key)) {
-        invalidDefaultProps(
-          context,
-          `${item.path} contains dangerous key ${key}`,
-        )
-      }
       const property = descriptors[key]!
       if (!('value' in property) || property.enumerable !== true) {
         invalidDefaultProps(
@@ -377,7 +379,7 @@ function validatedComponentDescriptor(value: unknown): ComponentDescriptor {
     (parent) => `Duplicate allowed parent ${parent} for ${componentId}`,
   )
   const slotsSource = exactDataRecord(descriptor.slots, `slots for ${componentId}`, undefined)
-  const slots: Record<string, ComponentSlotDescriptor> = Object.create(Object.getPrototypeOf(slotsSource))
+  const slots: Record<string, ComponentSlotDescriptor> = Object.create(null)
   for (const [slotName, rawSlot] of Object.entries(slotsSource)) {
     if (!isNonEmptyString(slotName)) {
       throw new Error(`Invalid slot name for ${componentId}: expected a non-empty string`)
@@ -402,18 +404,22 @@ function validatedComponentDescriptor(value: unknown): ComponentDescriptor {
       )
     }
     const slot = explicitRecord(slotValue, { accepts, min: slotValue.min }) as ComponentSlotDescriptor
-    if (slotValue.max !== undefined) slot.max = slotValue.max
-    slots[slotName] = slot
+    if (slotValue.max !== undefined) defineOwnDataProperty(slot, 'max', slotValue.max)
+    defineOwnDataProperty(slots, slotName, slot)
   }
 
   const defaultPropsSource = exactDataRecord(descriptor.defaultProps, `defaultProps for ${componentId}`, undefined)
   assertJsonCompatibleValue(defaultPropsSource, componentId)
   const defaultProps = cloneJsonCompatibleValue(defaultPropsSource)
   const propertySchemaSource = exactDataRecord(descriptor.propertySchemas, `propertySchemas for ${componentId}`, undefined)
-  const propertySchemas: Record<string, ComponentPropertySchema> = Object.create(Object.getPrototypeOf(propertySchemaSource))
+  const propertySchemas: Record<string, ComponentPropertySchema> = Object.create(null)
   for (const [property, rawSchema] of Object.entries(propertySchemaSource)) {
     if (!isNonEmptyString(property)) throw new Error(`Invalid property name for ${componentId}`)
-    propertySchemas[property] = validatedPropertySchema(rawSchema, property, componentId)
+    defineOwnDataProperty(
+      propertySchemas,
+      property,
+      validatedPropertySchema(rawSchema, property, componentId),
+    )
   }
   for (const property of Object.keys(defaultProps)) {
     const schema = propertySchemas[property]
@@ -488,9 +494,6 @@ function jsonValuesEqual(left: unknown, right: unknown): boolean {
     ) {
       return false
     }
-    if (Object.getPrototypeOf(leftValue) !== Object.getPrototypeOf(rightValue)) {
-      return false
-    }
     if (Array.isArray(leftValue) && Array.isArray(rightValue)) {
       if (leftValue.length !== rightValue.length) {
         return false
@@ -530,9 +533,7 @@ function cloneJsonCompatibleValue<T>(value: T): T {
   const createContainer = (source: object): object =>
     Array.isArray(source)
       ? new Array(source.length)
-      : Object.create(
-          Object.getPrototypeOf(source) === null ? null : Object.prototype,
-        )
+      : Object.create(null)
 
   const root = createContainer(value)
   const clones = new WeakMap<object, object>([[value, root]])
@@ -625,32 +626,32 @@ export function cloneComponentDescriptor(
 function cloneDescriptor(
   descriptor: ComponentDescriptor,
 ): ComponentDescriptor {
-  const slots: Record<string, ComponentSlotDescriptor> = Object.create(Object.getPrototypeOf(descriptor.slots))
+  const slots: Record<string, ComponentSlotDescriptor> = Object.create(null)
   for (const [name, source] of Object.entries(descriptor.slots)) {
     const slot = explicitRecord(source, {
       accepts: [...source.accepts],
       min: source.min,
     }) as ComponentSlotDescriptor
-    if (source.max !== undefined) slot.max = source.max
-    slots[name] = slot
+    if (source.max !== undefined) defineOwnDataProperty(slot, 'max', source.max)
+    defineOwnDataProperty(slots, name, slot)
   }
-  const propertySchemas: Record<string, ComponentPropertySchema> = Object.create(Object.getPrototypeOf(descriptor.propertySchemas))
+  const propertySchemas: Record<string, ComponentPropertySchema> = Object.create(null)
   for (const [property, source] of Object.entries(descriptor.propertySchemas)) {
     switch (source.kind) {
       case 'text':
-        propertySchemas[property] = explicitRecord(source, { kind: 'text' as const, required: source.required, maxLength: source.maxLength })
+        defineOwnDataProperty(propertySchemas, property, explicitRecord(source, { kind: 'text' as const, required: source.required, maxLength: source.maxLength }))
         break
       case 'number':
-        propertySchemas[property] = explicitRecord(source, { kind: 'number' as const, min: source.min, max: source.max })
+        defineOwnDataProperty(propertySchemas, property, explicitRecord(source, { kind: 'number' as const, min: source.min, max: source.max }))
         break
       case 'boolean':
-        propertySchemas[property] = explicitRecord(source, { kind: 'boolean' as const })
+        defineOwnDataProperty(propertySchemas, property, explicitRecord(source, { kind: 'boolean' as const }))
         break
       case 'enum':
-        propertySchemas[property] = explicitRecord(source, { kind: 'enum' as const, values: [...source.values] })
+        defineOwnDataProperty(propertySchemas, property, explicitRecord(source, { kind: 'enum' as const, values: [...source.values] }))
         break
       case 'asset':
-        propertySchemas[property] = explicitRecord(source, { kind: 'asset' as const, kinds: [...source.kinds] })
+        defineOwnDataProperty(propertySchemas, property, explicitRecord(source, { kind: 'asset' as const, kinds: [...source.kinds] }))
         break
     }
   }
