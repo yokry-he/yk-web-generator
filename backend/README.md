@@ -141,16 +141,21 @@ metadata 验收当前 schema，只有 required 表、列、主键/索引、外�
 该版本尚未记账，`Down` 不会清理残留对象；必须人工修复或删除错误所指向的未记账对象，再重新执行
 `up`。迁移完成后应关闭 `ALLOW_PRIVATE_DB_MIGRATION`。
 
-### Builder repository 验证
+### Builder MySQL 完整矩阵验证
 
-Builder MySQL 集成测试默认跳过，且只允许连接名称以 `yk_test_builder_` 开头的专用库。
-运行会清理该专用库中的业务数据，因此还必须设置精确的破坏性测试确认值：
+Builder MySQL 集成测试默认跳过。文档化的统一配置只允许连接名称以 `yk_test_builder_`
+开头且后缀非空的专用库；migration roundtrip 另保留 `yk_test_migration_` 作为兼容前缀，
+但完整矩阵应使用下面同一个 `yk_test_builder_*` DSN。运行会删除该专用库中的表和业务数据，
+因此还必须设置精确的破坏性测试确认值，并且 MySQL 必须是 8.4.x：
 
 ```bash
 BUILDER_MYSQL_TEST_DSN='user:password@tcp(127.0.0.1:3306)/yk_test_builder_example?parseTime=true&charset=utf8mb4&multiStatements=true' \
 BUILDER_MYSQL_TEST_ALLOW_DESTRUCTIVE=builder-repository \
-go test ./backend/internal/storage -run MySQLBuilderRepository -v
+go test -count=1 ./backend/internal/storage -v
 ```
+
+该单一命令会在同一隔离库上运行 Builder repository/service 并发测试，以及迁移测试自身的
+`003 -> 002 -> 003`、`003 -> 001 -> 003` roundtrip、ledger、9 表恢复和失败清理合同。
 
 repository 把 Builder 聚合作为文档主行、按 `sort_order,id` 排序的页面行和独立页面修订号装配；
 持久化 JSON 会经过严格单值解码、模板包 registry、迁移与领域校验。版本游标采用不透明的

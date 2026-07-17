@@ -18,7 +18,10 @@ import (
 	"yk-web-generator/backend/internal/generator"
 )
 
-const migrationIntegrationDatabasePrefix = "yk_test_migration_"
+const (
+	migrationIntegrationDatabasePrefix = "yk_test_migration_"
+	builderIntegrationDatabasePrefix   = "yk_test_builder_"
+)
 
 var errMigrationCleanupRestoreFailed = errors.New("migration cleanup foreign key restoration failed")
 
@@ -27,7 +30,10 @@ func TestValidateMigrationIntegrationDSN(t *testing.T) {
 		name, dsn, database string
 		wantErr             bool
 	}{
-		{name: "dedicated", dsn: "tester:secret@tcp(127.0.0.1:3306)/yk_test_migration_case?multiStatements=true&parseTime=true", database: "yk_test_migration_case"},
+		{name: "dedicated migration compatibility", dsn: "tester:secret@tcp(127.0.0.1:3306)/yk_test_migration_case?multiStatements=true&parseTime=true", database: "yk_test_migration_case"},
+		{name: "shared builder matrix", dsn: "tester:secret@tcp(127.0.0.1:3306)/yk_test_builder_case?multiStatements=true&parseTime=true", database: "yk_test_builder_case"},
+		{name: "builder prefix without suffix", dsn: "tester:secret@tcp(127.0.0.1:3306)/yk_test_builder_?multiStatements=true", wantErr: true},
+		{name: "builder near miss", dsn: "tester:secret@tcp(127.0.0.1:3306)/yk_test_builders_case?multiStatements=true", wantErr: true},
 		{name: "system_mysql", dsn: "tester:secret@tcp(127.0.0.1:3306)/mysql?multiStatements=true", wantErr: true},
 		{name: "ordinary_database", dsn: "tester:secret@tcp(127.0.0.1:3306)/yk_web_generator?multiStatements=true", wantErr: true},
 		{name: "prefix_too_broad", dsn: "tester:secret@tcp(127.0.0.1:3306)/yk_test_customer?multiStatements=true", wantErr: true},
@@ -146,7 +152,8 @@ func (result migrationCleanupResult) LastInsertId() (int64, error) { return int6
 func (result migrationCleanupResult) RowsAffected() (int64, error) { return int64(result), nil }
 
 // TestMigrationRunnerMySQL84Integration 默认跳过。只有提供专用 BUILDER_MYSQL_TEST_DSN
-// 和显式破坏性 gate 才运行，并且 DSN database 必须使用 yk_test_migration_ 前缀。测试只清理该专用库，
+// 和显式破坏性 gate 才运行；DSN database 使用文档统一的 yk_test_builder_ 前缀，
+// 同时兼容历史 yk_test_migration_ 前缀。测试只清理该专用库，
 // 永不枚举、连接或修改用户的普通 MySQL schema。
 func TestMigrationRunnerMySQL84Integration(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("BUILDER_MYSQL_TEST_DSN"))
@@ -282,8 +289,8 @@ func validateMigrationIntegrationDSN(dsn string) (string, error) {
 		return "", fmt.Errorf("parse DSN: %w", err)
 	}
 	database := strings.ToLower(strings.TrimSpace(config.DBName))
-	if !strings.HasPrefix(database, migrationIntegrationDatabasePrefix) || len(database) == len(migrationIntegrationDatabasePrefix) {
-		return "", fmt.Errorf("database must use dedicated %q prefix", migrationIntegrationDatabasePrefix)
+	if !dedicatedMigrationIntegrationDatabase(database) {
+		return "", fmt.Errorf("database must use dedicated %q or %q prefix", builderIntegrationDatabasePrefix, migrationIntegrationDatabasePrefix)
 	}
 	switch database {
 	case "mysql", "information_schema", "performance_schema", "sys":
@@ -293,6 +300,15 @@ func validateMigrationIntegrationDSN(dsn string) (string, error) {
 		return "", fmt.Errorf("multiStatements=true is required for migration SQL")
 	}
 	return config.DBName, nil
+}
+
+func dedicatedMigrationIntegrationDatabase(database string) bool {
+	for _, prefix := range []string{builderIntegrationDatabasePrefix, migrationIntegrationDatabasePrefix} {
+		if strings.HasPrefix(database, prefix) && len(database) > len(prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateMySQL84Version(version string) error {
@@ -309,7 +325,7 @@ func validateMySQL84Version(version string) error {
 }
 
 func resetMigrationIntegrationDatabase(ctx context.Context, db *sql.DB, database string) (err error) {
-	if !strings.HasPrefix(strings.ToLower(database), migrationIntegrationDatabasePrefix) {
+	if !dedicatedMigrationIntegrationDatabase(strings.ToLower(strings.TrimSpace(database))) {
 		return fmt.Errorf("refusing cleanup for non-test database %q", database)
 	}
 
