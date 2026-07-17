@@ -147,6 +147,60 @@ describe('personal-site public theme catalog', () => {
     expect(() => safeDeepFreezeCatalogValue(value)).toThrow()
   })
 
+  it('clones only stable array data descriptors and never executes poisoned properties', () => {
+    let poisonExecutions = 0
+    const readPoison = new Proxy([1, 2], {
+      get: () => {
+        poisonExecutions += 1
+        throw new Error('input property read')
+      },
+    })
+    const clonedReadPoison = safeDeepCloneCatalogValue(readPoison)
+    const frozenReadPoison = safeDeepFreezeCatalogValue(readPoison)
+    expect(clonedReadPoison).toEqual([1, 2])
+    expect(frozenReadPoison).toEqual([1, 2])
+    expect(Object.is(frozenReadPoison, readPoison)).toBe(false)
+    expect(Object.isFrozen(frozenReadPoison)).toBe(true)
+    expect(poisonExecutions).toBe(0)
+
+    const poisoned = [1, 2] as unknown[] & Record<PropertyKey, unknown>
+    Object.defineProperty(poisoned, 'map', {
+      configurable: true,
+      get: () => {
+        poisonExecutions += 1
+        throw new Error('map poison executed')
+      },
+    })
+    Object.defineProperty(poisoned, Symbol.iterator, {
+      configurable: true,
+      get: () => {
+        poisonExecutions += 1
+        throw new Error('iterator poison executed')
+      },
+    })
+
+    expect(() => safeDeepCloneCatalogValue(poisoned)).toThrow(/array property|symbol/i)
+    expect(() => safeDeepFreezeCatalogValue(poisoned)).toThrow(/array property|symbol/i)
+    expect(poisonExecutions).toBe(0)
+
+    const indexAccessor = [1]
+    Object.defineProperty(indexAccessor, '0', {
+      configurable: true,
+      enumerable: true,
+      get: () => {
+        poisonExecutions += 1
+        throw new Error('index poison executed')
+      },
+    })
+    expect(() => safeDeepCloneCatalogValue(indexAccessor)).toThrow(/data property/i)
+    expect(poisonExecutions).toBe(0)
+
+    const functionInjection = [1] as unknown[] & { injected?: () => void }
+    functionInjection.injected = () => { poisonExecutions += 1 }
+    expect(() => safeDeepCloneCatalogValue(functionInjection)).toThrow(/array property|unsupported/i)
+    expect(poisonExecutions).toBe(0)
+  })
+
   it('provides complete valid descriptors for every light and dark theme', () => {
     const referencedEffects = [...new Set(
       PERSONAL_THEMES.flatMap((theme) =>
@@ -277,6 +331,50 @@ describe('personal-site visitor theme runtime', () => {
     expect(root.style.getPropertyValue('--host-only')).toBe('42px')
     expect(root.style.getPropertyValue('--personal-color-text')).toBe('')
     second.dispose()
+  })
+
+  it('leaves externally claimed attributes and individual variables untouched on cleanup', () => {
+    const root = document.createElement('main')
+    root.dataset.theme = 'host-theme'
+    root.style.setProperty('--personal-color-text', 'host-text')
+    const application = applyTheme(root, 'editorial-minimal')
+
+    root.dataset.theme = 'external-theme'
+    root.style.setProperty('--personal-color-canvas', 'external-canvas', 'important')
+    application.dispose()
+
+    expect(root.dataset.theme).toBe('external-theme')
+    expect(root.style.getPropertyValue('--personal-color-canvas')).toBe('external-canvas')
+    expect(root.style.getPropertyPriority('--personal-color-canvas')).toBe('important')
+    expect(root.style.getPropertyValue('--personal-color-text')).toBe('host-text')
+    expect(root.style.getPropertyValue('--personal-color-surface')).toBe('')
+  })
+
+  it('preserves all externally claimed variables through multilayer inverse cleanup', () => {
+    const root = document.createElement('main')
+    root.dataset.theme = 'host-theme'
+    root.style.setProperty('--personal-color-text', 'host-text')
+    const first = applyTheme(root, 'editorial-minimal')
+    const second = applyTheme(root, 'dark-terminal')
+
+    root.dataset.theme = 'external-theme'
+    for (const token of SEMANTIC_THEME_TOKENS) {
+      root.style.setProperty(themeTokenCssVariable(token), `external-${token}`, 'important')
+    }
+    root.style.setProperty('--personal-motion-scale', '7', 'important')
+    root.style.setProperty('--personal-background-effect', 'external-effect', 'important')
+
+    first.dispose()
+    second.dispose()
+
+    expect(root.dataset.theme).toBe('external-theme')
+    for (const token of SEMANTIC_THEME_TOKENS) {
+      const property = themeTokenCssVariable(token)
+      expect(root.style.getPropertyValue(property)).toBe(`external-${token}`)
+      expect(root.style.getPropertyPriority(property)).toBe('important')
+    }
+    expect(root.style.getPropertyValue('--personal-motion-scale')).toBe('7')
+    expect(root.style.getPropertyValue('--personal-background-effect')).toBe('external-effect')
   })
 
   it('meets muted, focus, and accent contrast contracts on canvas and surface', () => {

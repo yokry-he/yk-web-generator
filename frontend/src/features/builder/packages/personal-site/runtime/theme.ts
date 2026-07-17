@@ -187,6 +187,42 @@ function writeTheme(root: HTMLElement, writes: ThemeWriteSnapshot): void {
   }
 }
 
+function transitionOwnedTheme(
+  root: HTMLElement,
+  owner: ThemeWriteSnapshot,
+  next: ThemeWriteSnapshot | undefined,
+  baseline: RootSnapshot,
+): void {
+  const before = snapshotRoot(root)
+  const nextStyles = next === undefined ? undefined : new Map(next.styles)
+  try {
+    if (root.getAttribute('data-theme') === owner.themeId) {
+      if (next !== undefined) root.setAttribute('data-theme', next.themeId)
+      else if (baseline.hadThemeAttribute) root.setAttribute('data-theme', baseline.themeAttribute ?? '')
+      else root.removeAttribute('data-theme')
+    }
+    for (const [property, ownedValue] of owner.styles) {
+      if (
+        root.style.getPropertyValue(property) !== ownedValue ||
+        root.style.getPropertyPriority(property) !== ''
+      ) {
+        continue
+      }
+      const nextValue = nextStyles?.get(property)
+      if (nextValue !== undefined) {
+        root.style.setProperty(property, nextValue)
+        continue
+      }
+      const original = baseline.styles.get(property)!
+      if (original.value === '') root.style.removeProperty(property)
+      else root.style.setProperty(property, original.value, original.priority)
+    }
+  } catch (error) {
+    restoreRoot(root, before)
+    throw error
+  }
+}
+
 /**
  * Applies one trusted catalog theme to a personal-site root. The returned
  * owner must be disposed when its consumer unmounts; out-of-order disposal
@@ -213,12 +249,8 @@ export function applyTheme(root: HTMLElement, themeId: PersonalThemeId): Applied
       if (state.frames.at(-1) !== frame) return
       while (state.frames.at(-1)?.active === false) state.frames.pop()
       const previous = state.frames.at(-1)
-      if (previous === undefined) {
-        restoreRoot(root, state.baseline)
-        ROOT_APPLICATIONS.delete(root)
-      } else {
-        writeTheme(root, previous.writes)
-      }
+      transitionOwnedTheme(root, frame.writes, previous?.writes, state.baseline)
+      if (previous === undefined) ROOT_APPLICATIONS.delete(root)
     },
   }
 }
