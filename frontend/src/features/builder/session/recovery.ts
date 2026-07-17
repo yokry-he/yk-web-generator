@@ -244,6 +244,34 @@ export function exportRecovery(payload: BuilderRecoveryPayload): string {
   }
 }
 
+/**
+ * Parses an explicitly supplied recovery file without reading or mutating
+ * browser storage. Size is checked on the original UTF-8 input before JSON
+ * parsing so oversized untrusted files cannot expand into application state.
+ */
+export function importRecovery(
+  serialized: string,
+  context: RecoveryLoadContext,
+): BuilderRecoveryPayload {
+  try {
+    if (typeof serialized !== 'string') throw new Error('recovery input must be text')
+    if (new TextEncoder().encode(serialized).byteLength > MAX_RECOVERY_BYTES) {
+      throw new BuilderRecoveryError('recovery_size_exceeded')
+    }
+    const parsed: unknown = JSON.parse(serialized)
+    assertRecoveryPayload(parsed, context)
+    return cloneBuilderValue(parsed)
+  } catch (error) {
+    if (error instanceof BuilderRecoveryError) throw error
+    if (error instanceof Error && error.message.includes('24 hours')) {
+      throw new BuilderRecoveryError('recovery_expired')
+    }
+    throw new BuilderRecoveryError('recovery_invalid_payload')
+  }
+}
+
+export const parseRecovery = importRecovery
+
 export function saveRecovery(storage: RecoveryStorage, payload: BuilderRecoveryPayload): void {
   const serialized = exportRecovery(payload)
   try {

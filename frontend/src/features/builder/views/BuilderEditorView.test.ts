@@ -5,6 +5,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NButton, NDrawer, NInputNumber, NSelect } from 'naive-ui'
+import { createMemoryHistory, createRouter } from 'vue-router'
 
 import type { BuilderApiClient, BuilderDocumentEnvelope } from '../api/types'
 import { BuilderApiError } from '../api/types'
@@ -22,6 +23,9 @@ import BuilderEditorView, { type BuilderEditorRuntime } from './BuilderEditorVie
 import BuilderMobileActions from './BuilderMobileActions.vue'
 import BuilderResourcePanel from './BuilderResourcePanel.vue'
 import BuilderTopbar from './BuilderTopbar.vue'
+import BuilderVersionDrawer from './BuilderVersionDrawer.vue'
+import BuilderConflictDialog from './BuilderConflictDialog.vue'
+import SavePersonalTemplateDialog from './SavePersonalTemplateDialog.vue'
 import { useBuilderViewport } from './useBuilderViewport'
 
 interface ControlledMediaQueryList extends Omit<MediaQueryList, 'matches'> {
@@ -151,6 +155,12 @@ function mountView(options: { width?: number; documentId?: string; runtime?: Bui
   })
 }
 
+function clickBodyButton(label: string): void {
+  const match = [...document.body.querySelectorAll('button')].reverse().find((button) => button.textContent?.includes(label))
+  if (match === undefined) throw new Error(`Missing body button: ${label}`)
+  match.click()
+}
+
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
@@ -158,6 +168,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  document.body.innerHTML = ''
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -328,7 +339,7 @@ describe('responsive builder workspace', () => {
 
     const mobile = mountView({ width: 390, runtime: runtime(apiClient()) })
     await flushPromises()
-    expect(mobile.get('[aria-label="移动编辑操作"]').findAll('button').map((button) => button.text())).toEqual(['内容', '主题', '版本', '保存'])
+    expect(mobile.get('[aria-label="移动编辑操作"]').findAll('button').map((button) => button.text())).toEqual(['内容', '主题', '版本', '模板', '保存'])
   })
 
   it('keeps the complete desktop workspace when the optional drag provider fails', async () => {
@@ -642,6 +653,8 @@ describe('responsive builder workspace', () => {
     wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', { type: 'UpdatePage', pageId: 'home-page', patch: { title: 'A pending' } })
     wrapper.findComponent(BuilderTopbar).vm.$emit('version')
     await nextTick()
+    clickBodyButton('创建版本')
+    await nextTick()
     await wrapper.setProps({ documentId: 'bdoc_version_b', runtime: runtimeB })
     await flushPromises()
     const acknowledgement = envelope('bdoc_version_a')
@@ -662,6 +675,9 @@ describe('responsive builder workspace', () => {
     const wrapper = mountView({ runtime: runtime(api) })
     await flushPromises()
     wrapper.findComponent(BuilderTopbar).vm.$emit('version')
+    await nextTick()
+    clickBodyButton('创建版本')
+    await nextTick()
     await flushPromises()
     expect(api.createVersion).toHaveBeenCalledWith('bdoc_view_test', { baseRevision: 0 }, 'builder-bdoc_view_test-r0')
   })
@@ -674,6 +690,9 @@ describe('responsive builder workspace', () => {
     const wrapper = mountView({ runtime: selectedRuntime, workspace: context })
     await flushPromises()
     wrapper.findComponent(BuilderTopbar).vm.$emit('version')
+    await nextTick()
+    clickBodyButton('创建版本')
+    await nextTick()
     await flushPromises()
     const state = wrapper.get('[data-builder-state="read-only"]')
     expect(state.text()).toContain('没有编辑权限')
@@ -684,6 +703,65 @@ describe('responsive builder workspace', () => {
     await flushPromises()
     expect(api.getDocument).toHaveBeenCalledTimes(2)
     expect(vi.mocked(selectedRuntime.createApiClient).mock.calls[1]![0]()).toBe('token-b')
+  })
+
+  it('opens conflicts automatically and creates a checkpoint from a fresh server envelope', async () => {
+    vi.useFakeTimers()
+    try {
+      const api = apiClient()
+      const serverConflict = envelope()
+      serverConflict.revision = 4
+      serverConflict.document.revision = 4
+      serverConflict.etag = 'builder-bdoc_view_test-r4'
+      const freshServer = envelope()
+      freshServer.revision = 5
+      freshServer.document.revision = 5
+      freshServer.etag = 'builder-bdoc_view_test-r5'
+      vi.mocked(api.applyCommands).mockRejectedValueOnce(new BuilderApiError(409, 'page_revision_conflict', 'conflict', 'req_conflict'))
+      vi.mocked(api.getDocument)
+        .mockResolvedValueOnce(envelope())
+        .mockResolvedValueOnce(serverConflict)
+        .mockResolvedValueOnce(freshServer)
+      const wrapper = mountView({ runtime: runtime(api) })
+      await flushPromises()
+      wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', {
+        type: 'UpdatePage', pageId: 'home-page', patch: { title: 'local draft' },
+      })
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+      const dialog = wrapper.findComponent(BuilderConflictDialog)
+      expect(dialog.props('show')).toBe(true)
+      dialog.vm.$emit('version-server')
+      await flushPromises()
+      expect(api.createVersion).toHaveBeenCalledWith(
+        'bdoc_view_test', { baseRevision: 5 }, 'builder-bdoc_view_test-r5',
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('maps dialog authentication loss to read-only and rejects duplicate personal-template navigation', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/templates', name: 'templates', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/templates?builderTab=personal')
+    await router.isReady()
+    const context = workspace()
+    context.router = router as never
+    const wrapper = mountView({ runtime: runtime(apiClient()), workspace: context })
+    await flushPromises()
+    const dialog = wrapper.findComponent(SavePersonalTemplateDialog)
+    await expect(dialog.props('navigate')()).rejects.toThrow('BUILDER_PERSONAL_TEMPLATE_NAVIGATION_FAILED')
+    dialog.vm.$emit('authorization-error', new BuilderApiError(401, 'token_expired', 'secret', 'request-dialog-401'))
+    await nextTick()
+    const state = wrapper.get('[data-builder-state="read-only"]')
+    expect(state.text()).toContain('登录已失效')
+    expect(state.text()).toContain('request-dialog-401')
+    expect(state.text()).not.toContain('secret')
   })
 
   it('preserves recovery and stops editing after an autosave authentication error', async () => {
@@ -752,7 +830,8 @@ describe('BuilderTopbar', () => {
     expect(wrapper.get('#builder-canvas-zoom').attributes('aria-label')).toBe('画布缩放百分比')
     await wrapper.get('button[aria-label="返回模板库"]').trigger('click')
     await wrapper.get('button[aria-pressed="false"]').trigger('click')
-    await wrapper.findAll('button').find((button) => button.text() === '创建版本')!.trigger('click')
+    await wrapper.findAll('button').find((button) => button.text() === '版本')!.trigger('click')
+    await wrapper.findAll('button').find((button) => button.text() === '保存为模板')!.trigger('click')
     await wrapper.findAll('button').find((button) => button.text() === '重试')!.trigger('click')
     wrapper.findComponent(NSelect).vm.$emit('update:value', 'tablet')
     wrapper.findComponent(NInputNumber).vm.$emit('update:value', 999)
@@ -762,6 +841,7 @@ describe('BuilderTopbar', () => {
     expect(wrapper.emitted('update:breakpoint')?.[0]).toEqual(['tablet'])
     expect(wrapper.emitted('update:zoom')?.[0]).toEqual([150])
     expect(wrapper.emitted('version')).toHaveLength(1)
+    expect(wrapper.emitted('template')).toHaveLength(1)
     expect(wrapper.emitted('retry')).toHaveLength(1)
   })
 })

@@ -104,6 +104,27 @@ export interface VersionPage {
   requestId: string
 }
 
+export interface SavePersonalTemplatePayload {
+  name: string
+  slug: string
+  description?: string
+  baseRevision: number
+}
+
+export interface StoredTemplateVersion {
+  template: TemplateSummary
+  id: string
+  templateId: string
+  versionNumber: number
+  schemaVersion: number
+  document: BuilderDocument
+  contentSha256: string
+  releaseNotes?: string
+  createdBy: string
+  createdAt: string
+  requestId: string
+}
+
 export interface RestoreVersionPayload {
   baseRevision: number
 }
@@ -134,6 +155,11 @@ export interface BuilderApiClient {
     payload: RestoreVersionPayload,
     etag: string,
   ): Promise<BuilderDocumentEnvelope>
+  savePersonalTemplate(
+    documentId: string,
+    payload: SavePersonalTemplatePayload,
+    etag: string,
+  ): Promise<StoredTemplateVersion>
 }
 
 export class BuilderApiError extends Error {

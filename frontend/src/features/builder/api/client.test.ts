@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBuilderApiClient } from './client'
+import { BuilderApiError } from './types'
 import type {
   BuilderDocumentEnvelope,
   CloneTemplatePayload,
   CommandBatchPayload,
   CreateVersionPayload,
   RestoreVersionPayload,
+  SavePersonalTemplatePayload,
 } from './types'
 import type { BuilderDocument } from '../core/types'
 import { createBuilderFixture } from '../core/fixtures'
@@ -46,6 +48,33 @@ function storedVersionBody() {
   }
 }
 
+function storedTemplateBody(overrides: Record<string, unknown> = {}) {
+  return {
+    template: {
+      id: 'btpl_personal',
+      templatePackageId: 'personal-site',
+      ownerId: 'actor_api',
+      kind: 'personal',
+      name: '我的模板',
+      slug: 'my-template',
+      description: '个人模板',
+      status: 'draft',
+      currentVersionNumber: 1,
+      createdAt: '2026-07-15T09:00:00Z',
+      updatedAt: '2026-07-15T09:00:00Z',
+    },
+    id: 'btplv_personal',
+    templateId: 'btpl_personal',
+    versionNumber: 1,
+    schemaVersion: 1,
+    document: document(),
+    contentSha256: 'b'.repeat(64),
+    createdBy: 'actor_api',
+    createdAt: '2026-07-15T09:00:00Z',
+    ...overrides,
+  }
+}
+
 function clonedDocumentBody() {
   const body = documentBody()
   return {
@@ -70,6 +99,54 @@ afterEach(() => {
 })
 
 describe('builder API client', () => {
+  it('saves a personal template with the exact current precondition', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(storedTemplateBody(), {
+      status: 201,
+      headers: { 'X-Request-ID': 'req_personal' },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const payload: SavePersonalTemplatePayload = {
+      name: '我的模板', slug: 'my-template', description: '个人模板', baseRevision: 0,
+    }
+
+    await expect(createBuilderApiClient(() => 'token').savePersonalTemplate(
+      'bdoc_api', payload, 'builder-bdoc_api-r0',
+    )).resolves.toMatchObject({
+      template: { kind: 'personal', ownerId: 'actor_api' },
+      document: { id: 'bdoc_api', revision: 0 },
+      requestId: 'req_personal',
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/builder/documents/bdoc_api/templates',
+      expect.objectContaining({
+        method: 'POST', body: JSON.stringify(payload),
+        headers: expect.objectContaining({ 'If-Match': '"builder-bdoc_api-r0"' }),
+      }),
+    )
+  })
+
+  it('rejects an official or wrong-source saved template response', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(storedTemplateBody({
+      template: { ...storedTemplateBody().template, kind: 'official', ownerId: undefined },
+    }), { status: 201 })))
+    await expect(createBuilderApiClient(() => 'token').savePersonalTemplate(
+      'bdoc_api', { name: 'Mine', slug: 'mine', baseRevision: 0 }, 'builder-bdoc_api-r0',
+    )).rejects.toMatchObject({ code: 'invalid_success_response' })
+  })
+
+  it.each([
+    [{ name: '', slug: 'mine', baseRevision: 0 }, 'builder-bdoc_api-r0'],
+    [{ name: 'Mine', slug: 'Bad Slug', baseRevision: 0 }, 'builder-bdoc_api-r0'],
+    [{ name: 'Mine', slug: 'mine', description: '界'.repeat(22_000), baseRevision: 0 }, 'builder-bdoc_api-r0'],
+    [{ name: 'Mine', slug: 'mine', baseRevision: 0 }, 'builder-other-r0'],
+  ])('rejects an invalid personal template request before fetch', async (payload, etag) => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(createBuilderApiClient(() => 'token').savePersonalTemplate(
+      'bdoc_api', payload, etag,
+    )).rejects.toBeInstanceOf(BuilderApiError)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
   it('returns exposed ETag and request ID', async () => {
     vi.stubGlobal(
       'fetch',

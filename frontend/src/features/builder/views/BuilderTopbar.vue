@@ -25,7 +25,9 @@ const emit = defineEmits<{
   'update:breakpoint': [value: BreakpointId]
   'update:zoom': [value: number]
   'update:previewing': [value: boolean]
-  version: []
+  version: [trigger?: HTMLElement]
+  template: [trigger?: HTMLElement]
+  recovery: [trigger?: HTMLElement]
 }>()
 
 const statusLabels: Record<SaveStatus, string> = {
@@ -83,7 +85,8 @@ function updateZoom(value: number | null): void {
     </NButton>
     </template>
     <template v-if="!compact && !previewing">
-    <NButton :disabled="readOnly" @click="emit('version')">创建版本</NButton>
+    <NButton @click="emit('version', $event.currentTarget as HTMLElement)">版本</NButton>
+    <NButton :disabled="readOnly" @click="emit('template', $event.currentTarget as HTMLElement)">保存为模板</NButton>
     <span id="builder-generation-help" class="builder-visually-hidden">生成功能尚未接入当前编辑器。</span>
     <NButton disabled title="暂不可用" aria-describedby="builder-generation-help">生成 暂不可用</NButton>
     <NButton
@@ -98,5 +101,6 @@ function updateZoom(value: number | null): void {
       保存
     </NButton>
     </template>
+    <NButton v-if="saveStatus === 'error' || saveStatus === 'conflict'" @click="emit('recovery', $event.currentTarget as HTMLElement)">恢复副本</NButton>
   </header>
 </template>

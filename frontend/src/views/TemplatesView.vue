@@ -37,6 +37,7 @@ const {
   platformSession,
   platformToken,
   riskLabel,
+  route,
   router,
   statusLabel,
   t,
@@ -49,7 +50,9 @@ const drawerTemplate = ref<TemplateOption | null>(null);
 type BuilderCatalogTab = "official" | "personal";
 type BuilderCatalogState = "loading" | "ready" | "empty" | "error" | "unavailable";
 
-const builderTab = ref<BuilderCatalogTab>("official");
+const builderTab = ref<BuilderCatalogTab>(
+  route.query.builderTab === "personal" ? "personal" : "official"
+);
 const builderTemplates = ref<BuilderTemplateSummary[]>([]);
 const builderCatalogState = ref<BuilderCatalogState>("loading");
 const builderCatalogMessage = ref("");

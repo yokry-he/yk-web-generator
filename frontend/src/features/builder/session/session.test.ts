@@ -200,6 +200,19 @@ afterEach(() => {
 })
 
 describe('builder session', () => {
+  it('exposes an owned recovery snapshot without mutating storage or queue', () => {
+    const storage = memoryRecoveryStorage()
+    const api = new FakeBuilderApi(createBuilderFixture())
+    const session = createBuilderSession({ api, registry: createFixtureRegistry(), storage, debounceMs: 60_000, now: () => 1234 })
+    session.dispatch({ type: 'UpdateProps', nodeId: 'hero-main', patch: { heading: 'draft' } })
+    const before = new Map(storage.entries)
+    const first = session.recovery()!
+    first.batches[0]!.commands[0] = { type: 'ApplyTheme', themeId: 'changed' }
+    expect(session.recovery()).toMatchObject({ timestamp: 1234, batches: [{ commands: [{ type: 'UpdateProps' }] }] })
+    expect(storage.entries).toEqual(before)
+    session.undo()
+    expect(session.recovery()).toBeNull()
+  })
   it('keeps responsive clear commands saveable through optimistic undo and redo', () => {
     const document = createBuilderFixture()
     findBuilderNode(document, 'hero-main')!.responsive.gap = { base: 8, tablet: 16 }

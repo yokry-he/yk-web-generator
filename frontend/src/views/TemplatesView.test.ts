@@ -14,6 +14,7 @@ function workspace(options: {
   token?: string
   actorId?: string
   permissions?: readonly string[]
+  builderTab?: string
 } = {}) {
   const permissions = options.permissions ?? ['builder.read', 'builder.edit']
   return {
@@ -37,6 +38,7 @@ function workspace(options: {
       push: vi.fn(async () => undefined),
       replace: vi.fn(async () => undefined),
     },
+    route: reactive({ query: options.builderTab === undefined ? {} : { builderTab: options.builderTab } }),
   } as unknown as WorkspaceContext
 }
 
@@ -112,6 +114,23 @@ afterEach(() => {
 })
 
 describe('TemplatesView Builder catalog', () => {
+  it('opens the personal catalog only for the exact personal query state', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ templates: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView(workspace({ builderTab: 'personal' }))
+    await flushPromises()
+
+    expect(fetchMock.mock.calls[0]![0]).toBe('/api/builder/templates?kind=personal')
+    expect(wrapper.get('[data-builder-tab="personal"]').attributes('aria-selected')).toBe('true')
+  })
+
+  it('ignores unknown builder tab query values', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ templates: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+    mountView(workspace({ builderTab: 'Personal' }))
+    await flushPromises()
+    expect(fetchMock.mock.calls[0]![0]).toBe('/api/builder/templates?kind=official&status=published')
+  })
   it('loads only published official templates and starts only a valid current version', async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
       templates: [

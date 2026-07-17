@@ -3,6 +3,7 @@ import type { BuilderApiClient as RuntimeBuilderApiClient } from '../api/types'
 import type { TemplatePackageProvider as RuntimeTemplatePackageProvider } from '../packages/provider'
 import type { RecoveryStorage } from '../session/recovery'
 import type { Component, ShallowRef } from 'vue'
+import type { BuilderRecoveryPayload } from '../session/recovery'
 
 export interface BuilderEditorRuntime {
   createApiClient: (tokenProvider: () => string) => RuntimeBuilderApiClient
@@ -10,6 +11,7 @@ export interface BuilderEditorRuntime {
   storage?: RecoveryStorage
   featureEnabled?: boolean
   loadDragProvider?: () => Promise<Component>
+  downloadRecovery?: (serialized: string, filename: string) => void | Promise<void>
 }
 </script>
 
@@ -26,6 +28,7 @@ import {
   watch,
 } from 'vue'
 import { NButton, NDrawer, NDrawerContent } from 'naive-ui'
+import { isNavigationFailure } from 'vue-router'
 
 import { createBuilderApiClient } from '../api/client'
 import { BuilderApiError, type BuilderApiClient, type BuilderDocumentEnvelope } from '../api/types'
@@ -37,7 +40,7 @@ import type { BuilderDropOperation } from '../dnd/types'
 import BuilderInspector from '../inspector/BuilderInspector.vue'
 import { TemplatePackageProvider } from '../packages/provider'
 import type { TemplatePackage } from '../packages/types'
-import { memoryRecoveryStorage } from '../session/recovery'
+import { clearRecovery, exportRecovery, memoryRecoveryStorage, saveRecovery } from '../session/recovery'
 import { capabilityFor } from '../session/capabilities'
 import { createBuilderSession, type BuilderSession } from '../session/session'
 import { BuilderSessionTransportError } from '../session/types'
@@ -46,6 +49,10 @@ import BuilderMobileActions from './BuilderMobileActions.vue'
 import BuilderResourcePanel, { type BuilderResourceKind } from './BuilderResourcePanel.vue'
 import BuilderToolRail, { type BuilderRailAction } from './BuilderToolRail.vue'
 import BuilderTopbar from './BuilderTopbar.vue'
+import BuilderConflictDialog from './BuilderConflictDialog.vue'
+import BuilderRecoveryDialog from './BuilderRecoveryDialog.vue'
+import BuilderVersionDrawer, { type BuilderVersionSnapshot } from './BuilderVersionDrawer.vue'
+import SavePersonalTemplateDialog from './SavePersonalTemplateDialog.vue'
 import { useBuilderViewport } from './useBuilderViewport'
 import '../styles/editor.css'
 
@@ -82,6 +89,13 @@ const previewing = ref(false)
 const previewBreakpoint = ref<BreakpointId>(viewport.mode.value)
 const zoom = ref(100)
 const transientNotice = ref('')
+const versionDrawerOpen = ref(false)
+const conflictDialogOpen = ref(false)
+const conflictPending = ref(false)
+const recoveryDialogOpen = ref(false)
+const recoveryPayload = ref<BuilderRecoveryPayload | null>(null)
+const saveTemplateDialogOpen = ref(false)
+const dialogTrigger = ref<HTMLElement | undefined>(undefined)
 const dragProvider: ShallowRef<Component | null> = shallowRef(null)
 const dragProviderFailed = ref(false)
 const resourceTrigger = ref<HTMLElement | null>(null)
@@ -164,6 +178,15 @@ function disposeSession(): void {
   templatePackage.value = null
 }
 
+function closeWorkflows(): void {
+  versionDrawerOpen.value = false
+  conflictDialogOpen.value = false
+  conflictPending.value = false
+  recoveryDialogOpen.value = false
+  recoveryPayload.value = null
+  saveTemplateDialogOpen.value = false
+}
+
 async function redirectToTemplates(): Promise<void> {
   viewState.value = 'redirecting'
   await workspace.router.replace('/templates')
@@ -181,6 +204,7 @@ function sessionTransport(client: BuilderApiClient, initial: BuilderDocumentEnve
 async function loadDocument(): Promise<void> {
   const generation = ++loadGeneration
   disposeSession()
+  closeWorkflows()
   requestId.value = ''
   stateMessage.value = ''
   if (!featureEnabled.value) {
@@ -222,6 +246,11 @@ async function loadDocument(): Promise<void> {
     selectedPageId.value = nextSession.state.value.selectedPageId
     selectedNodeId.value = nextSession.state.value.selectedNodeId
     viewState.value = 'ready'
+    const recovered = nextSession.recovery()
+    if (recovered !== null) {
+      recoveryPayload.value = recovered
+      recoveryDialogOpen.value = true
+    }
     if ((props.runtime === undefined || runtime.storage === undefined) && !defaultRecovery.persistent) {
       transientNotice.value = '浏览器持久存储不可用；本次编辑仅在当前页面中保留。'
     }
@@ -250,6 +279,12 @@ async function loadDocument(): Promise<void> {
 }
 
 const authAvailable = computed(() => token.value !== '' && actorId.value !== '')
+
+watch(() => sessionState.value?.conflict, (conflict) => {
+  if (conflict !== null && conflict !== undefined && viewState.value === 'ready') {
+    conflictDialogOpen.value = true
+  }
+})
 
 watch(
   [() => props.documentId, actorId, authAvailable, featureEnabled, () => props.runtime],
@@ -419,25 +454,84 @@ async function retry(): Promise<void> {
     if (!mapOperationAuthorizationError(error)) transientNotice.value = '重试失败，请稍后再试。'
   }
 }
-async function createVersion(): Promise<void> {
-  const generation = loadGeneration
-  const documentId = props.documentId
-  const capturedApi = api.value
-  const capturedSession = session.value
-  if (capturedApi === null || capturedSession === null) return
-  const stale = () => generation !== loadGeneration || props.documentId !== documentId || api.value !== capturedApi || session.value !== capturedSession
+function snapshot(): BuilderVersionSnapshot {
+  const current = session.value?.state.value
+  if (current === undefined) return { revision: 0, etag: '', status: 'error' }
+  return { revision: current.acknowledgedRevision, etag: current.etag, status: current.status }
+}
+
+function captureTrigger(trigger?: HTMLElement): void {
+  dialogTrigger.value = trigger
+}
+
+function openVersions(trigger?: HTMLElement): void { captureTrigger(trigger); versionDrawerOpen.value = true }
+function openSaveTemplate(trigger?: HTMLElement): void { captureTrigger(trigger); saveTemplateDialogOpen.value = true }
+function openRecovery(trigger?: HTMLElement): void {
+  captureTrigger(trigger)
+  recoveryPayload.value = session.value?.recovery() ?? recoveryPayload.value
+  recoveryDialogOpen.value = true
+}
+
+function downloadRecovery(serialized: string, filename: string): void | Promise<void> {
+  const injected = activeRuntime.value.downloadRecovery
+  if (injected !== undefined) return injected(serialized, filename)
+  const blob = new Blob([serialized], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
   try {
-    await capturedSession.flush()
-    if (stale()) return
-    const fresh = capturedSession.state.value
-    if (fresh === undefined || fresh.status !== 'saved') return
-    await capturedApi.createVersion(documentId, { baseRevision: fresh.acknowledgedRevision }, fresh.etag)
-    if (stale()) return
-    transientNotice.value = '版本已创建。'
-  } catch (error) {
-    if (stale()) return
-    if (!mapOperationAuthorizationError(error)) transientNotice.value = '创建版本失败，请稍后再试。'
+    const link = globalThis.document.createElement('a')
+    link.href = url
+    link.download = filename
+    link.click()
+  } finally {
+    URL.revokeObjectURL(url)
   }
+}
+
+async function replayRecovery(payload: BuilderRecoveryPayload): Promise<void> {
+  const storage = activeRuntime.value.storage ?? defaultRecovery.storage
+  saveRecovery(storage, payload)
+  await loadDocument()
+}
+
+async function discardRecovery(): Promise<void> {
+  clearRecovery(activeRuntime.value.storage ?? defaultRecovery.storage, actorId.value, props.documentId)
+  recoveryPayload.value = null
+}
+
+async function exportConflictRecovery(): Promise<void> {
+  const payload = session.value?.recovery()
+  if (payload === null || payload === undefined) {
+    transientNotice.value = '当前没有可导出的本地恢复副本。'
+    return
+  }
+  recoveryPayload.value = payload
+  await downloadRecovery(exportRecovery(payload), `builder-recovery-${props.documentId}.json`)
+}
+
+async function createServerVersion(): Promise<void> {
+  if (conflictPending.value) return
+  const generation = loadGeneration
+  const capturedApi = api.value
+  const documentId = props.documentId
+  if (capturedApi === null) return
+  const stale = () => generation !== loadGeneration || api.value !== capturedApi || props.documentId !== documentId
+  conflictPending.value = true
+  try {
+    const freshServer = await capturedApi.getDocument(documentId)
+    if (stale()) return
+    await capturedApi.createVersion(documentId, { baseRevision: freshServer.revision }, freshServer.etag)
+    if (stale()) return
+    transientNotice.value = '已基于服务端最新修订创建版本。'
+  } catch (error) {
+    if (!stale() && !mapOperationAuthorizationError(error)) transientNotice.value = '创建服务端版本失败，请稍后重试。'
+  } finally {
+    if (!stale()) conflictPending.value = false
+  }
+}
+
+async function navigatePersonalTemplates(): Promise<void> {
+  const result = await workspace.router.push({ name: 'templates', query: { builderTab: 'personal' } })
+  if (isNavigationFailure(result)) throw new Error('BUILDER_PERSONAL_TEMPLATE_NAVIGATION_FAILED')
 }
 
 function mobileContent(trigger: HTMLElement): void {
@@ -487,7 +581,9 @@ onBeforeUnmount(() => {
       @update:breakpoint="previewBreakpoint = $event"
       @update:zoom="zoom = $event"
       @update:previewing="previewing = $event"
-      @version="createVersion"
+      @version="openVersions"
+      @template="openSaveTemplate"
+      @recovery="openRecovery"
     />
     <p v-if="transientNotice" class="builder-editor__notice" role="alert">{{ transientNotice }}</p>
     <div v-if="dragProviderFailed && !previewing && !viewport.isMobile.value" class="builder-editor__notice builder-editor__dnd-notice" role="status">
@@ -606,9 +702,61 @@ onBeforeUnmount(() => {
       :save-status="sessionState!.status"
       @content="mobileContent"
       @theme="transientNotice = '主题编辑暂不可用。'"
-      @version="createVersion"
+      @version="openVersions"
+      @template="openSaveTemplate"
       @save="save"
       @retry="retry"
+    />
+
+    <BuilderVersionDrawer
+      v-if="api && session"
+      v-model:show="versionDrawerOpen"
+      :document-id="props.documentId"
+      :identity="loadGeneration"
+      :return-focus="dialogTrigger"
+      :list-versions="(documentId, page) => api!.listVersions(documentId, page)"
+      :flush="() => session!.flush()"
+      :snapshot="snapshot"
+      :create-version="(documentId, payload, etag) => api!.createVersion(documentId, payload, etag)"
+      :restore-version="(documentId, versionId, payload, etag) => api!.restoreVersion(documentId, versionId, payload, etag)"
+      :reload="loadDocument"
+      @authorization-error="mapOperationAuthorizationError"
+    />
+    <SavePersonalTemplateDialog
+      v-if="api && session"
+      v-model:show="saveTemplateDialogOpen"
+      :document-id="props.documentId"
+      :actor-id="actorId"
+      :template-package-id="document.templatePackageId"
+      :identity="loadGeneration"
+      :return-focus="dialogTrigger"
+      :flush="() => session!.flush()"
+      :snapshot="snapshot"
+      :list-versions="(documentId, page) => api!.listVersions(documentId, page)"
+      :create-version="(documentId, payload, etag) => api!.createVersion(documentId, payload, etag)"
+      :save-personal-template="(documentId, payload, etag) => api!.savePersonalTemplate(documentId, payload, etag)"
+      :navigate="navigatePersonalTemplates"
+      @authorization-error="mapOperationAuthorizationError"
+    />
+    <BuilderConflictDialog
+      v-model:show="conflictDialogOpen"
+      :conflict="sessionState!.conflict"
+      :pending="conflictPending"
+      :return-focus="dialogTrigger"
+      @reload="loadDocument"
+      @export-recovery="exportConflictRecovery"
+      @version-server="createServerVersion"
+    />
+    <BuilderRecoveryDialog
+      v-model:show="recoveryDialogOpen"
+      :actor-id="actorId"
+      :document-id="props.documentId"
+      :recovery="recoveryPayload"
+      :return-focus="dialogTrigger"
+      :replay="replayRecovery"
+      :discard="discardRecovery"
+      :download="downloadRecovery"
+      @authorization-error="mapOperationAuthorizationError"
     />
   </section>
 </template>

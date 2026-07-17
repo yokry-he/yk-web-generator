@@ -8,6 +8,8 @@ import type {
   CreateVersionPayload,
   PageQuery,
   RestoreVersionPayload,
+  SavePersonalTemplatePayload,
+  StoredTemplateVersion,
   StoredVersion,
   TemplateFilter,
   TemplatePage,
@@ -25,6 +27,7 @@ interface RequestOptions {
   requireIdempotencyKey?: boolean
   requireEtag?: boolean
   validateBody?: (value: unknown) => boolean
+  validateRequestBody?: (value: unknown) => boolean
   requestEtagDocumentId?: string
   requestEtagRevision?: number
   responseEtagDocumentId?: string
@@ -152,6 +155,12 @@ function isErrorBody(value: unknown): value is DecodedErrorEnvelope {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): boolean {
+  const keys = Object.keys(value)
+  return required.every((key) => Object.hasOwn(value, key))
+    && keys.every((key) => required.includes(key) || optional.includes(key))
 }
 
 function isSafeRevision(value: unknown): value is number {
@@ -469,6 +478,49 @@ function isVersionPageBody(
   )
 }
 
+function isSavePersonalTemplatePayload(value: unknown): value is SavePersonalTemplatePayload {
+  return isRecord(value)
+    && hasOnlyKeys(value, ['name', 'slug', 'baseRevision'], ['description'])
+    && typeof value.name === 'string' && value.name.trim() !== '' && Array.from(value.name).length <= 190
+    && typeof value.slug === 'string' && value.slug.length <= 80 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.slug)
+    && (value.description === undefined || typeof value.description === 'string'
+      && new TextEncoder().encode(value.description).byteLength <= 65_535)
+    && isSafeRevision(value.baseRevision)
+}
+
+function isStoredTemplateVersionForDocument(
+  value: unknown,
+  documentId: string,
+  sourceRevision: number,
+): value is Omit<StoredTemplateVersion, 'requestId'> {
+  if (!isRecord(value) || !hasOnlyKeys(value, [
+    'template', 'id', 'templateId', 'versionNumber', 'schemaVersion',
+    'document', 'contentSha256', 'createdBy', 'createdAt',
+  ], ['releaseNotes'])) return false
+  if (!isTemplateSummary(value.template) || !isRecord(value.template)
+    || !hasOnlyKeys(value.template, [
+      'id', 'templatePackageId', 'ownerId', 'kind', 'name', 'slug', 'status',
+      'currentVersionNumber', 'createdAt', 'updatedAt',
+    ], ['description'])) return false
+  return value.template.kind === 'personal'
+    && isRepositoryId(value.template.ownerId)
+    && value.template.status === 'draft'
+    && isRepositoryId(value.id)
+    && isRepositoryId(value.templateId)
+    && value.templateId === value.template.id
+    && isPositiveSafeInteger(value.versionNumber)
+    && value.template.currentVersionNumber === value.versionNumber
+    && value.schemaVersion === 1
+    && isBuilderDocument(value.document)
+    && value.document.id === documentId
+    && value.document.revision === sourceRevision
+    && value.document.templatePackageId === value.template.templatePackageId
+    && typeof value.contentSha256 === 'string' && checksumPattern.test(value.contentSha256)
+    && isOptionalString(value.releaseNotes)
+    && value.createdBy === value.template.ownerId
+    && isTimestamp(value.createdAt)
+}
+
 function directDocumentBody(
   value: unknown,
 ): Omit<BuilderDocumentEnvelope, 'etag' | 'requestId'> | undefined {
@@ -549,6 +601,9 @@ export function createBuilderApiClient(
 
     let serializedBody: string | undefined
     if (options.body !== undefined) {
+      if (options.validateRequestBody?.(options.body) === false) {
+        throw new BuilderApiError(0, 'invalid_request_body', 'Builder API request body is invalid.', '')
+      }
       try {
         serializedBody = JSON.stringify(options.body)
       } catch (cause) {
@@ -764,6 +819,24 @@ export function createBuilderApiClient(
         },
       )
       return documentEnvelope(result.body, result)
+    },
+
+    async savePersonalTemplate(documentId, payload, etag) {
+      const result = await request<Omit<StoredTemplateVersion, 'requestId'>>(
+        `/api/builder/documents/${pathId(documentId)}/templates`,
+        {
+          method: 'POST',
+          body: payload,
+          validateRequestBody: isSavePersonalTemplatePayload,
+          etag,
+          requestEtagDocumentId: documentId,
+          requestEtagRevision: payload.baseRevision,
+          validateBody: (value) => isStoredTemplateVersionForDocument(
+            value, documentId, payload.baseRevision,
+          ),
+        },
+      )
+      return { ...result.body, requestId: result.requestId }
     },
   }
 }

@@ -20,6 +20,7 @@ import {
   recoveryPayloadFromBatches,
   saveRecovery,
   type RecoveryStorage,
+  type BuilderRecoveryPayload,
 } from './recovery'
 import { BuilderSessionError, BuilderSessionTransportError } from './types'
 import type {
@@ -62,6 +63,7 @@ export interface BuilderSession {
   redo(): void
   flush(): Promise<void>
   retry(): Promise<void>
+  recovery(): BuilderRecoveryPayload | null
   dispose(): void
 }
 
@@ -658,5 +660,9 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
     scheduler.cancel()
   }
 
-  return { state, canUndo, canRedo, dispatch, undo, redo, flush, retry, dispose }
+  function recovery(): BuilderRecoveryPayload | null {
+    return batches.length === 0 ? null : payloadFor(batches)
+  }
+
+  return { state, canUndo, canRedo, dispatch, undo, redo, flush, retry, recovery, dispose }
 }

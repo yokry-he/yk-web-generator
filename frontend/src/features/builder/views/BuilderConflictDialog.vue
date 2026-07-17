@@ -1,0 +1,67 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
+import { NButton, NCard, NModal, NSpace } from 'naive-ui'
+
+import type { BuilderConflict } from '../session/types'
+
+const props = withDefaults(defineProps<{
+  show: boolean
+  conflict: BuilderConflict | null
+  pending?: boolean
+  readOnly?: boolean
+  returnFocus?: HTMLElement
+}>(), { pending: false, readOnly: false })
+
+const emit = defineEmits<{
+  'update:show': [show: boolean]
+  reload: []
+  'export-recovery': []
+  'version-server': []
+}>()
+
+const safeRequestId = computed(() => {
+  const value = props.conflict?.requestId ?? ''
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value) ? value : ''
+})
+const actionLocked = ref(false)
+const disabled = computed(() => props.pending || actionLocked.value)
+
+watch(() => [props.show, props.conflict] as const, () => { actionLocked.value = false })
+
+function action(name: 'reload' | 'export-recovery' | 'version-server'): void {
+  if (disabled.value || name === 'version-server' && props.readOnly) return
+  actionLocked.value = true
+  if (name === 'reload') emit('reload')
+  else if (name === 'export-recovery') emit('export-recovery')
+  else emit('version-server')
+}
+
+function close(): void {
+  if (!props.pending) emit('update:show', false)
+}
+
+function restoreFocus(): void {
+  void nextTick(() => props.returnFocus?.focus())
+}
+</script>
+
+<template>
+  <NModal
+    :show="show"
+    :mask-closable="false"
+    :close-on-esc="false"
+    role="dialog"
+    aria-modal="true"
+    @after-leave="restoreFocus"
+  >
+    <NCard class="builder-conflict-dialog" title="检测到保存冲突" closable @close="close">
+      <p>服务端已有更新（修订 {{ conflict?.serverRevision ?? '未知' }}）。请选择一种明确的安全处理方式。</p>
+      <p v-if="safeRequestId">请求编号：{{ safeRequestId }}</p>
+      <NSpace vertical>
+        <NButton block :disabled="disabled" @click="action('reload')">重新载入最新版本</NButton>
+        <NButton block :disabled="disabled" @click="action('export-recovery')">导出本地恢复副本</NButton>
+        <NButton block :disabled="disabled || readOnly" @click="action('version-server')">先创建服务端版本</NButton>
+      </NSpace>
+    </NCard>
+  </NModal>
+</template>
