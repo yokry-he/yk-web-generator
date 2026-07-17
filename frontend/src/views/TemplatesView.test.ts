@@ -130,6 +130,225 @@ describe('TemplatesView Builder catalog', () => {
     expect(wrapper.text()).toContain('请求编号：req_official')
   })
 
+  it('loads a second page, appends new templates, and deduplicates IDs', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({
+        templates: [summary()],
+        nextCursor: 'official-page-2',
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        templates: [
+          summary(),
+          summary({ id: 'btpl_second', name: '第二页模板' }),
+        ],
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView()
+    await flushPromises()
+    await button(wrapper, '加载更多').trigger('click')
+    await flushPromises()
+
+    expect(fetchMock.mock.calls[1]![0]).toBe(
+      '/api/builder/templates?kind=official&status=published&cursor=official-page-2',
+    )
+    expect(wrapper.findAll('[data-builder-template-id]')).toHaveLength(2)
+    expect(wrapper.text()).toContain('第二页模板')
+  })
+
+  it('continues from an empty first page when a next cursor is present', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({
+        templates: [],
+        nextCursor: 'official-page-2',
+      }))
+      .mockResolvedValueOnce(jsonResponse({ templates: [summary()] }))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView()
+    await flushPromises()
+    await button(wrapper, '加载更多').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-builder-template-id="btpl_official"]').exists()).toBe(true)
+  })
+
+  it('treats an empty next cursor as the end of pagination', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
+      templates: [summary()],
+      nextCursor: '',
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-builder-template-id="btpl_official"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('分页游标无效')
+    expect(wrapper.findAll('button').some((item) => item.text().includes('加载更多'))).toBe(false)
+  })
+
+  it('rejects a self cursor without discarding already loaded items', async () => {
+    const returnedCursor = 'official-page-2'
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({
+        templates: [summary()],
+        nextCursor: 'official-page-2',
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        templates: [summary({ id: 'btpl_second', name: '第二页模板' })],
+        nextCursor: returnedCursor,
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView()
+    await flushPromises()
+    await button(wrapper, '加载更多').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-builder-template-id="btpl_official"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('分页游标无效')
+  })
+
+  it('rejects a cursor cycle across multiple pages', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({
+        templates: [summary()],
+        nextCursor: 'official-page-2',
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        templates: [summary({ id: 'btpl_second', name: '第二页模板' })],
+        nextCursor: 'official-page-3',
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        templates: [summary({ id: 'btpl_third', name: '第三页模板' })],
+        nextCursor: 'official-page-2',
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView()
+    await flushPromises()
+    await button(wrapper, '加载更多').trigger('click')
+    await flushPromises()
+    await button(wrapper, '加载更多').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('第二页模板')
+    expect(wrapper.text()).not.toContain('第三页模板')
+    expect(wrapper.text()).toContain('分页游标无效')
+  })
+
+  it('ignores a late next page after switching tabs', async () => {
+    let resolveOfficialPage!: (response: Response) => void
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({
+        templates: [summary()],
+        nextCursor: 'official-page-2',
+      }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => {
+        resolveOfficialPage = resolve
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        templates: [summary({
+          id: 'btpl_personal',
+          kind: 'personal',
+          status: 'draft',
+          ownerId: 'actor-1',
+          name: '我的模板',
+        })],
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView()
+    await flushPromises()
+    void button(wrapper, '加载更多').trigger('click')
+    await button(wrapper, '我的模板').trigger('click')
+    await flushPromises()
+    resolveOfficialPage(jsonResponse({
+      templates: [summary({ id: 'btpl_late', name: '迟到模板' })],
+    }))
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('我的模板')
+    expect(wrapper.text()).not.toContain('迟到模板')
+  })
+
+  it('keeps existing personal items when a later page violates owner scope', async () => {
+    const personal = summary({
+      id: 'btpl_personal',
+      kind: 'personal',
+      status: 'draft',
+      ownerId: 'actor-1',
+      name: '我的草稿',
+    })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ templates: [] }))
+      .mockResolvedValueOnce(jsonResponse({
+        templates: [personal],
+        nextCursor: 'personal-page-2',
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        templates: [summary({
+          id: 'btpl_other',
+          kind: 'personal',
+          status: 'draft',
+          ownerId: 'actor-other',
+          name: '他人模板',
+        })],
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView()
+    await flushPromises()
+    await button(wrapper, '我的模板').trigger('click')
+    await flushPromises()
+    await button(wrapper, '加载更多').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('我的草稿')
+    expect(wrapper.text()).not.toContain('他人模板')
+    expect(wrapper.text()).toContain('模板暂时无法加载')
+  })
+
+  it('stops after 20 pages or 400 unique templates with an explicit limit state', async () => {
+    const fetchMock = vi.fn((url: string) => {
+      const page = fetchMock.mock.calls.length
+      const templates = [summary({
+        id: `btpl_limit_${page}`,
+        name: `模板 ${page}`,
+      })]
+      return Promise.resolve(jsonResponse({
+        templates,
+        nextCursor: `limit-page-${page + 1}`,
+      }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView()
+    await flushPromises()
+    for (let page = 1; page < 20; page += 1) {
+      await button(wrapper, '加载更多').trigger('click')
+      await flushPromises()
+    }
+
+    expect(fetchMock).toHaveBeenCalledTimes(20)
+    expect(wrapper.findAll('[data-builder-template-id]')).toHaveLength(20)
+    expect(wrapper.text()).toContain('已达到模板加载上限')
+    expect(wrapper.findAll('button').some((item) => item.text().includes('加载更多'))).toBe(false)
+  })
+
+  it('caps an oversized page at 400 items and reports truncation without a cursor', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      templates: Array.from({ length: 401 }, (_, index) => summary({
+        id: `btpl_oversized_${index}`,
+        name: `超量模板 ${index}`,
+      })),
+    })))
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-builder-template-id]')).toHaveLength(400)
+    expect(wrapper.text()).toContain('仅显示前 400 项')
+  })
+
   it('keeps the newest tab response and enforces personal ownership semantics', async () => {
     let resolveOfficial!: (response: Response) => void
     let resolvePersonal!: (response: Response) => void
@@ -174,6 +393,29 @@ describe('TemplatesView Builder catalog', () => {
     await personal.trigger('keydown', { key: 'ArrowLeft' })
     await flushPromises()
     expect(official.attributes('aria-selected')).toBe('true')
+  })
+
+  it('connects each tab to the single active tabpanel', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ templates: [] })))
+    const wrapper = mountView()
+    await flushPromises()
+    const official = wrapper.get('[data-builder-tab="official"]')
+    const personal = wrapper.get('[data-builder-tab="personal"]')
+    expect(official.attributes('id')).toBe('builder-template-tab-official')
+    expect(official.attributes('aria-controls')).toBe('builder-template-panel-official')
+    expect(personal.attributes('aria-controls')).toBe('builder-template-panel-personal')
+    expect(wrapper.get('[role="tabpanel"]').attributes()).toMatchObject({
+      id: 'builder-template-panel-official',
+      'aria-labelledby': 'builder-template-tab-official',
+    })
+
+    await personal.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('#builder-template-panel-official').exists()).toBe(false)
+    expect(wrapper.get('[role="tabpanel"]').attributes()).toMatchObject({
+      id: 'builder-template-panel-personal',
+      'aria-labelledby': 'builder-template-tab-personal',
+    })
   })
 
   it('shows sanitized catalog errors with safe request IDs and retries', async () => {

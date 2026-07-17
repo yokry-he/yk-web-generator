@@ -27,6 +27,11 @@ interface FrozenOperation {
   destination: StartTemplateDestination
 }
 
+interface CreatedClone {
+  documentId: string
+  requestId: string
+}
+
 const props = defineProps<{
   show: boolean
   template: TemplateSummary | null
@@ -50,6 +55,8 @@ const emit = defineEmits<{
 const projectName = ref('')
 const pending = ref(false)
 const operation = ref<FrozenOperation | null>(null)
+const createdClone = ref<CreatedClone | null>(null)
+const navigationFailed = ref(false)
 const errorMessage = ref('')
 const requestId = ref('')
 const projectNameInput = ref<InputInst | null>(null)
@@ -63,6 +70,12 @@ const hasCurrentVersion = computed(() =>
   (props.template?.currentVersionNumber ?? 0) > 0,
 )
 const fieldsLocked = computed(() => operation.value !== null)
+const createdDocumentInvalid = computed(() =>
+  createdClone.value !== null && !repositoryIdPattern.test(createdClone.value.documentId),
+)
+const projectNameDescription = computed(() => errorMessage.value
+  ? 'start-template-project-name-help start-template-project-name-error'
+  : 'start-template-project-name-help')
 
 function secureIdempotencyKey(): string {
   if (
@@ -85,12 +98,17 @@ function resetState(clearName: boolean): void {
   generation += 1
   pending.value = false
   operation.value = null
+  createdClone.value = null
+  navigationFailed.value = false
   errorMessage.value = ''
   requestId.value = ''
   if (clearName) projectName.value = ''
 }
 
 function close(): void {
+  // Closing is an operation boundary even before the controlled show prop is
+  // updated. Late clone or navigation promises must not affect a reopened dialog.
+  resetState(false)
   emit('update:show', false)
 }
 
@@ -128,6 +146,8 @@ async function runOperation(frozen: FrozenOperation): Promise<void> {
   pending.value = true
   errorMessage.value = ''
   requestId.value = ''
+  navigationFailed.value = false
+  let result: CloneTemplateResult
   try {
     if (props.cloneTemplate === undefined) {
       throw new BuilderApiError(
@@ -137,24 +157,64 @@ async function runOperation(frozen: FrozenOperation): Promise<void> {
         '',
       )
     }
-    const result = await props.cloneTemplate(
+    result = await props.cloneTemplate(
       frozen.templateId,
       frozen.payload,
       frozen.idempotencyKey,
     )
-    if (operationGeneration !== generation || operation.value !== frozen) return
-    const documentId = result.document.document.id
-    if (!repositoryIdPattern.test(documentId)) {
-      errorMessage.value = '项目已创建，但返回的编辑文档地址无效。'
-      requestId.value = safeRequestId(result.requestId)
-      return
-    }
-    await props.replaceRoute(frozen.destination, documentId)
   } catch (error) {
     if (operationGeneration !== generation || operation.value !== frozen) return
     operationError(error)
+    pending.value = false
+    return
+  }
+  if (operationGeneration !== generation || operation.value !== frozen) return
+  const documentId = result.document.document.id
+  createdClone.value = {
+    documentId,
+    requestId: safeRequestId(result.requestId),
+  }
+  if (!repositoryIdPattern.test(documentId)) {
+    errorMessage.value = '项目已创建，但返回的编辑文档地址无效。'
+    requestId.value = safeRequestId(result.requestId)
+    pending.value = false
+    return
+  }
+  await navigateCreated(true)
+}
+
+async function navigateCreated(alreadyPending = false): Promise<void> {
+  const frozen = operation.value
+  const created = createdClone.value
+  if (frozen === null || created === null || (pending.value && !alreadyPending)) return
+  const navigationGeneration = generation
+  if (!alreadyPending) pending.value = true
+  navigationFailed.value = false
+  errorMessage.value = ''
+  requestId.value = ''
+  try {
+    await props.replaceRoute(frozen.destination, created.documentId)
+    if (
+      navigationGeneration !== generation ||
+      operation.value !== frozen ||
+      createdClone.value !== created
+    ) return
+    close()
+  } catch {
+    if (
+      navigationGeneration !== generation ||
+      operation.value !== frozen ||
+      createdClone.value !== created
+    ) return
+    navigationFailed.value = true
+    errorMessage.value = '项目已创建，跳转失败，请重试跳转。'
+    requestId.value = created.requestId
   } finally {
-    if (operationGeneration === generation && operation.value === frozen) {
+    if (
+      navigationGeneration === generation &&
+      operation.value === frozen &&
+      createdClone.value === created
+    ) {
       pending.value = false
     }
   }
@@ -163,7 +223,8 @@ async function runOperation(frozen: FrozenOperation): Promise<void> {
 function start(destination: StartTemplateDestination): void {
   if (pending.value) return
   if (operation.value !== null) {
-    void runOperation(operation.value)
+    if (createdClone.value !== null) void navigateCreated()
+    else void runOperation(operation.value)
     return
   }
   const selected = props.template
@@ -217,8 +278,8 @@ watch(
     :show="show"
     :auto-focus="true"
     :trap-focus="true"
-    :mask-closable="!pending"
-    :close-on-esc="!pending"
+    :mask-closable="true"
+    :close-on-esc="true"
     @update:show="(value) => { if (!value) close() }"
   >
     <NCard
@@ -226,7 +287,7 @@ watch(
       role="dialog"
       aria-modal="true"
       :aria-labelledby="'start-template-dialog-title'"
-      :closable="!pending"
+      :closable="true"
       @close="close"
     >
       <template #header>
@@ -237,19 +298,32 @@ watch(
         {{ template?.name ?? '未选择模板' }}
       </p>
       <NForm class="start-template-dialog__form" @submit.prevent="start('edit')">
-        <NFormItem label="项目名称" :show-feedback="false">
+        <NFormItem
+          label="项目名称"
+          :label-props="{ for: 'start-template-project-name' }"
+          :show-feedback="false"
+        >
           <NInput
             ref="projectNameInput"
             v-model:value="projectName"
             placeholder="例如：我的个人站点"
             :disabled="fieldsLocked"
             :maxlength="190"
+            :input-props="{
+              id: 'start-template-project-name',
+              'aria-describedby': projectNameDescription,
+            }"
             clearable
           />
         </NFormItem>
 
+        <p id="start-template-project-name-help" class="start-template-dialog__help">
+          创建后可进入编辑器继续搭建，也可返回项目中心稍后处理。
+        </p>
+
         <div
           v-if="errorMessage"
+          id="start-template-project-name-error"
           class="start-template-dialog__error"
           role="alert"
           aria-live="assertive"
@@ -259,29 +333,48 @@ watch(
         </div>
 
         <NSpace class="start-template-dialog__actions" justify="end" wrap>
-          <NButton
-            v-if="operation && errorMessage"
-            :disabled="pending"
-            @click="restart"
-          >
-            修改后重新开始
-          </NButton>
-          <NButton
-            v-if="operation && errorMessage"
-            :loading="pending"
-            :disabled="pending"
-            @click="runOperation(operation)"
-          >
-            重试
-          </NButton>
+          <template v-if="createdDocumentInvalid" />
+          <template v-else-if="createdClone && navigationFailed">
+            <NButton
+              key="retry-navigation"
+              attr-type="button"
+              :loading="pending"
+              :disabled="pending"
+              @click.stop.prevent="navigateCreated()"
+            >
+              重试跳转
+            </NButton>
+          </template>
+          <template v-else-if="operation && errorMessage && !createdClone">
+            <NButton
+              key="restart-clone"
+              attr-type="button"
+              :disabled="pending"
+              @click.stop.prevent="restart"
+            >
+              修改后重新开始
+            </NButton>
+            <NButton
+              key="retry-clone"
+              attr-type="button"
+              :loading="pending"
+              :disabled="pending"
+              @click.stop.prevent="runOperation(operation)"
+            >
+              重试
+            </NButton>
+          </template>
           <template v-else>
             <NButton
+              key="direct-use"
+              attr-type="button"
               :disabled="pending || !hasCurrentVersion"
-              @click="start('projects')"
+              @click.stop.prevent="start('projects')"
             >
               直接使用
             </NButton>
             <NButton
+              key="create-and-edit"
               attr-type="submit"
               type="primary"
               :loading="pending"
@@ -317,6 +410,12 @@ watch(
   gap: 4px;
   margin-bottom: 16px;
   color: var(--error-color, #d03050);
+  overflow-wrap: anywhere;
+}
+
+.start-template-dialog__help {
+  margin: -10px 0 16px;
+  color: var(--text-secondary, #667085);
   overflow-wrap: anywhere;
 }
 

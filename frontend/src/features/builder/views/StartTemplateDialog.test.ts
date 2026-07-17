@@ -2,6 +2,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { NModal } from 'naive-ui'
 
 import { BuilderApiError, type BuilderApiClient, type TemplateSummary } from '../api/types'
 import StartTemplateDialog from './StartTemplateDialog.vue'
@@ -33,11 +34,12 @@ function mountDialog(options: {
   keys?: string[]
   selectedTemplate?: TemplateSummary
   returnFocus?: HTMLElement
+  replaceRoute?: (destination: 'edit' | 'projects', documentId: string) => void | Promise<void>
 } = {}) {
   const cloneTemplate = options.cloneTemplate ?? vi.fn(async () => cloneResult())
   const keys = options.keys ?? ['clone-key-1']
   let keyIndex = 0
-  const replaceRoute = vi.fn(async () => undefined)
+  const replaceRoute = vi.fn(options.replaceRoute ?? (async () => undefined))
   const wrapper = mount(StartTemplateDialog, {
     attachTo: document.body,
     props: {
@@ -101,6 +103,105 @@ describe('StartTemplateDialog', () => {
 
     expect(cloneTemplate).toHaveBeenCalledTimes(1)
     expect(replaceRoute).toHaveBeenCalledWith('projects', 'bdoc_created')
+  })
+
+  it('retries only navigation after clone succeeds', async () => {
+    const cloneTemplate = vi.fn(async () => cloneResult())
+    const replaceRoute = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('router unavailable'))
+      .mockResolvedValueOnce(undefined)
+    const { wrapper } = mountDialog({ cloneTemplate, replaceRoute })
+    await wrapper.get('input').setValue('已创建项目')
+    await button(wrapper, '创建并编辑').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('项目已创建，跳转失败')
+    expect(wrapper.text()).not.toContain('修改后重新开始')
+    await button(wrapper, '重试跳转').trigger('click')
+    await flushPromises()
+    expect(cloneTemplate).toHaveBeenCalledTimes(1)
+    expect(replaceRoute).toHaveBeenCalledTimes(2)
+  })
+
+  it('locks the completed operation when the created document ID is invalid', async () => {
+    const cloneTemplate = vi.fn(async () => cloneResult('bad/document'))
+    const { wrapper, replaceRoute } = mountDialog({ cloneTemplate })
+    await wrapper.get('input').setValue('返回异常项目')
+    await button(wrapper, '创建并编辑').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('项目已创建，但返回的编辑文档地址无效')
+    expect(replaceRoute).not.toHaveBeenCalled()
+    expect(wrapper.findAll('button').some((item) =>
+      ['创建并编辑', '直接使用', '重试', '修改后重新开始'].some((label) => item.text().includes(label))
+    )).toBe(false)
+  })
+
+  it('can close through the real close control while pending and reopen a new operation', async () => {
+    let resolveFirst!: (value: ReturnType<typeof cloneResult>) => void
+    const cloneTemplate = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<ReturnType<typeof cloneResult>>((resolve) => {
+        resolveFirst = resolve
+      }))
+      .mockResolvedValueOnce(cloneResult('bdoc_reopened'))
+    const trigger = document.createElement('button')
+    document.body.append(trigger)
+    const { wrapper, replaceRoute } = mountDialog({
+      cloneTemplate,
+      keys: ['clone-key-1', 'clone-key-2'],
+      returnFocus: trigger,
+    })
+    await wrapper.get('input').setValue('可关闭操作')
+    await button(wrapper, '创建并编辑').trigger('click')
+
+    const modal = wrapper.findComponent(NModal)
+    expect(modal.props('maskClosable')).toBe(true)
+    expect(modal.props('closeOnEsc')).toBe(true)
+    const closeControl = wrapper.get('.n-card-header__close')
+    await closeControl.trigger('click')
+    expect(wrapper.emitted('update:show')?.at(-1)).toEqual([false])
+    await wrapper.setProps({ show: false })
+    await nextTick()
+    expect(document.activeElement).toBe(trigger)
+    resolveFirst(cloneResult('bdoc_late'))
+    await flushPromises()
+    expect(replaceRoute).not.toHaveBeenCalled()
+
+    await wrapper.setProps({ show: true })
+    await button(wrapper, '创建并编辑').trigger('click')
+    await flushPromises()
+    expect(cloneTemplate.mock.calls).toEqual([
+      ['btpl_start', { versionNumber: 3, projectName: '可关闭操作' }, 'clone-key-1'],
+      ['btpl_start', { versionNumber: 3, projectName: '可关闭操作' }, 'clone-key-2'],
+    ])
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores a late navigation %s after closing during route pending',
+    async (outcome) => {
+    let settleRoute!: () => void
+    const replaceRoute = vi.fn(() => new Promise<void>((resolve, reject) => {
+      settleRoute = () => {
+        if (outcome === 'resolve') resolve()
+        else reject(new Error('late router failure'))
+      }
+    }))
+    const { wrapper } = mountDialog({ replaceRoute })
+    await wrapper.get('input').setValue('导航中项目')
+    await button(wrapper, '创建并编辑').trigger('click')
+    await Promise.resolve()
+    await nextTick()
+    expect(replaceRoute).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('.n-card-header__close').trigger('click')
+    expect(wrapper.emitted('update:show')).toHaveLength(1)
+    await wrapper.setProps({ show: false })
+    settleRoute()
+    await flushPromises()
+    expect(wrapper.emitted('update:show')).toHaveLength(1)
+    expect(wrapper.find('.start-template-dialog__error').exists()).toBe(false)
   })
 
   it('retries with the frozen payload and key, then restarts with editable fields and a new key', async () => {
@@ -178,5 +279,19 @@ describe('StartTemplateDialog', () => {
     await button(wrapper, '创建并编辑').trigger('click')
     await flushPromises()
     expect(wrapper.text()).not.toContain('bad/request/id')
+  })
+
+  it('associates a stable label, help, and error description with project name', async () => {
+    const { wrapper } = mountDialog()
+    const input = wrapper.get('input')
+    expect(input.attributes('id')).toBe('start-template-project-name')
+    expect(wrapper.get('label[for="start-template-project-name"]').text()).toContain('项目名称')
+    expect(input.attributes('aria-describedby')).toContain('start-template-project-name-help')
+    expect(wrapper.get('#start-template-project-name-help').text()).toContain('创建后')
+
+    await button(wrapper, '创建并编辑').trigger('click')
+    await flushPromises()
+    expect(input.attributes('aria-describedby')).toContain('start-template-project-name-error')
+    expect(wrapper.get('#start-template-project-name-error').text()).toContain('请输入项目名称')
   })
 })
