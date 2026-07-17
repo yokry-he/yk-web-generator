@@ -204,6 +204,81 @@ function uniqueId(id: string, ids: Set<string>, context: string): void {
   ids.add(id)
 }
 
+const SET_VALUES = Set.prototype.values
+const SET_HAS = Set.prototype.has
+const MAP_ENTRIES = Map.prototype.entries
+const MAP_GET = Map.prototype.get
+const MAP_HAS = Map.prototype.has
+
+function rejectCollectionOwnProperties(value: object, context: string): void {
+  const descriptors = Object.getOwnPropertyDescriptors(value)
+  if (Reflect.ownKeys(descriptors).length !== 0) {
+    throw new Error(`${context} must not define own properties`)
+  }
+}
+
+function snapshotValidationContext(
+  value: unknown,
+): {
+  knownComponentIds: Set<string>
+  allowedEffectsByComponent: Map<string, string[]>
+} {
+  try {
+    exactRecord(
+      value,
+      ['knownComponentIds', 'allowedEffectsByComponent'],
+      'personal-site catalog validation context',
+    )
+    const fields = Object.getOwnPropertyDescriptors(value)
+    const knownInput = fields.knownComponentIds!.value as unknown
+    const contractsInput = fields.allowedEffectsByComponent!.value as unknown
+    if (!(knownInput instanceof Set) || Object.getPrototypeOf(knownInput) !== Set.prototype) {
+      throw new Error('knownComponentIds must be a standard Set')
+    }
+    if (!(contractsInput instanceof Map) || Object.getPrototypeOf(contractsInput) !== Map.prototype) {
+      throw new Error('allowedEffectsByComponent must be a standard Map')
+    }
+    rejectCollectionOwnProperties(knownInput, 'knownComponentIds')
+    rejectCollectionOwnProperties(contractsInput, 'allowedEffectsByComponent')
+
+    const knownComponentIds = new Set<string>()
+    for (const componentId of SET_VALUES.call(knownInput)) {
+      if (!SET_HAS.call(knownInput, componentId)) {
+        throw new Error('knownComponentIds changed during validation')
+      }
+      nonEmptyString(componentId, 'known component ID')
+      knownComponentIds.add(componentId)
+    }
+
+    const allowedEffectsByComponent = new Map<string, string[]>()
+    for (const [componentId, allowedEffects] of MAP_ENTRIES.call(contractsInput)) {
+      if (!MAP_HAS.call(contractsInput, componentId) || !Object.is(MAP_GET.call(contractsInput, componentId), allowedEffects)) {
+        throw new Error('allowedEffectsByComponent changed during validation')
+      }
+      nonEmptyString(componentId, 'component effect contract ID')
+      allowedEffectsByComponent.set(
+        componentId,
+        exactStringArray(allowedEffects, `component ${componentId} allowedEffects`),
+      )
+    }
+
+    for (const componentId of knownComponentIds) {
+      if (!allowedEffectsByComponent.has(componentId)) {
+        throw new Error(`missing effect contract for component ${componentId}`)
+      }
+    }
+    for (const componentId of allowedEffectsByComponent.keys()) {
+      if (!knownComponentIds.has(componentId)) {
+        throw new Error(`component effect contract references unknown component ${componentId}`)
+      }
+    }
+    return { knownComponentIds, allowedEffectsByComponent }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'unknown collection error'
+    throw new Error(`Invalid personal-site catalog validation context: ${reason}`)
+  }
+}
+
 /**
  * Fails closed when package metadata drifts from the trusted catalog protocol.
  * Callers must provide the complete component/effect contract so compatibility
@@ -213,38 +288,8 @@ export function validatePersonalSiteCatalog(
   value: unknown,
   context: PersonalSiteCatalogValidationContext,
 ): asserts value is PersonalSiteCatalog {
-  if (context === undefined || context === null) {
-    throw new Error('personal-site catalog requires a validation context')
-  }
-  exactRecord(
-    context,
-    ['knownComponentIds', 'allowedEffectsByComponent'],
-    'personal-site catalog validation context',
-  )
-  if (!(context.knownComponentIds instanceof Set) || Object.getPrototypeOf(context.knownComponentIds) !== Set.prototype) {
-    throw new Error('personal-site catalog validation context requires knownComponentIds Set')
-  }
-  if (!(context.allowedEffectsByComponent instanceof Map) || Object.getPrototypeOf(context.allowedEffectsByComponent) !== Map.prototype) {
-    throw new Error('personal-site catalog validation context requires allowedEffectsByComponent Map')
-  }
-  const knownComponentIds = context.knownComponentIds
-  for (const componentId of knownComponentIds) {
-    nonEmptyString(componentId, 'known component ID')
-    if (!context.allowedEffectsByComponent.has(componentId)) {
-      throw new Error(`missing effect contract for component ${componentId}`)
-    }
-  }
-  const allowedEffectsByComponent = new Map<string, string[]>()
-  for (const [componentId, allowedEffects] of context.allowedEffectsByComponent) {
-    nonEmptyString(componentId, 'component effect contract ID')
-    if (!knownComponentIds.has(componentId)) {
-      throw new Error(`component effect contract references unknown component ${componentId}`)
-    }
-    allowedEffectsByComponent.set(
-      componentId,
-      exactStringArray(allowedEffects, `component ${componentId} allowedEffects`),
-    )
-  }
+  const { knownComponentIds, allowedEffectsByComponent } =
+    snapshotValidationContext(context)
   exactRecord(value, CATALOG_FIELDS, 'personal-site catalog')
   if (value.packageId !== 'personal-site') {
     throw new Error('personal-site catalog requires packageId personal-site')

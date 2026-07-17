@@ -173,6 +173,73 @@ describe('personal-site catalog descriptors', () => {
       allowedEffectsByComponent: contract,
     })).toThrow()
   })
+
+  it.each([
+    ['Set.has', 'knownComponentIds', 'has'],
+    ['Map.get', 'allowedEffectsByComponent', 'get'],
+    ['Set Symbol.iterator', 'knownComponentIds', Symbol.iterator],
+  ] as const)('rejects accessor shadowing on %s without executing it', (
+    _label,
+    targetName,
+    key,
+  ) => {
+    const context = validationContext()
+    let getterCalls = 0
+    Object.defineProperty(context[targetName], key, {
+      configurable: true,
+      get() {
+        getterCalls += 1
+        return () => []
+      },
+    })
+
+    expect(() => validatePersonalSiteCatalog(minimalCatalog(), context)).toThrow(/validation context|own propert/i)
+    expect(getterCalls).toBe(0)
+  })
+
+  it('rejects arbitrary own symbols on collection inputs', () => {
+    const context = validationContext()
+    Object.defineProperty(context.allowedEffectsByComponent, Symbol('shadow'), {
+      value: true,
+    })
+
+    expect(() => validatePersonalSiteCatalog(minimalCatalog(), context)).toThrow(/own propert|symbol/i)
+  })
+
+  it.each([
+    ['Set', {
+      knownComponentIds: new Proxy(new Set(['content.hero']), {
+        ownKeys() { throw new Error('set trap') },
+      }),
+      allowedEffectsByComponent: new Map([['content.hero', []]]),
+    }],
+    ['Map', {
+      knownComponentIds: new Set(['content.hero']),
+      allowedEffectsByComponent: new Proxy(new Map([['content.hero', []]]), {
+        ownKeys() { throw new Error('map trap') },
+      }),
+    }],
+  ])('fails closed for throwing %s proxies', (_label, context) => {
+    expect(() => validatePersonalSiteCatalog(
+      minimalCatalog(),
+      context as PersonalSiteCatalogValidationContext,
+    )).toThrow(/validation context/i)
+  })
+
+  it('cannot bypass an unknown compatible component with shadowed collection methods', () => {
+    const catalog = minimalCatalog()
+    catalog.effects[0]!.compatibleComponents = ['content.missing']
+    const context = validationContext(['scroll-reveal'])
+    Object.defineProperties(context.knownComponentIds, {
+      has: { value: () => true },
+    })
+    Object.defineProperties(context.allowedEffectsByComponent, {
+      has: { value: () => true },
+      get: { value: () => ['scroll-reveal'] },
+    })
+
+    expect(() => validatePersonalSiteCatalog(catalog, context)).toThrow(/own propert|unknown component/i)
+  })
 })
 
 function findNode(root: BuilderNode, id: string): BuilderNode {
