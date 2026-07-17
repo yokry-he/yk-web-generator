@@ -1013,6 +1013,32 @@ describe('TemplatePackageProvider', () => {
     )
   })
 
+  it('legacy bridge never reads its source again after capturing the static snapshot', () => {
+    const source = createTestTemplatePackage()
+    let runtimeFactoryCalls = 0
+    const factory = createTemplatePackageFactory(source, () => {
+      runtimeFactoryCalls += 1
+      return createTestTemplatePackage().runtime
+    })
+    const provider = new TemplatePackageProvider([factory])
+    let getterCalls = 0
+    const throwingGetter = () => {
+      getterCalls += 1
+      throw new Error('legacy source must not be read')
+    }
+    Object.defineProperty(source, 'version', { configurable: true, enumerable: true, get: throwingGetter })
+    Object.defineProperty(source, 'catalog', { configurable: true, enumerable: true, get: throwingGetter })
+    Object.defineProperty(source, Symbol('late-source-state'), { configurable: true, enumerable: true, get: throwingGetter })
+
+    const first = provider.require('test-package')
+    const second = provider.require('test-package')
+    expect(first.version).toBe('1.0.0')
+    expect(second.catalog.pages[0]!.title).toBe('Home')
+    expect(first.runtime).not.toBe(second.runtime)
+    expect(runtimeFactoryCalls).toBe(3)
+    expect(getterCalls).toBe(0)
+  })
+
   it('defensively clones every mutable value returned by require', () => {
     const provider = new TemplatePackageProvider([createTestTemplatePackage])
     const first = provider.require('test-package')

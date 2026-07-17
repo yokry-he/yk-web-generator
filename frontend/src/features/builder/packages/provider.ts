@@ -884,7 +884,8 @@ export function createTemplatePackageFactory(
   createRuntime: () => TemplatePackageRuntime,
 ): TemplatePackageFactory {
   if (typeof createRuntime !== 'function') throw new Error('Invalid template package runtime factory')
-  return () => ({ ...source, runtime: createRuntime() })
+  const staticSnapshot = cloneAndValidatePackage(source)
+  return () => clonePackage(staticSnapshot, createRuntime())
 }
 
 function runtimeIdentities(runtime: TemplatePackageRuntime): { objects: object[]; functions: Function[] } {
