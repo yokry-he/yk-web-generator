@@ -45,11 +45,12 @@ const hasContent = computed(() => hasTitle.value || props.summary.trim() !== '' 
 .scene-hero__poster { position: relative; min-height: 22rem; margin: 0; border: var(--personal-border-width, 1px) var(--personal-border-style, solid) var(--personal-color-border, #d7d9df); border-radius: var(--personal-image-radius, 1rem); overflow: hidden; background: var(--personal-color-elevated, #e7eaf0); }
 .scene-hero__image { display: block; width: 100%; height: clamp(22rem, 48vw, 38rem); object-fit: cover; opacity: .8; filter: var(--personal-image-filter, none); }
 .scene-hero__grid { min-height: 28rem; background: linear-gradient(var(--personal-color-border, #4b505c) 1px, transparent 1px), linear-gradient(90deg, var(--personal-color-border, #4b505c) 1px, transparent 1px); background-size: 3rem 3rem; }
-.scene-hero__legend { position: absolute; right: 1rem; bottom: 1rem; left: 1rem; padding: 1rem; border-radius: var(--personal-radius-control, .5rem); background: var(--personal-color-surface, #f2f4f7); background: color-mix(in srgb, var(--personal-color-surface, #f2f4f7) 92%, transparent); }
+.scene-hero__legend { position: static; padding: 1rem; overflow-y: auto; border-radius: var(--personal-radius-control, .5rem); background: var(--personal-color-surface, #f2f4f7); background: color-mix(in srgb, var(--personal-color-surface, #f2f4f7) 92%, transparent); }
 .scene-hero__hotspots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin: 0; }
 .scene-hero__hotspot { min-width: 0; }
 .scene-hero__term { font-weight: 750; overflow-wrap: anywhere; }
 .scene-hero__detail { margin: .3rem 0 0; color: var(--personal-color-muted, #5f6570); font-size: .82rem; line-height: 1.45; overflow-wrap: anywhere; }
 .scene-hero__empty { margin: auto 0; color: var(--personal-color-muted, #5f6570); overflow-wrap: anywhere; }
-@media (max-width: 47.99rem) { .scene-hero { min-height: auto; padding: 1.25rem; border-radius: 0; } .scene-hero__legend { position: static; } .scene-hero__hotspots { grid-template-columns: 1fr; } .scene-hero__image { height: 20rem; } }
+@media (min-width: 64rem) { .scene-hero__legend { position: absolute; right: 1rem; bottom: 1rem; left: 1rem; max-height: calc(100% - 2rem); } }
+@media (max-width: 47.99rem) { .scene-hero { min-height: auto; padding: 1.25rem; border-radius: 0; } .scene-hero__hotspots { grid-template-columns: 1fr; } .scene-hero__image { height: 20rem; } }
 </style>

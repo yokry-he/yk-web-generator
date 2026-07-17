@@ -14,7 +14,7 @@ const hasContent = computed(() => hasTitle.value || props.entries.length > 0)
       <h2 v-if="hasTitle" :id="titleId" class="career-timeline__heading">{{ heading }}</h2>
       <ol v-if="entries.length > 0" class="career-timeline__entries">
         <li v-for="entry in entries" :key="entry.id" class="career-timeline__entry">
-          <time class="career-timeline__period">{{ entry.period }}</time>
+          <span class="career-timeline__period">{{ entry.period }}</span>
           <details class="career-timeline__details" open>
             <summary class="career-timeline__summary-line">
               <span class="career-timeline__role">{{ entry.role }}</span>

@@ -4,6 +4,17 @@ export function safeRoute(value: string): string | undefined {
   return route
 }
 
+export function safeProjectRoute(slug: string): string | undefined {
+  const projectSlug = slug.trim()
+  if (projectSlug === '') return undefined
+  try {
+    return safeRoute(`/projects/${encodeURIComponent(projectSlug)}`)
+  } catch {
+    // encodeURIComponent rejects malformed UTF-16 such as isolated surrogates.
+    return undefined
+  }
+}
+
 export function safeImageSource(value: string): string | undefined {
   const source = value.trim()
   if (safeRoute(source) !== undefined) return source

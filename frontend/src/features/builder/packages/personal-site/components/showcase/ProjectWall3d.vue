@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 
-import { safeAccessibleImageSource, safeRoute } from './content'
+import { safeAccessibleImageSource, safeProjectRoute } from './content'
 
 interface Project { id: string; slug: string; title: string; summary: string; image: string; imageAlt: string; year: string }
 const props = withDefaults(defineProps<{ heading?: string; projects?: Project[] }>(), { heading: '', projects: () => [] })
@@ -9,7 +9,7 @@ const titleId = useId()
 const hasTitle = computed(() => props.heading.trim() !== '')
 const safeProjects = computed(() => props.projects.map((project) => ({
   ...project,
-  route: safeRoute(`/projects/${encodeURIComponent(project.slug)}`),
+  route: safeProjectRoute(project.slug),
   imageSource: safeAccessibleImageSource(project.image, project.imageAlt),
 })))
 const hasContent = computed(() => hasTitle.value || props.projects.length > 0)

@@ -11,8 +11,8 @@ import (
 //go:embed testdata/personal-site-component-cases.json
 var personalSiteComponentCasesJSON []byte
 
-//go:embed testdata/personal-site-business-component-ids.json
-var personalSiteBusinessComponentIDsJSON []byte
+//go:embed testdata/personal-site-business-descriptors.json
+var personalSiteBusinessDescriptorsJSON []byte
 
 type personalSiteComponentCase struct {
 	Name      string         `json:"name"`
@@ -170,24 +170,21 @@ func TestPersonalSiteRegistryIncludesCoreContentContracts(t *testing.T) {
 }
 
 func TestPersonalSiteRegistryIncludesExactBusinessComponentCatalog(t *testing.T) {
-	var ids []string
-	if err := json.Unmarshal(personalSiteBusinessComponentIDsJSON, &ids); err != nil {
+	var expected []ComponentDescriptor
+	if err := json.Unmarshal(personalSiteBusinessDescriptorsJSON, &expected); err != nil {
 		t.Fatal(err)
 	}
-	if len(ids) != 20 {
-		t.Fatalf("business component catalog has %d IDs", len(ids))
+	if len(expected) != 20 {
+		t.Fatalf("business component catalog has %d descriptors", len(expected))
 	}
 	registry := PersonalSiteRegistry()
-	for _, id := range ids {
-		descriptor, ok := registry.Get(id, 1)
+	for _, want := range expected {
+		descriptor, ok := registry.Get(want.Type, want.Version)
 		if !ok {
-			t.Fatalf("business component %s@1 is missing", id)
+			t.Fatalf("business component %s@%d is missing", want.Type, want.Version)
 		}
-		if descriptor.NodeKind != NodeComponent || len(descriptor.PropertySchemas) == 0 || len(descriptor.AllowedEffects) == 0 {
-			t.Fatalf("business component %s has an incomplete contract: %#v", id, descriptor)
-		}
-		if descriptor.Accessibility.Label == "" || !descriptor.Accessibility.KeyboardOperable || descriptor.PerformanceTier < 1 || descriptor.PerformanceTier > 3 {
-			t.Fatalf("business component %s has invalid metadata: %#v", id, descriptor)
+		if !reflect.DeepEqual(descriptor, want) {
+			t.Fatalf("business component %s parity mismatch\n got: %#v\nwant: %#v", want.Type, descriptor, want)
 		}
 	}
 }

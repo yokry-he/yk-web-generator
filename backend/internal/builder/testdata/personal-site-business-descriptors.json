@@ -1,0 +1,1288 @@
+[
+  {
+    "type": "site-header",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "brand": "Lin Chen",
+      "navItems": []
+    },
+    "propertySchemas": {
+      "brand": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 60
+      },
+      "navItems": {
+        "kind": "list",
+        "maxItems": 8,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "label": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 32
+            },
+            "to": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 120
+            }
+          }
+        }
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal"
+    ],
+    "accessibility": {
+      "label": "Site header",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "site-footer",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "copyright": "© 2026 Lin Chen",
+      "links": []
+    },
+    "propertySchemas": {
+      "copyright": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 120
+      },
+      "links": {
+        "kind": "list",
+        "maxItems": 6,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "label": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 32
+            },
+            "to": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 120
+            }
+          }
+        }
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal"
+    ],
+    "accessibility": {
+      "label": "Site footer",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "profile-summary",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "avatar": "/personal-site/assets/profile-placeholder.svg",
+      "avatarAlt": "Portrait of Lin Chen",
+      "name": "Lin Chen",
+      "role": "Design engineer",
+      "summary": "I turn complex systems into useful, humane products."
+    },
+    "propertySchemas": {
+      "avatar": {
+        "kind": "asset",
+        "kinds": [
+          "image"
+        ]
+      },
+      "avatarAlt": {
+        "kind": "text",
+        "required": true,
+        "maxLength": 160
+      },
+      "name": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 80
+      },
+      "role": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 100
+      },
+      "summary": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 500
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal",
+      "spotlight-surface"
+    ],
+    "accessibility": {
+      "label": "Profile summary",
+      "requiresAltText": true,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "project-list",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "heading": "Selected work",
+      "projects": []
+    },
+    "propertySchemas": {
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 100
+      },
+      "projects": {
+        "kind": "list",
+        "maxItems": 24,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "slug": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            "summary": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 320
+            },
+            "title": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 100
+            },
+            "year": {
+              "kind": "text",
+              "required": false,
+              "maxLength": 12
+            }
+          }
+        }
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal",
+      "depth-tilt"
+    ],
+    "accessibility": {
+      "label": "Project list",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "case-study",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "outcome": "",
+      "sections": [],
+      "summary": "Add the context behind the work.",
+      "title": "Project story"
+    },
+    "propertySchemas": {
+      "outcome": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 240
+      },
+      "sections": {
+        "kind": "list",
+        "maxItems": 16,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "body": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 1200
+            },
+            "heading": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 100
+            }
+          }
+        }
+      },
+      "summary": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 500
+      },
+      "title": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 120
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal"
+    ],
+    "accessibility": {
+      "label": "Case study",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "resume-timeline",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "entries": [],
+      "heading": "Experience"
+    },
+    "propertySchemas": {
+      "entries": {
+        "kind": "list",
+        "maxItems": 32,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "company": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 100
+            },
+            "id": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            "period": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 40
+            },
+            "role": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 100
+            },
+            "summary": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 500
+            }
+          }
+        }
+      },
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 100
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal"
+    ],
+    "accessibility": {
+      "label": "Resume timeline",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "skill-matrix",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "groups": [],
+      "heading": "Capabilities"
+    },
+    "propertySchemas": {
+      "groups": {
+        "kind": "list",
+        "maxItems": 12,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "name": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            "skills": {
+              "kind": "list",
+              "maxItems": 20,
+              "item": {
+                "kind": "text",
+                "required": true,
+                "maxLength": 80
+              }
+            }
+          }
+        }
+      },
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 100
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal",
+      "spotlight-surface"
+    ],
+    "accessibility": {
+      "label": "Skill matrix",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "note-list",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "heading": "Notes",
+      "notes": []
+    },
+    "propertySchemas": {
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 100
+      },
+      "notes": {
+        "kind": "list",
+        "maxItems": 40,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "date": {
+              "kind": "text",
+              "required": false,
+              "maxLength": 32
+            },
+            "excerpt": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 400
+            },
+            "slug": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 100
+            },
+            "title": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 140
+            }
+          }
+        }
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal"
+    ],
+    "accessibility": {
+      "label": "Note list",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "contact-panel",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "heading": "Start a conversation",
+      "links": [],
+      "message": "Tell me what you are working through."
+    },
+    "propertySchemas": {
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 100
+      },
+      "links": {
+        "kind": "list",
+        "maxItems": 12,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "href": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 300
+            },
+            "label": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 40
+            }
+          }
+        }
+      },
+      "message": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 500
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal",
+      "magnetic-pointer"
+    ],
+    "accessibility": {
+      "label": "Contact panel",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "media-gallery",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "heading": "Gallery",
+      "items": []
+    },
+    "propertySchemas": {
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 100
+      },
+      "items": {
+        "kind": "list",
+        "maxItems": 30,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "alt": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 180
+            },
+            "caption": {
+              "kind": "text",
+              "required": false,
+              "maxLength": 300
+            },
+            "id": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            "src": {
+              "kind": "asset",
+              "kinds": [
+                "image"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal",
+      "image-distortion"
+    ],
+    "accessibility": {
+      "label": "Media gallery",
+      "requiresAltText": true,
+      "keyboardOperable": true
+    },
+    "performanceTier": 2
+  },
+  {
+    "type": "editorial-hero",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "cta": {
+        "label": "View projects",
+        "to": "/projects"
+      },
+      "heading": "Designing useful systems",
+      "image": "/personal-site/assets/gallery-prototype.svg",
+      "imageAlt": "Interface prototype arranged on a blue canvas",
+      "summary": "A focused introduction to a body of work."
+    },
+    "propertySchemas": {
+      "cta": {
+        "kind": "object",
+        "fields": {
+          "label": {
+            "kind": "text",
+            "required": false,
+            "maxLength": 48
+          },
+          "to": {
+            "kind": "text",
+            "required": false,
+            "maxLength": 180
+          }
+        }
+      },
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 140
+      },
+      "image": {
+        "kind": "asset",
+        "kinds": [
+          "image"
+        ]
+      },
+      "imageAlt": {
+        "kind": "text",
+        "required": true,
+        "maxLength": 180
+      },
+      "summary": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 420
+      }
+    },
+    "allowedEffects": [
+      "kinetic-heading",
+      "scroll-reveal"
+    ],
+    "accessibility": {
+      "label": "Editorial hero",
+      "requiresAltText": true,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "split-hero",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "cta": {
+        "label": "About me",
+        "to": "/about"
+      },
+      "heading": "Clear thinking, carefully made",
+      "image": "/personal-site/assets/gallery-systems-map.svg",
+      "imageAlt": "Connected modules forming a systems map",
+      "summary": "Introduce the work beside a strong visual."
+    },
+    "propertySchemas": {
+      "cta": {
+        "kind": "object",
+        "fields": {
+          "label": {
+            "kind": "text",
+            "required": false,
+            "maxLength": 48
+          },
+          "to": {
+            "kind": "text",
+            "required": false,
+            "maxLength": 180
+          }
+        }
+      },
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 140
+      },
+      "image": {
+        "kind": "asset",
+        "kinds": [
+          "image"
+        ]
+      },
+      "imageAlt": {
+        "kind": "text",
+        "required": true,
+        "maxLength": 180
+      },
+      "summary": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 420
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal",
+      "magnetic-pointer"
+    ],
+    "accessibility": {
+      "label": "Split hero",
+      "requiresAltText": true,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "scene-hero-3d",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "heading": "Spatial work, accessible first",
+      "hotspots": [],
+      "poster": "/personal-site/assets/gallery-systems-map.svg",
+      "posterAlt": "Layered spatial grid with connected project markers",
+      "summary": "A poster remains visible before any optional scene loads."
+    },
+    "propertySchemas": {
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 140
+      },
+      "hotspots": {
+        "kind": "list",
+        "maxItems": 8,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "detail": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 240
+            },
+            "id": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            "label": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 60
+            }
+          }
+        }
+      },
+      "poster": {
+        "kind": "asset",
+        "kinds": [
+          "image"
+        ]
+      },
+      "posterAlt": {
+        "kind": "text",
+        "required": true,
+        "maxLength": 180
+      },
+      "summary": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 420
+      }
+    },
+    "allowedEffects": [
+      "particle-field",
+      "shader-gradient"
+    ],
+    "accessibility": {
+      "label": "Scene hero 3D",
+      "requiresAltText": true,
+      "keyboardOperable": true
+    },
+    "performanceTier": 3
+  },
+  {
+    "type": "project-wall-3d",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "heading": "Project wall",
+      "projects": []
+    },
+    "propertySchemas": {
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 120
+      },
+      "projects": {
+        "kind": "list",
+        "maxItems": 18,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "id": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            "image": {
+              "kind": "asset",
+              "kinds": [
+                "image"
+              ]
+            },
+            "imageAlt": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 180
+            },
+            "slug": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 100
+            },
+            "summary": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 500
+            },
+            "title": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 140
+            },
+            "year": {
+              "kind": "text",
+              "required": false,
+              "maxLength": 12
+            }
+          }
+        }
+      }
+    },
+    "allowedEffects": [
+      "project-orbit",
+      "depth-tilt"
+    ],
+    "accessibility": {
+      "label": "Project wall 3D",
+      "requiresAltText": true,
+      "keyboardOperable": true
+    },
+    "performanceTier": 3
+  },
+  {
+    "type": "horizontal-case-gallery",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "cases": [],
+      "heading": "Case studies"
+    },
+    "propertySchemas": {
+      "cases": {
+        "kind": "list",
+        "maxItems": 16,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "id": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            "image": {
+              "kind": "asset",
+              "kinds": [
+                "image"
+              ]
+            },
+            "imageAlt": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 180
+            },
+            "slug": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 100
+            },
+            "summary": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 500
+            },
+            "title": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 140
+            },
+            "year": {
+              "kind": "text",
+              "required": false,
+              "maxLength": 12
+            }
+          }
+        }
+      },
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 120
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal"
+    ],
+    "accessibility": {
+      "label": "Horizontal case gallery",
+      "requiresAltText": true,
+      "keyboardOperable": true
+    },
+    "performanceTier": 2
+  },
+  {
+    "type": "bento-project-grid",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "heading": "Selected projects",
+      "projects": []
+    },
+    "propertySchemas": {
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 120
+      },
+      "projects": {
+        "kind": "list",
+        "maxItems": 12,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "id": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            "image": {
+              "kind": "asset",
+              "kinds": [
+                "image"
+              ]
+            },
+            "imageAlt": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 180
+            },
+            "slug": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 100
+            },
+            "summary": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 500
+            },
+            "title": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 140
+            },
+            "year": {
+              "kind": "text",
+              "required": false,
+              "maxLength": 12
+            }
+          }
+        }
+      }
+    },
+    "allowedEffects": [
+      "spotlight-surface",
+      "depth-tilt"
+    ],
+    "accessibility": {
+      "label": "Bento project grid",
+      "requiresAltText": true,
+      "keyboardOperable": true
+    },
+    "performanceTier": 2
+  },
+  {
+    "type": "interactive-career-timeline",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "entries": [],
+      "heading": "Career timeline"
+    },
+    "propertySchemas": {
+      "entries": {
+        "kind": "list",
+        "maxItems": 32,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "company": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 120
+            },
+            "id": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            "period": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 40
+            },
+            "role": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 120
+            },
+            "summary": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 500
+            }
+          }
+        }
+      },
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 120
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal"
+    ],
+    "accessibility": {
+      "label": "Interactive career timeline",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "skill-constellation",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "heading": "Skill constellation",
+      "skills": [],
+      "summary": "A connected view of practical capabilities."
+    },
+    "propertySchemas": {
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 120
+      },
+      "skills": {
+        "kind": "list",
+        "maxItems": 24,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "group": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            "id": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            "name": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 100
+            }
+          }
+        }
+      },
+      "summary": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 420
+      }
+    },
+    "allowedEffects": [
+      "spotlight-surface",
+      "magnetic-pointer"
+    ],
+    "accessibility": {
+      "label": "Skill constellation",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 2
+  },
+  {
+    "type": "contribution-heatmap",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "heading": "Contribution rhythm",
+      "summary": "A readable summary of work over time.",
+      "weeks": []
+    },
+    "propertySchemas": {
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 120
+      },
+      "summary": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 420
+      },
+      "weeks": {
+        "kind": "list",
+        "maxItems": 53,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "count": {
+              "kind": "number",
+              "min": 0,
+              "max": 999
+            },
+            "id": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            "label": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 160
+            }
+          }
+        }
+      }
+    },
+    "allowedEffects": [
+      "scroll-reveal"
+    ],
+    "accessibility": {
+      "label": "Contribution heatmap",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "fluid-photo-gallery",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "heading": "Photo gallery",
+      "items": [],
+      "summary": "Images that keep their natural proportions."
+    },
+    "propertySchemas": {
+      "heading": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 120
+      },
+      "items": {
+        "kind": "list",
+        "maxItems": 30,
+        "item": {
+          "kind": "object",
+          "fields": {
+            "alt": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 180
+            },
+            "caption": {
+              "kind": "text",
+              "required": false,
+              "maxLength": 320
+            },
+            "height": {
+              "kind": "number",
+              "min": 1,
+              "max": 10000
+            },
+            "id": {
+              "kind": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            "src": {
+              "kind": "asset",
+              "kinds": [
+                "image"
+              ]
+            },
+            "width": {
+              "kind": "number",
+              "min": 1,
+              "max": 10000
+            }
+          }
+        }
+      },
+      "summary": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 420
+      }
+    },
+    "allowedEffects": [
+      "image-distortion"
+    ],
+    "accessibility": {
+      "label": "Fluid photo gallery",
+      "requiresAltText": true,
+      "keyboardOperable": true
+    },
+    "performanceTier": 2
+  }
+]

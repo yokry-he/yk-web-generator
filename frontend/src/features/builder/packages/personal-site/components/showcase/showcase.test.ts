@@ -4,6 +4,9 @@ import { mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import { describe, expect, it } from 'vitest'
 
+import editorialHeroSource from './EditorialHero.vue?raw'
+import sceneHeroSource from './SceneHero3d.vue?raw'
+import splitHeroSource from './SplitHero.vue?raw'
 import {
   PERSONAL_SITE_BUSINESS_COMPONENT_IDS,
   personalSiteBusinessDescriptors,
@@ -13,6 +16,7 @@ import {
   personalShowcaseDescriptors,
   showcaseDescriptor,
 } from './descriptors'
+import { safeProjectRoute } from './content'
 
 const EXPECTED_SHOWCASE_IDS = [
   'editorial-hero',
@@ -26,6 +30,11 @@ const EXPECTED_SHOWCASE_IDS = [
   'contribution-heatmap',
   'fluid-photo-gallery',
 ] as const
+
+function tagHierarchyFingerprint(element: Element): string {
+  const children = Array.from(element.children).map(tagHierarchyFingerprint).join(',')
+  return `${element.tagName.toLowerCase()}[${children}]`
+}
 
 describe('personal-site showcase component catalog', () => {
   it('locks the ten public showcase IDs', () => {
@@ -104,6 +113,16 @@ describe('personal-site showcase component catalog', () => {
     })
   })
 
+  it('renders ten genuinely distinct semantic tag hierarchies', async () => {
+    const fingerprints = await Promise.all(EXPECTED_SHOWCASE_IDS.map(async (id) => {
+      const descriptor = showcaseDescriptor(id)
+      const wrapper = mount(await descriptor.output(), { props: descriptor.fixtureProps })
+      return tagHierarchyFingerprint(wrapper.get('[data-showcase-component]').element)
+    }))
+
+    expect(new Set(fingerprints).size).toBe(EXPECTED_SHOWCASE_IDS.length)
+  })
+
   it.each(EXPECTED_SHOWCASE_IDS)('%s provides a unique accessible name per instance', async (id) => {
     const descriptor = showcaseDescriptor(id)
     const component = await descriptor.output()
@@ -175,6 +194,76 @@ describe('personal-site showcase component catalog', () => {
     })
     expect(wall.find('img').exists()).toBe(false)
     expect(wall.text()).toContain('Readable project')
+  })
+
+  it('centralizes safe project routes and treats malformed slugs as non-interactive text', async () => {
+    expect(safeProjectRoute('atlas platform')).toBe('/projects/atlas%20platform')
+    expect(safeProjectRoute('\uD800')).toBeUndefined()
+
+    for (const [id, property] of [
+      ['project-wall-3d', 'projects'],
+      ['horizontal-case-gallery', 'cases'],
+      ['bento-project-grid', 'projects'],
+    ] as const) {
+      const descriptor = showcaseDescriptor(id)
+      const source = (descriptor.fixtureProps[property] as Array<Record<string, unknown>>)[0]!
+      const component = await descriptor.output()
+      let wrapper: ReturnType<typeof mount> | undefined
+      expect(() => {
+        wrapper = mount(component, {
+          props: {
+            heading: 'Safe projects',
+            [property]: [{ ...source, slug: '\uD800' }],
+          },
+        })
+      }).not.toThrow()
+      expect(wrapper!.find('a').exists()).toBe(false)
+      expect(wrapper!.text()).toContain(source.title)
+    }
+  })
+
+  it('uses neutral text for arbitrary career periods instead of false time semantics', async () => {
+    const descriptor = showcaseDescriptor('interactive-career-timeline')
+    const wrapper = mount(await descriptor.output(), {
+      props: {
+        heading: 'Career',
+        entries: [{
+          id: 'ongoing', period: 'Recently and ongoing', role: 'Design engineer',
+          company: 'Independent practice', summary: 'Building accessible product systems.',
+        }],
+      },
+    })
+
+    expect(wrapper.find('time').exists()).toBe(false)
+    expect(wrapper.get('.career-timeline__period').element.tagName).toBe('SPAN')
+  })
+
+  it('keeps maximum scene hotspot content in normal flow on narrow viewports', async () => {
+    const descriptor = showcaseDescriptor('scene-hero-3d')
+    const hotspots = Array.from({ length: 8 }, (_, index) => ({
+      id: `hotspot-${index}`,
+      label: `Capability ${index}`,
+      detail: `${index}`.repeat(240),
+    }))
+    const wrapper = mount(await descriptor.output(), {
+      props: { ...descriptor.fixtureProps, hotspots },
+    })
+
+    expect(wrapper.findAll('.scene-hero__hotspot')).toHaveLength(8)
+    expect(wrapper.text()).toContain(hotspots[7]!.detail)
+    expect(sceneHeroSource).toMatch(/\.scene-hero__legend\s*\{[^}]*position:\s*static/s)
+    expect(sceneHeroSource).toMatch(/@media \(min-width:\s*64rem\)[\s\S]*\.scene-hero__legend\s*\{[^}]*position:\s*absolute/s)
+    expect(sceneHeroSource).toMatch(/\.scene-hero__legend\s*\{[^}]*overflow-y:\s*auto/s)
+  })
+
+  it.each([
+    ['editorial', editorialHeroSource, '.editorial-hero__link'],
+    ['split', splitHeroSource, '.split-hero__link'],
+  ])('allows a 48-character unbroken %s CTA to wrap at 320px', async (_name, source, selector) => {
+    expect(source).toMatch(new RegExp(`\\${selector}\\s*\\{[^}]*max-width:\\s*100%`, 's'))
+    expect(source).toMatch(new RegExp(`\\${selector}\\s*\\{[^}]*box-sizing:\\s*border-box`, 's'))
+    expect(source).toMatch(new RegExp(`\\${selector}\\s*\\{[^}]*white-space:\\s*normal`, 's'))
+    expect(source).toMatch(new RegExp(`\\${selector}\\s*\\{[^}]*overflow-wrap:\\s*anywhere`, 's'))
   })
 
   it('returns independent descriptor snapshots and exactly twenty business component IDs with core', async () => {

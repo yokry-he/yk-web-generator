@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 
-import { safeAccessibleImageSource, safeRoute } from './content'
+import { safeAccessibleImageSource, safeProjectRoute } from './content'
 
 interface CaseItem { id: string; slug: string; title: string; summary: string; image: string; imageAlt: string; year: string }
 const props = withDefaults(defineProps<{ heading?: string; cases?: CaseItem[] }>(), { heading: '', cases: () => [] })
 const titleId = useId()
 const hasTitle = computed(() => props.heading.trim() !== '')
-const safeCases = computed(() => props.cases.map((item) => ({ ...item, route: safeRoute(`/projects/${encodeURIComponent(item.slug)}`), imageSource: safeAccessibleImageSource(item.image, item.imageAlt) })))
+const safeCases = computed(() => props.cases.map((item) => ({ ...item, route: safeProjectRoute(item.slug), imageSource: safeAccessibleImageSource(item.image, item.imageAlt) })))
 const hasContent = computed(() => hasTitle.value || props.cases.length > 0)
 </script>
 
