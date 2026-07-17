@@ -79,7 +79,6 @@ const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const SHA256 = /^[a-f0-9]{64}$/
 const SAFE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const UNSAFE_TEXT = /<\/?[a-z][^>]*>|javascript\s*:|data\s*:\s*text\/html/i
-const CONTROLLED_PACKAGE_ASSET = /^\/personal-site\/package-assets\/task8\/[a-z0-9]+(?:-[a-z0-9]+)*\.svg$/
 
 const templateRawBySlug: Readonly<Record<string, string>> = Object.freeze({
   'technical-vanguard': technicalVanguardRaw,
@@ -140,7 +139,7 @@ function cloneOwnedJson(value: unknown, context: string): unknown {
     if (entries > 20_000 || depth > 64) throw new Error(`${context} exceeds safe JSON budget`)
     if (typeof current === 'string') {
       if (UNSAFE_TEXT.test(current)) throw new Error(`${path} contains unsafe content`)
-      if (current.startsWith('/personal-site/') && !CONTROLLED_PACKAGE_ASSET.test(current)) throw new Error(`${path} references an uncontrolled package asset`)
+      if (current.startsWith('/personal-site/')) throw new Error(`${path} package asset reference is unavailable before the asset manifest exists`)
       return current
     }
     if (current === null || typeof current === 'boolean') return current

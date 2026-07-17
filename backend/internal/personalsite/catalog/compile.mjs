@@ -9,7 +9,7 @@ const packageVersion = '1.0.0'
 const routes = ['/', '/resume', '/projects', '/projects/:slug', '/gallery', '/notes', '/about', '/contact']
 const keys = ['home', 'resume', 'projects', 'project-detail', 'gallery', 'notes', 'about', 'contact']
 const titles = ['Home', 'Resume', 'Projects', 'Project detail', 'Gallery', 'Notes', 'About', 'Contact']
-const asset = (id) => `/personal-site/package-assets/task8/${id}.svg`
+const asset = (id) => `urn:yk-web-generator:personal-site-placeholder:${id}`
 
 const specs = [
   { slug: 'technical-vanguard', name: 'Technical Vanguard', description: 'A systems-led portfolio for technical leaders.', preset: 'technical-leader', themes: ['dark-terminal', 'editorial-minimal'], layout: 'container-stack', pages: [['editorial-hero', 'profile-summary', 'project-list'], ['resume-timeline', 'skill-matrix'], ['project-list', 'bento-project-grid'], ['case-study'], ['media-gallery'], ['note-list'], ['profile-summary', 'skill-constellation'], ['contact-panel']] },

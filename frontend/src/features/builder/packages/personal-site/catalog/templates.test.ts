@@ -26,6 +26,7 @@ describe('official personal-site template catalog', () => {
       expect(template.document.pages.every((page) => page.root.children.default.length > 0)).toBe(true)
       expect(template.componentTypes.length).toBeGreaterThanOrEqual(8)
       expect(template.recommendedThemeIds.length).toBeGreaterThan(0)
+      expect(JSON.stringify(template.document)).not.toContain('/personal-site/')
     }
   })
 
@@ -79,7 +80,7 @@ describe('official personal-site template catalog', () => {
 
     const uncontrolledAsset = structuredClone(base) as any
     uncontrolledAsset.document.dataSources.asset = '/personal-site/assets/untracked.svg'
-    expect(() => validateOfficialTemplateCatalog([uncontrolledAsset])).toThrow(/uncontrolled package asset/i)
+    expect(() => validateOfficialTemplateCatalog([uncontrolledAsset])).toThrow(/package asset reference is unavailable/i)
   })
 
   it('descriptor-clones without reads and rejects accessors, proxies, sparse arrays, symbols, and cycles', () => {

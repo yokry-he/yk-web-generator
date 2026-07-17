@@ -94,7 +94,7 @@
                                 "to": "/about"
                               },
                               "heading": "Open Source Builder turns complicated workflows into calm products",
-                              "image": "/personal-site/package-assets/task8/hero-split.svg",
+                              "image": "urn:yk-web-generator:personal-site-placeholder:hero-split",
                               "imageAlt": "Open Source Builder split hero systems composition",
                               "summary": "Research and implementation stay connected from the first sketch to the shipped experience."
                             },
@@ -130,7 +130,7 @@
                             "id": "open-source-builder-home-02-profile-summary",
                             "kind": "component",
                             "props": {
-                              "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                              "avatar": "urn:yk-web-generator:personal-site-placeholder:profile-portrait",
                               "avatarAlt": "Portrait illustration for Open Source Builder",
                               "name": "Open Source Builder",
                               "role": "Design engineer and systems maker",
@@ -799,7 +799,7 @@
                               "cases": [
                                 {
                                   "id": "signal",
-                                  "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                  "image": "urn:yk-web-generator:personal-site-placeholder:project-signal",
                                   "imageAlt": "Signal System interface map",
                                   "slug": "signal-system",
                                   "summary": "Open Source Builder turns complex operational evidence into clear next actions.",
@@ -808,7 +808,7 @@
                                 },
                                 {
                                   "id": "atlas",
-                                  "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                  "image": "urn:yk-web-generator:personal-site-placeholder:project-atlas",
                                   "imageAlt": "Field Atlas research workspace",
                                   "slug": "field-atlas",
                                   "summary": "A durable research archive connecting observations, decisions, and outcomes.",
@@ -1064,7 +1064,7 @@
                             "id": "open-source-builder-about-01-profile-summary",
                             "kind": "component",
                             "props": {
-                              "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                              "avatar": "urn:yk-web-generator:personal-site-placeholder:profile-portrait",
                               "avatarAlt": "Portrait illustration for Open Source Builder",
                               "name": "Open Source Builder",
                               "role": "Design engineer and systems maker",

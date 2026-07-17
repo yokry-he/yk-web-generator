@@ -94,7 +94,7 @@
                                 "to": "/projects"
                               },
                               "heading": "Indie Creator makes complex systems understandable",
-                              "image": "/personal-site/package-assets/task8/hero-editorial.svg",
+                              "image": "urn:yk-web-generator:personal-site-placeholder:hero-editorial",
                               "imageAlt": "Indie Creator editorial project composition",
                               "summary": "Strategy, systems thinking, and frontend craft come together in a hands-on practice."
                             },
@@ -130,7 +130,7 @@
                             "id": "indie-creator-home-02-profile-summary",
                             "kind": "component",
                             "props": {
-                              "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                              "avatar": "urn:yk-web-generator:personal-site-placeholder:profile-portrait",
                               "avatarAlt": "Portrait illustration for Indie Creator",
                               "name": "Indie Creator",
                               "role": "Design engineer and systems maker",
@@ -172,7 +172,7 @@
                               "projects": [
                                 {
                                   "id": "signal",
-                                  "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                  "image": "urn:yk-web-generator:personal-site-placeholder:project-signal",
                                   "imageAlt": "Signal System interface map",
                                   "slug": "signal-system",
                                   "summary": "Indie Creator turns complex operational evidence into clear next actions.",
@@ -181,7 +181,7 @@
                                 },
                                 {
                                   "id": "atlas",
-                                  "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                  "image": "urn:yk-web-generator:personal-site-placeholder:project-atlas",
                                   "imageAlt": "Field Atlas research workspace",
                                   "slug": "field-atlas",
                                   "summary": "A durable research archive connecting observations, decisions, and outcomes.",
@@ -494,7 +494,7 @@
                               "projects": [
                                 {
                                   "id": "signal",
-                                  "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                  "image": "urn:yk-web-generator:personal-site-placeholder:project-signal",
                                   "imageAlt": "Signal System interface map",
                                   "slug": "signal-system",
                                   "summary": "Indie Creator turns complex operational evidence into clear next actions.",
@@ -503,7 +503,7 @@
                                 },
                                 {
                                   "id": "atlas",
-                                  "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                  "image": "urn:yk-web-generator:personal-site-placeholder:project-atlas",
                                   "imageAlt": "Field Atlas research workspace",
                                   "slug": "field-atlas",
                                   "summary": "A durable research archive connecting observations, decisions, and outcomes.",
@@ -811,7 +811,7 @@
                                   "caption": "Mapping relationships before changing the interface.",
                                   "height": 900,
                                   "id": "map",
-                                  "src": "/personal-site/package-assets/task8/gallery-map.svg",
+                                  "src": "urn:yk-web-generator:personal-site-placeholder:gallery-map",
                                   "width": 1200
                                 },
                                 {
@@ -819,7 +819,7 @@
                                   "caption": "Testing hierarchy through a working prototype.",
                                   "height": 1200,
                                   "id": "prototype",
-                                  "src": "/personal-site/package-assets/task8/gallery-prototype.svg",
+                                  "src": "urn:yk-web-generator:personal-site-placeholder:gallery-prototype",
                                   "width": 960
                                 }
                               ],
@@ -1071,7 +1071,7 @@
                             "id": "indie-creator-about-01-profile-summary",
                             "kind": "component",
                             "props": {
-                              "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                              "avatar": "urn:yk-web-generator:personal-site-placeholder:profile-portrait",
                               "avatarAlt": "Portrait illustration for Indie Creator",
                               "name": "Indie Creator",
                               "role": "Design engineer and systems maker",

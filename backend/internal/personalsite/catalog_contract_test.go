@@ -197,6 +197,9 @@ func TestCatalogContractLocksCanonicalHashesAndBudgets(t *testing.T) {
 		t.Fatalf("LoadCatalog() error = %v", err)
 	}
 	for _, template := range catalog.Templates {
+		if bytes.Contains(template.CanonicalJSON, []byte("/personal-site/")) {
+			t.Fatalf("template %s references a package asset before the asset manifest exists", template.Slug)
+		}
 		if template.NodeCount > MaxTemplateNodes || template.MaxDepth > MaxTemplateDepth || template.ByteSize > MaxTemplateBytes {
 			t.Fatalf("template %s exceeds budget: bytes=%d nodes=%d depth=%d", template.Slug, template.ByteSize, template.NodeCount, template.MaxDepth)
 		}
@@ -221,7 +224,7 @@ func TestCatalogContractRejectsEscapedRawHTML(t *testing.T) {
 		t.Fatal("Unicode-escaped raw HTML was accepted")
 	}
 	if err := rejectUnsafeJSON([]byte(`{"asset":"/personal-site/assets/untracked.svg"}`)); err == nil {
-		t.Fatal("uncontrolled package asset reference was accepted")
+		t.Fatal("package asset reference without a manifest was accepted")
 	}
 }
 

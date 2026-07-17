@@ -22,13 +22,12 @@ const (
 )
 
 var (
-	officialSlugs   = []string{"technical-vanguard", "open-source-builder", "indie-creator", "digital-atelier", "design-engineer-portfolio", "creative-archive"}
-	requiredRoutes  = []string{"/", "/resume", "/projects", "/projects/:slug", "/gallery", "/notes", "/about", "/contact"}
-	safeID          = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
-	semver          = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
-	sha256Hex       = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	unsafeContent   = regexp.MustCompile(`(?i)</?[a-z][^>]*>|javascript\s*:|data\s*:\s*text/html`)
-	controlledAsset = regexp.MustCompile(`^/personal-site/package-assets/task8/[a-z0-9]+(?:-[a-z0-9]+)*\.svg$`)
+	officialSlugs  = []string{"technical-vanguard", "open-source-builder", "indie-creator", "digital-atelier", "design-engineer-portfolio", "creative-archive"}
+	requiredRoutes = []string{"/", "/resume", "/projects", "/projects/:slug", "/gallery", "/notes", "/about", "/contact"}
+	safeID         = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+	semver         = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	sha256Hex      = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	unsafeContent  = regexp.MustCompile(`(?i)</?[a-z][^>]*>|javascript\s*:|data\s*:\s*text/html`)
 )
 
 //go:embed catalog/manifest.json catalog/templates/*.json
@@ -395,8 +394,8 @@ func rejectUnsafeJSON(raw []byte) error {
 			if unsafeContent.MatchString(current) {
 				return fmt.Errorf("template contains unsafe content")
 			}
-			if strings.HasPrefix(current, "/personal-site/") && !controlledAsset.MatchString(current) {
-				return fmt.Errorf("template references an uncontrolled package asset")
+			if strings.HasPrefix(current, "/personal-site/") {
+				return fmt.Errorf("package asset reference is unavailable before the asset manifest exists")
 			}
 		case []any:
 			work = append(work, current...)

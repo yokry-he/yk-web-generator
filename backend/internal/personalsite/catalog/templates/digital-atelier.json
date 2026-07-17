@@ -108,7 +108,7 @@
                                         "label": "Systems"
                                       }
                                     ],
-                                    "poster": "/personal-site/package-assets/task8/hero-scene.svg",
+                                    "poster": "urn:yk-web-generator:personal-site-placeholder:hero-scene",
                                     "posterAlt": "Layered spatial grid connecting research, systems, and craft",
                                     "summary": "An accessible poster explains the practice before any optional scene enhancement loads."
                                   },
@@ -166,7 +166,7 @@
                                   "id": "digital-atelier-home-02-profile-summary",
                                   "kind": "component",
                                   "props": {
-                                    "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                                    "avatar": "urn:yk-web-generator:personal-site-placeholder:profile-portrait",
                                     "avatarAlt": "Portrait illustration for Digital Atelier",
                                     "name": "Digital Atelier",
                                     "role": "Design engineer and systems maker",
@@ -229,7 +229,7 @@
                                     "cases": [
                                       {
                                         "id": "signal",
-                                        "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                        "image": "urn:yk-web-generator:personal-site-placeholder:project-signal",
                                         "imageAlt": "Signal System interface map",
                                         "slug": "signal-system",
                                         "summary": "Digital Atelier turns complex operational evidence into clear next actions.",
@@ -238,7 +238,7 @@
                                       },
                                       {
                                         "id": "atlas",
-                                        "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                        "image": "urn:yk-web-generator:personal-site-placeholder:project-atlas",
                                         "imageAlt": "Field Atlas research workspace",
                                         "slug": "field-atlas",
                                         "summary": "A durable research archive connecting observations, decisions, and outcomes.",
@@ -629,7 +629,7 @@
                                     "cases": [
                                       {
                                         "id": "signal",
-                                        "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                        "image": "urn:yk-web-generator:personal-site-placeholder:project-signal",
                                         "imageAlt": "Signal System interface map",
                                         "slug": "signal-system",
                                         "summary": "Digital Atelier turns complex operational evidence into clear next actions.",
@@ -638,7 +638,7 @@
                                       },
                                       {
                                         "id": "atlas",
-                                        "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                        "image": "urn:yk-web-generator:personal-site-placeholder:project-atlas",
                                         "imageAlt": "Field Atlas research workspace",
                                         "slug": "field-atlas",
                                         "summary": "A durable research archive connecting observations, decisions, and outcomes.",
@@ -706,7 +706,7 @@
                                     "projects": [
                                       {
                                         "id": "signal",
-                                        "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                        "image": "urn:yk-web-generator:personal-site-placeholder:project-signal",
                                         "imageAlt": "Signal System interface map",
                                         "slug": "signal-system",
                                         "summary": "Digital Atelier turns complex operational evidence into clear next actions.",
@@ -715,7 +715,7 @@
                                       },
                                       {
                                         "id": "atlas",
-                                        "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                        "image": "urn:yk-web-generator:personal-site-placeholder:project-atlas",
                                         "imageAlt": "Field Atlas research workspace",
                                         "slug": "field-atlas",
                                         "summary": "A durable research archive connecting observations, decisions, and outcomes.",
@@ -1031,7 +1031,7 @@
                                         "caption": "Mapping relationships before changing the interface.",
                                         "height": 900,
                                         "id": "map",
-                                        "src": "/personal-site/package-assets/task8/gallery-map.svg",
+                                        "src": "urn:yk-web-generator:personal-site-placeholder:gallery-map",
                                         "width": 1200
                                       },
                                       {
@@ -1039,7 +1039,7 @@
                                         "caption": "Testing hierarchy through a working prototype.",
                                         "height": 1200,
                                         "id": "prototype",
-                                        "src": "/personal-site/package-assets/task8/gallery-prototype.svg",
+                                        "src": "urn:yk-web-generator:personal-site-placeholder:gallery-prototype",
                                         "width": 960
                                       }
                                     ],
@@ -1105,13 +1105,13 @@
                                         "alt": "A systems map connecting research, decisions, and delivery",
                                         "caption": "Mapping relationships before changing the interface.",
                                         "id": "map",
-                                        "src": "/personal-site/package-assets/task8/gallery-map.svg"
+                                        "src": "urn:yk-web-generator:personal-site-placeholder:gallery-map"
                                       },
                                       {
                                         "alt": "A high fidelity product prototype",
                                         "caption": "Testing hierarchy with a working prototype.",
                                         "id": "prototype",
-                                        "src": "/personal-site/package-assets/task8/gallery-prototype.svg"
+                                        "src": "urn:yk-web-generator:personal-site-placeholder:gallery-prototype"
                                       }
                                     ]
                                   },
@@ -1417,7 +1417,7 @@
                                   "id": "digital-atelier-about-01-profile-summary",
                                   "kind": "component",
                                   "props": {
-                                    "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                                    "avatar": "urn:yk-web-generator:personal-site-placeholder:profile-portrait",
                                     "avatarAlt": "Portrait illustration for Digital Atelier",
                                     "name": "Digital Atelier",
                                     "role": "Design engineer and systems maker",
