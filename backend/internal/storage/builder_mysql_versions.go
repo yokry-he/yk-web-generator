@@ -204,7 +204,7 @@ func (s *mySQLBuilderStore) CreateTemplateVersion(ctx context.Context, template 
 			return err
 		}
 	} else if err != nil {
-		return persistenceError("lock builder template", err)
+		return mapTemplateLockError(err)
 	} else {
 		if err := validateTemplateImmutableIdentity(existing, t); err != nil {
 			return err
@@ -222,6 +222,10 @@ func (s *mySQLBuilderStore) CreateTemplateVersion(ctx context.Context, template 
 	}
 	_, err = s.exec.ExecContext(ctx, `INSERT INTO yk_builder_template_versions (id,template_id,version_number,schema_version,document_json,content_sha256,release_notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)`, version.ID, version.TemplateID, version.VersionNumber, version.SchemaVersion, storedJSON, version.ContentSHA256, nullableString(version.ReleaseNotes), nullableString(version.CreatedBy), utcTime(version.CreatedAt))
 	return mapWriteError("create builder template version", err, builderapp.ErrValidation)
+}
+
+func mapTemplateLockError(err error) error {
+	return mapQueryError("lock builder template", err)
 }
 
 func (s *mySQLBuilderStore) ReserveCreationReceipt(ctx context.Context, request builderapp.CreationReceiptReservation) (builderapp.CreationReceiptReservationResult, error) {

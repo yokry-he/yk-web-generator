@@ -3,6 +3,7 @@ package builderapp
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -86,10 +87,26 @@ func TestOfficialTemplateSyncDryRunHasNoAuditSideEffects(t *testing.T) {
 
 type officialSyncStore struct {
 	Store
-	assets       map[string]PackageAssetRecord
-	templates    map[string]StoredTemplateVersion
-	writes       int
-	failTemplate string
+	assets        map[string]PackageAssetRecord
+	templates     map[string]StoredTemplateVersion
+	writes        int
+	failTemplate  string
+	documentCalls int
+}
+
+func (store *officialSyncStore) GetDocument(context.Context, string, LockMode) (StoredDocument, error) {
+	store.documentCalls++
+	return StoredDocument{}, ErrNotFound
+}
+
+func (store *officialSyncStore) CreateDocument(context.Context, StoredDocument) error {
+	store.documentCalls++
+	return ErrInvalidArgument
+}
+
+func (store *officialSyncStore) SaveDocument(context.Context, StoredDocument, SaveSet) error {
+	store.documentCalls++
+	return ErrInvalidArgument
 }
 
 func newOfficialSyncTransactions() *officialSyncTransactions {
@@ -182,7 +199,7 @@ func TestOfficialTemplateSyncChangedSnapshotAdvancesAndFailureIsolated(t *testin
 	}
 }
 
-func TestOfficialTemplateSyncPackageVersionAdvancesWithoutReplacingIdenticalAssets(t *testing.T) {
+func TestOfficialTemplateSyncPackageVersionOnlyIsUnchanged(t *testing.T) {
 	catalog, _ := personalsite.LoadCatalog()
 	transactions := newOfficialSyncTransactions()
 	syncer, _ := NewOfficialTemplateSynchronizer(transactions, officialSyncClock{time.Date(2026, 7, 18, 0, 0, 0, 0, time.UTC)}, nil)
@@ -197,8 +214,63 @@ func TestOfficialTemplateSyncPackageVersionAdvancesWithoutReplacingIdenticalAsse
 		next.Templates[index].PackageVersion = next.PackageVersion
 	}
 	result, err := syncer.Sync(t.Context(), next, OfficialSyncOptions{})
-	if err != nil || len(result.Updated) != 6 || len(result.Rejected) != 0 || transactions.store.writes-writesBefore != 6 {
+	if err != nil || len(result.Unchanged) != 6 || len(result.Updated) != 0 || len(result.Rejected) != 0 || transactions.store.writes != writesBefore {
 		t.Fatalf("result=%#v writes=%d err=%v", result, transactions.store.writes-writesBefore, err)
+	}
+	next.Templates[0].Document.GlobalSettings.DefaultThemeID = "editorial-minimal"
+	changed, err := syncer.Sync(t.Context(), next, OfficialSyncOptions{})
+	version := transactions.store.templates[next.Templates[0].ID]
+	if err != nil || len(changed.Updated) != 1 || len(changed.Unchanged) != 5 || version.VersionNumber != 2 || version.ReleaseNotes != "personal-site@1.0.1" {
+		t.Fatalf("changed=%#v version=%#v err=%v", changed, version, err)
+	}
+}
+
+func TestOfficialTemplateSyncRejectsCatalogMetadataDriftWithoutRepair(t *testing.T) {
+	catalog, _ := personalsite.LoadCatalog()
+	mutations := map[string]func(*TemplateSummary){
+		"name":        func(summary *TemplateSummary) { summary.Name = "Drifted" },
+		"description": func(summary *TemplateSummary) { summary.Description = "drifted" },
+		"draft":       func(summary *TemplateSummary) { summary.Status = TemplateDraft },
+		"archived":    func(summary *TemplateSummary) { summary.Status = TemplateArchived },
+	}
+	for name, mutate := range mutations {
+		t.Run(name, func(t *testing.T) {
+			transactions := newOfficialSyncTransactions()
+			syncer, _ := NewOfficialTemplateSynchronizer(transactions, officialSyncClock{time.Date(2026, 7, 18, 0, 0, 0, 0, time.UTC)}, nil)
+			if _, err := syncer.Sync(t.Context(), catalog, OfficialSyncOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			id := catalog.Templates[0].ID
+			drifted := transactions.store.templates[id]
+			mutate(&drifted.Template)
+			transactions.store.templates[id] = drifted
+			writes := transactions.store.writes
+			result, err := syncer.Sync(t.Context(), catalog, OfficialSyncOptions{})
+			if err != nil || result.Rejected[id] != "template_immutable" || transactions.store.writes != writes || !reflect.DeepEqual(transactions.store.templates[id], drifted) {
+				t.Fatalf("result=%#v writes=%d err=%v", result, transactions.store.writes-writes, err)
+			}
+		})
+	}
+}
+
+func TestOfficialTemplateSyncNeverTouchesPersonalTemplatesOrDocuments(t *testing.T) {
+	catalog, _ := personalsite.LoadCatalog()
+	transactions := newOfficialSyncTransactions()
+	syncer, _ := NewOfficialTemplateSynchronizer(transactions, officialSyncClock{time.Date(2026, 7, 18, 0, 0, 0, 0, time.UTC)}, nil)
+	if _, err := syncer.Sync(t.Context(), catalog, OfficialSyncOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	id := catalog.Templates[0].ID
+	collision := transactions.store.templates[id]
+	collision.Template.Kind, collision.Template.OwnerID = TemplatePersonal, "personal_owner"
+	transactions.store.templates[id] = collision
+	unrelated := transactions.store.templates[catalog.Templates[1].ID]
+	unrelated.Template.ID, unrelated.TemplateID, unrelated.Template.Kind, unrelated.Template.OwnerID = "personal_template_sentinel", "personal_template_sentinel", TemplatePersonal, "personal_owner"
+	transactions.store.templates[unrelated.TemplateID] = unrelated
+	writes := transactions.store.writes
+	result, err := syncer.Sync(t.Context(), catalog, OfficialSyncOptions{})
+	if err != nil || result.Rejected[id] != "template_immutable" || transactions.store.writes != writes || transactions.store.documentCalls != 0 || !reflect.DeepEqual(transactions.store.templates[id], collision) || !reflect.DeepEqual(transactions.store.templates[unrelated.TemplateID], unrelated) {
+		t.Fatalf("result=%#v writes=%d documentCalls=%d err=%v", result, transactions.store.writes-writes, transactions.store.documentCalls, err)
 	}
 }
 

@@ -198,6 +198,15 @@ func TestGetTemplateVersionRejectsExplicitNumberBeforeSQL(t *testing.T) {
 	}
 }
 
+func TestTemplateLockErrorsClassifyRetryableMySQLConflicts(t *testing.T) {
+	for _, code := range []uint16{1205, 1213} {
+		err := mapTemplateLockError(&mysql.MySQLError{Number: code, Message: "retryable"})
+		if !errors.Is(err, builderapp.ErrRepositoryConflict) || errors.Is(err, builderapp.ErrPersistenceUnavailable) {
+			t.Fatalf("mysql %d classification=%v", code, err)
+		}
+	}
+}
+
 func TestVersionWritesRejectIdentityBoundsBeforeSQL(t *testing.T) {
 	store := &mySQLBuilderStore{transactional: true, limits: builderapp.DefaultLimits(), registry: fixtureRegistryProvider{}}
 	invalidVersion := builderapp.StoredVersion{VersionSummary: builderapp.VersionSummary{ID: "bad/id", DocumentID: "document_1", VersionNumber: 1}}

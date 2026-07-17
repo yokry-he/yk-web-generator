@@ -188,10 +188,16 @@ func (syncer *OfficialTemplateSynchronizer) syncTemplateOnce(ctx context.Context
 		case getErr != nil:
 			return getErr
 		default:
-			if current.Template.ID != item.ID || current.Template.TemplatePackageID != catalog.PackageID || current.Template.Kind != TemplateOfficial || current.Template.OwnerID != "" || current.Template.Slug != item.Slug {
+			if validateStoredTemplateVersion(current, item.ID) != nil || validateTemplateSummary(current.Template) != nil ||
+				current.Template.ID != item.ID || current.Template.TemplatePackageID != catalog.PackageID || current.Template.Kind != TemplateOfficial || current.Template.OwnerID != "" ||
+				current.Template.Slug != item.Slug || current.Template.Name != item.Name || current.Template.Description != item.Description || current.Template.Status != TemplatePublished ||
+				current.Template.CurrentVersionNumber == nil || *current.Template.CurrentVersionNumber != current.VersionNumber {
 				return ErrTemplateImmutable
 			}
-			if current.ContentSHA256 == hash && current.ReleaseNotes == release {
+			// The repository has a unique (template_id, content_sha256) key. A
+			// package-only release cannot create a duplicate immutable snapshot;
+			// the release marker advances only with the next content change.
+			if current.ContentSHA256 == hash {
 				state = "unchanged"
 				return nil
 			}

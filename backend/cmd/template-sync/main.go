@@ -6,11 +6,14 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"yk-web-generator/backend/internal/builder"
@@ -37,7 +40,13 @@ func (personalSiteRegistryProvider) RegistryFor(packageID string) (*builder.Regi
 }
 
 func main() {
-	os.Exit(runCLI(context.Background(), os.Args[1:], os.Getenv, os.Stdout, os.Stderr, storage.OpenMySQL))
+	os.Exit(runMain())
+}
+
+func runMain() int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runCLI(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr, storage.OpenMySQL)
 }
 
 func runCLI(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer, open syncDatabaseOpener) int {
@@ -73,6 +82,10 @@ func runCLIWithSync(ctx context.Context, args []string, stdout, stderr io.Writer
 		fmt.Fprintln(stderr, "catalog_invalid")
 		return 1
 	}
+	if err := ctx.Err(); err != nil {
+		fmt.Fprintln(stderr, "template_sync_cancelled")
+		return 1
+	}
 	result, err := sync(ctx, catalog, dryRun)
 	if err != nil {
 		fmt.Fprintln(stderr, stableSyncError(err))
@@ -100,6 +113,9 @@ func parseSyncCommand(args []string, stderr io.Writer) (bool, bool) {
 }
 
 func stableSyncError(err error) string {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return "template_sync_cancelled"
+	}
 	if ctxCode := builderapp.Code(err); ctxCode != "internal_error" {
 		return ctxCode
 	}

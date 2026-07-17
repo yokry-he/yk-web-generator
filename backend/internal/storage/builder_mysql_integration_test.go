@@ -347,6 +347,88 @@ func TestMySQLOfficialTemplateSyncIsConcurrentAndIdempotent(t *testing.T) {
 	}
 }
 
+func TestMySQLOfficialTemplateSyncPackageVersionOnlyIsZeroWrite(t *testing.T) {
+	db := builderIntegrationDB(t)
+	catalog, err := personalsite.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	transactions := NewMySQLTransactions(db, personalSiteIntegrationRegistryProvider{}, builderapp.DefaultLimits())
+	syncer, _ := builderapp.NewOfficialTemplateSynchronizer(transactions, integrationClock{time.Date(2026, 7, 18, 6, 0, 0, 0, time.UTC)}, nil)
+	if _, err := syncer.Sync(t.Context(), catalog, builderapp.OfficialSyncOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	before := officialTemplateRowSignature(t, db)
+	next := catalog
+	next.PackageVersion = "1.0.1"
+	next.Templates = append([]personalsite.Template(nil), catalog.Templates...)
+	for index := range next.Templates {
+		next.Templates[index].PackageVersion = next.PackageVersion
+	}
+	result, err := syncer.Sync(t.Context(), next, builderapp.OfficialSyncOptions{})
+	after := officialTemplateRowSignature(t, db)
+	if err != nil || len(result.Unchanged) != 6 || len(result.Updated) != 0 || len(result.Rejected) != 0 || !reflect.DeepEqual(before, after) {
+		t.Fatalf("result=%#v rowsChanged=%v err=%v", result, !reflect.DeepEqual(before, after), err)
+	}
+}
+
+func TestMySQLOfficialTemplateSyncRejectsMetadataDriftWithoutRepair(t *testing.T) {
+	cases := map[string]struct {
+		query string
+		args  []any
+	}{
+		"name":               {`UPDATE yk_builder_templates SET name='Drifted' WHERE id=?`, nil},
+		"description":        {`UPDATE yk_builder_templates SET description='drifted' WHERE id=?`, nil},
+		"draft":              {`UPDATE yk_builder_templates SET status='draft' WHERE id=?`, nil},
+		"archived":           {`UPDATE yk_builder_templates SET status='archived' WHERE id=?`, nil},
+		"personal collision": {`UPDATE yk_builder_templates SET kind='personal',owner_id='personal_owner' WHERE id=?`, nil},
+	}
+	for name, test := range cases {
+		t.Run(name, func(t *testing.T) {
+			db := builderIntegrationDB(t)
+			catalog, _ := personalsite.LoadCatalog()
+			transactions := NewMySQLTransactions(db, personalSiteIntegrationRegistryProvider{}, builderapp.DefaultLimits())
+			syncer, _ := builderapp.NewOfficialTemplateSynchronizer(transactions, integrationClock{time.Date(2026, 7, 18, 6, 0, 0, 0, time.UTC)}, nil)
+			if _, err := syncer.Sync(t.Context(), catalog, builderapp.OfficialSyncOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			id := catalog.Templates[0].ID
+			if _, err := db.ExecContext(t.Context(), test.query, append(test.args, id)...); err != nil {
+				t.Fatal(err)
+			}
+			drifted := officialTemplateRowSignature(t, db)
+			result, err := syncer.Sync(t.Context(), catalog, builderapp.OfficialSyncOptions{})
+			after := officialTemplateRowSignature(t, db)
+			if err != nil || result.Rejected[id] != "template_immutable" || len(result.Unchanged) != 5 || !reflect.DeepEqual(drifted, after) {
+				t.Fatalf("result=%#v repaired=%v err=%v", result, !reflect.DeepEqual(drifted, after), err)
+			}
+		})
+	}
+}
+
+func officialTemplateRowSignature(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), `SELECT t.id,t.template_package_id,COALESCE(t.owner_id,''),t.kind,t.name,t.slug,COALESCE(t.description,''),t.status,t.current_version_number,t.created_at,t.updated_at,v.id,v.version_number,v.content_sha256,COALESCE(v.release_notes,'') FROM yk_builder_templates t JOIN yk_builder_template_versions v ON v.template_id=t.id ORDER BY t.id,v.version_number`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	result := []string{}
+	for rows.Next() {
+		var id, packageID, owner, kind, name, slug, description, status, versionID, hash, release string
+		var current, version uint64
+		var created, updated time.Time
+		if err := rows.Scan(&id, &packageID, &owner, &kind, &name, &slug, &description, &status, &current, &created, &updated, &versionID, &version, &hash, &release); err != nil {
+			t.Fatal(err)
+		}
+		result = append(result, fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%d|%s|%s|%s|%d|%s|%s", id, packageID, owner, kind, name, slug, description, status, current, created.UTC().Format(time.RFC3339Nano), updated.UTC().Format(time.RFC3339Nano), versionID, version, hash, release))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
 func TestMySQLBuilderRepositoryRoundTripsCanonicalDocument(t *testing.T) {
 	db := builderIntegrationDB(t)
 	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())

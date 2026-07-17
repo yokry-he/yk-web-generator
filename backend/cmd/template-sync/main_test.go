@@ -92,3 +92,18 @@ func TestOfficialTemplateSyncCLIRejectionIsNonzeroAndSanitized(t *testing.T) {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 }
+
+func TestOfficialTemplateSyncCLICancelledContextStopsBeforeSync(t *testing.T) {
+	catalog, _ := personalsite.LoadCatalog()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	called := false
+	var stdout, stderr bytes.Buffer
+	code := runCLIWithSync(ctx, []string{"status"}, &stdout, &stderr, func() (personalsite.Catalog, error) { return catalog, nil }, func(context.Context, personalsite.Catalog, bool) (builderapp.OfficialSyncResult, error) {
+		called = true
+		return builderapp.OfficialSyncResult{}, nil
+	})
+	if code != 1 || called || !strings.Contains(stderr.String(), "template_sync_cancelled") {
+		t.Fatalf("code=%d called=%v stderr=%q", code, called, stderr.String())
+	}
+}

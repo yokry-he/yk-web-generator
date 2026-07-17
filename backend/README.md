@@ -148,8 +148,12 @@ registry，之后才连接数据库。资产以固定 owner `system_personal_sit
 同步器没有 update/delete 端口。现有 003 schema 已包含所需字段、唯一约束和引用删除 RESTRICT，
 因此本功能不新增 migration。
 
-每个模板在独立事务中锁定 current：缺失时创建 v1，规范文档 hash 或 package version 改变时创建
-N+1 并原子推进 current，完全一致时零写入。单个模板失败只回滚该模板并以 `rejected` 报告；其他
+每个模板在独立事务中锁定 current：缺失时创建 v1，规范文档 hash 改变时创建 N+1 并原子推进
+current；仅 package version 改变但规范 hash 相同时保持 `unchanged` 和零写入，避免违反
+`(template_id, content_sha256)` 唯一约束，新的 release marker 会在下一次真实内容版本中记录。
+existing official 的 package、kind、空 owner、slug、name、description 和 published 状态必须与目录
+完全一致；任何漂移都会拒绝该项而不会静默修复或覆盖人工数据。
+单个模板失败只回滚该模板并以 `rejected` 报告；其他
 模板继续处理，任一 rejection 都使 CLI 非零退出。同步只访问固定 official ID、空 owner 和
 `personal-site` package，绝不修改个人模板或 Builder 文档。重复执行应报告六个 `unchanged`；
 回滚应用版本时保留所有不可变资产和模板版本，恢复新版后重新执行 dry-run/apply 即可，不要手工
