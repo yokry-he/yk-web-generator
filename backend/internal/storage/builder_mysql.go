@@ -33,6 +33,9 @@ func NewMySQLTransactions(db *sql.DB, registry builderapp.RegistryProvider, limi
 		limits = builderapp.DefaultLimits()
 	}
 	_, configurationErr := receiptResponseEnvelopeLimit(limits.MaxSnapshotJSONBytes)
+	if configurationErr == nil {
+		_, configurationErr = creationResponseReadLimit(limits.MaxCreationResponseJSONBytes)
+	}
 	return &MySQLTransactions{db: db, registry: registry, limits: limits, configurationErr: configurationErr}
 }
 

@@ -2008,6 +2008,300 @@ func TestMySQLBuilderTemplateCloneConcurrentExactReplayCreatesOnce(t *testing.T)
 	}
 }
 
+func TestMySQLCreationReceiptLeaseAndCompletionUseDatabaseClock(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	lease, retention := 2*time.Minute, 24*time.Hour
+	base := builderapp.CreationReceiptReservation{
+		ID: "bcrec_db_clock_a", ActorID: "user_test", OperationScope: "template_clone",
+		IdempotencyKey: "task10-db-clock", RequestFingerprint: strings.Repeat("a", 64),
+		ProcessingToken: strings.Repeat("b", 64), ProcessingLease: lease, Retention: retention,
+		ProcessingExpiresAt: time.Now().UTC().Add(48 * time.Hour), ExpiresAt: time.Now().UTC().Add(72 * time.Hour),
+	}
+	var first builderapp.CreationReceiptReservationResult
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		var err error
+		first, err = store.ReserveCreationReceipt(t.Context(), base)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var dbNow time.Time
+	if err := db.QueryRowContext(t.Context(), `SELECT UTC_TIMESTAMP(6)`).Scan(&dbNow); err != nil {
+		t.Fatal(err)
+	}
+	dbNow = dbNow.UTC()
+	if first.Disposition != builderapp.ReceiptReserved || first.Receipt.ProcessingExpiresAt.Before(dbNow.Add(lease-time.Second)) || first.Receipt.ProcessingExpiresAt.After(dbNow.Add(lease+time.Second)) || first.Receipt.ExpiresAt.Before(dbNow.Add(retention-time.Second)) || first.Receipt.ExpiresAt.After(dbNow.Add(retention+time.Second)) {
+		t.Fatalf("initial DB-clock reservation=%#v dbNow=%s", first, dbNow)
+	}
+
+	ahead := base
+	ahead.ID, ahead.ProcessingToken = "bcrec_db_clock_b", strings.Repeat("c", 64)
+	ahead.ProcessingExpiresAt, ahead.ExpiresAt = dbNow.Add(7*24*time.Hour), dbNow.Add(8*24*time.Hour)
+	var busy builderapp.CreationReceiptReservationResult
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		var err error
+		busy, err = store.ReserveCreationReceipt(t.Context(), ahead)
+		return err
+	}); err != nil || busy.Disposition != builderapp.ReceiptBusy {
+		t.Fatalf("ahead clock must not take active DB lease: disposition=%s err=%v", busy.Disposition, err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_creation_receipts SET processing_expires_at=TIMESTAMPADD(MICROSECOND,-1,UTC_TIMESTAMP(6)) WHERE id=?`, first.Receipt.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	behind := ahead
+	behind.ID, behind.ProcessingToken = "bcrec_db_clock_c", strings.Repeat("d", 64)
+	behind.ProcessingExpiresAt, behind.ExpiresAt = dbNow.Add(-7*24*time.Hour), dbNow.Add(-6*24*time.Hour)
+	var taken builderapp.CreationReceiptReservationResult
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		var err error
+		taken, err = store.ReserveCreationReceipt(t.Context(), behind)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(t.Context(), `SELECT UTC_TIMESTAMP(6)`).Scan(&dbNow); err != nil {
+		t.Fatal(err)
+	}
+	dbNow = dbNow.UTC()
+	if taken.Disposition != builderapp.ReceiptReserved || taken.Receipt.ProcessingToken != behind.ProcessingToken || taken.Receipt.ProcessingExpiresAt.Before(dbNow.Add(lease-time.Second)) || taken.Receipt.ProcessingExpiresAt.After(dbNow.Add(lease+time.Second)) {
+		t.Fatalf("behind clock takeover=%#v dbNow=%s", taken, dbNow)
+	}
+
+	completed := taken.Receipt
+	appCompleted := dbNow.Add(-7 * 24 * time.Hour)
+	completed.Status, completed.ProjectID, completed.DocumentID = builderapp.ReceiptCompleted, "project_db_clock", "bdoc_db_clock"
+	completed.ResponseJSON, completed.CompletedAt = json.RawMessage(`{"project":{},"document":{}}`), &appCompleted
+	completed.ExpiresAt = appCompleted.Add(retention)
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		return store.CompleteCreationReceipt(t.Context(), completed)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var completedAt, expiresAt time.Time
+	if err := db.QueryRowContext(t.Context(), `SELECT completed_at,expires_at,UTC_TIMESTAMP(6) FROM yk_builder_creation_receipts WHERE id=?`, first.Receipt.ID).Scan(&completedAt, &expiresAt, &dbNow); err != nil {
+		t.Fatal(err)
+	}
+	completedAt, expiresAt, dbNow = completedAt.UTC(), expiresAt.UTC(), dbNow.UTC()
+	if completedAt.Before(dbNow.Add(-time.Second)) || completedAt.After(dbNow.Add(time.Second)) || expiresAt.Before(completedAt.Add(retention-time.Microsecond)) || expiresAt.After(completedAt.Add(retention+time.Microsecond)) {
+		t.Fatalf("completion did not use DB clock: completed=%s expires=%s dbNow=%s", completedAt, expiresAt, dbNow)
+	}
+	limited := builderapp.DefaultLimits()
+	limited.MaxCreationResponseJSONBytes = 1
+	limitedTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, limited)
+	if err := limitedTransactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		_, err := store.LockCreationReceipt(t.Context(), base.ActorID, base.OperationScope, base.IdempotencyKey)
+		return err
+	}); !errors.Is(err, builderapp.ErrPersistenceUnavailable) {
+		t.Fatalf("oversized stored creation replay did not fail closed: %v", err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_creation_receipts SET response_json=JSON_OBJECT('oversized',REPEAT('x',3000)) WHERE id=?`, first.Receipt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := limitedTransactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		_, err := store.LockCreationReceipt(t.Context(), base.ActorID, base.OperationScope, base.IdempotencyKey)
+		return err
+	}); !errors.Is(err, builderapp.ErrPersistenceUnavailable) {
+		t.Fatalf("wire-cap oversized creation replay did not fail before body scan: %v", err)
+	}
+}
+
+func TestMySQLCreationReceiptStableFailureReplayAndBudgetBoundaries(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	service, err := builderapp.NewService(transactions, integrationClock{now.Add(7 * 24 * time.Hour)}, &integrationIDGenerator{values: []string{"bcrec_failed_first", "bcrec_failed_token_first", "bcrec_failed_replay", "bcrec_failed_token_replay"}}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	number := uint64(1)
+	request := builderapp.CloneTemplateRequest{TemplateID: "btpl_missing", TemplateVersion: &number, ProjectName: "Must Not Exist", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft", IdempotencyKey: "task10-stable-failure", RequestID: "req-mysql-original"}
+	request.RequestFingerprint, _ = builderapp.CloneTemplateRequestFingerprint(request)
+	first, firstErr := service.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), request)
+	if !errors.Is(firstErr, builderapp.ErrNotFound) || first.Response.Outcome != builderapp.ResponseRejected || first.Response.ErrorCode != "not_found" || first.Response.ETag != "" {
+		t.Fatalf("first stable failure=%#v err=%v", first, firstErr)
+	}
+	request.RequestID = "req-mysql-retry"
+	replay, replayErr := service.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), request)
+	if !errors.Is(replayErr, builderapp.ErrNotFound) || !replay.Replay || !bytes.Equal(replay.Response.JSON, first.Response.JSON) || replay.Response.ETag != "" || !bytes.Contains(replay.Response.JSON, []byte(`"requestId":"req-mysql-original"`)) {
+		t.Fatalf("stable replay=%#v err=%v first=%s", replay, replayErr, first.Response.JSON)
+	}
+	var status, errorCode string
+	var storedResponse []byte
+	var projectCount, documentCount int
+	var compactStored bytes.Buffer
+	queryErr := db.QueryRowContext(t.Context(), `SELECT status,error_code,response_json,(SELECT COUNT(*) FROM yk_projects WHERE name='Must Not Exist'),(SELECT COUNT(*) FROM yk_builder_documents WHERE source_template_id='btpl_missing') FROM yk_builder_creation_receipts WHERE actor_id='user_test' AND operation_scope='template_clone' AND idempotency_key='task10-stable-failure'`).Scan(&status, &errorCode, &storedResponse, &projectCount, &documentCount)
+	compactErr := json.Compact(&compactStored, storedResponse)
+	if queryErr != nil || compactErr != nil || status != "failed" || errorCode != "not_found" || projectCount != 0 || documentCount != 0 || !bytes.Equal(compactStored.Bytes(), first.Response.JSON) {
+		t.Fatalf("stored stable failure status=%s code=%s projects=%d documents=%d response=%s queryErr=%v compactErr=%v", status, errorCode, projectCount, documentCount, storedResponse, queryErr, compactErr)
+	}
+	exactLimits := builderapp.DefaultLimits()
+	exactLimits.MaxCreationResponseJSONBytes = len(first.Response.JSON)
+	exactTransactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, exactLimits)
+	exactService, err := builderapp.NewService(exactTransactions, integrationClock{now.Add(-7 * 24 * time.Hour)}, &integrationIDGenerator{values: []string{"bcrec_failed_exact_first", "bcrec_failed_exact_token_first", "bcrec_failed_exact_replay", "bcrec_failed_exact_token_replay"}}, fixtureRegistryProvider{}, integrationAuditSink{}, exactLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exactRequest := request
+	exactRequest.IdempotencyKey, exactRequest.RequestID = "task10-stable-failure-exact", "req-mysql-original"
+	exactRequest.RequestFingerprint, _ = builderapp.CloneTemplateRequestFingerprint(exactRequest)
+	exactFirst, exactFirstErr := exactService.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), exactRequest)
+	exactReplay, exactReplayErr := exactService.CloneTemplate(t.Context(), builderapp.NewActor("user_test", nil), exactRequest)
+	if !errors.Is(exactFirstErr, builderapp.ErrNotFound) || !errors.Is(exactReplayErr, builderapp.ErrNotFound) || len(exactFirst.Response.JSON) != exactLimits.MaxCreationResponseJSONBytes || !exactReplay.Replay || !bytes.Equal(exactReplay.Response.JSON, exactFirst.Response.JSON) {
+		t.Fatalf("exact MySQL replay first=%#v firstErr=%v replay=%#v replayErr=%v", exactFirst, exactFirstErr, exactReplay, exactReplayErr)
+	}
+
+	reserveAndComplete := func(id, key, token string, payload json.RawMessage, limit int) error {
+		t.Helper()
+		limits := builderapp.DefaultLimits()
+		limits.MaxCreationResponseJSONBytes = limit
+		bounded := NewMySQLTransactions(db, fixtureRegistryProvider{}, limits)
+		request := builderapp.CreationReceiptReservation{ID: id, ActorID: "user_test", OperationScope: "template_clone", IdempotencyKey: key, RequestFingerprint: strings.Repeat("e", 64), ProcessingToken: token, ProcessingLease: time.Minute, Retention: time.Hour}
+		var receipt builderapp.CreationReceipt
+		if err := bounded.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+			result, err := store.ReserveCreationReceipt(t.Context(), request)
+			receipt = result.Receipt
+			return err
+		}); err != nil {
+			return err
+		}
+		completedAt := now
+		receipt.Status, receipt.ErrorCode, receipt.ResponseJSON, receipt.CompletedAt = builderapp.ReceiptFailed, "not_found", payload, &completedAt
+		return bounded.WithinTransaction(t.Context(), func(store builderapp.Store) error { return store.CompleteCreationReceipt(t.Context(), receipt) })
+	}
+	escapeHeavy := json.RawMessage(`{"x":"\\\"\\\\\\n","a":[1,2,3],"nested":{"k":true}}`)
+	if err := reserveAndComplete("bcrec_budget_equal", "budget-equal", strings.Repeat("f", 64), escapeHeavy, len(escapeHeavy)); err != nil {
+		t.Fatalf("equal response budget rejected: %v", err)
+	}
+	equalLimits := builderapp.DefaultLimits()
+	equalLimits.MaxCreationResponseJSONBytes = len(escapeHeavy)
+	if err := NewMySQLTransactions(db, fixtureRegistryProvider{}, equalLimits).WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		_, err := store.LockCreationReceipt(t.Context(), "user_test", "template_clone", "budget-equal")
+		return err
+	}); err != nil {
+		t.Fatalf("escape-heavy equal-budget replay rejected: %v", err)
+	}
+	if err := reserveAndComplete("bcrec_budget_above", "budget-above", strings.Repeat("1", 64), json.RawMessage(`{}`), len(`{}`)-1); !errors.Is(err, builderapp.ErrLimitExceeded) {
+		t.Fatalf("above response budget error=%v", err)
+	}
+	var aboveStatus string
+	if err := db.QueryRowContext(t.Context(), `SELECT status FROM yk_builder_creation_receipts WHERE id='bcrec_budget_above'`).Scan(&aboveStatus); err != nil || aboveStatus != "processing" {
+		t.Fatalf("above-budget completion mutated receipt status=%s err=%v", aboveStatus, err)
+	}
+}
+
+func TestMySQLReceiptCleanupEligibilityOrderAndRollback(t *testing.T) {
+	db := builderIntegrationDB(t)
+	transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	stored := createIntegrationDocument(t, transactions, "task10_cleanup")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	reserveCreation := func(id, key, token string) builderapp.CreationReceipt {
+		t.Helper()
+		request := builderapp.CreationReceiptReservation{ID: id, ActorID: "user_test", OperationScope: "template_clone", IdempotencyKey: key, RequestFingerprint: strings.Repeat("a", 64), ProcessingToken: token, ProcessingLease: 2 * time.Minute, Retention: 24 * time.Hour, ProcessingExpiresAt: now.Add(2 * time.Minute), ExpiresAt: now.Add(24 * time.Hour)}
+		var receipt builderapp.CreationReceipt
+		if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+			result, err := store.ReserveCreationReceipt(t.Context(), request)
+			receipt = result.Receipt
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return receipt
+	}
+	completeCreation := func(receipt builderapp.CreationReceipt) {
+		t.Helper()
+		completedAt := now
+		receipt.Status, receipt.ProjectID, receipt.DocumentID = builderapp.ReceiptCompleted, "project_cleanup", "bdoc_cleanup"
+		receipt.ResponseJSON, receipt.CompletedAt = json.RawMessage(`{"project":{},"document":{}}`), &completedAt
+		if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { return store.CompleteCreationReceipt(t.Context(), receipt) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reserveCommand := func(id, key, token string) builderapp.CommandReceipt {
+		t.Helper()
+		request := builderapp.ReceiptReservation{ID: id, DocumentID: stored.Document.ID, IdempotencyKey: key, RequestFingerprint: strings.Repeat("b", 64), ProcessingToken: token, ProcessingExpiresAt: now.Add(2 * time.Minute), RequestJSON: json.RawMessage(`{}`), ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now}
+		var receipt builderapp.CommandReceipt
+		if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+			result, err := store.ReserveReceipt(t.Context(), request)
+			receipt = result.Receipt
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return receipt
+	}
+	completeCommand := func(receipt builderapp.CommandReceipt) {
+		t.Helper()
+		completedAt, revision := now, uint64(0)
+		receipt.Status, receipt.ResponseOutcome, receipt.ResponseJSON = builderapp.ReceiptCompleted, builderapp.ResponseSucceeded, json.RawMessage(`{"ok":true}`)
+		receipt.CompletedAt, receipt.ResultRevision = &completedAt, &revision
+		if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { return store.CompleteReceipt(t.Context(), receipt) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	creationTerminal := reserveCreation("bcrec_cleanup_terminal", "cleanup-creation-terminal", strings.Repeat("c", 64))
+	completeCreation(creationTerminal)
+	reserveCreation("bcrec_cleanup_both", "cleanup-creation-both", strings.Repeat("d", 64))
+	reserveCreation("bcrec_cleanup_active", "cleanup-creation-active", strings.Repeat("e", 64))
+	commandTerminal := reserveCommand("brec_cleanup_terminal", "cleanup-command-terminal", strings.Repeat("f", 64))
+	completeCommand(commandTerminal)
+	reserveCommand("brec_cleanup_both", "cleanup-command-both", strings.Repeat("1", 64))
+	reserveCommand("brec_cleanup_active", "cleanup-command-active", strings.Repeat("2", 64))
+	for _, statement := range []string{
+		`UPDATE yk_builder_creation_receipts SET expires_at=TIMESTAMPADD(SECOND,-2,UTC_TIMESTAMP(6)) WHERE id='bcrec_cleanup_terminal'`,
+		`UPDATE yk_builder_creation_receipts SET expires_at=TIMESTAMPADD(SECOND,-2,UTC_TIMESTAMP(6)),processing_expires_at=TIMESTAMPADD(SECOND,-1,UTC_TIMESTAMP(6)) WHERE id='bcrec_cleanup_both'`,
+		`UPDATE yk_builder_creation_receipts SET expires_at=TIMESTAMPADD(SECOND,-2,UTC_TIMESTAMP(6)),processing_expires_at=TIMESTAMPADD(MINUTE,2,UTC_TIMESTAMP(6)) WHERE id='bcrec_cleanup_active'`,
+		`UPDATE yk_builder_command_receipts SET expires_at=TIMESTAMPADD(SECOND,-2,UTC_TIMESTAMP(6)) WHERE id='brec_cleanup_terminal'`,
+		`UPDATE yk_builder_command_receipts SET expires_at=TIMESTAMPADD(SECOND,-2,UTC_TIMESTAMP(6)),processing_expires_at=TIMESTAMPADD(SECOND,-1,UTC_TIMESTAMP(6)) WHERE id='brec_cleanup_both'`,
+		`UPDATE yk_builder_command_receipts SET expires_at=TIMESTAMPADD(SECOND,-2,UTC_TIMESTAMP(6)),processing_expires_at=TIMESTAMPADD(MINUTE,2,UTC_TIMESTAMP(6)) WHERE id='brec_cleanup_active'`,
+	} {
+		if _, err := db.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var deleted int
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		var err error
+		deleted, err = store.DeleteExpiredReceipts(t.Context(), 10)
+		return err
+	}); err != nil || deleted != 4 {
+		t.Fatalf("cleanup deleted=%d err=%v", deleted, err)
+	}
+	var activeCreation, activeCommand int
+	if err := db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM yk_builder_creation_receipts WHERE id='bcrec_cleanup_active'),(SELECT COUNT(*) FROM yk_builder_command_receipts WHERE id='brec_cleanup_active')`).Scan(&activeCreation, &activeCommand); err != nil || activeCreation != 1 || activeCommand != 1 {
+		t.Fatalf("active receipts creation=%d command=%d err=%v", activeCreation, activeCommand, err)
+	}
+
+	rollbackCreation := reserveCreation("bcrec_cleanup_rollback", "cleanup-creation-rollback", strings.Repeat("3", 64))
+	completeCreation(rollbackCreation)
+	rollbackCommand := reserveCommand("brec_cleanup_rollback", "cleanup-command-rollback", strings.Repeat("4", 64))
+	completeCommand(rollbackCommand)
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_creation_receipts SET expires_at=TIMESTAMPADD(SECOND,-1,UTC_TIMESTAMP(6)) WHERE id='bcrec_cleanup_rollback'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE yk_builder_command_receipts SET expires_at=TIMESTAMPADD(SECOND,-1,UTC_TIMESTAMP(6)) WHERE id='brec_cleanup_rollback'`); err != nil {
+		t.Fatal(err)
+	}
+	const trigger = "task10_cleanup_command_delete_failure"
+	if _, err := db.ExecContext(t.Context(), `CREATE TRIGGER `+trigger+` BEFORE DELETE ON yk_builder_command_receipts FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='task10 forced cleanup failure'`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = db.ExecContext(context.Background(), `DROP TRIGGER IF EXISTS `+trigger) }()
+	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
+		_, err := store.DeleteExpiredReceipts(t.Context(), 10)
+		return err
+	}); !errors.Is(err, builderapp.ErrPersistenceUnavailable) {
+		t.Fatalf("forced cleanup failure=%v", err)
+	}
+	var rollbackCreations, rollbackCommands int
+	if err := db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM yk_builder_creation_receipts WHERE id='bcrec_cleanup_rollback'),(SELECT COUNT(*) FROM yk_builder_command_receipts WHERE id='brec_cleanup_rollback')`).Scan(&rollbackCreations, &rollbackCommands); err != nil || rollbackCreations != 1 || rollbackCommands != 1 {
+		t.Fatalf("cleanup failure did not rollback creation delete: creation=%d command=%d err=%v", rollbackCreations, rollbackCommands, err)
+	}
+}
+
 func TestMySQLBuilderServiceConcurrentPersonalTemplateSaveAllocatesOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -2250,7 +2544,7 @@ func TestMySQLBuilderRepositoryReceiptLeaseTakeoverTokenLossAndExpiryDelete(t *t
 	var deleted int
 	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
 		var err error
-		deleted, err = store.DeleteExpiredReceipts(t.Context(), takeover.ExpiresAt.Add(time.Second), 10)
+		deleted, err = store.DeleteExpiredReceipts(t.Context(), 10)
 		return err
 	}); err != nil || deleted != 1 {
 		t.Fatalf("expired receipt delete mismatch: deleted=%d err=%v", deleted, err)

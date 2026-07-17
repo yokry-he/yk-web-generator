@@ -147,7 +147,7 @@ func (cloneTimestampStoreDefaults) GetTemplateVersionForUpdate(context.Context, 
 func (cloneTimestampStoreDefaults) GetTemplateVersionByChecksum(context.Context, string, string) (builderapp.StoredTemplateVersion, error) {
 	return builderapp.StoredTemplateVersion{}, builderapp.ErrNotFound
 }
-func (cloneTimestampStoreDefaults) DeleteExpiredReceipts(context.Context, time.Time, int) (int, error) {
+func (cloneTimestampStoreDefaults) DeleteExpiredReceipts(context.Context, int) (int, error) {
 	return 0, fmt.Errorf("unexpected DeleteExpiredReceipts")
 }
 

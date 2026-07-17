@@ -61,19 +61,65 @@ type cloneTemplateEnvelope struct {
 	Document cloneDocumentEnvelope `json:"document"`
 }
 
-func canonicalCloneResponse(project StoredProject, document DocumentResult) (ResponseRecord, error) {
+type cloneFailureEnvelope struct {
+	Error cloneFailureBody `json:"error"`
+}
+
+type cloneFailureBody struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	RequestID string `json:"requestId"`
+}
+
+func validateCreationResponseLimit(maxBytes int) error {
+	if maxBytes <= 0 {
+		return fmt.Errorf("creation response JSON limit must be positive: %w", ErrInvalidArgument)
+	}
+	return nil
+}
+
+func canonicalCloneResponse(project StoredProject, document DocumentResult, maxBytes int) (ResponseRecord, error) {
+	if err := validateCreationResponseLimit(maxBytes); err != nil {
+		return ResponseRecord{}, err
+	}
 	body, err := json.Marshal(cloneTemplateEnvelope{Project: cloneProjectEnvelope{project.ID, project.Name, project.Description, project.Status, project.CreatedBy, project.CreatedAt, project.UpdatedAt}, Document: cloneDocumentEnvelope{document.Document, document.Revision, document.PageRevisions}})
 	if err != nil {
 		return ResponseRecord{}, fmt.Errorf("marshal template clone response: %w", err)
 	}
+	if len(body) > maxBytes {
+		return ResponseRecord{}, fmt.Errorf("template clone response exceeds %d bytes: %w", maxBytes, ErrLimitExceeded)
+	}
 	return ResponseRecord{Outcome: ResponseSucceeded, ETag: document.ETag, JSON: body}, nil
 }
 
-func replayCreationReceipt(receipt CreationReceipt) (CloneTemplateResult, error) {
-	if receipt.Status == ReceiptFailed {
-		return CloneTemplateResult{Replay: true}, receiptError(receipt.ErrorCode)
+func replayCreationReceipt(receipt CreationReceipt, maxBytes int) (CloneTemplateResult, error) {
+	if validateCreationResponseLimit(maxBytes) != nil || len(receipt.ResponseJSON) == 0 || len(receipt.ResponseJSON) > maxBytes {
+		return CloneTemplateResult{}, corruptCommandReplay("creation replay response exceeds its configured boundary", nil)
 	}
-	if receipt.Status != ReceiptCompleted || receipt.ProjectID == "" || receipt.DocumentID == "" || len(receipt.ResponseJSON) == 0 {
+	if receipt.Status == ReceiptFailed {
+		stableErr := receiptError(receipt.ErrorCode)
+		if receipt.ProjectID != "" || receipt.DocumentID != "" || !stableTemplateCloneFailure(stableErr) {
+			return CloneTemplateResult{}, corruptCommandReplay("creation failure receipt is invalid", nil)
+		}
+		var envelope cloneFailureEnvelope
+		decoder := json.NewDecoder(bytes.NewReader(receipt.ResponseJSON))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&envelope); err != nil {
+			return CloneTemplateResult{}, corruptCommandReplay("decode creation failure replay", err)
+		}
+		if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) || envelope.Error.Code != receipt.ErrorCode || envelope.Error.Message != stableErr.Error() || !validCloneRequestID(envelope.Error.RequestID) {
+			return CloneTemplateResult{}, corruptCommandReplay("creation failure replay is inconsistent", err)
+		}
+		canonical, err := json.Marshal(envelope)
+		if err != nil {
+			return CloneTemplateResult{}, corruptCommandReplay("canonicalize creation failure replay", err)
+		}
+		if len(canonical) > maxBytes {
+			return CloneTemplateResult{}, corruptCommandReplay("canonical creation failure replay exceeds its configured boundary", nil)
+		}
+		return CloneTemplateResult{Replay: true, Response: ResponseRecord{Outcome: ResponseRejected, ErrorCode: receipt.ErrorCode, JSON: canonical}}, stableErr
+	}
+	if receipt.Status != ReceiptCompleted || receipt.ProjectID == "" || receipt.DocumentID == "" {
 		return CloneTemplateResult{}, corruptCommandReplay("creation receipt terminal state is invalid", nil)
 	}
 	var envelope cloneTemplateEnvelope
@@ -94,8 +140,65 @@ func replayCreationReceipt(receipt CreationReceipt) (CloneTemplateResult, error)
 	if err != nil {
 		return CloneTemplateResult{}, corruptCommandReplay("canonicalize creation replay", err)
 	}
+	if len(canonicalResponse) > maxBytes {
+		return CloneTemplateResult{}, corruptCommandReplay("canonical creation replay exceeds its configured boundary", nil)
+	}
 	project := StoredProject{ID: envelope.Project.ID, Name: envelope.Project.Name, Description: envelope.Project.Description, StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), Status: envelope.Project.Status, CreatedBy: envelope.Project.CreatedBy, CreatedAt: envelope.Project.CreatedAt, UpdatedAt: envelope.Project.UpdatedAt}
 	return CloneTemplateResult{Project: project, Document: document, Replay: true, Response: ResponseRecord{Outcome: ResponseSucceeded, ETag: document.ETag, JSON: canonicalResponse}}, nil
+}
+
+func stableTemplateCloneFailure(err error) bool {
+	for _, candidate := range []error{ErrNotFound, ErrValidation, ErrLimitExceeded, ErrTemplatePackageUnsupported, ErrRevisionOutOfRange} {
+		if errors.Is(err, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+func validCloneRequestID(value string) bool {
+	if len(value) == 0 || len(value) > 128 {
+		return false
+	}
+	for _, character := range []byte(value) {
+		if !(character >= 'a' && character <= 'z') && !(character >= 'A' && character <= 'Z') && !(character >= '0' && character <= '9') && character != '.' && character != '_' && character != ':' && character != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func canonicalCloneFailureResponse(err error, requestID string, maxBytes int) (ResponseRecord, error) {
+	if !stableTemplateCloneFailure(err) || !validCloneRequestID(requestID) {
+		return ResponseRecord{}, fmt.Errorf("template clone failure is not replayable: %w", err)
+	}
+	code := Code(err)
+	body, marshalErr := json.Marshal(cloneFailureEnvelope{Error: cloneFailureBody{Code: code, Message: receiptError(code).Error(), RequestID: requestID}})
+	if marshalErr != nil {
+		return ResponseRecord{}, fmt.Errorf("marshal template clone failure: %w", marshalErr)
+	}
+	if maxBytes <= 0 || len(body) > maxBytes {
+		return ResponseRecord{}, fmt.Errorf("template clone failure response exceeds %d bytes: %w", maxBytes, ErrLimitExceeded)
+	}
+	return ResponseRecord{Outcome: ResponseRejected, ErrorCode: code, JSON: body}, nil
+}
+
+func (service *Service) completeFailedTemplateClone(ctx context.Context, actor Actor, request CloneTemplateRequest, reserved CreationReceipt, response ResponseRecord) error {
+	return service.transactions.WithinTransaction(ctx, func(store Store) error {
+		locked, err := store.LockCreationReceipt(ctx, actor.ID, templateCloneOperationScope, request.IdempotencyKey)
+		if err != nil {
+			return err
+		}
+		if locked.ID != reserved.ID || locked.ActorID != actor.ID || locked.OperationScope != templateCloneOperationScope || locked.IdempotencyKey != request.IdempotencyKey || locked.RequestFingerprint != request.RequestFingerprint || locked.Status != ReceiptProcessing || locked.ProcessingToken != reserved.ProcessingToken {
+			return ErrProcessingTokenLost
+		}
+		completedAt := utcMicrosecond(service.clock.Now())
+		locked.Status, locked.ProjectID, locked.DocumentID = ReceiptFailed, "", ""
+		locked.ResponseJSON, locked.ErrorCode, locked.CompletedAt = cloneBytes(response.JSON), response.ErrorCode, &completedAt
+		locked.Retention = service.limits.ReceiptRetention
+		locked.ExpiresAt = completedAt.Add(service.limits.ReceiptRetention)
+		return store.CompleteCreationReceipt(ctx, locked)
+	})
 }
 
 func (service *Service) reserveTemplateClone(ctx context.Context, actor Actor, request CloneTemplateRequest) (CreationReceipt, *CloneTemplateResult, error) {
@@ -109,7 +212,7 @@ func (service *Service) reserveTemplateClone(ctx context.Context, actor Actor, r
 	}
 	digest := sha256.Sum256([]byte(tokenSeed))
 	now := utcMicrosecond(service.clock.Now())
-	reservation := CreationReceiptReservation{ID: receiptID, ActorID: actor.ID, OperationScope: templateCloneOperationScope, IdempotencyKey: request.IdempotencyKey, RequestFingerprint: request.RequestFingerprint, ProcessingToken: hex.EncodeToString(digest[:]), ProcessingExpiresAt: now.Add(service.limits.ProcessingLease), ExpiresAt: now.Add(service.limits.ReceiptRetention)}
+	reservation := CreationReceiptReservation{ID: receiptID, ActorID: actor.ID, OperationScope: templateCloneOperationScope, IdempotencyKey: request.IdempotencyKey, RequestFingerprint: request.RequestFingerprint, ProcessingToken: hex.EncodeToString(digest[:]), ProcessingLease: service.limits.ProcessingLease, Retention: service.limits.ReceiptRetention, ProcessingExpiresAt: now.Add(service.limits.ProcessingLease), ExpiresAt: now.Add(service.limits.ReceiptRetention)}
 	var reserved CreationReceiptReservationResult
 	err = service.transactions.WithinTransaction(ctx, func(store Store) error {
 		var reserveErr error
@@ -125,7 +228,7 @@ func (service *Service) reserveTemplateClone(ctx context.Context, actor Actor, r
 	case ReceiptBusy:
 		return CreationReceipt{}, nil, ErrRequestInProgress
 	case ReceiptReplay:
-		replay, replayErr := replayCreationReceipt(reserved.Receipt)
+		replay, replayErr := replayCreationReceipt(reserved.Receipt, service.limits.MaxCreationResponseJSONBytes)
 		return CreationReceipt{}, &replay, replayErr
 	default:
 		return CreationReceipt{}, nil, ErrPersistenceUnavailable

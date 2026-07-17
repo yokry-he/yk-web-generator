@@ -23,9 +23,28 @@ import (
 )
 
 const (
-	maxCursorEncodedBytes = 512
-	maxCursorDecodedBytes = 256
+	maxCursorEncodedBytes      = 512
+	maxCursorDecodedBytes      = 256
+	maxCreationReceiptDuration = 365 * 24 * time.Hour
 )
+
+func creationReceiptDurationMicros(duration time.Duration) (int64, error) {
+	if duration <= 0 || duration > maxCreationReceiptDuration || duration%time.Microsecond != 0 {
+		return 0, fmt.Errorf("creation receipt duration must be a positive whole-microsecond value no greater than 365 days: %w", builderapp.ErrInvalidArgument)
+	}
+	return duration.Microseconds(), nil
+}
+
+func creationResponseReadLimit(logicalLimit int) (int, error) {
+	const formattingAllowance = 1024
+	maxInt := int(^uint(0) >> 1)
+	if logicalLimit <= 0 || logicalLimit > (maxInt-formattingAllowance)/2 {
+		return 0, fmt.Errorf("creation response JSON read limit is invalid: %w", builderapp.ErrInvalidArgument)
+	}
+	// MySQL JSON text adds structural spaces when materialized. Bound that wire
+	// representation separately, then compact it and enforce the logical bytes.
+	return logicalLimit*2 + formattingAllowance, nil
+}
 
 func (s *mySQLBuilderStore) CreateVersion(ctx context.Context, version builderapp.StoredVersion) error {
 	if err := s.requireTransaction(); err != nil {
@@ -209,12 +228,18 @@ func (s *mySQLBuilderStore) ReserveCreationReceipt(ctx context.Context, request 
 	if err := s.requireTransaction(); err != nil {
 		return builderapp.CreationReceiptReservationResult{}, err
 	}
-	if !builderapp.ValidRepositoryID(request.ID) || !builderapp.ValidRepositoryID(request.ActorID) || request.OperationScope != "template_clone" || request.IdempotencyKey == "" || len(request.RequestFingerprint) != 64 || len(request.ProcessingToken) != 64 || request.ProcessingExpiresAt.IsZero() || request.ExpiresAt.Before(request.ProcessingExpiresAt) {
+	leaseMicros, leaseErr := creationReceiptDurationMicros(request.ProcessingLease)
+	retentionMicros, retentionErr := creationReceiptDurationMicros(request.Retention)
+	if !builderapp.ValidRepositoryID(request.ID) || !builderapp.ValidRepositoryID(request.ActorID) || request.OperationScope != "template_clone" || request.IdempotencyKey == "" || len(request.RequestFingerprint) != 64 || len(request.ProcessingToken) != 64 || leaseErr != nil || retentionErr != nil {
 		return builderapp.CreationReceiptReservationResult{}, fmt.Errorf("creation receipt reservation is invalid: %w", builderapp.ErrValidation)
 	}
-	_, err := s.exec.ExecContext(ctx, `INSERT INTO yk_builder_creation_receipts (id,actor_id,operation_scope,idempotency_key,request_fingerprint,status,project_id,document_id,processing_token,processing_expires_at,response_json,error_code,expires_at,created_at,completed_at) VALUES (?,?,?,?,?,'processing',NULL,NULL,?,?,NULL,NULL,?,UTC_TIMESTAMP(6),NULL)`, request.ID, request.ActorID, request.OperationScope, request.IdempotencyKey, request.RequestFingerprint, request.ProcessingToken, utcTime(request.ProcessingExpiresAt), utcTime(request.ExpiresAt))
+	_, err := s.exec.ExecContext(ctx, `INSERT INTO yk_builder_creation_receipts (id,actor_id,operation_scope,idempotency_key,request_fingerprint,status,project_id,document_id,processing_token,processing_expires_at,response_json,error_code,expires_at,created_at,completed_at) VALUES (?,?,?,?,?,'processing',NULL,NULL,?,TIMESTAMPADD(MICROSECOND,?,UTC_TIMESTAMP(6)),NULL,NULL,TIMESTAMPADD(MICROSECOND,?,UTC_TIMESTAMP(6)),UTC_TIMESTAMP(6),NULL)`, request.ID, request.ActorID, request.OperationScope, request.IdempotencyKey, request.RequestFingerprint, request.ProcessingToken, leaseMicros, retentionMicros)
 	if err == nil {
-		receipt := builderapp.CreationReceipt{CreationReceiptReservation: request, Status: builderapp.ReceiptProcessing}
+		receipt, readErr := s.LockCreationReceipt(ctx, request.ActorID, request.OperationScope, request.IdempotencyKey)
+		if readErr != nil {
+			return builderapp.CreationReceiptReservationResult{}, readErr
+		}
+		receipt.ProcessingLease, receipt.Retention = request.ProcessingLease, request.Retention
 		return builderapp.CreationReceiptReservationResult{Disposition: builderapp.ReceiptReserved, Receipt: receipt}, nil
 	}
 	if !isCreationReceiptBusinessKeyDuplicate(err) {
@@ -237,7 +262,7 @@ func (s *mySQLBuilderStore) ReserveCreationReceipt(ctx context.Context, request 
 	if leaseActive {
 		return builderapp.CreationReceiptReservationResult{Disposition: builderapp.ReceiptBusy, Receipt: existing.Clone()}, nil
 	}
-	result, updateErr := s.exec.ExecContext(ctx, `UPDATE yk_builder_creation_receipts SET processing_token=?,processing_expires_at=?,expires_at=? WHERE id=? AND status='processing' AND request_fingerprint=? AND processing_expires_at<=UTC_TIMESTAMP(6)`, request.ProcessingToken, utcTime(request.ProcessingExpiresAt), utcTime(request.ExpiresAt), existing.ID, request.RequestFingerprint)
+	result, updateErr := s.exec.ExecContext(ctx, `UPDATE yk_builder_creation_receipts SET processing_token=?,processing_expires_at=TIMESTAMPADD(MICROSECOND,?,UTC_TIMESTAMP(6)),expires_at=TIMESTAMPADD(MICROSECOND,?,UTC_TIMESTAMP(6)) WHERE id=? AND status='processing' AND request_fingerprint=? AND processing_expires_at<=UTC_TIMESTAMP(6)`, request.ProcessingToken, leaseMicros, retentionMicros, existing.ID, request.RequestFingerprint)
 	if updateErr != nil {
 		return builderapp.CreationReceiptReservationResult{}, mapWriteError("take over builder creation receipt", updateErr, builderapp.ErrValidation)
 	}
@@ -245,7 +270,11 @@ func (s *mySQLBuilderStore) ReserveCreationReceipt(ctx context.Context, request 
 	if countErr != nil || count != 1 {
 		return builderapp.CreationReceiptReservationResult{}, builderapp.ErrRequestInProgress
 	}
-	existing.ProcessingToken, existing.ProcessingExpiresAt, existing.ExpiresAt = request.ProcessingToken, request.ProcessingExpiresAt, request.ExpiresAt
+	existing, lockErr = s.LockCreationReceipt(ctx, request.ActorID, request.OperationScope, request.IdempotencyKey)
+	if lockErr != nil {
+		return builderapp.CreationReceiptReservationResult{}, lockErr
+	}
+	existing.ProcessingLease, existing.Retention = request.ProcessingLease, request.Retention
 	return builderapp.CreationReceiptReservationResult{Disposition: builderapp.ReceiptReserved, Receipt: existing.Clone()}, nil
 }
 
@@ -258,19 +287,31 @@ func (s *mySQLBuilderStore) LockCreationReceipt(ctx context.Context, actorID, sc
 	if err := s.requireTransaction(); err != nil {
 		return builderapp.CreationReceipt{}, err
 	}
+	readLimit, limitErr := creationResponseReadLimit(s.limits.MaxCreationResponseJSONBytes)
+	if limitErr != nil {
+		return builderapp.CreationReceipt{}, limitErr
+	}
 	var receipt builderapp.CreationReceipt
 	var projectID, documentID, token, responseJSON, errorCode sql.NullString
+	var responseJSONBytes sql.NullInt64
 	var processingExpiresAt, completedAt sql.NullTime
-	err := s.exec.QueryRowContext(ctx, `SELECT id,actor_id,operation_scope,idempotency_key,request_fingerprint,status,project_id,document_id,processing_token,processing_expires_at,response_json,error_code,expires_at,completed_at FROM yk_builder_creation_receipts WHERE actor_id=? AND operation_scope=? AND idempotency_key=? FOR UPDATE`, actorID, scope, key).Scan(&receipt.ID, &receipt.ActorID, &receipt.OperationScope, &receipt.IdempotencyKey, &receipt.RequestFingerprint, &receipt.Status, &projectID, &documentID, &token, &processingExpiresAt, &responseJSON, &errorCode, &receipt.ExpiresAt, &completedAt)
+	err := s.exec.QueryRowContext(ctx, `SELECT id,actor_id,operation_scope,idempotency_key,request_fingerprint,status,project_id,document_id,processing_token,processing_expires_at,CASE WHEN response_json IS NULL OR OCTET_LENGTH(CAST(response_json AS CHAR CHARACTER SET utf8mb4))<=? THEN response_json ELSE NULL END,OCTET_LENGTH(CAST(response_json AS CHAR CHARACTER SET utf8mb4)),error_code,expires_at,completed_at FROM yk_builder_creation_receipts WHERE actor_id=? AND operation_scope=? AND idempotency_key=? FOR UPDATE`, readLimit, actorID, scope, key).Scan(&receipt.ID, &receipt.ActorID, &receipt.OperationScope, &receipt.IdempotencyKey, &receipt.RequestFingerprint, &receipt.Status, &projectID, &documentID, &token, &processingExpiresAt, &responseJSON, &responseJSONBytes, &errorCode, &receipt.ExpiresAt, &completedAt)
 	if err != nil {
 		return builderapp.CreationReceipt{}, mapQueryError("lock builder creation receipt", err)
 	}
 	receipt.ProjectID, receipt.DocumentID, receipt.ProcessingToken, receipt.ErrorCode = projectID.String, documentID.String, token.String, errorCode.String
+	if responseJSONBytes.Valid && responseJSONBytes.Int64 > int64(readLimit) {
+		return builderapp.CreationReceipt{}, fmt.Errorf("builder creation receipt response exceeds configured boundary: %w", builderapp.ErrPersistenceUnavailable)
+	}
 	if processingExpiresAt.Valid {
 		receipt.ProcessingExpiresAt = processingExpiresAt.Time.UTC()
 	}
 	if responseJSON.Valid {
-		receipt.ResponseJSON = json.RawMessage(responseJSON.String)
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, []byte(responseJSON.String)); err != nil || compact.Len() > s.limits.MaxCreationResponseJSONBytes {
+			return builderapp.CreationReceipt{}, fmt.Errorf("builder creation receipt response exceeds logical boundary: %w", builderapp.ErrPersistenceUnavailable)
+		}
+		receipt.ResponseJSON = append(json.RawMessage(nil), compact.Bytes()...)
 	}
 	if completedAt.Valid {
 		value := completedAt.Time.UTC()
@@ -286,10 +327,14 @@ func (s *mySQLBuilderStore) CompleteCreationReceipt(ctx context.Context, receipt
 	}
 	completed := receipt.Status == builderapp.ReceiptCompleted && receipt.ProjectID != "" && receipt.DocumentID != "" && receipt.ErrorCode == ""
 	failed := receipt.Status == builderapp.ReceiptFailed && receipt.ProjectID == "" && receipt.DocumentID == "" && receipt.ErrorCode != ""
-	if (!completed && !failed) || !json.Valid(receipt.ResponseJSON) || receipt.CompletedAt == nil || receipt.ProcessingToken == "" {
+	retentionMicros, retentionErr := creationReceiptDurationMicros(receipt.Retention)
+	if (!completed && !failed) || !json.Valid(receipt.ResponseJSON) || receipt.CompletedAt == nil || receipt.ProcessingToken == "" || retentionErr != nil {
 		return fmt.Errorf("creation receipt completion is invalid: %w", builderapp.ErrValidation)
 	}
-	result, err := s.exec.ExecContext(ctx, `UPDATE yk_builder_creation_receipts SET status=?,project_id=?,document_id=?,processing_token=NULL,processing_expires_at=NULL,response_json=?,error_code=?,expires_at=?,completed_at=? WHERE id=? AND actor_id=? AND operation_scope=? AND idempotency_key=? AND request_fingerprint=? AND processing_token=? AND status='processing'`, receipt.Status, nullableString(receipt.ProjectID), nullableString(receipt.DocumentID), receipt.ResponseJSON, nullableString(receipt.ErrorCode), utcTime(receipt.ExpiresAt), utcTime(*receipt.CompletedAt), receipt.ID, receipt.ActorID, receipt.OperationScope, receipt.IdempotencyKey, receipt.RequestFingerprint, receipt.ProcessingToken)
+	if s.limits.MaxCreationResponseJSONBytes <= 0 || len(receipt.ResponseJSON) > s.limits.MaxCreationResponseJSONBytes {
+		return fmt.Errorf("creation receipt response exceeds %d bytes: %w", s.limits.MaxCreationResponseJSONBytes, builderapp.ErrLimitExceeded)
+	}
+	result, err := s.exec.ExecContext(ctx, `UPDATE yk_builder_creation_receipts SET status=?,project_id=?,document_id=?,processing_token=NULL,processing_expires_at=NULL,response_json=?,error_code=?,expires_at=TIMESTAMPADD(MICROSECOND,?,UTC_TIMESTAMP(6)),completed_at=UTC_TIMESTAMP(6) WHERE id=? AND actor_id=? AND operation_scope=? AND idempotency_key=? AND request_fingerprint=? AND processing_token=? AND status='processing'`, receipt.Status, nullableString(receipt.ProjectID), nullableString(receipt.DocumentID), receipt.ResponseJSON, nullableString(receipt.ErrorCode), retentionMicros, receipt.ID, receipt.ActorID, receipt.OperationScope, receipt.IdempotencyKey, receipt.RequestFingerprint, receipt.ProcessingToken)
 	if err != nil {
 		return mapWriteError("complete builder creation receipt", err, builderapp.ErrValidation)
 	}

@@ -331,6 +331,8 @@ type CreationReceiptReservation struct {
 	IdempotencyKey      string
 	RequestFingerprint  string
 	ProcessingToken     string
+	ProcessingLease     time.Duration
+	Retention           time.Duration
 	ProcessingExpiresAt time.Time
 	ExpiresAt           time.Time
 }

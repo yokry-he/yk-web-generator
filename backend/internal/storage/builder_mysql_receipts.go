@@ -14,6 +14,16 @@ import (
 	"yk-web-generator/backend/internal/builderapp"
 )
 
+const creationReceiptCleanupSQL = `DELETE FROM yk_builder_creation_receipts
+WHERE (status IN ('completed','failed') AND expires_at<=UTC_TIMESTAMP(6))
+   OR (status='processing' AND processing_expires_at<=UTC_TIMESTAMP(6) AND expires_at<=UTC_TIMESTAMP(6))
+ORDER BY expires_at,id LIMIT ?`
+
+const commandReceiptCleanupSQL = `DELETE FROM yk_builder_command_receipts
+WHERE (status IN ('completed','failed') AND expires_at<=UTC_TIMESTAMP(6))
+   OR (status='processing' AND processing_expires_at<=UTC_TIMESTAMP(6) AND expires_at<=UTC_TIMESTAMP(6))
+ORDER BY expires_at,id LIMIT ?`
+
 type receiptResponseEnvelope struct {
 	Outcome   builderapp.ResponseOutcome `json:"outcome"`
 	ErrorCode string                     `json:"errorCode"`
@@ -190,19 +200,34 @@ func (s *mySQLBuilderStore) CompleteReceipt(ctx context.Context, receipt builder
 	return nil
 }
 
-func (s *mySQLBuilderStore) DeleteExpiredReceipts(ctx context.Context, before time.Time, limit int) (int, error) {
+func (s *mySQLBuilderStore) DeleteExpiredReceipts(ctx context.Context, limit int) (int, error) {
 	if err := s.requireTransaction(); err != nil {
 		return 0, err
 	}
 	if limit <= 0 || limit > s.limits.MaxPageSize {
 		return 0, fmt.Errorf("receipt delete limit is invalid: %w", builderapp.ErrInvalidArgument)
 	}
-	result, err := s.exec.ExecContext(ctx, `DELETE FROM yk_builder_command_receipts WHERE expires_at<? AND NOT (status='processing' AND processing_expires_at>=?) ORDER BY expires_at,id LIMIT ?`, utcTime(before), utcTime(before), limit)
+	result, err := s.exec.ExecContext(ctx, creationReceiptCleanupSQL, limit)
 	if err != nil {
-		return 0, persistenceError("delete expired builder receipts", err)
+		return 0, persistenceError("delete expired builder creation receipts", err)
 	}
 	count, err := affected(result)
-	return int(count), err
+	if err != nil {
+		return 0, persistenceError("read deleted builder creation receipt count", err)
+	}
+	remaining := limit - int(count)
+	if remaining == 0 {
+		return int(count), nil
+	}
+	result, err = s.exec.ExecContext(ctx, commandReceiptCleanupSQL, remaining)
+	if err != nil {
+		return 0, persistenceError("delete expired builder command receipts", err)
+	}
+	commandCount, err := affected(result)
+	if err != nil {
+		return 0, persistenceError("read deleted builder command receipt count", err)
+	}
+	return int(count + commandCount), nil
 }
 
 func (s *mySQLBuilderStore) validateReceiptPage(ctx context.Context, documentID, pageID string) error {

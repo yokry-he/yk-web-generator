@@ -582,6 +582,34 @@ func TestCloneTemplateExactReplayPreservesStatusBodyAndETag(t *testing.T) {
 	}
 }
 
+func TestCloneTemplateStableFailurePreservesOriginalRequestIDBodyAndNoETag(t *testing.T) {
+	service := newFakeService()
+	body, _ := json.Marshal(struct {
+		Error struct {
+			Code      string `json:"code"`
+			Message   string `json:"message"`
+			RequestID string `json:"requestId"`
+		} `json:"error"`
+	}{Error: struct {
+		Code      string `json:"code"`
+		Message   string `json:"message"`
+		RequestID string `json:"requestId"`
+	}{Code: "not_found", Message: builderapp.ErrNotFound.Error(), RequestID: "req_original"}})
+	service.clone = builderapp.CloneTemplateResult{Response: builderapp.ResponseRecord{Outcome: builderapp.ResponseRejected, ErrorCode: "not_found", JSON: body}}
+	service.errByCall["cloneTemplate"] = builderapp.ErrNotFound
+	handler := newTestHandler(t, service, "builder.edit")
+	call := func(requestID string) *httptest.ResponseRecorder {
+		return perform(handler, http.MethodPost, "/api/builder/templates/btpl_api/clone", `{"versionNumber":1,"projectName":"Clone"}`, map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "clone-failed", "X-Request-ID": requestID})
+	}
+	first, replay := call("req_original"), call("req_retry")
+	if first.Code != http.StatusNotFound || replay.Code != first.Code || first.Body.String() != string(body) || replay.Body.String() != first.Body.String() || first.Header().Get("ETag") != "" || replay.Header().Get("ETag") != "" {
+		t.Fatalf("first=%d/%q/%q replay=%d/%q/%q", first.Code, first.Body.String(), first.Header().Get("ETag"), replay.Code, replay.Body.String(), replay.Header().Get("ETag"))
+	}
+	if service.lastClone.RequestID != "req_retry" {
+		t.Fatalf("request ID not passed to clone service: %#v", service.lastClone)
+	}
+}
+
 func commandBody(count int) string {
 	commands := make([]builder.Command, count)
 	for index := range commands {

@@ -264,11 +264,12 @@ MySQL DDL 会隐式提交，因此某个 002 语句成功、后续语句失败�
 
 - 同一 `(document_id,idempotency_key)` 和相同 fingerprint 会重放终态响应；同 key 不同 fingerprint 返回 `idempotency_key_reused`。
 - 模板克隆使用独立的 `yk_builder_creation_receipts`，唯一边界为 `(actor_id,'template_clone',idempotency_key)`；template ID 与严格请求体进入 SHA-256 fingerprint，因此同一主体跨模板复用 key 也会被拒绝。
-- 克隆 route 必须携带恰好一个符合语法的 `Idempotency-Key`。成功终态直接保存可审计的 project/document ID 与响应 JSON；重放会严格解码、核对回执与响应身份并重新规范编码，保持首次与重放的 HTTP status、body 和 ETag 一致。
+- 克隆 route 必须携带恰好一个符合语法的 `Idempotency-Key`。成功终态直接保存可审计的 project/document ID 与响应 JSON；`not_found`、`validation_failed`、`limit_exceeded`、`template_package_unsupported`、`revision_out_of_range` 等确定性失败保存规范错误 JSON 与原始 request ID。成功和稳定失败的重放都严格解码并重新规范编码，保持首次与重放的 HTTP status/body 一致；成功保持同一 ETag，失败始终不返回 ETag。
 - project、document 与成功回执在同一个事务提交；基础设施或事务失败不得伪造终态。只有具备稳定错误码和可重放响应的业务失败才允许写入 `failed`。
-- `processing` receipt 持有不可预测的 `processing_token` 和 UTC `processing_expires_at`。租约未过期时返回 `request_in_progress`；过期后新执行者可原子接管。
+- 创建响应使用独立的 12 MiB `MaxCreationResponseJSONBytes` 上限，以容纳最多 10 MiB 的规范 snapshot 以及 project、revision map 和响应 envelope 开销。应用必须在创建 project/document 前拒绝超限响应；仓储在完成和读取回放时再次防御，禁止通过调大 snapshot 上限或数据库脏数据绕过。
+- `processing` receipt 持有不可预测的 `processing_token` 和 UTC `processing_expires_at`。创建型回执的 reservation、takeover、completion 和所有回执清理统一以 MySQL `UTC_TIMESTAMP(6)` 为时间权威；应用只传 lease/retention 时长，不能用应用主机时钟判断租约是否过期。租约未过期时返回 `request_in_progress`；过期后新执行者可原子接管。
 - 旧执行者在 token 丢失后不得完成回执，应用返回 `processing_token_lost`。不要手工复制、清空或延长 token 来绕过该保护。
-- 清理任务只删除超过保留期、符合仓储删除条件的回执；活跃 processing 记录不得删除。
+- 清理任务必须在一个事务中执行，按 `(expires_at,id)` 稳定顺序优先删除 `yk_builder_creation_receipts`，再用剩余 batch 额度删除 `yk_builder_command_receipts`。终态只在 `expires_at <= UTC_TIMESTAMP(6)` 时可删；`processing` 必须同时满足 lease 与 retention 均已过期，活跃 processing 不得删除。任一步失败都必须回滚整个批次；不要以应用时间构造 `before` 参数或拆成两个独立事务重试。
 - `completed` 必须有 succeeded 响应且无错误码；`failed` 必须有 rejected/failed 响应和稳定非空错误码。发现不符合约束的历史记录应先备份并定位写入来源，不要直接伪造终态。
 
 排查处理中请求时，只查询 ID、status、过期时间和修订号；`request_json`、`response_json`、token 和 idempotency key 可能含业务上下文，不应复制到普通日志或工单。

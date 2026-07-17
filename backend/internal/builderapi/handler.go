@@ -556,7 +556,7 @@ func (handler *Handler) cloneTemplate(w http.ResponseWriter, request *http.Reque
 		handler.writeTransportError(w, context.requestID, badRequest("invalid_request", "Template clone request is invalid."))
 		return
 	}
-	applicationRequest := builderapp.CloneTemplateRequest{TemplateID: context.route.templateID, TemplateVersion: body.VersionNumber, ProjectName: body.ProjectName, ProjectDescription: body.ProjectDescription, StackJSON: json.RawMessage(`{"frontend":"vue","language":"typescript"}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft", IdempotencyKey: keys[0]}
+	applicationRequest := builderapp.CloneTemplateRequest{TemplateID: context.route.templateID, TemplateVersion: body.VersionNumber, ProjectName: body.ProjectName, ProjectDescription: body.ProjectDescription, StackJSON: json.RawMessage(`{"frontend":"vue","language":"typescript"}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft", IdempotencyKey: keys[0], RequestID: context.requestID}
 	fingerprint, fingerprintErr := builderapp.CloneTemplateRequestFingerprint(applicationRequest)
 	if fingerprintErr != nil {
 		handler.writeApplicationError(w, context.requestID, fingerprintErr)
@@ -565,6 +565,10 @@ func (handler *Handler) cloneTemplate(w http.ResponseWriter, request *http.Reque
 	applicationRequest.RequestFingerprint = fingerprint
 	result, err := handler.service.CloneTemplate(request.Context(), context.actor, applicationRequest)
 	if err != nil {
+		if len(result.Response.JSON) != 0 {
+			handler.writeCloneFailureResponse(w, result.Response)
+			return
+		}
 		handler.writeApplicationError(w, context.requestID, err)
 		return
 	}
@@ -584,6 +588,28 @@ func (handler *Handler) cloneTemplate(w http.ResponseWriter, request *http.Reque
 		return
 	}
 	handler.writeSuccessJSON(w, context.requestID, http.StatusCreated, payload, result.Document.ETag)
+}
+
+func (handler *Handler) writeCloneFailureResponse(w http.ResponseWriter, response builderapp.ResponseRecord) {
+	if response.Outcome != builderapp.ResponseRejected || response.ErrorCode == "" || response.ETag != "" || !json.Valid(response.JSON) {
+		handler.writeApplicationError(w, "request-id-unavailable", errors.New("invalid template clone failure response"))
+		return
+	}
+	status, allowed := replayStatus(response)
+	message, messageOK := canonicalReplayMessage(response.ErrorCode)
+	var envelope struct {
+		Error struct {
+			Code      string `json:"code"`
+			Message   string `json:"message"`
+			RequestID string `json:"requestId"`
+		} `json:"error"`
+	}
+	if !allowed || !messageOK || decodeCanonicalJSON(response.JSON, &envelope) != nil || envelope.Error.Code != response.ErrorCode || envelope.Error.Message != message || !validRequestID(envelope.Error.RequestID) {
+		handler.writeApplicationError(w, "request-id-unavailable", errors.New("invalid canonical template clone failure response"))
+		return
+	}
+	w.Header().Del("ETag")
+	_ = writeRawJSON(w, status, response.JSON)
 }
 
 func (handler *Handler) writeDocument(w http.ResponseWriter, status int, requestID, expectedDocumentID, expectedProjectID, expectedTemplatePackageID string, result builderapp.DocumentResult) {

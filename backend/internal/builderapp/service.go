@@ -92,6 +92,15 @@ func NewService(transactions Transactions, clock Clock, ids IDGenerator, registr
 	if err := validateCommandResponseLimit(limits.MaxSnapshotJSONBytes); err != nil {
 		return nil, err
 	}
+	if err := validateCreationResponseLimit(limits.MaxCreationResponseJSONBytes); err != nil {
+		return nil, err
+	}
+	if err := validateCreationReceiptDuration(limits.ProcessingLease); err != nil {
+		return nil, err
+	}
+	if err := validateCreationReceiptDuration(limits.ReceiptRetention); err != nil {
+		return nil, err
+	}
 	return &Service{transactions: transactions, read: read, clock: clock, ids: ids, registry: registry, audit: audit, limits: limits}, nil
 }
 

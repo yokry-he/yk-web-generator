@@ -43,7 +43,7 @@ type Store interface {
 	GetTemplateVersion(context.Context, string, *uint64) (StoredTemplateVersion, error)
 	GetTemplateVersionForUpdate(context.Context, string, *uint64) (StoredTemplateVersion, error)
 	GetTemplateVersionByChecksum(context.Context, string, string) (StoredTemplateVersion, error)
-	DeleteExpiredReceipts(context.Context, time.Time, int) (int, error)
+	DeleteExpiredReceipts(context.Context, int) (int, error)
 }
 
 // ReadStore is the non-transactional, capability-limited read port. It exposes

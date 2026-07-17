@@ -39,6 +39,7 @@ type CloneTemplateRequest struct {
 	ProjectStatus      string
 	IdempotencyKey     string
 	RequestFingerprint string
+	RequestID          string
 }
 
 type CloneTemplateResult struct {
@@ -200,8 +201,8 @@ func (service *Service) SavePersonalTemplate(ctx context.Context, actor Actor, r
 	return result.Clone(), nil
 }
 
-func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request CloneTemplateRequest) (CloneTemplateResult, error) {
-	if service == nil || strings.TrimSpace(actor.ID) == "" || !ValidRepositoryID(request.TemplateID) || request.TemplateVersion == nil || *request.TemplateVersion == 0 || *request.TemplateVersion > MaxJavaScriptSafeInteger || strings.TrimSpace(request.ProjectName) == "" || !validProjectCloneJSON(request) || validateIdempotencyKey(request.IdempotencyKey) != nil {
+func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request CloneTemplateRequest) (result CloneTemplateResult, returnErr error) {
+	if service == nil || strings.TrimSpace(actor.ID) == "" || !ValidRepositoryID(request.TemplateID) || request.TemplateVersion == nil || *request.TemplateVersion == 0 || *request.TemplateVersion > MaxJavaScriptSafeInteger || strings.TrimSpace(request.ProjectName) == "" || !validProjectCloneJSON(request) || validateIdempotencyKey(request.IdempotencyKey) != nil || request.RequestID != "" && !validCloneRequestID(request.RequestID) {
 		return CloneTemplateResult{}, ErrInvalidArgument
 	}
 	wantFingerprint, err := cloneTemplateFingerprint(request)
@@ -209,12 +210,31 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 		return CloneTemplateResult{}, ErrInvalidArgument
 	}
 	creationReceipt, replay, err := service.reserveTemplateClone(ctx, actor, request)
+	if replay != nil {
+		return *replay, err
+	}
 	if err != nil {
 		return CloneTemplateResult{}, err
 	}
-	if replay != nil {
-		return *replay, nil
-	}
+	defer func() {
+		if returnErr == nil || !stableTemplateCloneFailure(returnErr) {
+			return
+		}
+		requestID := request.RequestID
+		if requestID == "" {
+			requestID = "request-id-unavailable"
+		}
+		response, responseErr := canonicalCloneFailureResponse(returnErr, requestID, service.limits.MaxCreationResponseJSONBytes)
+		if responseErr != nil {
+			result, returnErr = CloneTemplateResult{}, responseErr
+			return
+		}
+		if completionErr := service.completeFailedTemplateClone(ctx, actor, request, creationReceipt, response); completionErr != nil {
+			result, returnErr = CloneTemplateResult{}, completionErr
+			return
+		}
+		result = CloneTemplateResult{Response: response}
+	}()
 	preflight, err := service.read.GetTemplateVersion(ctx, request.TemplateID, request.TemplateVersion)
 	if err != nil {
 		if hideTemplateReadError(err) {
@@ -285,7 +305,7 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 	if err != nil {
 		return CloneTemplateResult{}, err
 	}
-	response, err := canonicalCloneResponse(project, documentResult)
+	response, err := canonicalCloneResponse(project, documentResult, service.limits.MaxCreationResponseJSONBytes)
 	if err != nil {
 		return CloneTemplateResult{}, err
 	}
@@ -310,6 +330,7 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 		completedAt := utcMicrosecond(service.clock.Now())
 		lockedReceipt.Status, lockedReceipt.ProjectID, lockedReceipt.DocumentID = ReceiptCompleted, project.ID, stored.Document.ID
 		lockedReceipt.ResponseJSON, lockedReceipt.ErrorCode, lockedReceipt.CompletedAt = cloneBytes(response.JSON), "", &completedAt
+		lockedReceipt.Retention = service.limits.ReceiptRetention
 		lockedReceipt.ExpiresAt = completedAt.Add(service.limits.ReceiptRetention)
 		return store.CompleteCreationReceipt(ctx, lockedReceipt)
 	})

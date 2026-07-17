@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -347,3 +349,120 @@ func TestTemplateImmutableIdentityValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestCreationReceiptDurationMicrosRequiresPositiveBoundedWholeMicroseconds(t *testing.T) {
+	const maximum = 365 * 24 * time.Hour
+	for _, value := range []time.Duration{-time.Microsecond, 0, time.Nanosecond, 999 * time.Nanosecond, maximum + time.Microsecond} {
+		if _, err := creationReceiptDurationMicros(value); !errors.Is(err, builderapp.ErrInvalidArgument) {
+			t.Fatalf("duration %s error=%v", value, err)
+		}
+	}
+	for _, test := range []struct {
+		value time.Duration
+		want  int64
+	}{{time.Microsecond, 1}, {2 * time.Minute, 120_000_000}, {maximum, maximum.Microseconds()}} {
+		got, err := creationReceiptDurationMicros(test.value)
+		if err != nil || got != test.want {
+			t.Fatalf("duration %s micros=%d err=%v want=%d", test.value, got, err, test.want)
+		}
+	}
+}
+
+func TestCreationResponseReadLimitUsesCheckedBoundedFormattingAllowance(t *testing.T) {
+	if got, err := creationResponseReadLimit(1); err != nil || got != 1026 {
+		t.Fatalf("minimum logical read limit=%d err=%v", got, err)
+	}
+	maxInt := int(^uint(0) >> 1)
+	if _, err := creationResponseReadLimit((maxInt-1024)/2 + 1); !errors.Is(err, builderapp.ErrInvalidArgument) {
+		t.Fatalf("overflowing creation response read limit error=%v", err)
+	}
+}
+
+func TestReceiptCleanupUsesDBNowStableOrderAndDoublyExpiredProcessingPredicate(t *testing.T) {
+	creation := strings.ToUpper(creationReceiptCleanupSQL)
+	command := strings.ToUpper(commandReceiptCleanupSQL)
+	for name, query := range map[string]string{"creation": creation, "command": command} {
+		for _, required := range []string{"UTC_TIMESTAMP(6)", "ORDER BY EXPIRES_AT,ID", "LIMIT ?", "STATUS IN ('COMPLETED','FAILED')", "STATUS='PROCESSING'", "PROCESSING_EXPIRES_AT<=UTC_TIMESTAMP(6)", "EXPIRES_AT<=UTC_TIMESTAMP(6)"} {
+			if !strings.Contains(query, required) {
+				t.Fatalf("%s cleanup lacks %q: %s", name, required, query)
+			}
+		}
+		if strings.Contains(query, "<?") || strings.Contains(query, "<=?") {
+			t.Fatalf("%s cleanup accepts application time: %s", name, query)
+		}
+	}
+}
+
+func TestReceiptCleanupDeletesCreationFirstThenUsesRemainingCommandBudget(t *testing.T) {
+	executor := &receiptCleanupExecutor{results: []int64{2, 3}}
+	store := mySQLBuilderStore{exec: executor, limits: builderapp.DefaultLimits(), transactional: true}
+	deleted, err := store.DeleteExpiredReceipts(t.Context(), 7)
+	if err != nil || deleted != 5 {
+		t.Fatalf("deleted=%d err=%v", deleted, err)
+	}
+	if len(executor.queries) != 2 || executor.queries[0] != creationReceiptCleanupSQL || executor.queries[1] != commandReceiptCleanupSQL || len(executor.args[0]) != 1 || executor.args[0][0] != 7 || len(executor.args[1]) != 1 || executor.args[1][0] != 5 {
+		t.Fatalf("cleanup calls queries=%q args=%v", executor.queries, executor.args)
+	}
+}
+
+func TestReceiptCleanupReturnsErrorAfterCreationDeleteSoTransactionCanRollback(t *testing.T) {
+	executor := &receiptCleanupExecutor{results: []int64{1}, errors: map[int]error{1: errors.New("command delete failed")}}
+	store := mySQLBuilderStore{exec: executor, limits: builderapp.DefaultLimits(), transactional: true}
+	if deleted, err := store.DeleteExpiredReceipts(t.Context(), 4); deleted != 0 || !errors.Is(err, builderapp.ErrPersistenceUnavailable) {
+		t.Fatalf("deleted=%d err=%v", deleted, err)
+	}
+	if len(executor.queries) != 2 || executor.queries[0] != creationReceiptCleanupSQL || executor.queries[1] != commandReceiptCleanupSQL {
+		t.Fatalf("cleanup order=%q", executor.queries)
+	}
+}
+
+func TestCompleteCreationReceiptEnforcesInclusiveIndependentResponseBudgetBeforeSQL(t *testing.T) {
+	payload := json.RawMessage(`{"error":{"code":"not_found"}}`)
+	completedAt := time.Now().UTC()
+	receipt := builderapp.CreationReceipt{
+		CreationReceiptReservation: builderapp.CreationReceiptReservation{ID: "bcrec_budget", ActorID: "user_test", OperationScope: "template_clone", IdempotencyKey: "budget", RequestFingerprint: strings.Repeat("a", 64), ProcessingToken: strings.Repeat("b", 64), Retention: time.Hour},
+		Status:                     builderapp.ReceiptFailed, ResponseJSON: payload, ErrorCode: "not_found", CompletedAt: &completedAt,
+	}
+	exactExecutor := &receiptCleanupExecutor{results: []int64{1}}
+	exactLimits := builderapp.DefaultLimits()
+	exactLimits.MaxCreationResponseJSONBytes = len(payload)
+	if err := (&mySQLBuilderStore{exec: exactExecutor, limits: exactLimits, transactional: true}).CompleteCreationReceipt(t.Context(), receipt); err != nil || len(exactExecutor.queries) != 1 {
+		t.Fatalf("equal-budget completion queries=%d err=%v", len(exactExecutor.queries), err)
+	}
+	aboveExecutor := &receiptCleanupExecutor{}
+	aboveLimits := exactLimits
+	aboveLimits.MaxCreationResponseJSONBytes--
+	if err := (&mySQLBuilderStore{exec: aboveExecutor, limits: aboveLimits, transactional: true}).CompleteCreationReceipt(t.Context(), receipt); !errors.Is(err, builderapp.ErrLimitExceeded) || len(aboveExecutor.queries) != 0 {
+		t.Fatalf("oversized completion reached SQL queries=%d err=%v", len(aboveExecutor.queries), err)
+	}
+}
+
+type receiptCleanupExecutor struct {
+	queries []string
+	args    [][]any
+	results []int64
+	errors  map[int]error
+}
+
+func (executor *receiptCleanupExecutor) ExecContext(_ context.Context, query string, args ...any) (sql.Result, error) {
+	index := len(executor.queries)
+	executor.queries = append(executor.queries, query)
+	executor.args = append(executor.args, append([]any(nil), args...))
+	if err := executor.errors[index]; err != nil {
+		return nil, err
+	}
+	return receiptCleanupResult(executor.results[index]), nil
+}
+
+func (*receiptCleanupExecutor) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
+	return nil, errors.New("unexpected query")
+}
+
+func (*receiptCleanupExecutor) QueryRowContext(context.Context, string, ...any) *sql.Row {
+	return nil
+}
+
+type receiptCleanupResult int64
+
+func (receiptCleanupResult) LastInsertId() (int64, error)        { return 0, nil }
+func (result receiptCleanupResult) RowsAffected() (int64, error) { return int64(result), nil }

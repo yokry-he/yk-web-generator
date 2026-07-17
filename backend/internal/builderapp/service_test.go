@@ -21,6 +21,9 @@ func TestDefaultLimitsMatchPublishedContract(t *testing.T) {
 	if limits.MaxPageJSONBytes != 2<<20 || limits.MaxSnapshotJSONBytes != 10<<20 {
 		t.Fatalf("unexpected persistence limits: %+v", limits)
 	}
+	if limits.MaxCreationResponseJSONBytes != 12<<20 {
+		t.Fatalf("unexpected creation response limit: %+v", limits)
+	}
 	if limits.DefaultPageSize != 20 || limits.MaxPageSize != 100 {
 		t.Fatalf("unexpected pagination limits: %+v", limits)
 	}
@@ -574,6 +577,20 @@ func TestNewServiceRequiresDependenciesAndDefaultsOnlyCompleteZeroLimits(t *test
 	service, err = NewService(transactions, clockFake{}, &recordingIDGenerator{}, registryProviderFake{}, auditSinkFake{}, partial)
 	if !errors.Is(err, ErrInvalidArgument) || service != nil {
 		t.Fatalf("partial limits without a terminal response budget were accepted: service=%v err=%v", service, err)
+	}
+	for name, mutate := range map[string]func(*Limits){
+		"zero creation response": func(limits *Limits) { limits.MaxCreationResponseJSONBytes = 0 },
+		"zero lease":             func(limits *Limits) { limits.ProcessingLease = 0 },
+		"submicro retention":     func(limits *Limits) { limits.ReceiptRetention = time.Nanosecond },
+		"oversized lease":        func(limits *Limits) { limits.ProcessingLease = maxCreationReceiptDuration + time.Microsecond },
+	} {
+		t.Run(name, func(t *testing.T) {
+			limits := DefaultLimits()
+			mutate(&limits)
+			if service, err := NewService(transactions, clockFake{}, &recordingIDGenerator{}, registryProviderFake{}, auditSinkFake{}, limits); !errors.Is(err, ErrInvalidArgument) || service != nil {
+				t.Fatalf("invalid creation receipt duration accepted: service=%v err=%v", service, err)
+			}
+		})
 	}
 }
 
@@ -1148,6 +1165,7 @@ type serviceStoreFake struct {
 	lockOrder            []string
 	creationReceipts     map[string]CreationReceipt
 	creationReservations []CreationReceiptReservation
+	completeCreationErr  error
 }
 
 func (store *serviceStoreFake) GetProject(_ context.Context, id string, lock LockMode) (StoredProject, error) {
@@ -1234,6 +1252,9 @@ func (store *serviceStoreFake) LockCreationReceipt(_ context.Context, actorID, s
 }
 
 func (store *serviceStoreFake) CompleteCreationReceipt(_ context.Context, receipt CreationReceipt) error {
+	if store.completeCreationErr != nil {
+		return store.completeCreationErr
+	}
 	key := creationReceiptTestKey(receipt.ActorID, receipt.OperationScope, receipt.IdempotencyKey)
 	existing, ok := store.creationReceipts[key]
 	if !ok || existing.Status != ReceiptProcessing || existing.ProcessingToken != receipt.ProcessingToken {
@@ -1457,7 +1478,7 @@ func (storeFake) GetTemplateVersionForUpdate(context.Context, string, *uint64) (
 func (storeFake) GetTemplateVersionByChecksum(context.Context, string, string) (StoredTemplateVersion, error) {
 	return StoredTemplateVersion{}, ErrNotFound
 }
-func (storeFake) DeleteExpiredReceipts(context.Context, time.Time, int) (int, error) {
+func (storeFake) DeleteExpiredReceipts(context.Context, int) (int, error) {
 	return 0, nil
 }
 
