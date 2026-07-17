@@ -1,0 +1,167 @@
+[data-theme="editorial-minimal"] {
+  --personal-color-canvas: #f5f0e8;
+  --personal-color-surface: #fffdf8;
+  --personal-color-elevated: #ffffff;
+  --personal-color-text: #171714;
+  --personal-color-muted: #625f57;
+  --personal-color-border: #c9c1b4;
+  --personal-color-accent: #d94c32;
+  --personal-color-focus: #155eef;
+  --personal-font-display: "DM Serif Display", Georgia, serif;
+  --personal-font-body: Inter, "Noto Sans SC", sans-serif;
+  --personal-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --personal-space-scale: 1;
+  --personal-container-content: 72rem;
+  --personal-container-wide: 92rem;
+  --personal-radius-card: 0.25rem;
+  --personal-shadow-card: 0 1px 0 rgba(23, 23, 20, 0.12);
+  --personal-motion-scale: 0.65;
+  --personal-background-effect: none;
+}
+
+[data-theme="digital-studio"] {
+  --personal-color-canvas: #070914;
+  --personal-color-surface: #101426;
+  --personal-color-elevated: #171d35;
+  --personal-color-text: #f5f7ff;
+  --personal-color-muted: #aab3d0;
+  --personal-color-border: #303957;
+  --personal-color-accent: #7c9cff;
+  --personal-color-focus: #9fb4ff;
+  --personal-font-display: "Space Grotesk", Inter, sans-serif;
+  --personal-font-body: Inter, "Noto Sans SC", sans-serif;
+  --personal-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --personal-space-scale: 1.08;
+  --personal-container-content: 76rem;
+  --personal-container-wide: 96rem;
+  --personal-radius-card: 1.25rem;
+  --personal-shadow-card: 0 24px 70px rgba(0, 0, 0, 0.38);
+  --personal-motion-scale: 1;
+  --personal-background-effect: particle-field;
+}
+
+[data-theme="creative-gallery"] {
+  --personal-color-canvas: #fff4e9;
+  --personal-color-surface: #ffffff;
+  --personal-color-elevated: #fffaf5;
+  --personal-color-text: #211434;
+  --personal-color-muted: #715f76;
+  --personal-color-border: #d9bfd7;
+  --personal-color-accent: #ff4f87;
+  --personal-color-focus: #6236ff;
+  --personal-font-display: "Bodoni Moda", Didot, serif;
+  --personal-font-body: "Manrope", "Noto Sans SC", sans-serif;
+  --personal-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --personal-space-scale: 1.18;
+  --personal-container-content: 74rem;
+  --personal-container-wide: 100rem;
+  --personal-radius-card: 1.75rem;
+  --personal-shadow-card: 0 18px 50px rgba(99, 39, 83, 0.16);
+  --personal-motion-scale: 1.15;
+  --personal-background-effect: image-distortion;
+}
+
+[data-theme="dark-terminal"] {
+  --personal-color-canvas: #090d0a;
+  --personal-color-surface: #0f1510;
+  --personal-color-elevated: #151d16;
+  --personal-color-text: #d9f7df;
+  --personal-color-muted: #89a98f;
+  --personal-color-border: #29412e;
+  --personal-color-accent: #72f59a;
+  --personal-color-focus: #b6ffc9;
+  --personal-font-display: "IBM Plex Mono", ui-monospace, monospace;
+  --personal-font-body: "IBM Plex Mono", "Noto Sans Mono CJK SC", monospace;
+  --personal-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --personal-space-scale: 0.9;
+  --personal-container-content: 70rem;
+  --personal-container-wide: 88rem;
+  --personal-radius-card: 0.125rem;
+  --personal-shadow-card: 0 0 0 1px rgba(114, 245, 154, 0.1);
+  --personal-motion-scale: 0.8;
+  --personal-background-effect: terminal-sequence;
+}
+
+[data-theme="mist-blue-porcelain"] {
+  --personal-color-canvas: #edf5f7;
+  --personal-color-surface: #f8fcfd;
+  --personal-color-elevated: #ffffff;
+  --personal-color-text: #18333d;
+  --personal-color-muted: #607983;
+  --personal-color-border: #bed3d9;
+  --personal-color-accent: #397e91;
+  --personal-color-focus: #1459b8;
+  --personal-font-display: "Cormorant Garamond", "Noto Serif SC", serif;
+  --personal-font-body: Inter, "Noto Sans SC", sans-serif;
+  --personal-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --personal-space-scale: 1.12;
+  --personal-container-content: 72rem;
+  --personal-container-wide: 94rem;
+  --personal-radius-card: 1.5rem;
+  --personal-shadow-card: 0 20px 55px rgba(48, 91, 104, 0.12);
+  --personal-motion-scale: 0.72;
+  --personal-background-effect: shader-gradient;
+}
+
+[data-theme="citrus-grid"] {
+  --personal-color-canvas: #fff5c7;
+  --personal-color-surface: #fffbed;
+  --personal-color-elevated: #ffffff;
+  --personal-color-text: #27230d;
+  --personal-color-muted: #6f682f;
+  --personal-color-border: #b9ad55;
+  --personal-color-accent: #f05a24;
+  --personal-color-focus: #164fc4;
+  --personal-font-display: "Archivo Black", "Noto Sans SC", sans-serif;
+  --personal-font-body: "Space Grotesk", "Noto Sans SC", sans-serif;
+  --personal-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --personal-space-scale: 0.95;
+  --personal-container-content: 74rem;
+  --personal-container-wide: 96rem;
+  --personal-radius-card: 0.5rem;
+  --personal-shadow-card: 6px 6px 0 rgba(39, 35, 13, 0.18);
+  --personal-motion-scale: 0.85;
+  --personal-background-effect: kinetic-heading;
+}
+
+[data-theme="botanical-calm"] {
+  --personal-color-canvas: #eef1e8;
+  --personal-color-surface: #f8f8f1;
+  --personal-color-elevated: #fffdf7;
+  --personal-color-text: #29332a;
+  --personal-color-muted: #667064;
+  --personal-color-border: #bfc8b8;
+  --personal-color-accent: #a4573f;
+  --personal-color-focus: #356a53;
+  --personal-font-display: "Fraunces", "Noto Serif SC", serif;
+  --personal-font-body: Inter, "Noto Sans SC", sans-serif;
+  --personal-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --personal-space-scale: 1.16;
+  --personal-container-content: 70rem;
+  --personal-container-wide: 90rem;
+  --personal-radius-card: 2rem;
+  --personal-shadow-card: 0 18px 42px rgba(54, 74, 57, 0.13);
+  --personal-motion-scale: 0.55;
+  --personal-background-effect: scroll-reveal;
+}
+
+[data-theme="lavender-glass"] {
+  --personal-color-canvas: #f2effa;
+  --personal-color-surface: rgba(255, 255, 255, 0.62);
+  --personal-color-elevated: rgba(255, 255, 255, 0.82);
+  --personal-color-text: #302840;
+  --personal-color-muted: #71677f;
+  --personal-color-border: rgba(119, 92, 145, 0.25);
+  --personal-color-accent: #8b5fc7;
+  --personal-color-focus: #5b32a3;
+  --personal-font-display: "Sora", "Noto Sans SC", sans-serif;
+  --personal-font-body: Inter, "Noto Sans SC", sans-serif;
+  --personal-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --personal-space-scale: 1.1;
+  --personal-container-content: 72rem;
+  --personal-container-wide: 94rem;
+  --personal-radius-card: 1.5rem;
+  --personal-shadow-card: 0 24px 65px rgba(77, 50, 105, 0.16);
+  --personal-motion-scale: 0.9;
+  --personal-background-effect: shader-gradient;
+}
