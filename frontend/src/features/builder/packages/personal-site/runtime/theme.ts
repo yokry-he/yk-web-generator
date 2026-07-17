@@ -1,7 +1,6 @@
-import { PERSONAL_THEME_BY_ID, type PersonalThemeId } from '../catalog/themes'
+import { getPersonalTheme, type PersonalThemeId } from '../catalog/themes'
 import {
   SEMANTIC_THEME_TOKENS,
-  type PersonalThemeDescriptor,
   type SemanticThemeToken,
 } from '../catalog/types'
 
@@ -21,11 +20,69 @@ const TOKEN_VARIABLES: Record<SemanticThemeToken, `--personal-${string}`> = {
   fontDisplay: '--personal-font-display',
   fontBody: '--personal-font-body',
   fontMono: '--personal-font-mono',
+  typeScale: '--personal-type-scale',
   spaceScale: '--personal-space-scale',
+  spaceXs: '--personal-space-xs',
+  spaceSm: '--personal-space-sm',
+  spaceMd: '--personal-space-md',
+  spaceLg: '--personal-space-lg',
+  spaceXl: '--personal-space-xl',
   containerContent: '--personal-container-content',
   containerWide: '--personal-container-wide',
+  radiusControl: '--personal-radius-control',
   radiusCard: '--personal-radius-card',
+  radiusPill: '--personal-radius-pill',
+  borderWidth: '--personal-border-width',
+  borderStyle: '--personal-border-style',
   shadowCard: '--personal-shadow-card',
+  shadowElevated: '--personal-shadow-elevated',
+  shadowFocus: '--personal-shadow-focus',
+  cardPadding: '--personal-card-padding',
+  cardGap: '--personal-card-gap',
+  cardBackdropFilter: '--personal-card-backdrop-filter',
+  imageRadius: '--personal-image-radius',
+  imageFilter: '--personal-image-filter',
+  imageAspectRatio: '--personal-image-aspect-ratio',
+  motionDuration: '--personal-motion-duration',
+  motionIntensity: '--personal-motion-intensity',
+}
+
+const MOTION_SCALE_VARIABLE = '--personal-motion-scale'
+const BACKGROUND_EFFECT_VARIABLE = '--personal-background-effect'
+const OWNED_PROPERTIES = Object.freeze([
+  ...SEMANTIC_THEME_TOKENS.map((token) => TOKEN_VARIABLES[token]),
+  MOTION_SCALE_VARIABLE,
+  BACKGROUND_EFFECT_VARIABLE,
+])
+
+interface StyleSnapshot {
+  value: string
+  priority: string
+}
+
+interface RootSnapshot {
+  hadThemeAttribute: boolean
+  themeAttribute: string | null
+  styles: Map<string, StyleSnapshot>
+}
+
+interface ThemeWriteSnapshot {
+  themeId: PersonalThemeId
+  styles: ReadonlyArray<readonly [string, string]>
+}
+
+interface ThemeFrame {
+  active: boolean
+  writes: ThemeWriteSnapshot
+}
+
+interface RootThemeState {
+  baseline: RootSnapshot
+  frames: ThemeFrame[]
+}
+
+export interface AppliedTheme {
+  dispose(): void
 }
 
 export interface VisitorThemeInput {
@@ -34,6 +91,8 @@ export interface VisitorThemeInput {
   project: string | null | undefined
 }
 
+const ROOT_APPLICATIONS = new WeakMap<HTMLElement, RootThemeState>()
+
 export function themeTokenCssVariable(
   token: SemanticThemeToken,
 ): `--personal-${string}` {
@@ -41,7 +100,7 @@ export function themeTokenCssVariable(
 }
 
 function isPersonalThemeId(value: string | null | undefined): value is PersonalThemeId {
-  return typeof value === 'string' && PERSONAL_THEME_BY_ID.has(value as PersonalThemeId)
+  return typeof value === 'string' && getPersonalTheme(value) !== undefined
 }
 
 /** Resolves an already-read visitor preference without accessing browser storage. */
@@ -54,12 +113,112 @@ export function resolveVisitorTheme(input: VisitorThemeInput): PersonalThemeId {
   return SAFE_PERSONAL_THEME_ID
 }
 
-/** Applies documented theme variables to one explicit personal-site root. */
-export function applyTheme(root: HTMLElement, theme: PersonalThemeDescriptor): void {
-  root.dataset.theme = theme.id
-  for (const token of SEMANTIC_THEME_TOKENS) {
-    root.style.setProperty(themeTokenCssVariable(token), theme.tokens[token])
+function assertSafeCssValue(value: unknown, context: string): asserts value is string {
+  if (
+    typeof value !== 'string' ||
+    value === '' ||
+    value.trim() !== value ||
+    /[;{}\u0000-\u001f\u007f]/.test(value)
+  ) {
+    throw new Error(`${context} is not a safe CSS value`)
   }
-  root.style.setProperty('--personal-motion-scale', String(theme.motionScale))
-  root.style.setProperty('--personal-background-effect', theme.backgroundEffect ?? 'none')
+}
+
+function snapshotThemeWrites(themeId: unknown, root: HTMLElement): ThemeWriteSnapshot {
+  if (typeof themeId !== 'string') throw new Error('personal-site theme ID must be a string')
+  const theme = getPersonalTheme(themeId)
+  if (theme === undefined) throw new Error(`Unknown personal-site theme ${themeId}`)
+
+  const probe = root.ownerDocument.createElement('span').style
+  const styles: Array<readonly [string, string]> = []
+  for (const token of SEMANTIC_THEME_TOKENS) {
+    const property = TOKEN_VARIABLES[token]
+    const value = theme.tokens[token]
+    assertSafeCssValue(value, `theme ${themeId} token ${token}`)
+    probe.setProperty(property, value)
+    if (probe.getPropertyValue(property) !== value) {
+      throw new Error(`theme ${themeId} token ${token} is not accepted by CSS`)
+    }
+    styles.push([property, value])
+  }
+  if (!Number.isFinite(theme.motionScale) || theme.motionScale < 0) {
+    throw new Error(`theme ${themeId} has invalid motion scale`)
+  }
+  const motionScale = String(theme.motionScale)
+  assertSafeCssValue(motionScale, `theme ${themeId} motion scale`)
+  const backgroundEffect = theme.backgroundEffect ?? 'none'
+  if (!/^(?:none|[a-z0-9]+(?:-[a-z0-9]+)*)$/.test(backgroundEffect)) {
+    throw new Error(`theme ${themeId} has invalid background effect`)
+  }
+  styles.push([MOTION_SCALE_VARIABLE, motionScale])
+  styles.push([BACKGROUND_EFFECT_VARIABLE, backgroundEffect])
+  return { themeId: theme.id, styles }
+}
+
+function snapshotRoot(root: HTMLElement): RootSnapshot {
+  return {
+    hadThemeAttribute: root.hasAttribute('data-theme'),
+    themeAttribute: root.getAttribute('data-theme'),
+    styles: new Map(OWNED_PROPERTIES.map((property) => [property, {
+      value: root.style.getPropertyValue(property),
+      priority: root.style.getPropertyPriority(property),
+    }])),
+  }
+}
+
+function restoreRoot(root: HTMLElement, snapshot: RootSnapshot): void {
+  if (snapshot.hadThemeAttribute) root.setAttribute('data-theme', snapshot.themeAttribute ?? '')
+  else root.removeAttribute('data-theme')
+  for (const property of OWNED_PROPERTIES) {
+    const previous = snapshot.styles.get(property)!
+    if (previous.value === '') root.style.removeProperty(property)
+    else root.style.setProperty(property, previous.value, previous.priority)
+  }
+}
+
+function writeTheme(root: HTMLElement, writes: ThemeWriteSnapshot): void {
+  const before = snapshotRoot(root)
+  try {
+    root.setAttribute('data-theme', writes.themeId)
+    for (const [property, value] of writes.styles) root.style.setProperty(property, value)
+  } catch (error) {
+    restoreRoot(root, before)
+    throw error
+  }
+}
+
+/**
+ * Applies one trusted catalog theme to a personal-site root. The returned
+ * owner must be disposed when its consumer unmounts; out-of-order disposal
+ * cannot overwrite a newer active theme.
+ */
+export function applyTheme(root: HTMLElement, themeId: PersonalThemeId): AppliedTheme {
+  if (!(root instanceof root.ownerDocument.defaultView!.HTMLElement)) {
+    throw new Error('personal-site theme root must be an HTMLElement')
+  }
+  const writes = snapshotThemeWrites(themeId, root)
+  let state = ROOT_APPLICATIONS.get(root)
+  const isNewState = state === undefined
+  state ??= { baseline: snapshotRoot(root), frames: [] }
+
+  writeTheme(root, writes)
+  const frame: ThemeFrame = { active: true, writes }
+  state.frames.push(frame)
+  if (isNewState) ROOT_APPLICATIONS.set(root, state)
+
+  return {
+    dispose(): void {
+      if (!frame.active) return
+      frame.active = false
+      if (state.frames.at(-1) !== frame) return
+      while (state.frames.at(-1)?.active === false) state.frames.pop()
+      const previous = state.frames.at(-1)
+      if (previous === undefined) {
+        restoreRoot(root, state.baseline)
+        ROOT_APPLICATIONS.delete(root)
+      } else {
+        writeTheme(root, previous.writes)
+      }
+    },
+  }
 }

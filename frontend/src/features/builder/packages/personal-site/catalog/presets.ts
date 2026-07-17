@@ -1,6 +1,7 @@
 import type { IdentityPresetDescriptor } from './types'
+import { safeDeepCloneCatalogValue, safeDeepFreezeCatalogValue } from './safeValue'
 
-export const PERSONAL_PRESETS = [
+const PERSONAL_PRESET_CATALOG = safeDeepFreezeCatalogValue([
   {
     id: 'technical-leader',
     name: '技术负责人',
@@ -40,4 +41,14 @@ export const PERSONAL_PRESETS = [
       homeOrder: ['profile', 'selected-work', 'experiments', 'process', 'gallery', 'contact'],
     },
   },
-] as const satisfies readonly IdentityPresetDescriptor[]
+] as const satisfies readonly IdentityPresetDescriptor[])
+
+export const PERSONAL_PRESETS: typeof PERSONAL_PRESET_CATALOG = PERSONAL_PRESET_CATALOG
+
+export function clonePersonalPresetContent(
+  presetId: IdentityPresetDescriptor['id'],
+): IdentityPresetDescriptor['content'] {
+  const preset = PERSONAL_PRESET_CATALOG.find((entry) => entry.id === presetId)
+  if (preset === undefined) throw new Error(`Unknown personal-site preset ${presetId}`)
+  return safeDeepCloneCatalogValue(preset.content)
+}

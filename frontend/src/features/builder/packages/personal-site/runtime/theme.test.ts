@@ -10,8 +10,16 @@ import {
   type PersonalEffectDescriptor,
 } from '../catalog/types'
 import { PERSONAL_PAGES } from '../catalog/pages'
-import { PERSONAL_PRESETS } from '../catalog/presets'
-import { PERSONAL_THEMES, PERSONAL_THEME_IDS } from '../catalog/themes'
+import { clonePersonalPresetContent, PERSONAL_PRESETS } from '../catalog/presets'
+import {
+  getPersonalTheme,
+  PERSONAL_THEMES,
+  PERSONAL_THEME_IDS,
+} from '../catalog/themes'
+import {
+  safeDeepCloneCatalogValue,
+  safeDeepFreezeCatalogValue,
+} from '../catalog/safeValue'
 import { applyTheme, resolveVisitorTheme, themeTokenCssVariable } from './theme'
 
 const themesCss = readFileSync(resolve(
@@ -29,6 +37,65 @@ const EXPECTED_THEME_IDS = [
   'botanical-calm',
   'lavender-glass',
 ] as const
+
+const EXPECTED_THEME_TOKENS = [
+  'colorCanvas',
+  'colorSurface',
+  'colorElevated',
+  'colorText',
+  'colorMuted',
+  'colorBorder',
+  'colorAccent',
+  'colorFocus',
+  'fontDisplay',
+  'fontBody',
+  'fontMono',
+  'typeScale',
+  'spaceScale',
+  'spaceXs',
+  'spaceSm',
+  'spaceMd',
+  'spaceLg',
+  'spaceXl',
+  'containerContent',
+  'containerWide',
+  'radiusControl',
+  'radiusCard',
+  'radiusPill',
+  'borderWidth',
+  'borderStyle',
+  'shadowCard',
+  'shadowElevated',
+  'shadowFocus',
+  'cardPadding',
+  'cardGap',
+  'cardBackdropFilter',
+  'imageRadius',
+  'imageFilter',
+  'imageAspectRatio',
+  'motionDuration',
+  'motionIntensity',
+] as const
+
+function hexToRgb(value: string): [number, number, number] {
+  expect(value).toMatch(/^#[0-9a-f]{6}$/i)
+  return [1, 3, 5].map((offset) => Number.parseInt(value.slice(offset, offset + 2), 16)) as [number, number, number]
+}
+
+function contrastRatio(foreground: string, background: string): number {
+  const luminance = (value: string): number => {
+    const channels = hexToRgb(value).map((channel) => {
+      const normalized = channel / 255
+      return normalized <= 0.04045
+        ? normalized / 12.92
+        : ((normalized + 0.055) / 1.055) ** 2.4
+    })
+    return channels[0]! * 0.2126 + channels[1]! * 0.7152 + channels[2]! * 0.0722
+  }
+  const first = luminance(foreground)
+  const second = luminance(background)
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05)
+}
 
 describe('personal-site public theme catalog', () => {
   it('locks the preset IDs, real routes, and eight approved theme IDs', () => {
@@ -49,6 +116,35 @@ describe('personal-site public theme catalog', () => {
     ])
     expect(PERSONAL_THEME_IDS).toEqual(EXPECTED_THEME_IDS)
     expect(PERSONAL_THEMES.map((theme) => theme.id)).toEqual(EXPECTED_THEME_IDS)
+    expect(SEMANTIC_THEME_TOKENS).toEqual(EXPECTED_THEME_TOKENS)
+  })
+
+  it('keeps public catalog values immutable and returns independent editable preset content', () => {
+    const theme = getPersonalTheme('editorial-minimal')!
+    const first = clonePersonalPresetContent('technical-leader')
+    const second = clonePersonalPresetContent('technical-leader')
+
+    expect(Object.isFrozen(PERSONAL_THEMES)).toBe(true)
+    expect(Object.isFrozen(theme)).toBe(true)
+    expect(Object.isFrozen(theme.tokens)).toBe(true)
+    expect(Object.isFrozen(PERSONAL_PRESETS[0]!.content)).toBe(true)
+    expect(() => { (theme.tokens as Record<string, string>).colorCanvas = '#000000' }).toThrow()
+    expect(() => { (PERSONAL_THEMES as unknown as unknown[]).push(theme) }).toThrow()
+    expect(first).not.toBe(second)
+    ;(first.profile as Record<string, unknown>).role = 'Changed locally'
+    expect((second.profile as Record<string, unknown>).role).toBe('技术负责人')
+    expect(resolveVisitorTheme({ saved: 'editorial-minimal', systemDark: true, project: null })).toBe('editorial-minimal')
+  })
+
+  it.each([
+    ['custom prototype', Object.create({ inherited: true })],
+    ['accessor', Object.defineProperty({}, 'value', { enumerable: true, get: () => 'unsafe' })],
+    ['symbol', { [Symbol('unsafe')]: true }],
+    ['sparse array', new Array(1)],
+    ['cycle', (() => { const value: Record<string, unknown> = {}; value.self = value; return value })()],
+  ])('safe catalog cloning and freezing reject %s', (_label, value) => {
+    expect(() => safeDeepCloneCatalogValue(value)).toThrow()
+    expect(() => safeDeepFreezeCatalogValue(value)).toThrow()
   })
 
   it('provides complete valid descriptors for every light and dark theme', () => {
@@ -128,7 +224,7 @@ describe('personal-site visitor theme runtime', () => {
     const root = document.createElement('main')
     root.setAttribute('aria-label', 'Personal site')
 
-    applyTheme(root, PERSONAL_THEMES[5]!)
+    applyTheme(root, 'citrus-grid')
 
     expect(root.dataset.theme).toBe('citrus-grid')
     expect(root.getAttribute('aria-label')).toBe('Personal site')
@@ -140,5 +236,56 @@ describe('personal-site visitor theme runtime', () => {
     }
     expect(root.style.getPropertyValue('--personal-motion-scale')).toBe('0.85')
     expect(root.style.getPropertyValue('--personal-background-effect')).toBe('kinetic-heading')
+  })
+
+  it('validates the complete application before touching the DOM', () => {
+    const root = document.createElement('main')
+    root.dataset.theme = 'host-theme'
+    root.style.setProperty('--personal-color-canvas', 'hotpink', 'important')
+    const original = root.getAttribute('style')
+    const unsafeInputs = [
+      'unknown',
+      '',
+      Symbol('theme'),
+      { id: 'editorial-minimal', extra: true },
+      Object.defineProperty({}, 'id', { get: () => 'editorial-minimal' }),
+      new Proxy({}, { get: () => { throw new Error('proxy accessed') } }),
+    ]
+
+    for (const input of unsafeInputs) {
+      expect(() => applyTheme(root, input as never)).toThrow()
+      expect(root.dataset.theme).toBe('host-theme')
+      expect(root.getAttribute('style')).toBe(original)
+    }
+  })
+
+  it('owns cleanup across consecutive themes and preserves pre-existing root values', () => {
+    const root = document.createElement('main')
+    root.dataset.theme = 'host-theme'
+    root.style.setProperty('--personal-color-canvas', 'hotpink', 'important')
+    root.style.setProperty('--host-only', '42px')
+
+    const first = applyTheme(root, 'editorial-minimal')
+    const second = applyTheme(root, 'dark-terminal')
+    first.dispose()
+    expect(root.dataset.theme).toBe('dark-terminal')
+
+    second.dispose()
+    expect(root.dataset.theme).toBe('host-theme')
+    expect(root.style.getPropertyValue('--personal-color-canvas')).toBe('hotpink')
+    expect(root.style.getPropertyPriority('--personal-color-canvas')).toBe('important')
+    expect(root.style.getPropertyValue('--host-only')).toBe('42px')
+    expect(root.style.getPropertyValue('--personal-color-text')).toBe('')
+    second.dispose()
+  })
+
+  it('meets muted, focus, and accent contrast contracts on canvas and surface', () => {
+    for (const theme of PERSONAL_THEMES) {
+      for (const background of [theme.tokens.colorCanvas, theme.tokens.colorSurface]) {
+        expect(contrastRatio(theme.tokens.colorMuted, background), `${theme.id} muted`).toBeGreaterThanOrEqual(4.5)
+        expect(contrastRatio(theme.tokens.colorFocus, background), `${theme.id} focus`).toBeGreaterThanOrEqual(3)
+        expect(contrastRatio(theme.tokens.colorAccent, background), `${theme.id} accent`).toBeGreaterThanOrEqual(4.5)
+      }
+    }
   })
 })

@@ -103,6 +103,35 @@ describe('personal-site catalog descriptors', () => {
     )
   })
 
+  it('fails closed on missing, extra, accessor, or symbol theme tokens', () => {
+    const missing = minimalCatalog()
+    delete (missing.themes[0]!.tokens as Partial<typeof missing.themes[0]['tokens']>).motionDuration
+    expect(() => validatePersonalSiteCatalog(missing, validationContext())).toThrow(/motionDuration/)
+
+    const extra = minimalCatalog()
+    ;(extra.themes[0]!.tokens as Record<string, string>).unknownToken = '1px'
+    expect(() => validatePersonalSiteCatalog(extra, validationContext())).toThrow(/unknown field unknownToken/i)
+
+    let accessed = false
+    const accessor = minimalCatalog()
+    Object.defineProperty(accessor.themes[0]!.tokens, 'motionDuration', {
+      enumerable: true,
+      get: () => {
+        accessed = true
+        return '200ms'
+      },
+    })
+    expect(() => validatePersonalSiteCatalog(accessor, validationContext())).toThrow(/data property/i)
+    expect(accessed).toBe(false)
+
+    const symbol = minimalCatalog()
+    Object.defineProperty(symbol.themes[0]!.tokens, Symbol('token'), {
+      enumerable: true,
+      value: 'unsafe',
+    })
+    expect(() => validatePersonalSiteCatalog(symbol, validationContext())).toThrow(/unknown field Symbol\(token\)/i)
+  })
+
   it.each([
     ['non-semantic version', (catalog: PersonalSiteCatalog) => { catalog.packageVersion = 'v1' }],
     ['duplicate ID', (catalog: PersonalSiteCatalog) => { catalog.themes.push({ ...catalog.themes[0]! }) }],
