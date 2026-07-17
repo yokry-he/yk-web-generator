@@ -1,6 +1,7 @@
 package personalsite
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -19,6 +20,7 @@ func TestCatalogContractContainsSixDistinctEightPageTemplates(t *testing.T) {
 		t.Fatalf("unexpected catalog identity/cardinality: %#v", catalog)
 	}
 	fingerprints := map[string]bool{}
+	compositionFingerprints := map[string]bool{}
 	registry := builder.PersonalSiteRegistry()
 	for index, template := range catalog.Templates {
 		if template.Slug != wantSlugs[index] {
@@ -32,6 +34,20 @@ func TestCatalogContractContainsSixDistinctEightPageTemplates(t *testing.T) {
 				t.Fatalf("template %s page[%d].route = %q", template.Slug, pageIndex, page.RoutePath)
 			}
 		}
+		assertMeaningfulRouteContent(t, template)
+		_, _, usageByPage, err := collectDocumentUsageByPage(template.Document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		composition := make([][]string, 0, len(template.Document.Pages))
+		for _, page := range template.Document.Pages {
+			composition = append(composition, usageByPage[page.RoutePath])
+		}
+		compositionJSON, err := json.Marshal(composition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compositionFingerprints[string(compositionJSON)] = true
 		if errs := builder.ValidateDocument(template.Document, registry); len(errs) != 0 {
 			t.Fatalf("template %s failed builder validation: %#v", template.Slug, errs)
 		}
@@ -40,6 +56,139 @@ func TestCatalogContractContainsSixDistinctEightPageTemplates(t *testing.T) {
 	if len(fingerprints) != 6 {
 		t.Fatalf("structural fingerprints = %d, want 6", len(fingerprints))
 	}
+	if len(compositionFingerprints) != 6 {
+		t.Fatalf("composition fingerprints = %d, want 6", len(compositionFingerprints))
+	}
+}
+
+func TestCatalogContractRejectsCasingDuplicatesAndTrailingMetadata(t *testing.T) {
+	validManifest := []byte(`{"packageId":"personal-site","packageVersion":"1.0.0","templates":[]}`)
+	for name, raw := range map[string][]byte{
+		"casing":    bytes.Replace(validManifest, []byte(`"packageId"`), []byte(`"PackageId"`), 1),
+		"duplicate": []byte(`{"packageId":"personal-site","packageId":"personal-site","packageVersion":"1.0.0","templates":[]}`),
+		"trailing":  append(append([]byte{}, validManifest...), []byte(` true`)...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var manifest catalogManifest
+			if err := decodeManifestExact(raw, &manifest); err == nil {
+				t.Fatal("invalid exact metadata was accepted")
+			}
+		})
+	}
+}
+
+func TestCatalogContractRejectsDuplicateTemplateAndStructuralIdentitiesAndEffects(t *testing.T) {
+	catalog, err := LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate := catalog.Templates
+	duplicate[1].ID = duplicate[0].ID
+	if err := validateCatalogIdentities(duplicate); err == nil {
+		t.Fatal("duplicate template ID accepted")
+	}
+
+	document := duplicate[0].Document
+	document.Pages[0].ID = document.ID
+	if err := validateDocumentStructuralIdentities(document); err == nil {
+		t.Fatal("cross-kind structural ID collision accepted")
+	}
+
+	node := firstComponentNode(document.Pages[0].Root)
+	node.Effects = append(node.Effects, node.Effects[0])
+	if _, _, err := collectDocumentUsage(document); err == nil {
+		t.Fatal("duplicate node effect accepted")
+	}
+}
+
+func TestCatalogContractPreorderUsageAndIdentityRemapRoundTrip(t *testing.T) {
+	catalog, err := LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	components, _, err := collectDocumentUsage(catalog.Templates[0].Document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := components[:3]; !sameStrings(got, []string{"editorial-hero", "profile-summary", "project-list"}) {
+		t.Fatalf("preorder components = %v", got)
+	}
+	fixture := builder.Document{Pages: []builder.Page{{RoutePath: "/", Root: &builder.Node{Children: map[string][]*builder.Node{
+		"z": {{ComponentType: "project-list", Effects: []builder.EffectConfig{{ID: "depth-tilt"}}}},
+		"a": {{ComponentType: "note-list", Effects: []builder.EffectConfig{{ID: "scroll-reveal"}}}, {ComponentType: "case-study", Effects: []builder.EffectConfig{{ID: "kinetic-heading"}}}},
+	}}}}}
+	fixtureComponents, fixtureEffects, err := collectDocumentUsage(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameStrings(fixtureComponents, []string{"note-list", "case-study", "project-list"}) || !sameStrings(fixtureEffects, []string{"scroll-reveal", "kinetic-heading", "depth-tilt"}) {
+		t.Fatalf("branch preorder = %v / %v", fixtureComponents, fixtureEffects)
+	}
+
+	counter := 0
+	remapped, identities, err := builder.RemapDocumentStructuralIdentities(catalog.Templates[0].Document, "cloned-document", "cloned-project", func(kind builder.StructuralIdentityKind, source string) (string, error) {
+		counter++
+		return fmt.Sprintf("clone-%s-%03d", kind, counter), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateDocumentStructuralIdentities(remapped); err != nil {
+		t.Fatalf("remapped document invalid: %v", err)
+	}
+	if len(identities.PageIDs) != 8 || len(identities.NodeIDs) == 0 {
+		t.Fatalf("incomplete identity map: %#v", identities)
+	}
+	if catalog.Templates[0].Document.ID == remapped.ID || catalog.Templates[0].Document.Pages[0].ID == remapped.Pages[0].ID {
+		t.Fatal("structural identity was not remapped")
+	}
+}
+
+func assertMeaningfulRouteContent(t *testing.T, template Template) {
+	t.Helper()
+	_, _, pages, err := collectDocumentUsageByPage(template.Document)
+	if err != nil {
+		t.Fatalf("template %s usage: %v", template.Slug, err)
+	}
+	requirements := map[string][][]string{
+		"/":               {{"editorial-hero", "split-hero", "scene-hero-3d"}, {"profile-summary"}, {"project-list", "bento-project-grid", "project-wall-3d", "horizontal-case-gallery"}},
+		"/resume":         {{"resume-timeline", "interactive-career-timeline"}, {"skill-matrix", "skill-constellation"}},
+		"/projects":       {{"project-list", "bento-project-grid", "project-wall-3d", "horizontal-case-gallery"}},
+		"/projects/:slug": {{"case-study"}},
+		"/gallery":        {{"media-gallery", "fluid-photo-gallery", "horizontal-case-gallery"}},
+		"/notes":          {{"note-list"}},
+		"/about":          {{"profile-summary"}, {"skill-matrix", "skill-constellation", "resume-timeline", "interactive-career-timeline"}},
+		"/contact":        {{"contact-panel"}},
+	}
+	for route, groups := range requirements {
+		components := pages[route]
+		if len(components) == 0 {
+			t.Fatalf("template %s route %s has no main content", template.Slug, route)
+		}
+		for _, group := range groups {
+			matched := false
+			for _, component := range components {
+				if containsString(group, component) {
+					matched = true
+				}
+			}
+			if !matched {
+				t.Fatalf("template %s route %s missing one of %v; got %v", template.Slug, route, group, components)
+			}
+		}
+	}
+}
+
+func firstComponentNode(node *builder.Node) *builder.Node {
+	if node.Kind == builder.NodeComponent {
+		return node
+	}
+	for _, child := range node.Children["default"] {
+		if found := firstComponentNode(child); found != nil {
+			return found
+		}
+	}
+	return nil
 }
 
 func TestCatalogContractLocksCanonicalHashesAndBudgets(t *testing.T) {
@@ -57,14 +206,22 @@ func TestCatalogContractLocksCanonicalHashesAndBudgets(t *testing.T) {
 func TestCatalogContractRejectsUnknownMetadata(t *testing.T) {
 	valid := []byte(`{"componentTypes":[],"cover":{"alt":"Preview","componentType":"site-header","kind":"component"},"defaultPresetId":"technical-leader","description":"Description","document":{},"effects":[],"id":"official-template-test","name":"Test","packageId":"personal-site","packageVersion":"1.0.0","recommendedThemeIds":["editorial-minimal"],"rogue":true,"slug":"test","templateVersion":1}`)
 	var template Template
-	if err := decodeExactJSON(valid, &template); err == nil {
+	if err := decodeTemplateExact(valid, &template); err == nil {
 		t.Fatal("unknown template metadata field was accepted")
+	}
+	withoutRogue := bytes.Replace(valid, []byte(`,"rogue":true`), nil, 1)
+	wrongCoverCase := bytes.Replace(withoutRogue, []byte(`"componentType"`), []byte(`"ComponentType"`), 1)
+	if err := decodeTemplateExact(wrongCoverCase, &template); err == nil {
+		t.Fatal("incorrectly-cased cover field was accepted")
 	}
 }
 
 func TestCatalogContractRejectsEscapedRawHTML(t *testing.T) {
 	if err := rejectUnsafeJSON([]byte(`{"content":"\u003cstrong\u003eunsafe\u003c/strong\u003e"}`)); err == nil {
 		t.Fatal("Unicode-escaped raw HTML was accepted")
+	}
+	if err := rejectUnsafeJSON([]byte(`{"asset":"/personal-site/assets/untracked.svg"}`)); err == nil {
+		t.Fatal("uncontrolled package asset reference was accepted")
 	}
 }
 

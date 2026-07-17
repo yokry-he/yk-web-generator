@@ -1,17 +1,19 @@
 {
   "componentTypes": [
-    "contribution-heatmap",
-    "interactive-career-timeline",
+    "split-hero",
+    "profile-summary",
     "project-list",
-    "case-study",
-    "site-footer",
-    "note-list",
+    "interactive-career-timeline",
     "skill-matrix",
+    "contribution-heatmap",
+    "case-study",
+    "horizontal-case-gallery",
+    "note-list",
     "contact-panel"
   ],
   "cover": {
     "alt": "Open Source Builder template composition preview",
-    "componentType": "contribution-heatmap",
+    "componentType": "split-hero",
     "kind": "component"
   },
   "defaultPresetId": "technical-leader",
@@ -50,7 +52,7 @@
         "mono": "JetBrains Mono, monospace"
       }
     },
-    "id": "official-source-open-source-builder-document",
+    "id": "open-source-builder-document-source",
     "pages": [
       {
         "id": "open-source-builder-home-page",
@@ -70,10 +72,10 @@
                           {
                             "bindings": {},
                             "children": {},
-                            "componentType": "contribution-heatmap",
+                            "componentType": "split-hero",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "open-source-builder-home-content",
+                              "label": "open-source-builder-home-01-split-hero",
                               "locked": false
                             },
                             "effects": [
@@ -84,26 +86,101 @@
                                 "options": {}
                               }
                             ],
-                            "id": "open-source-builder-home-content",
+                            "id": "open-source-builder-home-01-split-hero",
                             "kind": "component",
                             "props": {
-                              "heading": "Open Source Builder — making rhythm",
-                              "summary": "A text-labeled view of experiments, releases, and documentation over time.",
-                              "weeks": [
+                              "cta": {
+                                "label": "Read the approach",
+                                "to": "/about"
+                              },
+                              "heading": "Open Source Builder turns complicated workflows into calm products",
+                              "image": "/personal-site/package-assets/task8/hero-split.svg",
+                              "imageAlt": "Open Source Builder split hero systems composition",
+                              "summary": "Research and implementation stay connected from the first sketch to the shipped experience."
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "profile-summary",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "open-source-builder-home-02-profile-summary",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "open-source-builder-home-02-profile-summary",
+                            "kind": "component",
+                            "props": {
+                              "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                              "avatarAlt": "Portrait illustration for Open Source Builder",
+                              "name": "Open Source Builder",
+                              "role": "Design engineer and systems maker",
+                              "summary": "I connect strategy, interaction design, and implementation to make difficult tools feel direct."
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "project-list",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "open-source-builder-home-03-project-list",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "depth-tilt",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "open-source-builder-home-03-project-list",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Open Source Builder — selected work",
+                              "projects": [
                                 {
-                                  "count": 4,
-                                  "id": "week-1",
-                                  "label": "Week one: 4 contributions"
+                                  "slug": "signal-system",
+                                  "summary": "Open Source Builder turns complex operational evidence into clear next actions.",
+                                  "title": "Signal System",
+                                  "year": "2026"
                                 },
                                 {
-                                  "count": 7,
-                                  "id": "week-2",
-                                  "label": "Week two: 7 contributions"
-                                },
-                                {
-                                  "count": 5,
-                                  "id": "week-3",
-                                  "label": "Week three: 5 contributions"
+                                  "slug": "field-atlas",
+                                  "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                  "title": "Field Atlas",
+                                  "year": "2025"
                                 }
                               ]
                             },
@@ -131,13 +208,7 @@
                       "id": "open-source-builder-home-stack",
                       "kind": "stack",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -214,7 +285,7 @@
                             "componentType": "interactive-career-timeline",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "open-source-builder-resume-content",
+                              "label": "open-source-builder-resume-01-interactive-career-timeline",
                               "locked": false
                             },
                             "effects": [
@@ -225,7 +296,7 @@
                                 "options": {}
                               }
                             ],
-                            "id": "open-source-builder-resume-content",
+                            "id": "open-source-builder-resume-01-interactive-career-timeline",
                             "kind": "component",
                             "props": {
                               "entries": [
@@ -257,6 +328,58 @@
                             "visibility": {
                               "base": true
                             }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "skill-matrix",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "open-source-builder-resume-02-skill-matrix",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "spotlight-surface",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "open-source-builder-resume-02-skill-matrix",
+                            "kind": "component",
+                            "props": {
+                              "groups": [
+                                {
+                                  "name": "Direction",
+                                  "skills": [
+                                    "Product strategy",
+                                    "Research synthesis",
+                                    "Systems framing"
+                                  ]
+                                },
+                                {
+                                  "name": "Delivery",
+                                  "skills": [
+                                    "Vue and TypeScript",
+                                    "Prototyping",
+                                    "Accessibility"
+                                  ]
+                                }
+                              ],
+                              "heading": "Open Source Builder — capabilities"
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
                           }
                         ]
                       },
@@ -270,13 +393,7 @@
                       "id": "open-source-builder-resume-stack",
                       "kind": "stack",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -353,7 +470,55 @@
                             "componentType": "project-list",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "open-source-builder-projects-content",
+                              "label": "open-source-builder-projects-01-project-list",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "depth-tilt",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "open-source-builder-projects-01-project-list",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Open Source Builder — selected work",
+                              "projects": [
+                                {
+                                  "slug": "signal-system",
+                                  "summary": "Open Source Builder turns complex operational evidence into clear next actions.",
+                                  "title": "Signal System",
+                                  "year": "2026"
+                                },
+                                {
+                                  "slug": "field-atlas",
+                                  "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                  "title": "Field Atlas",
+                                  "year": "2025"
+                                }
+                              ]
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "contribution-heatmap",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "open-source-builder-projects-02-contribution-heatmap",
                               "locked": false
                             },
                             "effects": [
@@ -364,22 +529,26 @@
                                 "options": {}
                               }
                             ],
-                            "id": "open-source-builder-projects-content",
+                            "id": "open-source-builder-projects-02-contribution-heatmap",
                             "kind": "component",
                             "props": {
-                              "heading": "Open Source Builder — selected work",
-                              "projects": [
+                              "heading": "Open Source Builder — contribution rhythm",
+                              "summary": "Each cell is text-labeled so color is never the only signal.",
+                              "weeks": [
                                 {
-                                  "slug": "signal-system",
-                                  "summary": "A decision workspace that turns complex operational evidence into clear next actions.",
-                                  "title": "Signal System",
-                                  "year": "2026"
+                                  "count": 4,
+                                  "id": "week-1",
+                                  "label": "Week one: 4 contributions"
                                 },
                                 {
-                                  "slug": "field-atlas",
-                                  "summary": "A durable research archive built around observations, decisions, and outcomes.",
-                                  "title": "Field Atlas",
-                                  "year": "2025"
+                                  "count": 7,
+                                  "id": "week-2",
+                                  "label": "Week two: 7 contributions"
+                                },
+                                {
+                                  "count": 5,
+                                  "id": "week-3",
+                                  "label": "Week three: 5 contributions"
                                 }
                               ]
                             },
@@ -407,13 +576,7 @@
                       "id": "open-source-builder-projects-stack",
                       "kind": "stack",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -490,7 +653,7 @@
                             "componentType": "case-study",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "open-source-builder-project-detail-content",
+                              "label": "open-source-builder-project-detail-01-case-study",
                               "locked": false
                             },
                             "effects": [
@@ -501,13 +664,13 @@
                                 "options": {}
                               }
                             ],
-                            "id": "open-source-builder-project-detail-content",
+                            "id": "open-source-builder-project-detail-01-case-study",
                             "kind": "component",
                             "props": {
-                              "outcome": "The resulting workflow shortened investigation time and made recovery steps easier to review.",
+                              "outcome": "The new workflow shortened investigation time and made recovery steps easier to review.",
                               "sections": [
                                 {
-                                  "body": "Operators were moving between disconnected tools while time-sensitive decisions accumulated.",
+                                  "body": "Operators moved between disconnected tools while time-sensitive decisions accumulated.",
                                   "heading": "Context"
                                 },
                                 {
@@ -515,7 +678,7 @@
                                   "heading": "Approach"
                                 }
                               ],
-                              "summary": "The project began with a recurring question: how can a team understand the state of a system without losing the human decision?",
+                              "summary": "A decision workspace shaped around investigation, recovery, and learning.",
                               "title": "Open Source Builder: Signal System"
                             },
                             "responsive": {
@@ -542,13 +705,7 @@
                       "id": "open-source-builder-project-detail-stack",
                       "kind": "stack",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -622,10 +779,10 @@
                           {
                             "bindings": {},
                             "children": {},
-                            "componentType": "site-footer",
+                            "componentType": "horizontal-case-gallery",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "open-source-builder-gallery-content",
+                              "label": "open-source-builder-gallery-01-horizontal-case-gallery",
                               "locked": false
                             },
                             "effects": [
@@ -636,20 +793,30 @@
                                 "options": {}
                               }
                             ],
-                            "id": "open-source-builder-gallery-content",
+                            "id": "open-source-builder-gallery-01-horizontal-case-gallery",
                             "kind": "component",
                             "props": {
-                              "copyright": "© 2026 Open Source Builder.",
-                              "links": [
+                              "cases": [
                                 {
-                                  "label": "Notes",
-                                  "to": "/notes"
+                                  "id": "signal",
+                                  "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                  "imageAlt": "Signal System interface map",
+                                  "slug": "signal-system",
+                                  "summary": "Open Source Builder turns complex operational evidence into clear next actions.",
+                                  "title": "Signal System",
+                                  "year": "2026"
                                 },
                                 {
-                                  "label": "Contact",
-                                  "to": "/contact"
+                                  "id": "atlas",
+                                  "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                  "imageAlt": "Field Atlas research workspace",
+                                  "slug": "field-atlas",
+                                  "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                  "title": "Field Atlas",
+                                  "year": "2025"
                                 }
-                              ]
+                              ],
+                              "heading": "Open Source Builder — case studies"
                             },
                             "responsive": {
                               "columns": {
@@ -675,13 +842,7 @@
                       "id": "open-source-builder-gallery-stack",
                       "kind": "stack",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -758,7 +919,7 @@
                             "componentType": "note-list",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "open-source-builder-notes-content",
+                              "label": "open-source-builder-notes-01-note-list",
                               "locked": false
                             },
                             "effects": [
@@ -769,7 +930,7 @@
                                 "options": {}
                               }
                             ],
-                            "id": "open-source-builder-notes-content",
+                            "id": "open-source-builder-notes-01-note-list",
                             "kind": "component",
                             "props": {
                               "heading": "Open Source Builder — field notes",
@@ -782,7 +943,7 @@
                                 },
                                 {
                                   "date": "2026-05-02",
-                                  "excerpt": "Reusable foundations can preserve, rather than erase, a product point of view.",
+                                  "excerpt": "Reusable foundations can preserve a product point of view.",
                                   "slug": "systems-with-character",
                                   "title": "Systems with character"
                                 }
@@ -812,13 +973,7 @@
                       "id": "open-source-builder-notes-stack",
                       "kind": "stack",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -892,10 +1047,10 @@
                           {
                             "bindings": {},
                             "children": {},
-                            "componentType": "skill-matrix",
+                            "componentType": "profile-summary",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "open-source-builder-about-content",
+                              "label": "open-source-builder-about-01-profile-summary",
                               "locked": false
                             },
                             "effects": [
@@ -906,7 +1061,45 @@
                                 "options": {}
                               }
                             ],
-                            "id": "open-source-builder-about-content",
+                            "id": "open-source-builder-about-01-profile-summary",
+                            "kind": "component",
+                            "props": {
+                              "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                              "avatarAlt": "Portrait illustration for Open Source Builder",
+                              "name": "Open Source Builder",
+                              "role": "Design engineer and systems maker",
+                              "summary": "I connect strategy, interaction design, and implementation to make difficult tools feel direct."
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "skill-matrix",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "open-source-builder-about-02-skill-matrix",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "spotlight-surface",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "open-source-builder-about-02-skill-matrix",
                             "kind": "component",
                             "props": {
                               "groups": [
@@ -940,6 +1133,58 @@
                             "visibility": {
                               "base": true
                             }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "contribution-heatmap",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "open-source-builder-about-03-contribution-heatmap",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "open-source-builder-about-03-contribution-heatmap",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Open Source Builder — contribution rhythm",
+                              "summary": "Each cell is text-labeled so color is never the only signal.",
+                              "weeks": [
+                                {
+                                  "count": 4,
+                                  "id": "week-1",
+                                  "label": "Week one: 4 contributions"
+                                },
+                                {
+                                  "count": 7,
+                                  "id": "week-2",
+                                  "label": "Week two: 7 contributions"
+                                },
+                                {
+                                  "count": 5,
+                                  "id": "week-3",
+                                  "label": "Week three: 5 contributions"
+                                }
+                              ]
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
                           }
                         ]
                       },
@@ -953,13 +1198,7 @@
                       "id": "open-source-builder-about-stack",
                       "kind": "stack",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -1036,18 +1275,18 @@
                             "componentType": "contact-panel",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "open-source-builder-contact-content",
+                              "label": "open-source-builder-contact-01-contact-panel",
                               "locked": false
                             },
                             "effects": [
                               {
                                 "enabled": true,
-                                "id": "scroll-reveal",
+                                "id": "magnetic-pointer",
                                 "intensity": "medium",
                                 "options": {}
                               }
                             ],
-                            "id": "open-source-builder-contact-content",
+                            "id": "open-source-builder-contact-01-contact-panel",
                             "kind": "component",
                             "props": {
                               "heading": "Work with Open Source Builder",
@@ -1087,13 +1326,7 @@
                       "id": "open-source-builder-contact-stack",
                       "kind": "stack",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -1150,13 +1383,16 @@
         "title": "Contact"
       }
     ],
-    "projectId": "official-source-open-source-builder-project",
+    "projectId": "open-source-builder-project-source",
     "revision": 0,
     "schemaVersion": 1,
     "templatePackageId": "personal-site"
   },
   "effects": [
-    "scroll-reveal"
+    "scroll-reveal",
+    "depth-tilt",
+    "spotlight-surface",
+    "magnetic-pointer"
   ],
   "id": "official-template-02-open-source-builder",
   "name": "Open Source Builder",

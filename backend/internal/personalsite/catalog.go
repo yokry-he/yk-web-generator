@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 
 	"yk-web-generator/backend/internal/builder"
@@ -21,12 +22,13 @@ const (
 )
 
 var (
-	officialSlugs  = []string{"technical-vanguard", "open-source-builder", "indie-creator", "digital-atelier", "design-engineer-portfolio", "creative-archive"}
-	requiredRoutes = []string{"/", "/resume", "/projects", "/projects/:slug", "/gallery", "/notes", "/about", "/contact"}
-	safeID         = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
-	semver         = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
-	sha256Hex      = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	unsafeContent  = regexp.MustCompile(`(?i)</?[a-z][^>]*>|javascript\s*:|data\s*:\s*text/html`)
+	officialSlugs   = []string{"technical-vanguard", "open-source-builder", "indie-creator", "digital-atelier", "design-engineer-portfolio", "creative-archive"}
+	requiredRoutes  = []string{"/", "/resume", "/projects", "/projects/:slug", "/gallery", "/notes", "/about", "/contact"}
+	safeID          = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+	semver          = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	sha256Hex       = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	unsafeContent   = regexp.MustCompile(`(?i)</?[a-z][^>]*>|javascript\s*:|data\s*:\s*text/html`)
+	controlledAsset = regexp.MustCompile(`^/personal-site/package-assets/task8/[a-z0-9]+(?:-[a-z0-9]+)*\.svg$`)
 )
 
 //go:embed catalog/manifest.json catalog/templates/*.json
@@ -90,7 +92,7 @@ func LoadCatalog() (Catalog, error) {
 		return Catalog{}, fmt.Errorf("personal-site manifest: %w", err)
 	}
 	var manifest catalogManifest
-	if err := decodeExactJSON(manifestRaw, &manifest); err != nil {
+	if err := decodeManifestExact(manifestRaw, &manifest); err != nil {
 		return Catalog{}, fmt.Errorf("decode personal-site manifest: %w", err)
 	}
 	if manifest.PackageID != "personal-site" || !semver.MatchString(manifest.PackageVersion) {
@@ -121,7 +123,7 @@ func LoadCatalog() (Catalog, error) {
 			return Catalog{}, fmt.Errorf("template %s SHA-256 mismatch", entry.Slug)
 		}
 		var template Template
-		if err := decodeExactJSON(raw, &template); err != nil {
+		if err := decodeTemplateExact(raw, &template); err != nil {
 			return Catalog{}, fmt.Errorf("decode template %s: %w", entry.Slug, err)
 		}
 		template.SHA256 = entry.SHA256
@@ -132,7 +134,88 @@ func LoadCatalog() (Catalog, error) {
 		}
 		result.Templates = append(result.Templates, template)
 	}
+	if err := validateCatalogIdentities(result.Templates); err != nil {
+		return Catalog{}, err
+	}
 	return result, nil
+}
+
+func decodeManifestExact(raw []byte, target *catalogManifest) error {
+	fields, err := exactRawObject(raw, "manifest", []string{"packageId", "packageVersion", "templates"})
+	if err != nil {
+		return err
+	}
+	var entries []json.RawMessage
+	if err := decodeExactJSON(fields["templates"], &entries); err != nil {
+		return fmt.Errorf("decode manifest templates: %w", err)
+	}
+	for index, entry := range entries {
+		if _, err := exactRawObject(entry, fmt.Sprintf("manifest.templates[%d]", index), []string{"file", "id", "sha256", "slug"}); err != nil {
+			return err
+		}
+	}
+	return decodeExactJSON(raw, target)
+}
+
+func decodeTemplateExact(raw []byte, target *Template) error {
+	fields, err := exactRawObject(raw, "template", []string{"componentTypes", "cover", "defaultPresetId", "description", "document", "effects", "id", "name", "packageId", "packageVersion", "recommendedThemeIds", "slug", "templateVersion"})
+	if err != nil {
+		return err
+	}
+	if _, err := exactRawObject(fields["cover"], "template.cover", []string{"alt", "componentType", "kind"}); err != nil {
+		return err
+	}
+	return decodeExactJSON(raw, target)
+}
+
+func exactRawObject(raw []byte, context string, required []string) (map[string]json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	start, err := decoder.Token()
+	if err != nil {
+		return nil, fmt.Errorf("decode %s: %w", context, err)
+	}
+	if delimiter, ok := start.(json.Delim); !ok || delimiter != '{' {
+		return nil, fmt.Errorf("%s must be an object", context)
+	}
+	allowed := map[string]bool{}
+	for _, field := range required {
+		allowed[field] = true
+	}
+	fields := make(map[string]json.RawMessage, len(required))
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, fmt.Errorf("decode %s key: %w", context, err)
+		}
+		key, ok := token.(string)
+		if !ok || !allowed[key] {
+			return nil, fmt.Errorf("%s has unknown or incorrectly-cased field %v", context, token)
+		}
+		if _, duplicate := fields[key]; duplicate {
+			return nil, fmt.Errorf("%s has duplicate field %s", context, key)
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode %s.%s: %w", context, key, err)
+		}
+		fields[key] = append(json.RawMessage(nil), value...)
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, fmt.Errorf("close %s: %w", context, err)
+	}
+	for _, field := range required {
+		if _, ok := fields[field]; !ok {
+			return nil, fmt.Errorf("%s is missing field %s", context, field)
+		}
+	}
+	if token, err := decoder.Token(); err != io.EOF {
+		if err == nil {
+			return nil, fmt.Errorf("%s contains trailing value %v", context, token)
+		}
+		return nil, err
+	}
+	return fields, nil
 }
 
 func decodeExactJSON(raw []byte, target any) error {
@@ -176,7 +259,7 @@ func validateTemplate(template *Template, entry manifestEntry, packageVersion st
 	if template.ID != entry.ID || template.Slug != entry.Slug || template.PackageID != "personal-site" || template.PackageVersion != packageVersion || template.TemplateVersion < 1 {
 		return fmt.Errorf("template identity does not match manifest")
 	}
-	if !safeID.MatchString(template.ID) || !safeID.MatchString(template.Slug) || strings.TrimSpace(template.Name) == "" || strings.TrimSpace(template.Description) == "" {
+	if !safeID.MatchString(template.ID) || len(template.ID) > 128 || !safeID.MatchString(template.Slug) || len(template.Slug) > 128 || strings.TrimSpace(template.Name) == "" || strings.TrimSpace(template.Description) == "" {
 		return fmt.Errorf("template has invalid stable metadata")
 	}
 	presets := map[string]bool{"technical-leader": true, "indie-maker": true, "design-engineer": true}
@@ -204,9 +287,6 @@ func validateTemplate(template *Template, entry manifestEntry, packageVersion st
 	if len(template.Document.Pages) != len(requiredRoutes) || template.Document.TemplatePackageID != "personal-site" || template.Document.GlobalSettings.DefaultThemeID != template.RecommendedThemeIDs[0] {
 		return fmt.Errorf("document package, theme, or page cardinality is inconsistent")
 	}
-	if !strings.HasPrefix(template.Document.ID, "official-source-") || !strings.HasPrefix(template.Document.ProjectID, "official-source-") {
-		return fmt.Errorf("document requires stable source IDs")
-	}
 	for index, page := range template.Document.Pages {
 		if page.RoutePath != requiredRoutes[index] {
 			return fmt.Errorf("page %d route %q is invalid", index, page.RoutePath)
@@ -221,8 +301,17 @@ func validateTemplate(template *Template, entry manifestEntry, packageVersion st
 	if validationErrors := builder.ValidateDocument(template.Document, registry); len(validationErrors) != 0 {
 		return fmt.Errorf("builder document invalid at %s: %s", validationErrors[0].Path, validationErrors[0].Message)
 	}
-	usedComponents, usedEffects, err := templateMetrics(template)
+	if err := validateDocumentStructuralIdentities(template.Document); err != nil {
+		return err
+	}
+	usedComponents, usedEffects, pages, err := collectDocumentUsageByPage(template.Document)
 	if err != nil {
+		return err
+	}
+	if err := validateRouteSemantics(pages); err != nil {
+		return err
+	}
+	if err := applyTemplateMetrics(template); err != nil {
 		return err
 	}
 	if !sameStrings(usedComponents, template.ComponentTypes) {
@@ -233,6 +322,59 @@ func validateTemplate(template *Template, entry manifestEntry, packageVersion st
 	}
 	if !containsString(template.ComponentTypes, template.Cover.ComponentType) {
 		return fmt.Errorf("cover component must be used by the template")
+	}
+	return nil
+}
+
+func validateCatalogIdentities(templates []Template) error {
+	ids := map[string]bool{}
+	for _, template := range templates {
+		if ids[template.ID] {
+			return fmt.Errorf("official template IDs must be unique")
+		}
+		ids[template.ID] = true
+	}
+	return nil
+}
+
+func validateDocumentStructuralIdentities(document builder.Document) error {
+	seen := map[string]bool{}
+	add := func(id string) error {
+		if !safeID.MatchString(id) || len(id) > 128 || seen[id] {
+			return fmt.Errorf("document structural IDs must be format-valid and globally unique")
+		}
+		seen[id] = true
+		return nil
+	}
+	if err := add(document.ID); err != nil {
+		return err
+	}
+	if err := add(document.ProjectID); err != nil {
+		return err
+	}
+	for index := range document.Pages {
+		page := &document.Pages[index]
+		if err := add(page.ID); err != nil {
+			return err
+		}
+		stack := []*builder.Node{page.Root}
+		for len(stack) > 0 {
+			node := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if node == nil {
+				return fmt.Errorf("document structural node is missing")
+			}
+			if err := add(node.ID); err != nil {
+				return err
+			}
+			slots := sortedSlots(node.Children)
+			for slotIndex := len(slots) - 1; slotIndex >= 0; slotIndex-- {
+				children := node.Children[slots[slotIndex]]
+				for childIndex := len(children) - 1; childIndex >= 0; childIndex-- {
+					stack = append(stack, children[childIndex])
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -253,6 +395,9 @@ func rejectUnsafeJSON(raw []byte) error {
 			if unsafeContent.MatchString(current) {
 				return fmt.Errorf("template contains unsafe content")
 			}
+			if strings.HasPrefix(current, "/personal-site/") && !controlledAsset.MatchString(current) {
+				return fmt.Errorf("template references an uncontrolled package asset")
+			}
 		case []any:
 			work = append(work, current...)
 		case map[string]any:
@@ -264,16 +409,78 @@ func rejectUnsafeJSON(raw []byte) error {
 	return nil
 }
 
-func templateMetrics(template *Template) ([]string, []string, error) {
+func businessComponentSet() map[string]bool {
+	result := map[string]bool{}
+	for _, id := range []string{"site-header", "site-footer", "profile-summary", "project-list", "case-study", "resume-timeline", "skill-matrix", "note-list", "contact-panel", "media-gallery", "editorial-hero", "split-hero", "scene-hero-3d", "project-wall-3d", "horizontal-case-gallery", "bento-project-grid", "interactive-career-timeline", "skill-constellation", "contribution-heatmap", "fluid-photo-gallery"} {
+		result[id] = true
+	}
+	return result
+}
+
+func sortedSlots(children map[string][]*builder.Node) []string {
+	slots := make([]string, 0, len(children))
+	for slot := range children {
+		slots = append(slots, slot)
+	}
+	sort.Strings(slots)
+	return slots
+}
+
+func collectDocumentUsage(document builder.Document) ([]string, []string, error) {
+	components, effects, _, err := collectDocumentUsageByPage(document)
+	return components, effects, err
+}
+
+func collectDocumentUsageByPage(document builder.Document) ([]string, []string, map[string][]string, error) {
+	business := businessComponentSet()
+	components, effects := []string{}, []string{}
+	componentSeen, effectSeen := map[string]bool{}, map[string]bool{}
+	pages := map[string][]string{}
+	for pageIndex := range document.Pages {
+		page := &document.Pages[pageIndex]
+		stack := []*builder.Node{page.Root}
+		for len(stack) > 0 {
+			node := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if node == nil {
+				return nil, nil, nil, fmt.Errorf("document usage contains a missing node")
+			}
+			if business[node.ComponentType] {
+				pages[page.RoutePath] = append(pages[page.RoutePath], node.ComponentType)
+				if !componentSeen[node.ComponentType] {
+					componentSeen[node.ComponentType] = true
+					components = append(components, node.ComponentType)
+				}
+			}
+			nodeEffects := map[string]bool{}
+			for _, effect := range node.Effects {
+				if nodeEffects[effect.ID] {
+					return nil, nil, nil, fmt.Errorf("node %s has duplicate effect %s", node.ID, effect.ID)
+				}
+				nodeEffects[effect.ID] = true
+				if !effectSeen[effect.ID] {
+					effectSeen[effect.ID] = true
+					effects = append(effects, effect.ID)
+				}
+			}
+			slots := sortedSlots(node.Children)
+			for slotIndex := len(slots) - 1; slotIndex >= 0; slotIndex-- {
+				children := node.Children[slots[slotIndex]]
+				for childIndex := len(children) - 1; childIndex >= 0; childIndex-- {
+					stack = append(stack, children[childIndex])
+				}
+			}
+		}
+	}
+	return components, effects, pages, nil
+}
+
+func applyTemplateMetrics(template *Template) error {
 	type frame struct {
 		node  *builder.Node
 		depth int
 	}
-	used, usedSet, usedEffects, usedEffectSet, nodeIDs := []string{}, map[string]bool{}, []string{}, map[string]bool{}, map[string]bool{}
-	business := map[string]bool{}
-	for _, id := range []string{"site-header", "site-footer", "profile-summary", "project-list", "case-study", "resume-timeline", "skill-matrix", "note-list", "contact-panel", "media-gallery", "editorial-hero", "split-hero", "scene-hero-3d", "project-wall-3d", "horizontal-case-gallery", "bento-project-grid", "interactive-career-timeline", "skill-constellation", "contribution-heatmap", "fluid-photo-gallery"} {
-		business[id] = true
-	}
+	template.NodeCount, template.MaxDepth = 0, 0
 	stack := make([]frame, 0, len(template.Document.Pages))
 	for index := len(template.Document.Pages) - 1; index >= 0; index-- {
 		stack = append(stack, frame{template.Document.Pages[index].Root, 1})
@@ -283,42 +490,66 @@ func templateMetrics(template *Template) ([]string, []string, error) {
 		stack = stack[:len(stack)-1]
 		template.NodeCount++
 		if template.NodeCount > MaxTemplateNodes {
-			return nil, nil, fmt.Errorf("template exceeds node budget")
+			return fmt.Errorf("template exceeds node budget")
 		}
 		if current.depth > MaxTemplateDepth {
-			return nil, nil, fmt.Errorf("template exceeds node depth budget")
+			return fmt.Errorf("template exceeds node depth budget")
 		}
 		if current.depth > template.MaxDepth {
 			template.MaxDepth = current.depth
 		}
-		if nodeIDs[current.node.ID] {
-			return nil, nil, fmt.Errorf("duplicate source node ID %s", current.node.ID)
-		}
-		nodeIDs[current.node.ID] = true
 		if len(current.node.Styles) != 0 {
-			return nil, nil, fmt.Errorf("arbitrary CSS styles are prohibited")
+			return fmt.Errorf("arbitrary CSS styles are prohibited")
 		}
 		for key := range current.node.Responsive {
 			if key != "columns" && key != "gap" {
-				return nil, nil, fmt.Errorf("unsupported responsive property %s", key)
+				return fmt.Errorf("unsupported responsive property %s", key)
 			}
 		}
-		if business[current.node.ComponentType] && !usedSet[current.node.ComponentType] {
-			usedSet[current.node.ComponentType] = true
-			used = append(used, current.node.ComponentType)
-		}
-		for _, effect := range current.node.Effects {
-			if !usedEffectSet[effect.ID] {
-				usedEffectSet[effect.ID] = true
-				usedEffects = append(usedEffects, effect.ID)
+		slots := sortedSlots(current.node.Children)
+		for slotIndex := len(slots) - 1; slotIndex >= 0; slotIndex-- {
+			children := current.node.Children[slots[slotIndex]]
+			for index := len(children) - 1; index >= 0; index-- {
+				stack = append(stack, frame{children[index], current.depth + 1})
 			}
-		}
-		children := current.node.Children["default"]
-		for index := len(children) - 1; index >= 0; index-- {
-			stack = append(stack, frame{children[index], current.depth + 1})
 		}
 	}
-	return used, usedEffects, nil
+	return nil
+}
+
+func validateRouteSemantics(pages map[string][]string) error {
+	requirements := map[string][][]string{
+		"/":               {{"editorial-hero", "split-hero", "scene-hero-3d"}, {"profile-summary"}, {"project-list", "bento-project-grid", "project-wall-3d", "horizontal-case-gallery"}},
+		"/resume":         {{"resume-timeline", "interactive-career-timeline"}, {"skill-matrix", "skill-constellation"}},
+		"/projects":       {{"project-list", "bento-project-grid", "project-wall-3d", "horizontal-case-gallery"}},
+		"/projects/:slug": {{"case-study"}},
+		"/gallery":        {{"media-gallery", "fluid-photo-gallery", "horizontal-case-gallery"}},
+		"/notes":          {{"note-list"}},
+		"/about":          {{"profile-summary"}, {"skill-matrix", "skill-constellation", "resume-timeline", "interactive-career-timeline"}},
+		"/contact":        {{"contact-panel"}},
+	}
+	for route, groups := range requirements {
+		components := pages[route]
+		if len(components) == 0 {
+			return fmt.Errorf("route %s requires main content", route)
+		}
+		for _, group := range groups {
+			matched := false
+			for _, component := range components {
+				if containsString(group, component) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return fmt.Errorf("route %s is missing semantic content %s", route, strings.Join(group, "|"))
+			}
+		}
+	}
+	if len(pages["/"]) < 3 || len(pages["/resume"]) < 2 || len(pages["/about"]) < 2 {
+		return fmt.Errorf("key routes require multiple meaningful components")
+	}
+	return nil
 }
 
 func validateUniqueKnown(values []string, known map[string]bool, label string) error {

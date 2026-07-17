@@ -1,17 +1,20 @@
 {
   "componentTypes": [
-    "case-study",
+    "split-hero",
+    "profile-summary",
+    "bento-project-grid",
     "interactive-career-timeline",
-    "project-list",
-    "skill-constellation",
-    "contribution-heatmap",
-    "note-list",
     "skill-matrix",
+    "project-wall-3d",
+    "project-list",
+    "case-study",
+    "media-gallery",
+    "note-list",
     "contact-panel"
   ],
   "cover": {
     "alt": "Design Engineer Portfolio template composition preview",
-    "componentType": "case-study",
+    "componentType": "split-hero",
     "kind": "component"
   },
   "defaultPresetId": "design-engineer",
@@ -50,7 +53,7 @@
         "mono": "JetBrains Mono, monospace"
       }
     },
-    "id": "official-source-design-engineer-portfolio-document",
+    "id": "design-engineer-portfolio-document-source",
     "pages": [
       {
         "id": "design-engineer-portfolio-home-page",
@@ -69,67 +72,132 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {
-                              "default": [
+                            "children": {},
+                            "componentType": "split-hero",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "design-engineer-portfolio-home-01-split-hero",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "design-engineer-portfolio-home-01-split-hero",
+                            "kind": "component",
+                            "props": {
+                              "cta": {
+                                "label": "Read the approach",
+                                "to": "/about"
+                              },
+                              "heading": "Design Engineer Portfolio turns complicated workflows into calm products",
+                              "image": "/personal-site/package-assets/task8/hero-split.svg",
+                              "imageAlt": "Design Engineer Portfolio split hero systems composition",
+                              "summary": "Research and implementation stay connected from the first sketch to the shipped experience."
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "profile-summary",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "design-engineer-portfolio-home-02-profile-summary",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "design-engineer-portfolio-home-02-profile-summary",
+                            "kind": "component",
+                            "props": {
+                              "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                              "avatarAlt": "Portrait illustration for Design Engineer Portfolio",
+                              "name": "Design Engineer Portfolio",
+                              "role": "Design engineer and systems maker",
+                              "summary": "I connect strategy, interaction design, and implementation to make difficult tools feel direct."
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "bento-project-grid",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "design-engineer-portfolio-home-03-bento-project-grid",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "spotlight-surface",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "design-engineer-portfolio-home-03-bento-project-grid",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Design Engineer Portfolio — project index",
+                              "projects": [
                                 {
-                                  "bindings": {},
-                                  "children": {},
-                                  "componentType": "case-study",
-                                  "componentVersion": 1,
-                                  "editor": {
-                                    "label": "design-engineer-portfolio-home-content",
-                                    "locked": false
-                                  },
-                                  "effects": [
-                                    {
-                                      "enabled": true,
-                                      "id": "scroll-reveal",
-                                      "intensity": "medium",
-                                      "options": {}
-                                    }
-                                  ],
-                                  "id": "design-engineer-portfolio-home-content",
-                                  "kind": "component",
-                                  "props": {
-                                    "outcome": "The resulting workflow shortened investigation time and made recovery steps easier to review.",
-                                    "sections": [
-                                      {
-                                        "body": "Operators were moving between disconnected tools while time-sensitive decisions accumulated.",
-                                        "heading": "Context"
-                                      },
-                                      {
-                                        "body": "Research, interaction models, and production prototypes evolved together in weekly learning loops.",
-                                        "heading": "Approach"
-                                      }
-                                    ],
-                                    "summary": "The project began with a recurring question: how can a team understand the state of a system without losing the human decision?",
-                                    "title": "Design Engineer Portfolio: Signal System"
-                                  },
-                                  "responsive": {
-                                    "columns": {
-                                      "base": 1,
-                                      "desktop": 3,
-                                      "tablet": 2
-                                    }
-                                  },
-                                  "styles": {},
-                                  "visibility": {
-                                    "base": true
-                                  }
+                                  "id": "signal",
+                                  "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                  "imageAlt": "Signal System interface map",
+                                  "slug": "signal-system",
+                                  "summary": "Design Engineer Portfolio turns complex operational evidence into clear next actions.",
+                                  "title": "Signal System",
+                                  "year": "2026"
+                                },
+                                {
+                                  "id": "atlas",
+                                  "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                  "imageAlt": "Field Atlas research workspace",
+                                  "slug": "field-atlas",
+                                  "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                  "title": "Field Atlas",
+                                  "year": "2025"
                                 }
                               ]
                             },
-                            "componentType": "layout.stack",
-                            "componentVersion": 1,
-                            "editor": {
-                              "label": "design-engineer-portfolio-home-stack",
-                              "locked": false
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
                             },
-                            "effects": [],
-                            "id": "design-engineer-portfolio-home-stack",
-                            "kind": "stack",
-                            "props": {},
-                            "responsive": {},
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -220,71 +288,101 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {
-                              "default": [
-                                {
-                                  "bindings": {},
-                                  "children": {},
-                                  "componentType": "interactive-career-timeline",
-                                  "componentVersion": 1,
-                                  "editor": {
-                                    "label": "design-engineer-portfolio-resume-content",
-                                    "locked": false
-                                  },
-                                  "effects": [
-                                    {
-                                      "enabled": true,
-                                      "id": "scroll-reveal",
-                                      "intensity": "medium",
-                                      "options": {}
-                                    }
-                                  ],
-                                  "id": "design-engineer-portfolio-resume-content",
-                                  "kind": "component",
-                                  "props": {
-                                    "entries": [
-                                      {
-                                        "company": "Studio practice",
-                                        "id": "practice",
-                                        "period": "2024—Now",
-                                        "role": "Independent creator",
-                                        "summary": "Shipping focused products and publishing the decisions behind them."
-                                      },
-                                      {
-                                        "company": "Platform team",
-                                        "id": "platform",
-                                        "period": "2020—2024",
-                                        "role": "Design engineer",
-                                        "summary": "Connected product design, frontend architecture, and accessibility."
-                                      }
-                                    ],
-                                    "heading": "Design Engineer Portfolio — path"
-                                  },
-                                  "responsive": {
-                                    "columns": {
-                                      "base": 1,
-                                      "desktop": 3,
-                                      "tablet": 2
-                                    }
-                                  },
-                                  "styles": {},
-                                  "visibility": {
-                                    "base": true
-                                  }
-                                }
-                              ]
-                            },
-                            "componentType": "layout.stack",
+                            "children": {},
+                            "componentType": "interactive-career-timeline",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "design-engineer-portfolio-resume-stack",
+                              "label": "design-engineer-portfolio-resume-01-interactive-career-timeline",
                               "locked": false
                             },
-                            "effects": [],
-                            "id": "design-engineer-portfolio-resume-stack",
-                            "kind": "stack",
-                            "props": {},
-                            "responsive": {},
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "design-engineer-portfolio-resume-01-interactive-career-timeline",
+                            "kind": "component",
+                            "props": {
+                              "entries": [
+                                {
+                                  "company": "Studio practice",
+                                  "id": "practice",
+                                  "period": "2024—Now",
+                                  "role": "Independent creator",
+                                  "summary": "Shipping focused products and publishing the decisions behind them."
+                                },
+                                {
+                                  "company": "Platform team",
+                                  "id": "platform",
+                                  "period": "2020—2024",
+                                  "role": "Design engineer",
+                                  "summary": "Connected product design, frontend architecture, and accessibility."
+                                }
+                              ],
+                              "heading": "Design Engineer Portfolio — path"
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "skill-matrix",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "design-engineer-portfolio-resume-02-skill-matrix",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "spotlight-surface",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "design-engineer-portfolio-resume-02-skill-matrix",
+                            "kind": "component",
+                            "props": {
+                              "groups": [
+                                {
+                                  "name": "Direction",
+                                  "skills": [
+                                    "Product strategy",
+                                    "Research synthesis",
+                                    "Systems framing"
+                                  ]
+                                },
+                                {
+                                  "name": "Delivery",
+                                  "skills": [
+                                    "Vue and TypeScript",
+                                    "Prototyping",
+                                    "Accessibility"
+                                  ]
+                                }
+                              ],
+                              "heading": "Design Engineer Portfolio — capabilities"
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -375,69 +473,101 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {
-                              "default": [
+                            "children": {},
+                            "componentType": "project-wall-3d",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "design-engineer-portfolio-projects-01-project-wall-3d",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "project-orbit",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "design-engineer-portfolio-projects-01-project-wall-3d",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Design Engineer Portfolio — project wall",
+                              "projects": [
                                 {
-                                  "bindings": {},
-                                  "children": {},
-                                  "componentType": "project-list",
-                                  "componentVersion": 1,
-                                  "editor": {
-                                    "label": "design-engineer-portfolio-projects-content",
-                                    "locked": false
-                                  },
-                                  "effects": [
-                                    {
-                                      "enabled": true,
-                                      "id": "scroll-reveal",
-                                      "intensity": "medium",
-                                      "options": {}
-                                    }
-                                  ],
-                                  "id": "design-engineer-portfolio-projects-content",
-                                  "kind": "component",
-                                  "props": {
-                                    "heading": "Design Engineer Portfolio — selected work",
-                                    "projects": [
-                                      {
-                                        "slug": "signal-system",
-                                        "summary": "A decision workspace that turns complex operational evidence into clear next actions.",
-                                        "title": "Signal System",
-                                        "year": "2026"
-                                      },
-                                      {
-                                        "slug": "field-atlas",
-                                        "summary": "A durable research archive built around observations, decisions, and outcomes.",
-                                        "title": "Field Atlas",
-                                        "year": "2025"
-                                      }
-                                    ]
-                                  },
-                                  "responsive": {
-                                    "columns": {
-                                      "base": 1,
-                                      "desktop": 3,
-                                      "tablet": 2
-                                    }
-                                  },
-                                  "styles": {},
-                                  "visibility": {
-                                    "base": true
-                                  }
+                                  "id": "signal",
+                                  "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                  "imageAlt": "Signal System interface map",
+                                  "slug": "signal-system",
+                                  "summary": "Design Engineer Portfolio turns complex operational evidence into clear next actions.",
+                                  "title": "Signal System",
+                                  "year": "2026"
+                                },
+                                {
+                                  "id": "atlas",
+                                  "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                  "imageAlt": "Field Atlas research workspace",
+                                  "slug": "field-atlas",
+                                  "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                  "title": "Field Atlas",
+                                  "year": "2025"
                                 }
                               ]
                             },
-                            "componentType": "layout.stack",
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "project-list",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "design-engineer-portfolio-projects-stack",
+                              "label": "design-engineer-portfolio-projects-02-project-list",
                               "locked": false
                             },
-                            "effects": [],
-                            "id": "design-engineer-portfolio-projects-stack",
-                            "kind": "stack",
-                            "props": {},
-                            "responsive": {},
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "depth-tilt",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "design-engineer-portfolio-projects-02-project-list",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Design Engineer Portfolio — selected work",
+                              "projects": [
+                                {
+                                  "slug": "signal-system",
+                                  "summary": "Design Engineer Portfolio turns complex operational evidence into clear next actions.",
+                                  "title": "Signal System",
+                                  "year": "2026"
+                                },
+                                {
+                                  "slug": "field-atlas",
+                                  "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                  "title": "Field Atlas",
+                                  "year": "2025"
+                                }
+                              ]
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -528,73 +658,45 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {
-                              "default": [
-                                {
-                                  "bindings": {},
-                                  "children": {},
-                                  "componentType": "skill-constellation",
-                                  "componentVersion": 1,
-                                  "editor": {
-                                    "label": "design-engineer-portfolio-project-detail-content",
-                                    "locked": false
-                                  },
-                                  "effects": [
-                                    {
-                                      "enabled": true,
-                                      "id": "spotlight-surface",
-                                      "intensity": "medium",
-                                      "options": {}
-                                    }
-                                  ],
-                                  "id": "design-engineer-portfolio-project-detail-content",
-                                  "kind": "component",
-                                  "props": {
-                                    "heading": "Design Engineer Portfolio — connected practice",
-                                    "skills": [
-                                      {
-                                        "group": "Direction",
-                                        "id": "strategy",
-                                        "name": "Product strategy"
-                                      },
-                                      {
-                                        "group": "Structure",
-                                        "id": "systems",
-                                        "name": "Design systems"
-                                      },
-                                      {
-                                        "group": "Delivery",
-                                        "id": "craft",
-                                        "name": "Frontend craft"
-                                      }
-                                    ],
-                                    "summary": "Strategy, systems, and craft reinforce each other throughout the work."
-                                  },
-                                  "responsive": {
-                                    "columns": {
-                                      "base": 1,
-                                      "desktop": 3,
-                                      "tablet": 2
-                                    }
-                                  },
-                                  "styles": {},
-                                  "visibility": {
-                                    "base": true
-                                  }
-                                }
-                              ]
-                            },
-                            "componentType": "layout.stack",
+                            "children": {},
+                            "componentType": "case-study",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "design-engineer-portfolio-project-detail-stack",
+                              "label": "design-engineer-portfolio-project-detail-01-case-study",
                               "locked": false
                             },
-                            "effects": [],
-                            "id": "design-engineer-portfolio-project-detail-stack",
-                            "kind": "stack",
-                            "props": {},
-                            "responsive": {},
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "design-engineer-portfolio-project-detail-01-case-study",
+                            "kind": "component",
+                            "props": {
+                              "outcome": "The new workflow shortened investigation time and made recovery steps easier to review.",
+                              "sections": [
+                                {
+                                  "body": "Operators moved between disconnected tools while time-sensitive decisions accumulated.",
+                                  "heading": "Context"
+                                },
+                                {
+                                  "body": "Research, interaction models, and production prototypes evolved together in weekly learning loops.",
+                                  "heading": "Approach"
+                                }
+                              ],
+                              "summary": "A decision workspace shaped around investigation, recovery, and learning.",
+                              "title": "Design Engineer Portfolio: Signal System"
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -685,73 +787,47 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {
-                              "default": [
+                            "children": {},
+                            "componentType": "media-gallery",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "design-engineer-portfolio-gallery-01-media-gallery",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "image-distortion",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "design-engineer-portfolio-gallery-01-media-gallery",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Design Engineer Portfolio — process gallery",
+                              "items": [
                                 {
-                                  "bindings": {},
-                                  "children": {},
-                                  "componentType": "contribution-heatmap",
-                                  "componentVersion": 1,
-                                  "editor": {
-                                    "label": "design-engineer-portfolio-gallery-content",
-                                    "locked": false
-                                  },
-                                  "effects": [
-                                    {
-                                      "enabled": true,
-                                      "id": "scroll-reveal",
-                                      "intensity": "medium",
-                                      "options": {}
-                                    }
-                                  ],
-                                  "id": "design-engineer-portfolio-gallery-content",
-                                  "kind": "component",
-                                  "props": {
-                                    "heading": "Design Engineer Portfolio — making rhythm",
-                                    "summary": "A text-labeled view of experiments, releases, and documentation over time.",
-                                    "weeks": [
-                                      {
-                                        "count": 4,
-                                        "id": "week-1",
-                                        "label": "Week one: 4 contributions"
-                                      },
-                                      {
-                                        "count": 7,
-                                        "id": "week-2",
-                                        "label": "Week two: 7 contributions"
-                                      },
-                                      {
-                                        "count": 5,
-                                        "id": "week-3",
-                                        "label": "Week three: 5 contributions"
-                                      }
-                                    ]
-                                  },
-                                  "responsive": {
-                                    "columns": {
-                                      "base": 1,
-                                      "desktop": 3,
-                                      "tablet": 2
-                                    }
-                                  },
-                                  "styles": {},
-                                  "visibility": {
-                                    "base": true
-                                  }
+                                  "alt": "A systems map connecting research, decisions, and delivery",
+                                  "caption": "Mapping relationships before changing the interface.",
+                                  "id": "map",
+                                  "src": "/personal-site/package-assets/task8/gallery-map.svg"
+                                },
+                                {
+                                  "alt": "A high fidelity product prototype",
+                                  "caption": "Testing hierarchy with a working prototype.",
+                                  "id": "prototype",
+                                  "src": "/personal-site/package-assets/task8/gallery-prototype.svg"
                                 }
                               ]
                             },
-                            "componentType": "layout.stack",
-                            "componentVersion": 1,
-                            "editor": {
-                              "label": "design-engineer-portfolio-gallery-stack",
-                              "locked": false
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
                             },
-                            "effects": [],
-                            "id": "design-engineer-portfolio-gallery-stack",
-                            "kind": "stack",
-                            "props": {},
-                            "responsive": {},
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -842,69 +918,47 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {
-                              "default": [
+                            "children": {},
+                            "componentType": "note-list",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "design-engineer-portfolio-notes-01-note-list",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "design-engineer-portfolio-notes-01-note-list",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Design Engineer Portfolio — field notes",
+                              "notes": [
                                 {
-                                  "bindings": {},
-                                  "children": {},
-                                  "componentType": "note-list",
-                                  "componentVersion": 1,
-                                  "editor": {
-                                    "label": "design-engineer-portfolio-notes-content",
-                                    "locked": false
-                                  },
-                                  "effects": [
-                                    {
-                                      "enabled": true,
-                                      "id": "scroll-reveal",
-                                      "intensity": "medium",
-                                      "options": {}
-                                    }
-                                  ],
-                                  "id": "design-engineer-portfolio-notes-content",
-                                  "kind": "component",
-                                  "props": {
-                                    "heading": "Design Engineer Portfolio — field notes",
-                                    "notes": [
-                                      {
-                                        "date": "2026-06-18",
-                                        "excerpt": "Reliable products make the next safe action visible before urgency arrives.",
-                                        "slug": "designing-for-recovery",
-                                        "title": "Designing for recovery"
-                                      },
-                                      {
-                                        "date": "2026-05-02",
-                                        "excerpt": "Reusable foundations can preserve, rather than erase, a product point of view.",
-                                        "slug": "systems-with-character",
-                                        "title": "Systems with character"
-                                      }
-                                    ]
-                                  },
-                                  "responsive": {
-                                    "columns": {
-                                      "base": 1,
-                                      "desktop": 3,
-                                      "tablet": 2
-                                    }
-                                  },
-                                  "styles": {},
-                                  "visibility": {
-                                    "base": true
-                                  }
+                                  "date": "2026-06-18",
+                                  "excerpt": "Reliable products make the next safe action visible before urgency arrives.",
+                                  "slug": "designing-for-recovery",
+                                  "title": "Designing for recovery"
+                                },
+                                {
+                                  "date": "2026-05-02",
+                                  "excerpt": "Reusable foundations can preserve a product point of view.",
+                                  "slug": "systems-with-character",
+                                  "title": "Systems with character"
                                 }
                               ]
                             },
-                            "componentType": "layout.stack",
-                            "componentVersion": 1,
-                            "editor": {
-                              "label": "design-engineer-portfolio-notes-stack",
-                              "locked": false
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
                             },
-                            "effects": [],
-                            "id": "design-engineer-portfolio-notes-stack",
-                            "kind": "stack",
-                            "props": {},
-                            "responsive": {},
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -995,73 +1049,89 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {
-                              "default": [
-                                {
-                                  "bindings": {},
-                                  "children": {},
-                                  "componentType": "skill-matrix",
-                                  "componentVersion": 1,
-                                  "editor": {
-                                    "label": "design-engineer-portfolio-about-content",
-                                    "locked": false
-                                  },
-                                  "effects": [
-                                    {
-                                      "enabled": true,
-                                      "id": "scroll-reveal",
-                                      "intensity": "medium",
-                                      "options": {}
-                                    }
-                                  ],
-                                  "id": "design-engineer-portfolio-about-content",
-                                  "kind": "component",
-                                  "props": {
-                                    "groups": [
-                                      {
-                                        "name": "Direction",
-                                        "skills": [
-                                          "Product strategy",
-                                          "Research synthesis",
-                                          "Systems framing"
-                                        ]
-                                      },
-                                      {
-                                        "name": "Delivery",
-                                        "skills": [
-                                          "Vue and TypeScript",
-                                          "Prototyping",
-                                          "Accessibility"
-                                        ]
-                                      }
-                                    ],
-                                    "heading": "Design Engineer Portfolio — capabilities"
-                                  },
-                                  "responsive": {
-                                    "columns": {
-                                      "base": 1,
-                                      "desktop": 3,
-                                      "tablet": 2
-                                    }
-                                  },
-                                  "styles": {},
-                                  "visibility": {
-                                    "base": true
-                                  }
-                                }
-                              ]
-                            },
-                            "componentType": "layout.stack",
+                            "children": {},
+                            "componentType": "profile-summary",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "design-engineer-portfolio-about-stack",
+                              "label": "design-engineer-portfolio-about-01-profile-summary",
                               "locked": false
                             },
-                            "effects": [],
-                            "id": "design-engineer-portfolio-about-stack",
-                            "kind": "stack",
-                            "props": {},
-                            "responsive": {},
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "scroll-reveal",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "design-engineer-portfolio-about-01-profile-summary",
+                            "kind": "component",
+                            "props": {
+                              "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                              "avatarAlt": "Portrait illustration for Design Engineer Portfolio",
+                              "name": "Design Engineer Portfolio",
+                              "role": "Design engineer and systems maker",
+                              "summary": "I connect strategy, interaction design, and implementation to make difficult tools feel direct."
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "skill-matrix",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "design-engineer-portfolio-about-02-skill-matrix",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "spotlight-surface",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "design-engineer-portfolio-about-02-skill-matrix",
+                            "kind": "component",
+                            "props": {
+                              "groups": [
+                                {
+                                  "name": "Direction",
+                                  "skills": [
+                                    "Product strategy",
+                                    "Research synthesis",
+                                    "Systems framing"
+                                  ]
+                                },
+                                {
+                                  "name": "Delivery",
+                                  "skills": [
+                                    "Vue and TypeScript",
+                                    "Prototyping",
+                                    "Accessibility"
+                                  ]
+                                }
+                              ],
+                              "heading": "Design Engineer Portfolio — capabilities"
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -1152,66 +1222,44 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {
-                              "default": [
-                                {
-                                  "bindings": {},
-                                  "children": {},
-                                  "componentType": "contact-panel",
-                                  "componentVersion": 1,
-                                  "editor": {
-                                    "label": "design-engineer-portfolio-contact-content",
-                                    "locked": false
-                                  },
-                                  "effects": [
-                                    {
-                                      "enabled": true,
-                                      "id": "scroll-reveal",
-                                      "intensity": "medium",
-                                      "options": {}
-                                    }
-                                  ],
-                                  "id": "design-engineer-portfolio-contact-content",
-                                  "kind": "component",
-                                  "props": {
-                                    "heading": "Work with Design Engineer Portfolio",
-                                    "links": [
-                                      {
-                                        "href": "mailto:hello@example.com",
-                                        "label": "Email"
-                                      },
-                                      {
-                                        "href": "https://github.com/example",
-                                        "label": "GitHub"
-                                      }
-                                    ],
-                                    "message": "Share the problem, the constraint, and what a useful outcome would change."
-                                  },
-                                  "responsive": {
-                                    "columns": {
-                                      "base": 1,
-                                      "desktop": 3,
-                                      "tablet": 2
-                                    }
-                                  },
-                                  "styles": {},
-                                  "visibility": {
-                                    "base": true
-                                  }
-                                }
-                              ]
-                            },
-                            "componentType": "layout.stack",
+                            "children": {},
+                            "componentType": "contact-panel",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "design-engineer-portfolio-contact-stack",
+                              "label": "design-engineer-portfolio-contact-01-contact-panel",
                               "locked": false
                             },
-                            "effects": [],
-                            "id": "design-engineer-portfolio-contact-stack",
-                            "kind": "stack",
-                            "props": {},
-                            "responsive": {},
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "magnetic-pointer",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "design-engineer-portfolio-contact-01-contact-panel",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Work with Design Engineer Portfolio",
+                              "links": [
+                                {
+                                  "href": "mailto:hello@example.com",
+                                  "label": "Email"
+                                },
+                                {
+                                  "href": "https://github.com/example",
+                                  "label": "GitHub"
+                                }
+                              ],
+                              "message": "Share the problem, the constraint, and what a useful outcome would change."
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -1286,14 +1334,18 @@
         "title": "Contact"
       }
     ],
-    "projectId": "official-source-design-engineer-portfolio-project",
+    "projectId": "design-engineer-portfolio-project-source",
     "revision": 0,
     "schemaVersion": 1,
     "templatePackageId": "personal-site"
   },
   "effects": [
     "scroll-reveal",
-    "spotlight-surface"
+    "spotlight-surface",
+    "project-orbit",
+    "depth-tilt",
+    "image-distortion",
+    "magnetic-pointer"
   ],
   "id": "official-template-05-design-engineer-portfolio",
   "name": "Design Engineer Portfolio",

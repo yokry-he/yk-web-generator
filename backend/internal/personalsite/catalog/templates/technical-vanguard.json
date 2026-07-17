@@ -1,17 +1,20 @@
 {
   "componentTypes": [
-    "skill-constellation",
-    "resume-timeline",
+    "editorial-hero",
+    "profile-summary",
     "project-list",
-    "case-study",
-    "contribution-heatmap",
-    "note-list",
+    "resume-timeline",
     "skill-matrix",
+    "bento-project-grid",
+    "case-study",
+    "media-gallery",
+    "note-list",
+    "skill-constellation",
     "contact-panel"
   ],
   "cover": {
     "alt": "Technical Vanguard template composition preview",
-    "componentType": "skill-constellation",
+    "componentType": "editorial-hero",
     "kind": "component"
   },
   "defaultPresetId": "technical-leader",
@@ -50,7 +53,7 @@
         "mono": "JetBrains Mono, monospace"
       }
     },
-    "id": "official-source-technical-vanguard-document",
+    "id": "technical-vanguard-document-source",
     "pages": [
       {
         "id": "technical-vanguard-home-page",
@@ -69,51 +72,148 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {},
-                            "componentType": "skill-constellation",
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "editorial-hero",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "technical-vanguard-home-01-editorial-hero",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "kinetic-heading",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "technical-vanguard-home-01-editorial-hero",
+                                  "kind": "component",
+                                  "props": {
+                                    "cta": {
+                                      "label": "Explore selected work",
+                                      "to": "/projects"
+                                    },
+                                    "heading": "Technical Vanguard makes complex systems understandable",
+                                    "image": "/personal-site/package-assets/task8/hero-editorial.svg",
+                                    "imageAlt": "Technical Vanguard editorial project composition",
+                                    "summary": "Strategy, systems thinking, and frontend craft come together in a hands-on practice."
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                },
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "profile-summary",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "technical-vanguard-home-02-profile-summary",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "technical-vanguard-home-02-profile-summary",
+                                  "kind": "component",
+                                  "props": {
+                                    "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                                    "avatarAlt": "Portrait illustration for Technical Vanguard",
+                                    "name": "Technical Vanguard",
+                                    "role": "Design engineer and systems maker",
+                                    "summary": "I connect strategy, interaction design, and implementation to make difficult tools feel direct."
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                },
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "project-list",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "technical-vanguard-home-03-project-list",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "depth-tilt",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "technical-vanguard-home-03-project-list",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Technical Vanguard — selected work",
+                                    "projects": [
+                                      {
+                                        "slug": "signal-system",
+                                        "summary": "Technical Vanguard turns complex operational evidence into clear next actions.",
+                                        "title": "Signal System",
+                                        "year": "2026"
+                                      },
+                                      {
+                                        "slug": "field-atlas",
+                                        "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                        "title": "Field Atlas",
+                                        "year": "2025"
+                                      }
+                                    ]
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.stack",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "technical-vanguard-home-content",
+                              "label": "technical-vanguard-home-stack",
                               "locked": false
                             },
-                            "effects": [
-                              {
-                                "enabled": true,
-                                "id": "spotlight-surface",
-                                "intensity": "medium",
-                                "options": {}
-                              }
-                            ],
-                            "id": "technical-vanguard-home-content",
-                            "kind": "component",
-                            "props": {
-                              "heading": "Technical Vanguard — connected practice",
-                              "skills": [
-                                {
-                                  "group": "Direction",
-                                  "id": "strategy",
-                                  "name": "Product strategy"
-                                },
-                                {
-                                  "group": "Structure",
-                                  "id": "systems",
-                                  "name": "Design systems"
-                                },
-                                {
-                                  "group": "Delivery",
-                                  "id": "craft",
-                                  "name": "Frontend craft"
-                                }
-                              ],
-                              "summary": "Strategy, systems, and craft reinforce each other throughout the work."
-                            },
-                            "responsive": {
-                              "columns": {
-                                "base": 1,
-                                "desktop": 3,
-                                "tablet": 2
-                              }
-                            },
+                            "effects": [],
+                            "id": "technical-vanguard-home-stack",
+                            "kind": "stack",
+                            "props": {},
+                            "responsive": {},
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -131,13 +231,7 @@
                       "id": "technical-vanguard-home-container",
                       "kind": "container",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -210,49 +304,123 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {},
-                            "componentType": "resume-timeline",
-                            "componentVersion": 1,
-                            "editor": {
-                              "label": "technical-vanguard-resume-content",
-                              "locked": false
-                            },
-                            "effects": [
-                              {
-                                "enabled": true,
-                                "id": "scroll-reveal",
-                                "intensity": "medium",
-                                "options": {}
-                              }
-                            ],
-                            "id": "technical-vanguard-resume-content",
-                            "kind": "component",
-                            "props": {
-                              "entries": [
+                            "children": {
+                              "default": [
                                 {
-                                  "company": "Independent practice",
-                                  "id": "current",
-                                  "period": "2023—Now",
-                                  "role": "Principal maker",
-                                  "summary": "Leading strategy, systems design, and implementation for ambitious digital products."
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "resume-timeline",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "technical-vanguard-resume-01-resume-timeline",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "technical-vanguard-resume-01-resume-timeline",
+                                  "kind": "component",
+                                  "props": {
+                                    "entries": [
+                                      {
+                                        "company": "Independent practice",
+                                        "id": "current",
+                                        "period": "2023—Now",
+                                        "role": "Principal maker",
+                                        "summary": "Leading strategy, systems design, and implementation for ambitious digital products."
+                                      },
+                                      {
+                                        "company": "Northstar Studio",
+                                        "id": "previous",
+                                        "period": "2019—2023",
+                                        "role": "Product design engineer",
+                                        "summary": "Built accessible product foundations and reusable interaction systems."
+                                      }
+                                    ],
+                                    "heading": "Technical Vanguard — experience"
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
                                 },
                                 {
-                                  "company": "Northstar Studio",
-                                  "id": "previous",
-                                  "period": "2019—2023",
-                                  "role": "Product design engineer",
-                                  "summary": "Built accessible product foundations and reusable interaction systems."
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "skill-matrix",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "technical-vanguard-resume-02-skill-matrix",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "spotlight-surface",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "technical-vanguard-resume-02-skill-matrix",
+                                  "kind": "component",
+                                  "props": {
+                                    "groups": [
+                                      {
+                                        "name": "Direction",
+                                        "skills": [
+                                          "Product strategy",
+                                          "Research synthesis",
+                                          "Systems framing"
+                                        ]
+                                      },
+                                      {
+                                        "name": "Delivery",
+                                        "skills": [
+                                          "Vue and TypeScript",
+                                          "Prototyping",
+                                          "Accessibility"
+                                        ]
+                                      }
+                                    ],
+                                    "heading": "Technical Vanguard — capabilities"
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
                                 }
-                              ],
-                              "heading": "Technical Vanguard — experience"
+                              ]
                             },
-                            "responsive": {
-                              "columns": {
-                                "base": 1,
-                                "desktop": 3,
-                                "tablet": 2
-                              }
+                            "componentType": "layout.stack",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "technical-vanguard-resume-stack",
+                              "locked": false
                             },
+                            "effects": [],
+                            "id": "technical-vanguard-resume-stack",
+                            "kind": "stack",
+                            "props": {},
+                            "responsive": {},
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -270,13 +438,7 @@
                       "id": "technical-vanguard-resume-container",
                       "kind": "container",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -349,47 +511,123 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {},
-                            "componentType": "project-list",
-                            "componentVersion": 1,
-                            "editor": {
-                              "label": "technical-vanguard-projects-content",
-                              "locked": false
-                            },
-                            "effects": [
-                              {
-                                "enabled": true,
-                                "id": "scroll-reveal",
-                                "intensity": "medium",
-                                "options": {}
-                              }
-                            ],
-                            "id": "technical-vanguard-projects-content",
-                            "kind": "component",
-                            "props": {
-                              "heading": "Technical Vanguard — selected work",
-                              "projects": [
+                            "children": {
+                              "default": [
                                 {
-                                  "slug": "signal-system",
-                                  "summary": "A decision workspace that turns complex operational evidence into clear next actions.",
-                                  "title": "Signal System",
-                                  "year": "2026"
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "project-list",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "technical-vanguard-projects-01-project-list",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "depth-tilt",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "technical-vanguard-projects-01-project-list",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Technical Vanguard — selected work",
+                                    "projects": [
+                                      {
+                                        "slug": "signal-system",
+                                        "summary": "Technical Vanguard turns complex operational evidence into clear next actions.",
+                                        "title": "Signal System",
+                                        "year": "2026"
+                                      },
+                                      {
+                                        "slug": "field-atlas",
+                                        "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                        "title": "Field Atlas",
+                                        "year": "2025"
+                                      }
+                                    ]
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
                                 },
                                 {
-                                  "slug": "field-atlas",
-                                  "summary": "A durable research archive built around observations, decisions, and outcomes.",
-                                  "title": "Field Atlas",
-                                  "year": "2025"
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "bento-project-grid",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "technical-vanguard-projects-02-bento-project-grid",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "spotlight-surface",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "technical-vanguard-projects-02-bento-project-grid",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Technical Vanguard — project index",
+                                    "projects": [
+                                      {
+                                        "id": "signal",
+                                        "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                        "imageAlt": "Signal System interface map",
+                                        "slug": "signal-system",
+                                        "summary": "Technical Vanguard turns complex operational evidence into clear next actions.",
+                                        "title": "Signal System",
+                                        "year": "2026"
+                                      },
+                                      {
+                                        "id": "atlas",
+                                        "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                        "imageAlt": "Field Atlas research workspace",
+                                        "slug": "field-atlas",
+                                        "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                        "title": "Field Atlas",
+                                        "year": "2025"
+                                      }
+                                    ]
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
                                 }
                               ]
                             },
-                            "responsive": {
-                              "columns": {
-                                "base": 1,
-                                "desktop": 3,
-                                "tablet": 2
-                              }
+                            "componentType": "layout.stack",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "technical-vanguard-projects-stack",
+                              "locked": false
                             },
+                            "effects": [],
+                            "id": "technical-vanguard-projects-stack",
+                            "kind": "stack",
+                            "props": {},
+                            "responsive": {},
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -407,13 +645,7 @@
                       "id": "technical-vanguard-projects-container",
                       "kind": "container",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -486,45 +718,67 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {},
-                            "componentType": "case-study",
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "case-study",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "technical-vanguard-project-detail-01-case-study",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "technical-vanguard-project-detail-01-case-study",
+                                  "kind": "component",
+                                  "props": {
+                                    "outcome": "The new workflow shortened investigation time and made recovery steps easier to review.",
+                                    "sections": [
+                                      {
+                                        "body": "Operators moved between disconnected tools while time-sensitive decisions accumulated.",
+                                        "heading": "Context"
+                                      },
+                                      {
+                                        "body": "Research, interaction models, and production prototypes evolved together in weekly learning loops.",
+                                        "heading": "Approach"
+                                      }
+                                    ],
+                                    "summary": "A decision workspace shaped around investigation, recovery, and learning.",
+                                    "title": "Technical Vanguard: Signal System"
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.stack",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "technical-vanguard-project-detail-content",
+                              "label": "technical-vanguard-project-detail-stack",
                               "locked": false
                             },
-                            "effects": [
-                              {
-                                "enabled": true,
-                                "id": "scroll-reveal",
-                                "intensity": "medium",
-                                "options": {}
-                              }
-                            ],
-                            "id": "technical-vanguard-project-detail-content",
-                            "kind": "component",
-                            "props": {
-                              "outcome": "The resulting workflow shortened investigation time and made recovery steps easier to review.",
-                              "sections": [
-                                {
-                                  "body": "Operators were moving between disconnected tools while time-sensitive decisions accumulated.",
-                                  "heading": "Context"
-                                },
-                                {
-                                  "body": "Research, interaction models, and production prototypes evolved together in weekly learning loops.",
-                                  "heading": "Approach"
-                                }
-                              ],
-                              "summary": "The project began with a recurring question: how can a team understand the state of a system without losing the human decision?",
-                              "title": "Technical Vanguard: Signal System"
-                            },
-                            "responsive": {
-                              "columns": {
-                                "base": 1,
-                                "desktop": 3,
-                                "tablet": 2
-                              }
-                            },
+                            "effects": [],
+                            "id": "technical-vanguard-project-detail-stack",
+                            "kind": "stack",
+                            "props": {},
+                            "responsive": {},
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -542,13 +796,7 @@
                       "id": "technical-vanguard-project-detail-container",
                       "kind": "container",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -621,51 +869,69 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {},
-                            "componentType": "contribution-heatmap",
-                            "componentVersion": 1,
-                            "editor": {
-                              "label": "technical-vanguard-gallery-content",
-                              "locked": false
-                            },
-                            "effects": [
-                              {
-                                "enabled": true,
-                                "id": "scroll-reveal",
-                                "intensity": "medium",
-                                "options": {}
-                              }
-                            ],
-                            "id": "technical-vanguard-gallery-content",
-                            "kind": "component",
-                            "props": {
-                              "heading": "Technical Vanguard — making rhythm",
-                              "summary": "A text-labeled view of experiments, releases, and documentation over time.",
-                              "weeks": [
+                            "children": {
+                              "default": [
                                 {
-                                  "count": 4,
-                                  "id": "week-1",
-                                  "label": "Week one: 4 contributions"
-                                },
-                                {
-                                  "count": 7,
-                                  "id": "week-2",
-                                  "label": "Week two: 7 contributions"
-                                },
-                                {
-                                  "count": 5,
-                                  "id": "week-3",
-                                  "label": "Week three: 5 contributions"
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "media-gallery",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "technical-vanguard-gallery-01-media-gallery",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "image-distortion",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "technical-vanguard-gallery-01-media-gallery",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Technical Vanguard — process gallery",
+                                    "items": [
+                                      {
+                                        "alt": "A systems map connecting research, decisions, and delivery",
+                                        "caption": "Mapping relationships before changing the interface.",
+                                        "id": "map",
+                                        "src": "/personal-site/package-assets/task8/gallery-map.svg"
+                                      },
+                                      {
+                                        "alt": "A high fidelity product prototype",
+                                        "caption": "Testing hierarchy with a working prototype.",
+                                        "id": "prototype",
+                                        "src": "/personal-site/package-assets/task8/gallery-prototype.svg"
+                                      }
+                                    ]
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
                                 }
                               ]
                             },
-                            "responsive": {
-                              "columns": {
-                                "base": 1,
-                                "desktop": 3,
-                                "tablet": 2
-                              }
+                            "componentType": "layout.stack",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "technical-vanguard-gallery-stack",
+                              "locked": false
                             },
+                            "effects": [],
+                            "id": "technical-vanguard-gallery-stack",
+                            "kind": "stack",
+                            "props": {},
+                            "responsive": {},
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -683,13 +949,7 @@
                       "id": "technical-vanguard-gallery-container",
                       "kind": "container",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -762,47 +1022,69 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {},
-                            "componentType": "note-list",
-                            "componentVersion": 1,
-                            "editor": {
-                              "label": "technical-vanguard-notes-content",
-                              "locked": false
-                            },
-                            "effects": [
-                              {
-                                "enabled": true,
-                                "id": "scroll-reveal",
-                                "intensity": "medium",
-                                "options": {}
-                              }
-                            ],
-                            "id": "technical-vanguard-notes-content",
-                            "kind": "component",
-                            "props": {
-                              "heading": "Technical Vanguard — field notes",
-                              "notes": [
+                            "children": {
+                              "default": [
                                 {
-                                  "date": "2026-06-18",
-                                  "excerpt": "Reliable products make the next safe action visible before urgency arrives.",
-                                  "slug": "designing-for-recovery",
-                                  "title": "Designing for recovery"
-                                },
-                                {
-                                  "date": "2026-05-02",
-                                  "excerpt": "Reusable foundations can preserve, rather than erase, a product point of view.",
-                                  "slug": "systems-with-character",
-                                  "title": "Systems with character"
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "note-list",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "technical-vanguard-notes-01-note-list",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "technical-vanguard-notes-01-note-list",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Technical Vanguard — field notes",
+                                    "notes": [
+                                      {
+                                        "date": "2026-06-18",
+                                        "excerpt": "Reliable products make the next safe action visible before urgency arrives.",
+                                        "slug": "designing-for-recovery",
+                                        "title": "Designing for recovery"
+                                      },
+                                      {
+                                        "date": "2026-05-02",
+                                        "excerpt": "Reusable foundations can preserve a product point of view.",
+                                        "slug": "systems-with-character",
+                                        "title": "Systems with character"
+                                      }
+                                    ]
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
                                 }
                               ]
                             },
-                            "responsive": {
-                              "columns": {
-                                "base": 1,
-                                "desktop": 3,
-                                "tablet": 2
-                              }
+                            "componentType": "layout.stack",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "technical-vanguard-notes-stack",
+                              "locked": false
                             },
+                            "effects": [],
+                            "id": "technical-vanguard-notes-stack",
+                            "kind": "stack",
+                            "props": {},
+                            "responsive": {},
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -820,13 +1102,7 @@
                       "id": "technical-vanguard-notes-container",
                       "kind": "container",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -899,51 +1175,111 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {},
-                            "componentType": "skill-matrix",
-                            "componentVersion": 1,
-                            "editor": {
-                              "label": "technical-vanguard-about-content",
-                              "locked": false
-                            },
-                            "effects": [
-                              {
-                                "enabled": true,
-                                "id": "scroll-reveal",
-                                "intensity": "medium",
-                                "options": {}
-                              }
-                            ],
-                            "id": "technical-vanguard-about-content",
-                            "kind": "component",
-                            "props": {
-                              "groups": [
+                            "children": {
+                              "default": [
                                 {
-                                  "name": "Direction",
-                                  "skills": [
-                                    "Product strategy",
-                                    "Research synthesis",
-                                    "Systems framing"
-                                  ]
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "profile-summary",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "technical-vanguard-about-01-profile-summary",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "technical-vanguard-about-01-profile-summary",
+                                  "kind": "component",
+                                  "props": {
+                                    "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                                    "avatarAlt": "Portrait illustration for Technical Vanguard",
+                                    "name": "Technical Vanguard",
+                                    "role": "Design engineer and systems maker",
+                                    "summary": "I connect strategy, interaction design, and implementation to make difficult tools feel direct."
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
                                 },
                                 {
-                                  "name": "Delivery",
-                                  "skills": [
-                                    "Vue and TypeScript",
-                                    "Prototyping",
-                                    "Accessibility"
-                                  ]
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "skill-constellation",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "technical-vanguard-about-02-skill-constellation",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "magnetic-pointer",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "technical-vanguard-about-02-skill-constellation",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Technical Vanguard — connected practice",
+                                    "skills": [
+                                      {
+                                        "group": "Direction",
+                                        "id": "strategy",
+                                        "name": "Product strategy"
+                                      },
+                                      {
+                                        "group": "Structure",
+                                        "id": "systems",
+                                        "name": "Design systems"
+                                      },
+                                      {
+                                        "group": "Delivery",
+                                        "id": "craft",
+                                        "name": "Frontend craft"
+                                      }
+                                    ],
+                                    "summary": "Strategy, systems, and craft reinforce each other throughout the work."
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
                                 }
-                              ],
-                              "heading": "Technical Vanguard — capabilities"
+                              ]
                             },
-                            "responsive": {
-                              "columns": {
-                                "base": 1,
-                                "desktop": 3,
-                                "tablet": 2
-                              }
+                            "componentType": "layout.stack",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "technical-vanguard-about-stack",
+                              "locked": false
                             },
+                            "effects": [],
+                            "id": "technical-vanguard-about-stack",
+                            "kind": "stack",
+                            "props": {},
+                            "responsive": {},
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -961,13 +1297,7 @@
                       "id": "technical-vanguard-about-container",
                       "kind": "container",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -1040,44 +1370,66 @@
                         "default": [
                           {
                             "bindings": {},
-                            "children": {},
-                            "componentType": "contact-panel",
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "contact-panel",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "technical-vanguard-contact-01-contact-panel",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "magnetic-pointer",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "technical-vanguard-contact-01-contact-panel",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Work with Technical Vanguard",
+                                    "links": [
+                                      {
+                                        "href": "mailto:hello@example.com",
+                                        "label": "Email"
+                                      },
+                                      {
+                                        "href": "https://github.com/example",
+                                        "label": "GitHub"
+                                      }
+                                    ],
+                                    "message": "Share the problem, the constraint, and what a useful outcome would change."
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.stack",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "technical-vanguard-contact-content",
+                              "label": "technical-vanguard-contact-stack",
                               "locked": false
                             },
-                            "effects": [
-                              {
-                                "enabled": true,
-                                "id": "scroll-reveal",
-                                "intensity": "medium",
-                                "options": {}
-                              }
-                            ],
-                            "id": "technical-vanguard-contact-content",
-                            "kind": "component",
-                            "props": {
-                              "heading": "Work with Technical Vanguard",
-                              "links": [
-                                {
-                                  "href": "mailto:hello@example.com",
-                                  "label": "Email"
-                                },
-                                {
-                                  "href": "https://github.com/example",
-                                  "label": "GitHub"
-                                }
-                              ],
-                              "message": "Share the problem, the constraint, and what a useful outcome would change."
-                            },
-                            "responsive": {
-                              "columns": {
-                                "base": 1,
-                                "desktop": 3,
-                                "tablet": 2
-                              }
-                            },
+                            "effects": [],
+                            "id": "technical-vanguard-contact-stack",
+                            "kind": "stack",
+                            "props": {},
+                            "responsive": {},
                             "styles": {},
                             "visibility": {
                               "base": true
@@ -1095,13 +1447,7 @@
                       "id": "technical-vanguard-contact-container",
                       "kind": "container",
                       "props": {},
-                      "responsive": {
-                        "gap": {
-                          "base": 16,
-                          "desktop": 32,
-                          "tablet": 24
-                        }
-                      },
+                      "responsive": {},
                       "styles": {},
                       "visibility": {
                         "base": true
@@ -1158,14 +1504,18 @@
         "title": "Contact"
       }
     ],
-    "projectId": "official-source-technical-vanguard-project",
+    "projectId": "technical-vanguard-project-source",
     "revision": 0,
     "schemaVersion": 1,
     "templatePackageId": "personal-site"
   },
   "effects": [
+    "kinetic-heading",
+    "scroll-reveal",
+    "depth-tilt",
     "spotlight-surface",
-    "scroll-reveal"
+    "image-distortion",
+    "magnetic-pointer"
   ],
   "id": "official-template-01-technical-vanguard",
   "name": "Technical Vanguard",

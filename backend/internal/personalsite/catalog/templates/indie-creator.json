@@ -1,17 +1,19 @@
 {
   "componentTypes": [
-    "site-header",
+    "editorial-hero",
+    "profile-summary",
+    "bento-project-grid",
     "interactive-career-timeline",
+    "skill-constellation",
     "project-list",
     "case-study",
-    "contribution-heatmap",
+    "fluid-photo-gallery",
     "note-list",
-    "skill-constellation",
     "contact-panel"
   ],
   "cover": {
     "alt": "Indie Creator template composition preview",
-    "componentType": "site-header",
+    "componentType": "editorial-hero",
     "kind": "component"
   },
   "defaultPresetId": "indie-maker",
@@ -50,7 +52,7 @@
         "mono": "JetBrains Mono, monospace"
       }
     },
-    "id": "official-source-indie-creator-document",
+    "id": "indie-creator-document-source",
     "pages": [
       {
         "id": "indie-creator-home-page",
@@ -70,10 +72,51 @@
                           {
                             "bindings": {},
                             "children": {},
-                            "componentType": "site-header",
+                            "componentType": "editorial-hero",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "indie-creator-home-content",
+                              "label": "indie-creator-home-01-editorial-hero",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "kinetic-heading",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "indie-creator-home-01-editorial-hero",
+                            "kind": "component",
+                            "props": {
+                              "cta": {
+                                "label": "Explore selected work",
+                                "to": "/projects"
+                              },
+                              "heading": "Indie Creator makes complex systems understandable",
+                              "image": "/personal-site/package-assets/task8/hero-editorial.svg",
+                              "imageAlt": "Indie Creator editorial project composition",
+                              "summary": "Strategy, systems thinking, and frontend craft come together in a hands-on practice."
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "profile-summary",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "indie-creator-home-02-profile-summary",
                               "locked": false
                             },
                             "effects": [
@@ -84,22 +127,66 @@
                                 "options": {}
                               }
                             ],
-                            "id": "indie-creator-home-content",
+                            "id": "indie-creator-home-02-profile-summary",
                             "kind": "component",
                             "props": {
-                              "brand": "Indie Creator",
-                              "navItems": [
+                              "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                              "avatarAlt": "Portrait illustration for Indie Creator",
+                              "name": "Indie Creator",
+                              "role": "Design engineer and systems maker",
+                              "summary": "I connect strategy, interaction design, and implementation to make difficult tools feel direct."
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "bento-project-grid",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "indie-creator-home-03-bento-project-grid",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "spotlight-surface",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "indie-creator-home-03-bento-project-grid",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Indie Creator — project index",
+                              "projects": [
                                 {
-                                  "label": "Work",
-                                  "to": "/projects"
+                                  "id": "signal",
+                                  "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                  "imageAlt": "Signal System interface map",
+                                  "slug": "signal-system",
+                                  "summary": "Indie Creator turns complex operational evidence into clear next actions.",
+                                  "title": "Signal System",
+                                  "year": "2026"
                                 },
                                 {
-                                  "label": "About",
-                                  "to": "/about"
-                                },
-                                {
-                                  "label": "Contact",
-                                  "to": "/contact"
+                                  "id": "atlas",
+                                  "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                  "imageAlt": "Field Atlas research workspace",
+                                  "slug": "field-atlas",
+                                  "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                  "title": "Field Atlas",
+                                  "year": "2025"
                                 }
                               ]
                             },
@@ -204,7 +291,7 @@
                             "componentType": "interactive-career-timeline",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "indie-creator-resume-content",
+                              "label": "indie-creator-resume-01-interactive-career-timeline",
                               "locked": false
                             },
                             "effects": [
@@ -215,7 +302,7 @@
                                 "options": {}
                               }
                             ],
-                            "id": "indie-creator-resume-content",
+                            "id": "indie-creator-resume-01-interactive-career-timeline",
                             "kind": "component",
                             "props": {
                               "entries": [
@@ -235,6 +322,58 @@
                                 }
                               ],
                               "heading": "Indie Creator — path"
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "skill-constellation",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "indie-creator-resume-02-skill-constellation",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "magnetic-pointer",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "indie-creator-resume-02-skill-constellation",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Indie Creator — connected practice",
+                              "skills": [
+                                {
+                                  "group": "Direction",
+                                  "id": "strategy",
+                                  "name": "Product strategy"
+                                },
+                                {
+                                  "group": "Structure",
+                                  "id": "systems",
+                                  "name": "Design systems"
+                                },
+                                {
+                                  "group": "Delivery",
+                                  "id": "craft",
+                                  "name": "Frontend craft"
+                                }
+                              ],
+                              "summary": "Strategy, systems, and craft reinforce each other throughout the work."
                             },
                             "responsive": {
                               "columns": {
@@ -334,34 +473,88 @@
                           {
                             "bindings": {},
                             "children": {},
-                            "componentType": "project-list",
+                            "componentType": "bento-project-grid",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "indie-creator-projects-content",
+                              "label": "indie-creator-projects-01-bento-project-grid",
                               "locked": false
                             },
                             "effects": [
                               {
                                 "enabled": true,
-                                "id": "scroll-reveal",
+                                "id": "spotlight-surface",
                                 "intensity": "medium",
                                 "options": {}
                               }
                             ],
-                            "id": "indie-creator-projects-content",
+                            "id": "indie-creator-projects-01-bento-project-grid",
+                            "kind": "component",
+                            "props": {
+                              "heading": "Indie Creator — project index",
+                              "projects": [
+                                {
+                                  "id": "signal",
+                                  "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                  "imageAlt": "Signal System interface map",
+                                  "slug": "signal-system",
+                                  "summary": "Indie Creator turns complex operational evidence into clear next actions.",
+                                  "title": "Signal System",
+                                  "year": "2026"
+                                },
+                                {
+                                  "id": "atlas",
+                                  "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                  "imageAlt": "Field Atlas research workspace",
+                                  "slug": "field-atlas",
+                                  "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                  "title": "Field Atlas",
+                                  "year": "2025"
+                                }
+                              ]
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "project-list",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "indie-creator-projects-02-project-list",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "depth-tilt",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "indie-creator-projects-02-project-list",
                             "kind": "component",
                             "props": {
                               "heading": "Indie Creator — selected work",
                               "projects": [
                                 {
                                   "slug": "signal-system",
-                                  "summary": "A decision workspace that turns complex operational evidence into clear next actions.",
+                                  "summary": "Indie Creator turns complex operational evidence into clear next actions.",
                                   "title": "Signal System",
                                   "year": "2026"
                                 },
                                 {
                                   "slug": "field-atlas",
-                                  "summary": "A durable research archive built around observations, decisions, and outcomes.",
+                                  "summary": "A durable research archive connecting observations, decisions, and outcomes.",
                                   "title": "Field Atlas",
                                   "year": "2025"
                                 }
@@ -468,7 +661,7 @@
                             "componentType": "case-study",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "indie-creator-project-detail-content",
+                              "label": "indie-creator-project-detail-01-case-study",
                               "locked": false
                             },
                             "effects": [
@@ -479,13 +672,13 @@
                                 "options": {}
                               }
                             ],
-                            "id": "indie-creator-project-detail-content",
+                            "id": "indie-creator-project-detail-01-case-study",
                             "kind": "component",
                             "props": {
-                              "outcome": "The resulting workflow shortened investigation time and made recovery steps easier to review.",
+                              "outcome": "The new workflow shortened investigation time and made recovery steps easier to review.",
                               "sections": [
                                 {
-                                  "body": "Operators were moving between disconnected tools while time-sensitive decisions accumulated.",
+                                  "body": "Operators moved between disconnected tools while time-sensitive decisions accumulated.",
                                   "heading": "Context"
                                 },
                                 {
@@ -493,7 +686,7 @@
                                   "heading": "Approach"
                                 }
                               ],
-                              "summary": "The project began with a recurring question: how can a team understand the state of a system without losing the human decision?",
+                              "summary": "A decision workspace shaped around investigation, recovery, and learning.",
                               "title": "Indie Creator: Signal System"
                             },
                             "responsive": {
@@ -594,42 +787,43 @@
                           {
                             "bindings": {},
                             "children": {},
-                            "componentType": "contribution-heatmap",
+                            "componentType": "fluid-photo-gallery",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "indie-creator-gallery-content",
+                              "label": "indie-creator-gallery-01-fluid-photo-gallery",
                               "locked": false
                             },
                             "effects": [
                               {
                                 "enabled": true,
-                                "id": "scroll-reveal",
+                                "id": "image-distortion",
                                 "intensity": "medium",
                                 "options": {}
                               }
                             ],
-                            "id": "indie-creator-gallery-content",
+                            "id": "indie-creator-gallery-01-fluid-photo-gallery",
                             "kind": "component",
                             "props": {
-                              "heading": "Indie Creator — making rhythm",
-                              "summary": "A text-labeled view of experiments, releases, and documentation over time.",
-                              "weeks": [
+                              "heading": "Indie Creator — working fragments",
+                              "items": [
                                 {
-                                  "count": 4,
-                                  "id": "week-1",
-                                  "label": "Week one: 4 contributions"
+                                  "alt": "Systems map showing connected product modules",
+                                  "caption": "Mapping relationships before changing the interface.",
+                                  "height": 900,
+                                  "id": "map",
+                                  "src": "/personal-site/package-assets/task8/gallery-map.svg",
+                                  "width": 1200
                                 },
                                 {
-                                  "count": 7,
-                                  "id": "week-2",
-                                  "label": "Week two: 7 contributions"
-                                },
-                                {
-                                  "count": 5,
-                                  "id": "week-3",
-                                  "label": "Week three: 5 contributions"
+                                  "alt": "High fidelity interface prototype",
+                                  "caption": "Testing hierarchy through a working prototype.",
+                                  "height": 1200,
+                                  "id": "prototype",
+                                  "src": "/personal-site/package-assets/task8/gallery-prototype.svg",
+                                  "width": 960
                                 }
-                              ]
+                              ],
+                              "summary": "Material studies and interface experiments behind the finished work."
                             },
                             "responsive": {
                               "columns": {
@@ -732,7 +926,7 @@
                             "componentType": "note-list",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "indie-creator-notes-content",
+                              "label": "indie-creator-notes-01-note-list",
                               "locked": false
                             },
                             "effects": [
@@ -743,7 +937,7 @@
                                 "options": {}
                               }
                             ],
-                            "id": "indie-creator-notes-content",
+                            "id": "indie-creator-notes-01-note-list",
                             "kind": "component",
                             "props": {
                               "heading": "Indie Creator — field notes",
@@ -756,7 +950,7 @@
                                 },
                                 {
                                   "date": "2026-05-02",
-                                  "excerpt": "Reusable foundations can preserve, rather than erase, a product point of view.",
+                                  "excerpt": "Reusable foundations can preserve a product point of view.",
                                   "slug": "systems-with-character",
                                   "title": "Systems with character"
                                 }
@@ -860,21 +1054,59 @@
                           {
                             "bindings": {},
                             "children": {},
-                            "componentType": "skill-constellation",
+                            "componentType": "profile-summary",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "indie-creator-about-content",
+                              "label": "indie-creator-about-01-profile-summary",
                               "locked": false
                             },
                             "effects": [
                               {
                                 "enabled": true,
-                                "id": "spotlight-surface",
+                                "id": "scroll-reveal",
                                 "intensity": "medium",
                                 "options": {}
                               }
                             ],
-                            "id": "indie-creator-about-content",
+                            "id": "indie-creator-about-01-profile-summary",
+                            "kind": "component",
+                            "props": {
+                              "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                              "avatarAlt": "Portrait illustration for Indie Creator",
+                              "name": "Indie Creator",
+                              "role": "Design engineer and systems maker",
+                              "summary": "I connect strategy, interaction design, and implementation to make difficult tools feel direct."
+                            },
+                            "responsive": {
+                              "columns": {
+                                "base": 1,
+                                "desktop": 3,
+                                "tablet": 2
+                              }
+                            },
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {},
+                            "componentType": "skill-constellation",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "indie-creator-about-02-skill-constellation",
+                              "locked": false
+                            },
+                            "effects": [
+                              {
+                                "enabled": true,
+                                "id": "magnetic-pointer",
+                                "intensity": "medium",
+                                "options": {}
+                              }
+                            ],
+                            "id": "indie-creator-about-02-skill-constellation",
                             "kind": "component",
                             "props": {
                               "heading": "Indie Creator — connected practice",
@@ -998,18 +1230,18 @@
                             "componentType": "contact-panel",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "indie-creator-contact-content",
+                              "label": "indie-creator-contact-01-contact-panel",
                               "locked": false
                             },
                             "effects": [
                               {
                                 "enabled": true,
-                                "id": "scroll-reveal",
+                                "id": "magnetic-pointer",
                                 "intensity": "medium",
                                 "options": {}
                               }
                             ],
-                            "id": "indie-creator-contact-content",
+                            "id": "indie-creator-contact-01-contact-panel",
                             "kind": "component",
                             "props": {
                               "heading": "Work with Indie Creator",
@@ -1106,14 +1338,18 @@
         "title": "Contact"
       }
     ],
-    "projectId": "official-source-indie-creator-project",
+    "projectId": "indie-creator-project-source",
     "revision": 0,
     "schemaVersion": 1,
     "templatePackageId": "personal-site"
   },
   "effects": [
+    "kinetic-heading",
     "scroll-reveal",
-    "spotlight-surface"
+    "spotlight-surface",
+    "magnetic-pointer",
+    "depth-tilt",
+    "image-distortion"
   ],
   "id": "official-template-03-indie-creator",
   "name": "Indie Creator",

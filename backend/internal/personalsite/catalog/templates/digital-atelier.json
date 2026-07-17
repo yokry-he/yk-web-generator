@@ -1,17 +1,21 @@
 {
   "componentTypes": [
-    "note-list",
+    "scene-hero-3d",
+    "profile-summary",
+    "horizontal-case-gallery",
     "resume-timeline",
-    "project-list",
+    "skill-constellation",
+    "bento-project-grid",
     "case-study",
-    "contribution-heatmap",
-    "site-footer",
-    "skill-matrix",
+    "fluid-photo-gallery",
+    "media-gallery",
+    "note-list",
+    "interactive-career-timeline",
     "contact-panel"
   ],
   "cover": {
     "alt": "Digital Atelier template composition preview",
-    "componentType": "note-list",
+    "componentType": "scene-hero-3d",
     "kind": "component"
   },
   "defaultPresetId": "design-engineer",
@@ -50,7 +54,7 @@
         "mono": "JetBrains Mono, monospace"
       }
     },
-    "id": "official-source-digital-atelier-document",
+    "id": "digital-atelier-document-source",
     "pages": [
       {
         "id": "digital-atelier-home-page",
@@ -74,38 +78,39 @@
                                 {
                                   "bindings": {},
                                   "children": {},
-                                  "componentType": "note-list",
+                                  "componentType": "scene-hero-3d",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "digital-atelier-home-content",
+                                    "label": "digital-atelier-home-01-scene-hero-3d",
                                     "locked": false
                                   },
                                   "effects": [
                                     {
                                       "enabled": true,
-                                      "id": "scroll-reveal",
+                                      "id": "particle-field",
                                       "intensity": "medium",
                                       "options": {}
                                     }
                                   ],
-                                  "id": "digital-atelier-home-content",
+                                  "id": "digital-atelier-home-01-scene-hero-3d",
                                   "kind": "component",
                                   "props": {
-                                    "heading": "Digital Atelier — field notes",
-                                    "notes": [
+                                    "heading": "Digital Atelier works across connected disciplines",
+                                    "hotspots": [
                                       {
-                                        "date": "2026-06-18",
-                                        "excerpt": "Reliable products make the next safe action visible before urgency arrives.",
-                                        "slug": "designing-for-recovery",
-                                        "title": "Designing for recovery"
+                                        "detail": "Finding the decision behind the request.",
+                                        "id": "research",
+                                        "label": "Research"
                                       },
                                       {
-                                        "date": "2026-05-02",
-                                        "excerpt": "Reusable foundations can preserve, rather than erase, a product point of view.",
-                                        "slug": "systems-with-character",
-                                        "title": "Systems with character"
+                                        "detail": "Making useful patterns reusable.",
+                                        "id": "systems",
+                                        "label": "Systems"
                                       }
-                                    ]
+                                    ],
+                                    "poster": "/personal-site/package-assets/task8/hero-scene.svg",
+                                    "posterAlt": "Layered spatial grid connecting research, systems, and craft",
+                                    "summary": "An accessible poster explains the practice before any optional scene enhancement loads."
                                   },
                                   "responsive": {
                                     "columns": {
@@ -124,11 +129,147 @@
                             "componentType": "layout.container",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "digital-atelier-home-container",
+                              "label": "digital-atelier-home-cell-01",
                               "locked": false
                             },
                             "effects": [],
-                            "id": "digital-atelier-home-container",
+                            "id": "digital-atelier-home-cell-01",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "profile-summary",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-home-02-profile-summary",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-home-02-profile-summary",
+                                  "kind": "component",
+                                  "props": {
+                                    "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                                    "avatarAlt": "Portrait illustration for Digital Atelier",
+                                    "name": "Digital Atelier",
+                                    "role": "Design engineer and systems maker",
+                                    "summary": "I connect strategy, interaction design, and implementation to make difficult tools feel direct."
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-home-cell-02",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-home-cell-02",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "horizontal-case-gallery",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-home-03-horizontal-case-gallery",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-home-03-horizontal-case-gallery",
+                                  "kind": "component",
+                                  "props": {
+                                    "cases": [
+                                      {
+                                        "id": "signal",
+                                        "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                        "imageAlt": "Signal System interface map",
+                                        "slug": "signal-system",
+                                        "summary": "Digital Atelier turns complex operational evidence into clear next actions.",
+                                        "title": "Signal System",
+                                        "year": "2026"
+                                      },
+                                      {
+                                        "id": "atlas",
+                                        "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                        "imageAlt": "Field Atlas research workspace",
+                                        "slug": "field-atlas",
+                                        "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                        "title": "Field Atlas",
+                                        "year": "2025"
+                                      }
+                                    ],
+                                    "heading": "Digital Atelier — case studies"
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-home-cell-03",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-home-cell-03",
                             "kind": "container",
                             "props": {},
                             "responsive": {},
@@ -152,7 +293,7 @@
                       "responsive": {
                         "columns": {
                           "base": 1,
-                          "desktop": 2,
+                          "desktop": 3,
                           "tablet": 2
                         }
                       },
@@ -236,7 +377,7 @@
                                   "componentType": "resume-timeline",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "digital-atelier-resume-content",
+                                    "label": "digital-atelier-resume-01-resume-timeline",
                                     "locked": false
                                   },
                                   "effects": [
@@ -247,7 +388,7 @@
                                       "options": {}
                                     }
                                   ],
-                                  "id": "digital-atelier-resume-content",
+                                  "id": "digital-atelier-resume-01-resume-timeline",
                                   "kind": "component",
                                   "props": {
                                     "entries": [
@@ -285,11 +426,85 @@
                             "componentType": "layout.container",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "digital-atelier-resume-container",
+                              "label": "digital-atelier-resume-cell-01",
                               "locked": false
                             },
                             "effects": [],
-                            "id": "digital-atelier-resume-container",
+                            "id": "digital-atelier-resume-cell-01",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "skill-constellation",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-resume-02-skill-constellation",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "magnetic-pointer",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-resume-02-skill-constellation",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Digital Atelier — connected practice",
+                                    "skills": [
+                                      {
+                                        "group": "Direction",
+                                        "id": "strategy",
+                                        "name": "Product strategy"
+                                      },
+                                      {
+                                        "group": "Structure",
+                                        "id": "systems",
+                                        "name": "Design systems"
+                                      },
+                                      {
+                                        "group": "Delivery",
+                                        "id": "craft",
+                                        "name": "Frontend craft"
+                                      }
+                                    ],
+                                    "summary": "Strategy, systems, and craft reinforce each other throughout the work."
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-resume-cell-02",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-resume-cell-02",
                             "kind": "container",
                             "props": {},
                             "responsive": {},
@@ -313,7 +528,7 @@
                       "responsive": {
                         "columns": {
                           "base": 1,
-                          "desktop": 2,
+                          "desktop": 3,
                           "tablet": 2
                         }
                       },
@@ -394,10 +609,10 @@
                                 {
                                   "bindings": {},
                                   "children": {},
-                                  "componentType": "project-list",
+                                  "componentType": "horizontal-case-gallery",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "digital-atelier-projects-content",
+                                    "label": "digital-atelier-projects-01-horizontal-case-gallery",
                                     "locked": false
                                   },
                                   "effects": [
@@ -408,20 +623,102 @@
                                       "options": {}
                                     }
                                   ],
-                                  "id": "digital-atelier-projects-content",
+                                  "id": "digital-atelier-projects-01-horizontal-case-gallery",
                                   "kind": "component",
                                   "props": {
-                                    "heading": "Digital Atelier — selected work",
-                                    "projects": [
+                                    "cases": [
                                       {
+                                        "id": "signal",
+                                        "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                        "imageAlt": "Signal System interface map",
                                         "slug": "signal-system",
-                                        "summary": "A decision workspace that turns complex operational evidence into clear next actions.",
+                                        "summary": "Digital Atelier turns complex operational evidence into clear next actions.",
                                         "title": "Signal System",
                                         "year": "2026"
                                       },
                                       {
+                                        "id": "atlas",
+                                        "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                        "imageAlt": "Field Atlas research workspace",
                                         "slug": "field-atlas",
-                                        "summary": "A durable research archive built around observations, decisions, and outcomes.",
+                                        "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                        "title": "Field Atlas",
+                                        "year": "2025"
+                                      }
+                                    ],
+                                    "heading": "Digital Atelier — case studies"
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-projects-cell-01",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-projects-cell-01",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "bento-project-grid",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-projects-02-bento-project-grid",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "spotlight-surface",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-projects-02-bento-project-grid",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Digital Atelier — project index",
+                                    "projects": [
+                                      {
+                                        "id": "signal",
+                                        "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                        "imageAlt": "Signal System interface map",
+                                        "slug": "signal-system",
+                                        "summary": "Digital Atelier turns complex operational evidence into clear next actions.",
+                                        "title": "Signal System",
+                                        "year": "2026"
+                                      },
+                                      {
+                                        "id": "atlas",
+                                        "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                        "imageAlt": "Field Atlas research workspace",
+                                        "slug": "field-atlas",
+                                        "summary": "A durable research archive connecting observations, decisions, and outcomes.",
                                         "title": "Field Atlas",
                                         "year": "2025"
                                       }
@@ -444,11 +741,11 @@
                             "componentType": "layout.container",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "digital-atelier-projects-container",
+                              "label": "digital-atelier-projects-cell-02",
                               "locked": false
                             },
                             "effects": [],
-                            "id": "digital-atelier-projects-container",
+                            "id": "digital-atelier-projects-cell-02",
                             "kind": "container",
                             "props": {},
                             "responsive": {},
@@ -472,7 +769,7 @@
                       "responsive": {
                         "columns": {
                           "base": 1,
-                          "desktop": 2,
+                          "desktop": 3,
                           "tablet": 2
                         }
                       },
@@ -556,7 +853,7 @@
                                   "componentType": "case-study",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "digital-atelier-project-detail-content",
+                                    "label": "digital-atelier-project-detail-01-case-study",
                                     "locked": false
                                   },
                                   "effects": [
@@ -567,13 +864,13 @@
                                       "options": {}
                                     }
                                   ],
-                                  "id": "digital-atelier-project-detail-content",
+                                  "id": "digital-atelier-project-detail-01-case-study",
                                   "kind": "component",
                                   "props": {
-                                    "outcome": "The resulting workflow shortened investigation time and made recovery steps easier to review.",
+                                    "outcome": "The new workflow shortened investigation time and made recovery steps easier to review.",
                                     "sections": [
                                       {
-                                        "body": "Operators were moving between disconnected tools while time-sensitive decisions accumulated.",
+                                        "body": "Operators moved between disconnected tools while time-sensitive decisions accumulated.",
                                         "heading": "Context"
                                       },
                                       {
@@ -581,7 +878,7 @@
                                         "heading": "Approach"
                                       }
                                     ],
-                                    "summary": "The project began with a recurring question: how can a team understand the state of a system without losing the human decision?",
+                                    "summary": "A decision workspace shaped around investigation, recovery, and learning.",
                                     "title": "Digital Atelier: Signal System"
                                   },
                                   "responsive": {
@@ -601,11 +898,11 @@
                             "componentType": "layout.container",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "digital-atelier-project-detail-container",
+                              "label": "digital-atelier-project-detail-cell-01",
                               "locked": false
                             },
                             "effects": [],
-                            "id": "digital-atelier-project-detail-container",
+                            "id": "digital-atelier-project-detail-cell-01",
                             "kind": "container",
                             "props": {},
                             "responsive": {},
@@ -629,7 +926,7 @@
                       "responsive": {
                         "columns": {
                           "base": 1,
-                          "desktop": 2,
+                          "desktop": 3,
                           "tablet": 2
                         }
                       },
@@ -710,40 +1007,111 @@
                                 {
                                   "bindings": {},
                                   "children": {},
-                                  "componentType": "contribution-heatmap",
+                                  "componentType": "fluid-photo-gallery",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "digital-atelier-gallery-content",
+                                    "label": "digital-atelier-gallery-01-fluid-photo-gallery",
                                     "locked": false
                                   },
                                   "effects": [
                                     {
                                       "enabled": true,
-                                      "id": "scroll-reveal",
+                                      "id": "image-distortion",
                                       "intensity": "medium",
                                       "options": {}
                                     }
                                   ],
-                                  "id": "digital-atelier-gallery-content",
+                                  "id": "digital-atelier-gallery-01-fluid-photo-gallery",
                                   "kind": "component",
                                   "props": {
-                                    "heading": "Digital Atelier — making rhythm",
-                                    "summary": "A text-labeled view of experiments, releases, and documentation over time.",
-                                    "weeks": [
+                                    "heading": "Digital Atelier — working fragments",
+                                    "items": [
                                       {
-                                        "count": 4,
-                                        "id": "week-1",
-                                        "label": "Week one: 4 contributions"
+                                        "alt": "Systems map showing connected product modules",
+                                        "caption": "Mapping relationships before changing the interface.",
+                                        "height": 900,
+                                        "id": "map",
+                                        "src": "/personal-site/package-assets/task8/gallery-map.svg",
+                                        "width": 1200
                                       },
                                       {
-                                        "count": 7,
-                                        "id": "week-2",
-                                        "label": "Week two: 7 contributions"
+                                        "alt": "High fidelity interface prototype",
+                                        "caption": "Testing hierarchy through a working prototype.",
+                                        "height": 1200,
+                                        "id": "prototype",
+                                        "src": "/personal-site/package-assets/task8/gallery-prototype.svg",
+                                        "width": 960
+                                      }
+                                    ],
+                                    "summary": "Material studies and interface experiments behind the finished work."
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-gallery-cell-01",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-gallery-cell-01",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "media-gallery",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-gallery-02-media-gallery",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "image-distortion",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-gallery-02-media-gallery",
+                                  "kind": "component",
+                                  "props": {
+                                    "heading": "Digital Atelier — process gallery",
+                                    "items": [
+                                      {
+                                        "alt": "A systems map connecting research, decisions, and delivery",
+                                        "caption": "Mapping relationships before changing the interface.",
+                                        "id": "map",
+                                        "src": "/personal-site/package-assets/task8/gallery-map.svg"
                                       },
                                       {
-                                        "count": 5,
-                                        "id": "week-3",
-                                        "label": "Week three: 5 contributions"
+                                        "alt": "A high fidelity product prototype",
+                                        "caption": "Testing hierarchy with a working prototype.",
+                                        "id": "prototype",
+                                        "src": "/personal-site/package-assets/task8/gallery-prototype.svg"
                                       }
                                     ]
                                   },
@@ -764,11 +1132,11 @@
                             "componentType": "layout.container",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "digital-atelier-gallery-container",
+                              "label": "digital-atelier-gallery-cell-02",
                               "locked": false
                             },
                             "effects": [],
-                            "id": "digital-atelier-gallery-container",
+                            "id": "digital-atelier-gallery-cell-02",
                             "kind": "container",
                             "props": {},
                             "responsive": {},
@@ -792,7 +1160,7 @@
                       "responsive": {
                         "columns": {
                           "base": 1,
-                          "desktop": 2,
+                          "desktop": 3,
                           "tablet": 2
                         }
                       },
@@ -873,10 +1241,10 @@
                                 {
                                   "bindings": {},
                                   "children": {},
-                                  "componentType": "site-footer",
+                                  "componentType": "note-list",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "digital-atelier-notes-content",
+                                    "label": "digital-atelier-notes-01-note-list",
                                     "locked": false
                                   },
                                   "effects": [
@@ -887,18 +1255,22 @@
                                       "options": {}
                                     }
                                   ],
-                                  "id": "digital-atelier-notes-content",
+                                  "id": "digital-atelier-notes-01-note-list",
                                   "kind": "component",
                                   "props": {
-                                    "copyright": "© 2026 Digital Atelier.",
-                                    "links": [
+                                    "heading": "Digital Atelier — field notes",
+                                    "notes": [
                                       {
-                                        "label": "Notes",
-                                        "to": "/notes"
+                                        "date": "2026-06-18",
+                                        "excerpt": "Reliable products make the next safe action visible before urgency arrives.",
+                                        "slug": "designing-for-recovery",
+                                        "title": "Designing for recovery"
                                       },
                                       {
-                                        "label": "Contact",
-                                        "to": "/contact"
+                                        "date": "2026-05-02",
+                                        "excerpt": "Reusable foundations can preserve a product point of view.",
+                                        "slug": "systems-with-character",
+                                        "title": "Systems with character"
                                       }
                                     ]
                                   },
@@ -919,11 +1291,11 @@
                             "componentType": "layout.container",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "digital-atelier-notes-container",
+                              "label": "digital-atelier-notes-cell-01",
                               "locked": false
                             },
                             "effects": [],
-                            "id": "digital-atelier-notes-container",
+                            "id": "digital-atelier-notes-cell-01",
                             "kind": "container",
                             "props": {},
                             "responsive": {},
@@ -947,7 +1319,7 @@
                       "responsive": {
                         "columns": {
                           "base": 1,
-                          "desktop": 2,
+                          "desktop": 3,
                           "tablet": 2
                         }
                       },
@@ -1028,10 +1400,10 @@
                                 {
                                   "bindings": {},
                                   "children": {},
-                                  "componentType": "skill-matrix",
+                                  "componentType": "profile-summary",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "digital-atelier-about-content",
+                                    "label": "digital-atelier-about-01-profile-summary",
                                     "locked": false
                                   },
                                   "effects": [
@@ -1042,28 +1414,14 @@
                                       "options": {}
                                     }
                                   ],
-                                  "id": "digital-atelier-about-content",
+                                  "id": "digital-atelier-about-01-profile-summary",
                                   "kind": "component",
                                   "props": {
-                                    "groups": [
-                                      {
-                                        "name": "Direction",
-                                        "skills": [
-                                          "Product strategy",
-                                          "Research synthesis",
-                                          "Systems framing"
-                                        ]
-                                      },
-                                      {
-                                        "name": "Delivery",
-                                        "skills": [
-                                          "Vue and TypeScript",
-                                          "Prototyping",
-                                          "Accessibility"
-                                        ]
-                                      }
-                                    ],
-                                    "heading": "Digital Atelier — capabilities"
+                                    "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                                    "avatarAlt": "Portrait illustration for Digital Atelier",
+                                    "name": "Digital Atelier",
+                                    "role": "Design engineer and systems maker",
+                                    "summary": "I connect strategy, interaction design, and implementation to make difficult tools feel direct."
                                   },
                                   "responsive": {
                                     "columns": {
@@ -1082,11 +1440,83 @@
                             "componentType": "layout.container",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "digital-atelier-about-container",
+                              "label": "digital-atelier-about-cell-01",
                               "locked": false
                             },
                             "effects": [],
-                            "id": "digital-atelier-about-container",
+                            "id": "digital-atelier-about-cell-01",
+                            "kind": "container",
+                            "props": {},
+                            "responsive": {},
+                            "styles": {},
+                            "visibility": {
+                              "base": true
+                            }
+                          },
+                          {
+                            "bindings": {},
+                            "children": {
+                              "default": [
+                                {
+                                  "bindings": {},
+                                  "children": {},
+                                  "componentType": "interactive-career-timeline",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "digital-atelier-about-02-interactive-career-timeline",
+                                    "locked": false
+                                  },
+                                  "effects": [
+                                    {
+                                      "enabled": true,
+                                      "id": "scroll-reveal",
+                                      "intensity": "medium",
+                                      "options": {}
+                                    }
+                                  ],
+                                  "id": "digital-atelier-about-02-interactive-career-timeline",
+                                  "kind": "component",
+                                  "props": {
+                                    "entries": [
+                                      {
+                                        "company": "Studio practice",
+                                        "id": "practice",
+                                        "period": "2024—Now",
+                                        "role": "Independent creator",
+                                        "summary": "Shipping focused products and publishing the decisions behind them."
+                                      },
+                                      {
+                                        "company": "Platform team",
+                                        "id": "platform",
+                                        "period": "2020—2024",
+                                        "role": "Design engineer",
+                                        "summary": "Connected product design, frontend architecture, and accessibility."
+                                      }
+                                    ],
+                                    "heading": "Digital Atelier — path"
+                                  },
+                                  "responsive": {
+                                    "columns": {
+                                      "base": 1,
+                                      "desktop": 3,
+                                      "tablet": 2
+                                    }
+                                  },
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                }
+                              ]
+                            },
+                            "componentType": "layout.container",
+                            "componentVersion": 1,
+                            "editor": {
+                              "label": "digital-atelier-about-cell-02",
+                              "locked": false
+                            },
+                            "effects": [],
+                            "id": "digital-atelier-about-cell-02",
                             "kind": "container",
                             "props": {},
                             "responsive": {},
@@ -1110,7 +1540,7 @@
                       "responsive": {
                         "columns": {
                           "base": 1,
-                          "desktop": 2,
+                          "desktop": 3,
                           "tablet": 2
                         }
                       },
@@ -1194,18 +1624,18 @@
                                   "componentType": "contact-panel",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "digital-atelier-contact-content",
+                                    "label": "digital-atelier-contact-01-contact-panel",
                                     "locked": false
                                   },
                                   "effects": [
                                     {
                                       "enabled": true,
-                                      "id": "scroll-reveal",
+                                      "id": "magnetic-pointer",
                                       "intensity": "medium",
                                       "options": {}
                                     }
                                   ],
-                                  "id": "digital-atelier-contact-content",
+                                  "id": "digital-atelier-contact-01-contact-panel",
                                   "kind": "component",
                                   "props": {
                                     "heading": "Work with Digital Atelier",
@@ -1238,11 +1668,11 @@
                             "componentType": "layout.container",
                             "componentVersion": 1,
                             "editor": {
-                              "label": "digital-atelier-contact-container",
+                              "label": "digital-atelier-contact-cell-01",
                               "locked": false
                             },
                             "effects": [],
-                            "id": "digital-atelier-contact-container",
+                            "id": "digital-atelier-contact-cell-01",
                             "kind": "container",
                             "props": {},
                             "responsive": {},
@@ -1266,7 +1696,7 @@
                       "responsive": {
                         "columns": {
                           "base": 1,
-                          "desktop": 2,
+                          "desktop": 3,
                           "tablet": 2
                         }
                       },
@@ -1326,13 +1756,17 @@
         "title": "Contact"
       }
     ],
-    "projectId": "official-source-digital-atelier-project",
+    "projectId": "digital-atelier-project-source",
     "revision": 0,
     "schemaVersion": 1,
     "templatePackageId": "personal-site"
   },
   "effects": [
-    "scroll-reveal"
+    "particle-field",
+    "scroll-reveal",
+    "magnetic-pointer",
+    "spotlight-surface",
+    "image-distortion"
   ],
   "id": "official-template-04-digital-atelier",
   "name": "Digital Atelier",

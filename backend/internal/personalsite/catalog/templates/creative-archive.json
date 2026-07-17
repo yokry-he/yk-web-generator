@@ -1,17 +1,20 @@
 {
   "componentTypes": [
-    "skill-matrix",
+    "scene-hero-3d",
+    "profile-summary",
+    "project-wall-3d",
     "resume-timeline",
-    "project-list",
-    "case-study",
-    "contribution-heatmap",
-    "note-list",
     "skill-constellation",
+    "horizontal-case-gallery",
+    "case-study",
+    "fluid-photo-gallery",
+    "note-list",
+    "skill-matrix",
     "contact-panel"
   ],
   "cover": {
     "alt": "Creative Archive template composition preview",
-    "componentType": "skill-matrix",
+    "componentType": "scene-hero-3d",
     "kind": "component"
   },
   "defaultPresetId": "indie-maker",
@@ -50,7 +53,7 @@
         "mono": "JetBrains Mono, monospace"
       }
     },
-    "id": "official-source-creative-archive-document",
+    "id": "creative-archive-document-source",
     "pages": [
       {
         "id": "creative-archive-home-page",
@@ -78,42 +81,39 @@
                                       {
                                         "bindings": {},
                                         "children": {},
-                                        "componentType": "skill-matrix",
+                                        "componentType": "scene-hero-3d",
                                         "componentVersion": 1,
                                         "editor": {
-                                          "label": "creative-archive-home-content",
+                                          "label": "creative-archive-home-01-scene-hero-3d",
                                           "locked": false
                                         },
                                         "effects": [
                                           {
                                             "enabled": true,
-                                            "id": "scroll-reveal",
+                                            "id": "particle-field",
                                             "intensity": "medium",
                                             "options": {}
                                           }
                                         ],
-                                        "id": "creative-archive-home-content",
+                                        "id": "creative-archive-home-01-scene-hero-3d",
                                         "kind": "component",
                                         "props": {
-                                          "groups": [
+                                          "heading": "Creative Archive works across connected disciplines",
+                                          "hotspots": [
                                             {
-                                              "name": "Direction",
-                                              "skills": [
-                                                "Product strategy",
-                                                "Research synthesis",
-                                                "Systems framing"
-                                              ]
+                                              "detail": "Finding the decision behind the request.",
+                                              "id": "research",
+                                              "label": "Research"
                                             },
                                             {
-                                              "name": "Delivery",
-                                              "skills": [
-                                                "Vue and TypeScript",
-                                                "Prototyping",
-                                                "Accessibility"
-                                              ]
+                                              "detail": "Making useful patterns reusable.",
+                                              "id": "systems",
+                                              "label": "Systems"
                                             }
                                           ],
-                                          "heading": "Creative Archive — capabilities"
+                                          "poster": "/personal-site/package-assets/task8/hero-scene.svg",
+                                          "posterAlt": "Layered spatial grid connecting research, systems, and craft",
+                                          "summary": "An accessible poster explains the practice before any optional scene enhancement loads."
                                         },
                                         "responsive": {
                                           "columns": {
@@ -132,11 +132,147 @@
                                   "componentType": "layout.container",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "creative-archive-home-container",
+                                    "label": "creative-archive-home-cell-01",
                                     "locked": false
                                   },
                                   "effects": [],
-                                  "id": "creative-archive-home-container",
+                                  "id": "creative-archive-home-cell-01",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                },
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "profile-summary",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-home-02-profile-summary",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "scroll-reveal",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-home-02-profile-summary",
+                                        "kind": "component",
+                                        "props": {
+                                          "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                                          "avatarAlt": "Portrait illustration for Creative Archive",
+                                          "name": "Creative Archive",
+                                          "role": "Design engineer and systems maker",
+                                          "summary": "I connect strategy, interaction design, and implementation to make difficult tools feel direct."
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-home-cell-02",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-home-cell-02",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                },
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "project-wall-3d",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-home-03-project-wall-3d",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "project-orbit",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-home-03-project-wall-3d",
+                                        "kind": "component",
+                                        "props": {
+                                          "heading": "Creative Archive — project wall",
+                                          "projects": [
+                                            {
+                                              "id": "signal",
+                                              "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                              "imageAlt": "Signal System interface map",
+                                              "slug": "signal-system",
+                                              "summary": "Creative Archive turns complex operational evidence into clear next actions.",
+                                              "title": "Signal System",
+                                              "year": "2026"
+                                            },
+                                            {
+                                              "id": "atlas",
+                                              "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                              "imageAlt": "Field Atlas research workspace",
+                                              "slug": "field-atlas",
+                                              "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                              "title": "Field Atlas",
+                                              "year": "2025"
+                                            }
+                                          ]
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-home-cell-03",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-home-cell-03",
                                   "kind": "container",
                                   "props": {},
                                   "responsive": {},
@@ -260,7 +396,7 @@
                                         "componentType": "resume-timeline",
                                         "componentVersion": 1,
                                         "editor": {
-                                          "label": "creative-archive-resume-content",
+                                          "label": "creative-archive-resume-01-resume-timeline",
                                           "locked": false
                                         },
                                         "effects": [
@@ -271,7 +407,7 @@
                                             "options": {}
                                           }
                                         ],
-                                        "id": "creative-archive-resume-content",
+                                        "id": "creative-archive-resume-01-resume-timeline",
                                         "kind": "component",
                                         "props": {
                                           "entries": [
@@ -309,11 +445,85 @@
                                   "componentType": "layout.container",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "creative-archive-resume-container",
+                                    "label": "creative-archive-resume-cell-01",
                                     "locked": false
                                   },
                                   "effects": [],
-                                  "id": "creative-archive-resume-container",
+                                  "id": "creative-archive-resume-cell-01",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                },
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "skill-constellation",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-resume-02-skill-constellation",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "magnetic-pointer",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-resume-02-skill-constellation",
+                                        "kind": "component",
+                                        "props": {
+                                          "heading": "Creative Archive — connected practice",
+                                          "skills": [
+                                            {
+                                              "group": "Direction",
+                                              "id": "strategy",
+                                              "name": "Product strategy"
+                                            },
+                                            {
+                                              "group": "Structure",
+                                              "id": "systems",
+                                              "name": "Design systems"
+                                            },
+                                            {
+                                              "group": "Delivery",
+                                              "id": "craft",
+                                              "name": "Frontend craft"
+                                            }
+                                          ],
+                                          "summary": "Strategy, systems, and craft reinforce each other throughout the work."
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-resume-cell-02",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-resume-cell-02",
                                   "kind": "container",
                                   "props": {},
                                   "responsive": {},
@@ -434,34 +644,40 @@
                                       {
                                         "bindings": {},
                                         "children": {},
-                                        "componentType": "project-list",
+                                        "componentType": "project-wall-3d",
                                         "componentVersion": 1,
                                         "editor": {
-                                          "label": "creative-archive-projects-content",
+                                          "label": "creative-archive-projects-01-project-wall-3d",
                                           "locked": false
                                         },
                                         "effects": [
                                           {
                                             "enabled": true,
-                                            "id": "scroll-reveal",
+                                            "id": "project-orbit",
                                             "intensity": "medium",
                                             "options": {}
                                           }
                                         ],
-                                        "id": "creative-archive-projects-content",
+                                        "id": "creative-archive-projects-01-project-wall-3d",
                                         "kind": "component",
                                         "props": {
-                                          "heading": "Creative Archive — selected work",
+                                          "heading": "Creative Archive — project wall",
                                           "projects": [
                                             {
+                                              "id": "signal",
+                                              "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                              "imageAlt": "Signal System interface map",
                                               "slug": "signal-system",
-                                              "summary": "A decision workspace that turns complex operational evidence into clear next actions.",
+                                              "summary": "Creative Archive turns complex operational evidence into clear next actions.",
                                               "title": "Signal System",
                                               "year": "2026"
                                             },
                                             {
+                                              "id": "atlas",
+                                              "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                              "imageAlt": "Field Atlas research workspace",
                                               "slug": "field-atlas",
-                                              "summary": "A durable research archive built around observations, decisions, and outcomes.",
+                                              "summary": "A durable research archive connecting observations, decisions, and outcomes.",
                                               "title": "Field Atlas",
                                               "year": "2025"
                                             }
@@ -484,11 +700,87 @@
                                   "componentType": "layout.container",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "creative-archive-projects-container",
+                                    "label": "creative-archive-projects-cell-01",
                                     "locked": false
                                   },
                                   "effects": [],
-                                  "id": "creative-archive-projects-container",
+                                  "id": "creative-archive-projects-cell-01",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                },
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "horizontal-case-gallery",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-projects-02-horizontal-case-gallery",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "scroll-reveal",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-projects-02-horizontal-case-gallery",
+                                        "kind": "component",
+                                        "props": {
+                                          "cases": [
+                                            {
+                                              "id": "signal",
+                                              "image": "/personal-site/package-assets/task8/project-signal.svg",
+                                              "imageAlt": "Signal System interface map",
+                                              "slug": "signal-system",
+                                              "summary": "Creative Archive turns complex operational evidence into clear next actions.",
+                                              "title": "Signal System",
+                                              "year": "2026"
+                                            },
+                                            {
+                                              "id": "atlas",
+                                              "image": "/personal-site/package-assets/task8/project-atlas.svg",
+                                              "imageAlt": "Field Atlas research workspace",
+                                              "slug": "field-atlas",
+                                              "summary": "A durable research archive connecting observations, decisions, and outcomes.",
+                                              "title": "Field Atlas",
+                                              "year": "2025"
+                                            }
+                                          ],
+                                          "heading": "Creative Archive — case studies"
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-projects-cell-02",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-projects-cell-02",
                                   "kind": "container",
                                   "props": {},
                                   "responsive": {},
@@ -612,7 +904,7 @@
                                         "componentType": "case-study",
                                         "componentVersion": 1,
                                         "editor": {
-                                          "label": "creative-archive-project-detail-content",
+                                          "label": "creative-archive-project-detail-01-case-study",
                                           "locked": false
                                         },
                                         "effects": [
@@ -623,13 +915,13 @@
                                             "options": {}
                                           }
                                         ],
-                                        "id": "creative-archive-project-detail-content",
+                                        "id": "creative-archive-project-detail-01-case-study",
                                         "kind": "component",
                                         "props": {
-                                          "outcome": "The resulting workflow shortened investigation time and made recovery steps easier to review.",
+                                          "outcome": "The new workflow shortened investigation time and made recovery steps easier to review.",
                                           "sections": [
                                             {
-                                              "body": "Operators were moving between disconnected tools while time-sensitive decisions accumulated.",
+                                              "body": "Operators moved between disconnected tools while time-sensitive decisions accumulated.",
                                               "heading": "Context"
                                             },
                                             {
@@ -637,7 +929,7 @@
                                               "heading": "Approach"
                                             }
                                           ],
-                                          "summary": "The project began with a recurring question: how can a team understand the state of a system without losing the human decision?",
+                                          "summary": "A decision workspace shaped around investigation, recovery, and learning.",
                                           "title": "Creative Archive: Signal System"
                                         },
                                         "responsive": {
@@ -657,11 +949,11 @@
                                   "componentType": "layout.container",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "creative-archive-project-detail-container",
+                                    "label": "creative-archive-project-detail-cell-01",
                                     "locked": false
                                   },
                                   "effects": [],
-                                  "id": "creative-archive-project-detail-container",
+                                  "id": "creative-archive-project-detail-cell-01",
                                   "kind": "container",
                                   "props": {},
                                   "responsive": {},
@@ -782,42 +1074,43 @@
                                       {
                                         "bindings": {},
                                         "children": {},
-                                        "componentType": "contribution-heatmap",
+                                        "componentType": "fluid-photo-gallery",
                                         "componentVersion": 1,
                                         "editor": {
-                                          "label": "creative-archive-gallery-content",
+                                          "label": "creative-archive-gallery-01-fluid-photo-gallery",
                                           "locked": false
                                         },
                                         "effects": [
                                           {
                                             "enabled": true,
-                                            "id": "scroll-reveal",
+                                            "id": "image-distortion",
                                             "intensity": "medium",
                                             "options": {}
                                           }
                                         ],
-                                        "id": "creative-archive-gallery-content",
+                                        "id": "creative-archive-gallery-01-fluid-photo-gallery",
                                         "kind": "component",
                                         "props": {
-                                          "heading": "Creative Archive — making rhythm",
-                                          "summary": "A text-labeled view of experiments, releases, and documentation over time.",
-                                          "weeks": [
+                                          "heading": "Creative Archive — working fragments",
+                                          "items": [
                                             {
-                                              "count": 4,
-                                              "id": "week-1",
-                                              "label": "Week one: 4 contributions"
+                                              "alt": "Systems map showing connected product modules",
+                                              "caption": "Mapping relationships before changing the interface.",
+                                              "height": 900,
+                                              "id": "map",
+                                              "src": "/personal-site/package-assets/task8/gallery-map.svg",
+                                              "width": 1200
                                             },
                                             {
-                                              "count": 7,
-                                              "id": "week-2",
-                                              "label": "Week two: 7 contributions"
-                                            },
-                                            {
-                                              "count": 5,
-                                              "id": "week-3",
-                                              "label": "Week three: 5 contributions"
+                                              "alt": "High fidelity interface prototype",
+                                              "caption": "Testing hierarchy through a working prototype.",
+                                              "height": 1200,
+                                              "id": "prototype",
+                                              "src": "/personal-site/package-assets/task8/gallery-prototype.svg",
+                                              "width": 960
                                             }
-                                          ]
+                                          ],
+                                          "summary": "Material studies and interface experiments behind the finished work."
                                         },
                                         "responsive": {
                                           "columns": {
@@ -836,11 +1129,11 @@
                                   "componentType": "layout.container",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "creative-archive-gallery-container",
+                                    "label": "creative-archive-gallery-cell-01",
                                     "locked": false
                                   },
                                   "effects": [],
-                                  "id": "creative-archive-gallery-container",
+                                  "id": "creative-archive-gallery-cell-01",
                                   "kind": "container",
                                   "props": {},
                                   "responsive": {},
@@ -964,7 +1257,7 @@
                                         "componentType": "note-list",
                                         "componentVersion": 1,
                                         "editor": {
-                                          "label": "creative-archive-notes-content",
+                                          "label": "creative-archive-notes-01-note-list",
                                           "locked": false
                                         },
                                         "effects": [
@@ -975,7 +1268,7 @@
                                             "options": {}
                                           }
                                         ],
-                                        "id": "creative-archive-notes-content",
+                                        "id": "creative-archive-notes-01-note-list",
                                         "kind": "component",
                                         "props": {
                                           "heading": "Creative Archive — field notes",
@@ -988,7 +1281,7 @@
                                             },
                                             {
                                               "date": "2026-05-02",
-                                              "excerpt": "Reusable foundations can preserve, rather than erase, a product point of view.",
+                                              "excerpt": "Reusable foundations can preserve a product point of view.",
                                               "slug": "systems-with-character",
                                               "title": "Systems with character"
                                             }
@@ -1011,11 +1304,11 @@
                                   "componentType": "layout.container",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "creative-archive-notes-container",
+                                    "label": "creative-archive-notes-cell-01",
                                     "locked": false
                                   },
                                   "effects": [],
-                                  "id": "creative-archive-notes-container",
+                                  "id": "creative-archive-notes-cell-01",
                                   "kind": "container",
                                   "props": {},
                                   "responsive": {},
@@ -1136,42 +1429,28 @@
                                       {
                                         "bindings": {},
                                         "children": {},
-                                        "componentType": "skill-constellation",
+                                        "componentType": "profile-summary",
                                         "componentVersion": 1,
                                         "editor": {
-                                          "label": "creative-archive-about-content",
+                                          "label": "creative-archive-about-01-profile-summary",
                                           "locked": false
                                         },
                                         "effects": [
                                           {
                                             "enabled": true,
-                                            "id": "spotlight-surface",
+                                            "id": "scroll-reveal",
                                             "intensity": "medium",
                                             "options": {}
                                           }
                                         ],
-                                        "id": "creative-archive-about-content",
+                                        "id": "creative-archive-about-01-profile-summary",
                                         "kind": "component",
                                         "props": {
-                                          "heading": "Creative Archive — connected practice",
-                                          "skills": [
-                                            {
-                                              "group": "Direction",
-                                              "id": "strategy",
-                                              "name": "Product strategy"
-                                            },
-                                            {
-                                              "group": "Structure",
-                                              "id": "systems",
-                                              "name": "Design systems"
-                                            },
-                                            {
-                                              "group": "Delivery",
-                                              "id": "craft",
-                                              "name": "Frontend craft"
-                                            }
-                                          ],
-                                          "summary": "Strategy, systems, and craft reinforce each other throughout the work."
+                                          "avatar": "/personal-site/package-assets/task8/profile-portrait.svg",
+                                          "avatarAlt": "Portrait illustration for Creative Archive",
+                                          "name": "Creative Archive",
+                                          "role": "Design engineer and systems maker",
+                                          "summary": "I connect strategy, interaction design, and implementation to make difficult tools feel direct."
                                         },
                                         "responsive": {
                                           "columns": {
@@ -1190,11 +1469,157 @@
                                   "componentType": "layout.container",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "creative-archive-about-container",
+                                    "label": "creative-archive-about-cell-01",
                                     "locked": false
                                   },
                                   "effects": [],
-                                  "id": "creative-archive-about-container",
+                                  "id": "creative-archive-about-cell-01",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                },
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "resume-timeline",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-about-02-resume-timeline",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "scroll-reveal",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-about-02-resume-timeline",
+                                        "kind": "component",
+                                        "props": {
+                                          "entries": [
+                                            {
+                                              "company": "Independent practice",
+                                              "id": "current",
+                                              "period": "2023—Now",
+                                              "role": "Principal maker",
+                                              "summary": "Leading strategy, systems design, and implementation for ambitious digital products."
+                                            },
+                                            {
+                                              "company": "Northstar Studio",
+                                              "id": "previous",
+                                              "period": "2019—2023",
+                                              "role": "Product design engineer",
+                                              "summary": "Built accessible product foundations and reusable interaction systems."
+                                            }
+                                          ],
+                                          "heading": "Creative Archive — experience"
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-about-cell-02",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-about-cell-02",
+                                  "kind": "container",
+                                  "props": {},
+                                  "responsive": {},
+                                  "styles": {},
+                                  "visibility": {
+                                    "base": true
+                                  }
+                                },
+                                {
+                                  "bindings": {},
+                                  "children": {
+                                    "default": [
+                                      {
+                                        "bindings": {},
+                                        "children": {},
+                                        "componentType": "skill-matrix",
+                                        "componentVersion": 1,
+                                        "editor": {
+                                          "label": "creative-archive-about-03-skill-matrix",
+                                          "locked": false
+                                        },
+                                        "effects": [
+                                          {
+                                            "enabled": true,
+                                            "id": "spotlight-surface",
+                                            "intensity": "medium",
+                                            "options": {}
+                                          }
+                                        ],
+                                        "id": "creative-archive-about-03-skill-matrix",
+                                        "kind": "component",
+                                        "props": {
+                                          "groups": [
+                                            {
+                                              "name": "Direction",
+                                              "skills": [
+                                                "Product strategy",
+                                                "Research synthesis",
+                                                "Systems framing"
+                                              ]
+                                            },
+                                            {
+                                              "name": "Delivery",
+                                              "skills": [
+                                                "Vue and TypeScript",
+                                                "Prototyping",
+                                                "Accessibility"
+                                              ]
+                                            }
+                                          ],
+                                          "heading": "Creative Archive — capabilities"
+                                        },
+                                        "responsive": {
+                                          "columns": {
+                                            "base": 1,
+                                            "desktop": 3,
+                                            "tablet": 2
+                                          }
+                                        },
+                                        "styles": {},
+                                        "visibility": {
+                                          "base": true
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "componentType": "layout.container",
+                                  "componentVersion": 1,
+                                  "editor": {
+                                    "label": "creative-archive-about-cell-03",
+                                    "locked": false
+                                  },
+                                  "effects": [],
+                                  "id": "creative-archive-about-cell-03",
                                   "kind": "container",
                                   "props": {},
                                   "responsive": {},
@@ -1318,18 +1743,18 @@
                                         "componentType": "contact-panel",
                                         "componentVersion": 1,
                                         "editor": {
-                                          "label": "creative-archive-contact-content",
+                                          "label": "creative-archive-contact-01-contact-panel",
                                           "locked": false
                                         },
                                         "effects": [
                                           {
                                             "enabled": true,
-                                            "id": "scroll-reveal",
+                                            "id": "magnetic-pointer",
                                             "intensity": "medium",
                                             "options": {}
                                           }
                                         ],
-                                        "id": "creative-archive-contact-content",
+                                        "id": "creative-archive-contact-01-contact-panel",
                                         "kind": "component",
                                         "props": {
                                           "heading": "Work with Creative Archive",
@@ -1362,11 +1787,11 @@
                                   "componentType": "layout.container",
                                   "componentVersion": 1,
                                   "editor": {
-                                    "label": "creative-archive-contact-container",
+                                    "label": "creative-archive-contact-cell-01",
                                     "locked": false
                                   },
                                   "effects": [],
-                                  "id": "creative-archive-contact-container",
+                                  "id": "creative-archive-contact-cell-01",
                                   "kind": "container",
                                   "props": {},
                                   "responsive": {},
@@ -1462,13 +1887,17 @@
         "title": "Contact"
       }
     ],
-    "projectId": "official-source-creative-archive-project",
+    "projectId": "creative-archive-project-source",
     "revision": 0,
     "schemaVersion": 1,
     "templatePackageId": "personal-site"
   },
   "effects": [
+    "particle-field",
     "scroll-reveal",
+    "project-orbit",
+    "magnetic-pointer",
+    "image-distortion",
     "spotlight-surface"
   ],
   "id": "official-template-06-creative-archive",
