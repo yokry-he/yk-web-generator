@@ -8,6 +8,7 @@ import {
   findBuilderNode,
   type PublicBuilderCommand,
 } from '../core/commands'
+import { builderT } from '../builderI18n'
 import { componentDescriptorsAgree } from '../core/registry'
 import type {
   BreakpointId,
@@ -48,10 +49,16 @@ const groupOrder: InspectorGroup[] = [
   'content', 'layout', 'style', 'responsive', 'motion', 'data',
   'accessibility', 'advanced',
 ]
-const groupLabels: Record<InspectorGroup, string> = {
-  content: '内容', layout: '布局', style: '样式', responsive: '响应式',
-  motion: '动效', data: '数据', accessibility: '无障碍', advanced: '高级',
-}
+const groupLabels = computed<Record<InspectorGroup, string>>(() => ({
+  content: builderT('builder.inspector.group.content'),
+  layout: builderT('builder.inspector.group.layout'),
+  style: builderT('builder.inspector.group.style'),
+  responsive: builderT('builder.inspector.group.responsive'),
+  motion: builderT('builder.inspector.group.motion'),
+  data: builderT('builder.inspector.group.data'),
+  accessibility: builderT('builder.inspector.group.accessibility'),
+  advanced: builderT('builder.inspector.group.advanced'),
+}))
 
 const selectedNode = computed(() =>
   props.selectedNodeId === undefined
@@ -70,7 +77,7 @@ const descriptorState = computed(() => {
     editor.version !== node.componentVersion ||
     !componentDescriptorsAgree(registered, toRaw(editor))
   ) {
-    return { descriptor: undefined, error: '组件版本不可用，无法显示检查器。' }
+    return { descriptor: undefined, error: builderT('builder.inspector.versionUnavailable') }
   }
   return { descriptor: editor, error: '' }
 })
@@ -84,7 +91,7 @@ const groups = computed(() => {
     else current.push(field)
   }
   return groupOrder
-    .map((group) => ({ group, label: groupLabels[group], fields: fieldsByGroup.get(group) ?? [] }))
+    .map((group) => ({ group, label: groupLabels.value[group], fields: fieldsByGroup.get(group) ?? [] }))
     .filter((group) => group.fields.length > 0)
 })
 
@@ -92,8 +99,8 @@ function capabilityReason(field: InspectorField): string {
   const capability = capabilityFor(props.breakpoint)[field.capability]
   if (capability !== false) return ''
   return field.capability === 'layout'
-    ? '当前设备不支持布局编辑。'
-    : '当前设备不支持内容编辑。'
+    ? builderT('builder.inspector.layoutUnsupported')
+    : builderT('builder.inspector.contentUnsupported')
 }
 
 function breakpointKey(breakpoint: BreakpointId): 'base' | 'tablet' | 'desktop' {
@@ -201,7 +208,7 @@ function currentEditableField(field: InspectorField): InspectorField {
 }
 
 function rejectFieldCommand(): void {
-  errorMessage.value = '无法应用此设置，请检查字段值和组件版本。'
+  errorMessage.value = builderT('builder.inspector.applyError')
 }
 
 function validateAndDispatch(command: InspectorCommand): void {
@@ -211,7 +218,7 @@ function validateAndDispatch(command: InspectorCommand): void {
     errorMessage.value = ''
     emit('dispatch', command)
   } catch {
-    errorMessage.value = '无法应用此设置，请检查字段值和组件版本。'
+    errorMessage.value = builderT('builder.inspector.applyError')
   }
 }
 
@@ -276,12 +283,12 @@ watch(
 
 <template>
   <aside class="builder-inspector" aria-labelledby="builder-inspector-title">
-    <h2 id="builder-inspector-title" class="builder-inspector__title">属性检查器</h2>
+    <h2 id="builder-inspector-title" class="builder-inspector__title">{{ builderT('builder.inspector.title') }}</h2>
     <p v-if="selectedNodeId === undefined" class="builder-inspector__empty" role="status">
-      选择组件后编辑属性。
+      {{ builderT('builder.inspector.selectPrompt') }}
     </p>
     <p v-else-if="selectedNode === undefined" class="builder-inspector__error" role="alert">
-      找不到所选组件。
+      {{ builderT('builder.inspector.notFound') }}
     </p>
     <p v-else-if="descriptorState.error" class="builder-inspector__error" role="alert">
       {{ descriptorState.error }}
@@ -291,7 +298,7 @@ watch(
         {{ errorMessage }}
       </p>
       <p v-if="groups.length === 0" class="builder-inspector__empty" role="status">
-        此组件没有可编辑属性。
+        {{ builderT('builder.inspector.empty') }}
       </p>
       <section
         v-for="group in groups"

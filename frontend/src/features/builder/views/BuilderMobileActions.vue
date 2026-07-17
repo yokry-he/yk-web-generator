@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { NButton } from 'naive-ui'
+import { builderT } from '../builderI18n'
 
 import type { SaveStatus } from '../session/types'
 
@@ -13,21 +14,21 @@ function commitSaveAction(): void {
 </script>
 
 <template>
-  <nav class="builder-mobile-actions" aria-label="移动编辑操作" data-compact-navigation>
-    <NButton size="small" class="builder-mobile-actions__button" :type="active === 'content' ? 'primary' : 'default'" :disabled="disabled" @click="emit('content', $event.currentTarget as HTMLElement)">内容</NButton>
-    <NButton size="small" class="builder-mobile-actions__button" :type="active === 'theme' ? 'primary' : 'default'" :disabled="disabled" title="主题编辑暂不可用" @click="emit('theme')">主题</NButton>
-    <NButton size="small" class="builder-mobile-actions__button" :type="active === 'version' ? 'primary' : 'default'" :disabled="disabled" @click="emit('version', $event.currentTarget as HTMLElement)">版本</NButton>
-    <NButton size="small" class="builder-mobile-actions__button" :type="active === 'template' ? 'primary' : 'default'" :disabled="disabled" @click="emit('template', $event.currentTarget as HTMLElement)">模板</NButton>
+  <nav class="builder-mobile-actions" :aria-label="builderT('builder.mobile.label')" data-compact-navigation>
+    <NButton size="small" class="builder-mobile-actions__button" :type="active === 'content' ? 'primary' : 'default'" :disabled="disabled" @click="emit('content', $event.currentTarget as HTMLElement)">{{ builderT('builder.mobile.content') }}</NButton>
+    <NButton size="small" class="builder-mobile-actions__button" :type="active === 'theme' ? 'primary' : 'default'" :disabled="disabled" :title="builderT('builder.theme.unavailable')" @click="emit('theme')">{{ builderT('builder.mobile.theme') }}</NButton>
+    <NButton size="small" class="builder-mobile-actions__button" :type="active === 'version' ? 'primary' : 'default'" :disabled="disabled" @click="emit('version', $event.currentTarget as HTMLElement)">{{ builderT('builder.mobile.version') }}</NButton>
+    <NButton size="small" class="builder-mobile-actions__button" :type="active === 'template' ? 'primary' : 'default'" :disabled="disabled" @click="emit('template', $event.currentTarget as HTMLElement)">{{ builderT('builder.mobile.template') }}</NButton>
     <NButton
       class="builder-mobile-actions__button"
       size="small"
       :type="saveStatus === 'error' ? 'warning' : 'primary'"
       :loading="saveStatus === 'saving' || saveStatus === 'retrying'"
       :disabled="disabled"
-      :aria-label="saveStatus === 'error' ? '重试' : '保存'"
+      :aria-label="builderT(saveStatus === 'error' ? 'builder.retry' : 'builder.save.action')"
       @click="commitSaveAction"
     >
-      {{ saveStatus === 'error' ? '重试' : '保存' }}
+      {{ builderT(saveStatus === 'error' ? 'builder.retry' : 'builder.save.action') }}
     </NButton>
   </nav>
 </template>

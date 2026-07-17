@@ -21,7 +21,7 @@ const actions = computed<Array<{ id: BuilderRailAction; label: string }>>(() => 
   { id: 'inspector', label: i18n.global.t('builder.panels.inspector') },
 ])
 
-function activate(action: BuilderRailAction, event: MouseEvent): void {
+function activate(action: BuilderRailAction, event: MouseEvent | KeyboardEvent): void {
   emit('activate', action, event.currentTarget as HTMLElement)
 }
 
@@ -48,6 +48,8 @@ function controls(action: BuilderRailAction): string | undefined {
       :aria-pressed="expanded(action.id)"
       :aria-controls="controls(action.id)"
       @click="activate(action.id, $event)"
+      @keydown.enter.prevent="activate(action.id, $event)"
+      @keydown.space.prevent="activate(action.id, $event)"
     >
       {{ action.label }}
     </NButton>

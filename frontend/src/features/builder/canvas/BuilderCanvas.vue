@@ -12,6 +12,7 @@ import {
 } from 'vue'
 
 import type { BuilderNode, BuilderPage } from '../core/types'
+import { builderT } from '../builderI18n'
 import type { TemplatePackage } from '../packages/types'
 import BuilderNodeView from './BuilderNodeView.vue'
 
@@ -174,7 +175,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="viewport" class="builder-canvas" aria-label="页面画布">
+  <div ref="viewport" class="builder-canvas" :aria-label="builderT('builder.canvas.label')">
     <main
       ref="output"
       class="builder-canvas__output"

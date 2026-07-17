@@ -38,7 +38,7 @@ import type { BreakpointId, BuilderPage } from '../core/types'
 import { planDrop } from '../dnd/planner'
 import type { BuilderDropOperation } from '../dnd/types'
 import BuilderInspector from '../inspector/BuilderInspector.vue'
-import { TemplatePackageProvider } from '../packages/provider'
+import { createDefaultBuilderPackageProvider } from '../packages/defaultProvider'
 import type { TemplatePackage } from '../packages/types'
 import { clearRecovery, exportRecovery, memoryRecoveryStorage, saveRecovery } from '../session/recovery'
 import { capabilityFor } from '../session/capabilities'
@@ -46,6 +46,7 @@ import { createBuilderSession, type BuilderSession } from '../session/session'
 import { BuilderSessionTransportError } from '../session/types'
 import { useWorkspaceContext } from '../../workspace/workspaceContext'
 import { i18n } from '../../../i18n'
+import { builderT } from '../builderI18n'
 import BuilderMobileActions from './BuilderMobileActions.vue'
 import BuilderResourcePanel, { type BuilderResourceKind } from './BuilderResourcePanel.vue'
 import BuilderToolRail, { type BuilderRailAction } from './BuilderToolRail.vue'
@@ -68,7 +69,10 @@ const workspace = useWorkspaceContext()
 const viewport = useBuilderViewport()
 const repositoryIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const safeRequestIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
-const emptyProvider = new TemplatePackageProvider([])
+const defaultPackageProvider = createDefaultBuilderPackageProvider({
+  development: import.meta.env.DEV,
+  acceptancePackageEnabled: import.meta.env.VITE_BUILDER_ACCEPTANCE_PACKAGE_ENABLED === 'true',
+})
 const MAX_CLONED_PAGE_NODES = 1000
 const MAX_CLONED_PAGE_DEPTH = 64
 const MAX_CLONED_PAGE_BYTES = 192 * 1024
@@ -122,7 +126,7 @@ function defaultRecoveryStorage(): { storage: RecoveryStorage; persistent: boole
 const defaultRecovery = defaultRecoveryStorage()
 const defaultRuntime = markRaw<BuilderEditorRuntime>({
   createApiClient: createBuilderApiClient,
-  packageProvider: emptyProvider,
+  packageProvider: defaultPackageProvider,
   storage: defaultRecovery.storage,
 })
 const activeRuntime = computed<BuilderEditorRuntime>(() => props.runtime === undefined ? defaultRuntime : toRaw(props.runtime))
@@ -165,9 +169,9 @@ function mapOperationAuthorizationError(error: unknown): boolean {
   const forbidden = error.status === 403 || error.code === 'permission_denied' || error.code === 'forbidden'
   if (!unauthorized && !forbidden) return false
   viewState.value = 'read-only'
-  stateMessage.value = unauthorized
-    ? '登录已失效，本地编辑内容已保留。请重新登录后重新加载。'
-    : '当前账号没有编辑权限，本地编辑内容已保留。'
+  stateMessage.value = builderT(unauthorized
+    ? 'builder.editor.authExpiredRetained'
+    : 'builder.editor.forbiddenRetained')
   requestId.value = safeRequestId(error.requestId)
   return true
 }
@@ -214,12 +218,12 @@ async function loadDocument(): Promise<void> {
   }
   if (!repositoryIdPattern.test(props.documentId)) {
     viewState.value = 'unavailable'
-    stateMessage.value = '文档地址无效，未发起网络请求。'
+    stateMessage.value = builderT('builder.editor.invalidDocument')
     return
   }
   if (token.value === '' || actorId.value === '') {
     viewState.value = 'read-only'
-    stateMessage.value = '当前登录信息不可用，编辑器已停止加载。请重新登录后继续。'
+    stateMessage.value = builderT('builder.editor.authUnavailable')
     return
   }
   viewState.value = 'loading'
@@ -253,27 +257,27 @@ async function loadDocument(): Promise<void> {
       recoveryDialogOpen.value = true
     }
     if ((props.runtime === undefined || runtime.storage === undefined) && !defaultRecovery.persistent) {
-      transientNotice.value = '浏览器持久存储不可用；本次编辑仅在当前页面中保留。'
+      transientNotice.value = builderT('builder.editor.storageUnavailable')
     }
   } catch (error) {
     if (generation !== loadGeneration) return
     if (error instanceof BuilderApiError && (error.status === 401 || error.code === 'unauthorized' || error.code === 'token_expired')) {
       viewState.value = 'read-only'
-      stateMessage.value = '登录已失效，请重新登录后继续。'
+      stateMessage.value = builderT('builder.editor.authExpired')
       requestId.value = safeRequestId(error.requestId)
     } else if (error instanceof BuilderApiError && (error.status === 403 || error.code === 'permission_denied' || error.code === 'forbidden')) {
       viewState.value = 'read-only'
-      stateMessage.value = '当前账号没有编辑权限。'
+      stateMessage.value = builderT('builder.editor.forbidden')
       requestId.value = safeRequestId(error.requestId)
     } else if (error instanceof BuilderApiError && (error.status === 404 || error.code === 'document_not_found')) {
       viewState.value = 'not-found'
-      stateMessage.value = '找不到此页面文档。'
+      stateMessage.value = builderT('builder.editor.notFound')
       requestId.value = safeRequestId(error.requestId)
     } else {
       viewState.value = 'unavailable'
       stateMessage.value = error instanceof Error && error.message.startsWith('Unsupported template package')
-        ? '此文档所需的模板包暂不可用。'
-        : '编辑器暂时不可用，请稍后重试。'
+        ? builderT('builder.editor.packageUnavailable')
+        : builderT('builder.editor.unavailable')
       requestId.value = error instanceof BuilderApiError ? safeRequestId(error.requestId) : ''
     }
   }
@@ -329,7 +333,7 @@ function dispatch(command: PublicBuilderCommand): void {
     session.value?.dispatch(command)
     transientNotice.value = ''
   } catch {
-    transientNotice.value = '无法应用此操作，请检查当前选择。'
+    transientNotice.value = builderT('builder.editor.actionError')
   }
 }
 
@@ -359,7 +363,7 @@ function secureId(prefix: 'bpage' | 'bnode', used: Set<string>): string {
 }
 
 function rejectPageClone(): never {
-  transientNotice.value = '当前页面内容过大，无法复制。'
+  transientNotice.value = builderT('builder.editor.pageCloneLarge')
   throw new Error('page_clone_budget_exceeded')
 }
 
@@ -409,9 +413,9 @@ function createPage(sortOrder: number): BuilderPage {
   let suffix = sortOrder + 1
   while (current.pages.some((page) => page.routePath === `/page-${suffix}` || page.key === `page-${suffix}`)) suffix += 1
   return {
-    id: secureId('bpage', used), key: `page-${suffix}`, title: `页面 ${suffix}`,
+    id: secureId('bpage', used), key: `page-${suffix}`, title: builderT('builder.editor.newPage', { number: suffix }),
     routePath: `/page-${suffix}`, sortOrder,
-    seo: { title: `页面 ${suffix}`, description: '' },
+    seo: { title: builderT('builder.editor.newPage', { number: suffix }), description: '' },
     root,
   }
 }
@@ -441,18 +445,18 @@ function handleDrop(operation: BuilderDropOperation): void {
   try {
     dispatch(planDrop(current, pkg.components, viewport.mode.value, operation) as PublicBuilderCommand)
   } catch {
-    transientNotice.value = '无法移动组件，请选择当前页面中的有效位置。'
+    transientNotice.value = builderT('builder.editor.moveError')
   }
 }
 
 async function save(): Promise<void> {
   try { await session.value?.flush() } catch (error) {
-    if (!mapOperationAuthorizationError(error)) transientNotice.value = '保存失败，请重试。'
+    if (!mapOperationAuthorizationError(error)) transientNotice.value = builderT('builder.editor.saveError')
   }
 }
 async function retry(): Promise<void> {
   try { await session.value?.retry() } catch (error) {
-    if (!mapOperationAuthorizationError(error)) transientNotice.value = '重试失败，请稍后再试。'
+    if (!mapOperationAuthorizationError(error)) transientNotice.value = builderT('builder.editor.retryError')
   }
 }
 function snapshot(): BuilderVersionSnapshot {
@@ -517,14 +521,14 @@ async function exportConflictRecovery(): Promise<void> {
   try {
     const payload = capturedSession.recovery()
     if (payload === null) {
-      if (!stale()) transientNotice.value = '当前没有可导出的本地恢复副本。'
+      if (!stale()) transientNotice.value = builderT('builder.editor.noRecovery')
       return
     }
     recoveryPayload.value = payload
     await downloadRecovery(exportRecovery(payload), `builder-recovery-${documentId}.json`)
   } catch (error) {
     if (!stale() && !mapOperationAuthorizationError(error)) {
-      transientNotice.value = '导出恢复副本失败，请稍后重试。'
+      transientNotice.value = builderT('builder.editor.exportRecoveryError')
     }
   } finally {
     if (!stale()) conflictPending.value = false
@@ -544,9 +548,9 @@ async function createServerVersion(): Promise<void> {
     if (stale()) return
     await capturedApi.createVersion(documentId, { baseRevision: freshServer.revision }, freshServer.etag)
     if (stale()) return
-    transientNotice.value = '已基于服务端最新修订创建版本。'
+    transientNotice.value = builderT('builder.editor.serverVersionCreated')
   } catch (error) {
-    if (!stale() && !mapOperationAuthorizationError(error)) transientNotice.value = '创建服务端版本失败，请稍后重试。'
+    if (!stale() && !mapOperationAuthorizationError(error)) transientNotice.value = builderT('builder.editor.serverVersionError')
   } finally {
     if (!stale()) conflictPending.value = false
   }
@@ -572,12 +576,12 @@ onBeforeUnmount(() => {
   <div v-if="viewState === 'redirecting'" class="builder-editor" aria-hidden="true" />
   <section v-else-if="viewState !== 'ready'" class="builder-editor__state" :data-builder-state="viewState" aria-live="polite">
     <h1 class="builder-editor__state-title">
-      {{ viewState === 'loading' ? '正在加载编辑器' : viewState === 'not-found' ? '页面不存在' : viewState === 'read-only' ? '编辑功能不可用' : '编辑器不可用' }}
+      {{ builderT(viewState === 'loading' ? 'builder.editor.loading' : viewState === 'not-found' ? 'builder.editor.notFoundTitle' : viewState === 'read-only' ? 'builder.editor.readOnlyTitle' : 'builder.editor.unavailableTitle') }}
     </h1>
     <p class="builder-editor__state-message">{{ stateMessage }}</p>
-    <p v-if="requestId" class="builder-editor__state-message">请求编号：{{ requestId }}</p>
-    <NButton v-if="viewState === 'read-only'" @click="loadDocument">重新加载</NButton>
-    <NButton v-else-if="viewState === 'not-found' || viewState === 'unavailable'" @click="workspace.router.push('/templates')">返回模板库</NButton>
+    <p v-if="requestId" class="builder-editor__state-message">{{ builderT('builder.requestId', { id: requestId }) }}</p>
+    <NButton v-if="viewState === 'read-only'" @click="loadDocument">{{ builderT('builder.reload') }}</NButton>
+    <NButton v-else-if="viewState === 'not-found' || viewState === 'unavailable'" @click="workspace.router.push('/templates')">{{ builderT('builder.topbar.backLibrary') }}</NButton>
   </section>
   <section
     v-else-if="document && templatePackage && selectedPage"
@@ -610,8 +614,8 @@ onBeforeUnmount(() => {
     />
     <p v-if="transientNotice" class="builder-editor__notice" role="alert">{{ transientNotice }}</p>
     <div v-if="dragProviderFailed && !previewing && !viewport.isMobile.value" class="builder-editor__notice builder-editor__dnd-notice" role="status">
-      拖拽不可用，可继续使用图层或键盘操作。
-      <NButton size="small" @click="loadDragProvider">重试拖拽</NButton>
+      {{ builderT('builder.editor.dragUnavailable') }}
+      <NButton size="small" @click="loadDragProvider">{{ builderT('builder.editor.retryDrag') }}</NButton>
     </div>
 
     <div v-if="previewing" class="builder-editor__body builder-editor__body--preview" data-preview-workspace>
@@ -689,7 +693,7 @@ onBeforeUnmount(() => {
       @update:show="resourceDrawerOpen = $event"
       @after-leave="restoreResourceFocus"
     >
-      <NDrawerContent title="资源" closable>
+      <NDrawerContent :title="builderT('builder.editor.resources')" closable>
         <BuilderResourcePanel
           v-if="resourceKind !== null"
           :kind="resourceKind"
@@ -714,7 +718,7 @@ onBeforeUnmount(() => {
       @update:show="inspectorDrawerOpen = $event"
       @after-leave="restoreInspectorFocus"
     >
-      <NDrawerContent title="属性" closable>
+      <NDrawerContent :title="builderT('builder.panels.inspector')" closable>
         <div id="builder-inspector-drawer-panel">
         <BuilderInspector :document="document" :template-package="templatePackage" :selected-node-id="selectedNodeId ?? undefined" :breakpoint="previewBreakpoint" @dispatch="dispatch" />
         </div>
@@ -726,7 +730,7 @@ onBeforeUnmount(() => {
       :active="inspectorDrawerOpen ? 'content' : undefined"
       :save-status="sessionState!.status"
       @content="mobileContent"
-      @theme="transientNotice = '主题编辑暂不可用。'"
+      @theme="transientNotice = builderT('builder.theme.unavailable')"
       @version="openVersions"
       @template="openSaveTemplate"
       @save="save"

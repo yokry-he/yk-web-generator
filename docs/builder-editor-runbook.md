@@ -14,6 +14,8 @@ go run ./backend/cmd/migrate status
 
 服务端还需要可用的 MySQL 连接配置。用户必须持有有效的 Bearer 平台会话；读取目录和文档需要 `builder.read`，克隆模板、编辑、保存、创建或恢复版本需要 `builder.edit`。模板包 ID 必须能由前端 `TemplatePackageProvider` 解析，否则编辑器安全地显示不可用状态，不渲染未知组件。
 
+本地前端验收可显式设置 `VITE_BUILDER_ACCEPTANCE_PACKAGE_ENABLED=true`，让 development build 的默认 provider 注册确定性的 `test-package`。该开关必须同时满足 `import.meta.env.DEV`，因此 production build 即使误配同名变量也不会注册测试组件。该包只用于 Phase 3A 自动化和本地交互验收，不是 Phase 3B 的真实个人主页模板包。
+
 ## 路由与 API 前置条件
 
 正常入口为 `/templates` 的“从模板开始”：选择官方或个人模板，提交项目名后调用 `POST /api/builder/templates/{templateId}/clone`，再导航到 `/builder/{documentId}`。编辑器路由按需加载 `BuilderEditorView.vue`。
@@ -43,7 +45,8 @@ Phase 3A 使用以下 Builder API：模板列表与克隆、文档读取、命�
 - 工具栏按钮使用原生按钮语义；`Enter` 或 `Space` 可打开/关闭页面、组件、图层和属性面板。
 - 图层树采用 roving tabindex。`↑/↓` 移动焦点，`Home/End` 到首尾，`←/→` 折叠/展开或进入父子节点，`Enter/Space` 选择。
 - `Shift+F10` 或上下文菜单键打开节点菜单。菜单提供上移、下移、移入、移出、复制和删除；移动仍通过同一 `planDrop`/command 校验边界。
-- 成功移动后，中文 polite live region 播报组件、父容器和位置，焦点返回稳定 node ID 对应的图层项。
+- 成功移动后，本地化的 polite live region 播报组件、父容器和位置，焦点返回稳定 node ID 对应的图层项；移入折叠容器时会展开祖先链。
+- 删除先进入确认对话框；取消后焦点返回原节点，确认后焦点依次回退到下一同级、上一同级或父节点。锁定节点及不满足组件能力、slot min/max 或边界约束的菜单项保持禁用。
 - 保存状态使用 `role=status` 和 `aria-live=polite`；冲突、恢复和版本工作流关闭后焦点返回触发按钮。
 
 ## 依赖隔离与性能边界
@@ -56,10 +59,10 @@ Phase 3A 使用以下 Builder API：模板列表与克隆、文档读取、命�
 
 2026-07-17 本地自动化验收结果：
 
-- accessibility contract：1 个文件、2 个测试通过；相关 canvas/editor/accessibility 回归共 3 个文件、85 个测试通过。
+- accessibility/provider contract：2 个文件、69 个测试通过，覆盖工具面板 `Enter`/`Space`、图层移动边界、折叠展开与焦点、完整子树复制、删除确认，以及 zh-CN/en/ja 文案键一致性和代表性挂载。
 - Go `go test -count=1 ./...`：9 个 package、868 个测试通过；race 目标 5 个 package、754 个测试通过；`go vet ./...` 无输出并以 0 退出。
-- 前端 `npm test`：20 个文件、597 个测试通过。
-- 前端 production build：16,442 modules transformed，11.51s。独立编辑器 chunk `BuilderEditorView` 为 170.02 kB（gzip 49.60 kB），拖拽隔离 chunk `BuilderDragProvider` 为 93.52 kB（gzip 31.41 kB），编辑器 CSS 为 12.59 kB（gzip 2.70 kB）。
+- 前端 `npm test -- --maxWorkers=1`：20 个文件、603 个测试通过。
+- 前端 production build：16,446 modules transformed，11.44s。独立编辑器 chunk `BuilderEditorView` 为 174.92 kB（gzip 48.13 kB），拖拽隔离 chunk `BuilderDragProvider` 为 93.52 kB（gzip 31.40 kB），编辑器 CSS 为 12.59 kB（gzip 2.70 kB）。
 - 个人主页模板 production build：57 modules transformed，314ms；入口 JS 98.45 kB（gzip 40.07 kB），CSS 22.50 kB（gzip 5.32 kB）。
 - `git diff --check`：通过，无空白错误。
 - 自动化视口覆盖：组件测试覆盖 1440、900、390 px 的能力策略、抽屉/焦点和预览布局；本任务未向真实后端发送 API 请求，API 单元/组件测试使用受控 transport。
@@ -77,7 +80,7 @@ Phase 3A 使用以下 Builder API：模板列表与克隆、文档读取、命�
 
 - **模板目录为不可用**：检查两个 feature flag、平台 token、actor、`builder.read` 权限和后端 503 日志。
 - **模板可见但不能开始编辑**：检查 `builder.edit`、模板 scope/owner、版本号和 `Idempotency-Key`；不要通过重复改 key 绕过失败回执。
-- **编辑器提示模板包不可用**：确认文档的 `templatePackageId` 已注册且版本一致。Phase 3A 默认 provider 为空时这是预期的 fail-closed 状态，真实个人主页包由 Phase 3B 接入。
+- **编辑器提示模板包不可用**：确认文档的 `templatePackageId` 已注册且版本一致。Phase 3A 默认 provider 为空时这是预期的 fail-closed 状态。本地需要 `test-package` 时同时确认当前是 development build 且显式设置了 `VITE_BUILDER_ACCEPTANCE_PACKAGE_ENABLED=true`；真实个人主页包由 Phase 3B 接入。
 - **保存持续重试**：检查网络、5xx、ETag/revision；不要清除 localStorage，先导出恢复副本。409 必须进入冲突流程。
 - **抽屉或控件样式异常**：先检查全局 CSS 污染、HMR/旧进程缓存和 Naive UI token；再在 1440、900、390 三档复现。
 - **拖拽加载失败**：确认异步 chunk 可访问。用户仍可用图层菜单和键盘移动；不要把 dnd 事件对象传入领域层。

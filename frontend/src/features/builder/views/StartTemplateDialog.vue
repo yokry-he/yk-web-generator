@@ -17,6 +17,7 @@ import {
   type CloneTemplateResult,
   type TemplateSummary,
 } from '../api/types'
+import { builderT } from '../builderI18n'
 
 export type StartTemplateDestination = 'edit' | 'projects'
 
@@ -125,21 +126,21 @@ function operationError(error: unknown): void {
     ? safeRequestId(error.requestId)
     : ''
   if (!(error instanceof BuilderApiError)) {
-    errorMessage.value = '项目创建失败，请稍后重试。'
+    errorMessage.value = builderT('builder.start.genericError')
     return
   }
   if (error.status === 401 || error.code === 'unauthorized' || error.code === 'token_expired') {
-    errorMessage.value = '登录已失效，请重新登录后再创建项目。'
+    errorMessage.value = builderT('builder.start.unauthorized')
   } else if (error.status === 403 || error.code === 'permission_denied' || error.code === 'forbidden') {
-    errorMessage.value = '当前账号没有创建 Builder 项目的权限。'
+    errorMessage.value = builderT('builder.start.forbidden')
   } else if (error.status === 0 || error.code === 'network_error') {
-    errorMessage.value = '网络连接失败，请检查网络后重试。'
+    errorMessage.value = builderT('builder.start.networkError')
   } else if (error.status >= 500) {
-    errorMessage.value = 'Builder 服务暂时不可用，请稍后重试。'
+    errorMessage.value = builderT('builder.start.serviceError')
   } else if (error.code === 'validation_failed' || error.code === 'invalid_request') {
-    errorMessage.value = '项目名称或模板版本无效，请修改后重新开始。'
+    errorMessage.value = builderT('builder.start.validationError')
   } else {
-    errorMessage.value = '项目创建失败，请重试或修改后重新开始。'
+    errorMessage.value = builderT('builder.start.retryError')
   }
 }
 
@@ -178,7 +179,7 @@ async function runOperation(frozen: FrozenOperation): Promise<void> {
     requestId: safeRequestId(result.requestId),
   }
   if (!repositoryIdPattern.test(documentId)) {
-    errorMessage.value = '项目已创建，但返回的编辑文档地址无效。'
+    errorMessage.value = builderT('builder.start.invalidDocument')
     requestId.value = safeRequestId(result.requestId)
     pending.value = false
     return
@@ -212,7 +213,7 @@ async function navigateCreated(): Promise<void> {
       createdClone.value !== created
     ) return
     navigationFailed.value = true
-    errorMessage.value = '项目已创建，跳转失败，请重试跳转。'
+    errorMessage.value = builderT('builder.start.navigationError')
     requestId.value = created.requestId
   } finally {
     if (
@@ -236,8 +237,8 @@ function start(destination: StartTemplateDestination): void {
   const name = projectName.value.trim()
   if (selected === null || !hasCurrentVersion.value || name === '') {
     errorMessage.value = selected === null || !hasCurrentVersion.value
-      ? '此模板暂时没有可用版本。'
-      : '请输入项目名称。'
+      ? builderT('builder.start.noVersion')
+      : builderT('builder.start.nameRequired')
     return
   }
   let idempotencyKey: string
@@ -245,7 +246,7 @@ function start(destination: StartTemplateDestination): void {
     const createKey = props.createOperationKey ?? secureIdempotencyKey
     idempotencyKey = createKey()
   } catch {
-    errorMessage.value = '无法安全地创建项目，请刷新页面后重试。'
+    errorMessage.value = builderT('builder.start.secureError')
     return
   }
   const payload = Object.freeze<CloneTemplatePayload>({
@@ -304,22 +305,22 @@ watch(
       @close="close"
     >
       <template #header>
-        <span id="start-template-dialog-title">从模板开始</span>
+        <span id="start-template-dialog-title">{{ builderT('builder.start.title') }}</span>
       </template>
 
       <p class="start-template-dialog__summary">
-        {{ template?.name ?? '未选择模板' }}
+        {{ template?.name ?? builderT('builder.start.noTemplate') }}
       </p>
       <NForm class="start-template-dialog__form" @submit.prevent="start('edit')">
         <NFormItem
-          label="项目名称"
+          :label="builderT('builder.start.projectName')"
           :label-props="{ for: 'start-template-project-name' }"
           :show-feedback="false"
         >
           <NInput
             ref="projectNameInput"
             v-model:value="projectName"
-            placeholder="例如：我的个人站点"
+            :placeholder="builderT('builder.start.projectPlaceholder')"
             :disabled="fieldsLocked"
             :maxlength="190"
             :input-props="{
@@ -331,7 +332,7 @@ watch(
         </NFormItem>
 
         <p id="start-template-project-name-help" class="start-template-dialog__help">
-          创建后可进入编辑器继续搭建，也可返回项目中心稍后处理。
+          {{ builderT('builder.start.help') }}
         </p>
 
         <div
@@ -342,11 +343,11 @@ watch(
           aria-live="assertive"
         >
           <span>{{ errorMessage }}</span>
-          <small v-if="requestId">请求编号：{{ requestId }}</small>
+          <small v-if="requestId">{{ builderT('builder.requestId', { id: requestId }) }}</small>
         </div>
 
         <p v-if="navigationCompleted" class="start-template-dialog__status" role="status">
-          项目已创建并已完成跳转。
+          {{ builderT('builder.start.completed') }}
         </p>
 
         <NSpace class="start-template-dialog__actions" justify="end" wrap>
@@ -359,7 +360,7 @@ watch(
               :disabled="pending"
               @click.stop.prevent="navigateCreated()"
             >
-              {{ navigationFailed ? '重试跳转' : '继续跳转' }}
+              {{ builderT(navigationFailed ? 'builder.navigation.retry' : 'builder.navigation.continue') }}
             </NButton>
           </template>
           <template v-else-if="operation && errorMessage && !createdClone">
@@ -369,7 +370,7 @@ watch(
               :disabled="pending"
               @click.stop.prevent="restart"
             >
-              修改后重新开始
+              {{ builderT('builder.start.restart') }}
             </NButton>
             <NButton
               key="retry-clone"
@@ -378,7 +379,7 @@ watch(
               :disabled="pending"
               @click.stop.prevent="runOperation(operation)"
             >
-              重试
+              {{ builderT('builder.retry') }}
             </NButton>
           </template>
           <template v-else>
@@ -388,7 +389,7 @@ watch(
               :disabled="pending || !hasCurrentVersion"
               @click.stop.prevent="start('projects')"
             >
-              直接使用
+              {{ builderT('builder.start.directUse') }}
             </NButton>
             <NButton
               key="create-and-edit"
@@ -397,7 +398,7 @@ watch(
               :loading="pending"
               :disabled="pending || !hasCurrentVersion"
             >
-              创建并编辑
+              {{ builderT('builder.start.createEdit') }}
             </NButton>
           </template>
         </NSpace>

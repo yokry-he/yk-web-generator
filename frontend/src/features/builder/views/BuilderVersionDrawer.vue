@@ -11,6 +11,7 @@ import type {
   VersionPage,
   VersionSummary,
 } from '../api/types'
+import { builderT } from '../builderI18n'
 
 export interface BuilderVersionSnapshot {
   revision: number
@@ -83,8 +84,8 @@ async function requestPage(cursor?: string): Promise<void> {
     const returnedCursor = page.nextCursor === '' ? undefined : page.nextCursor
     if (!page.versions.every(validVersion) || returnedCursor !== undefined && seenCursors.has(returnedCursor)) {
       errorMessage.value = returnedCursor !== undefined && seenCursors.has(returnedCursor)
-        ? '分页游标无效，请重新打开版本列表。'
-        : '版本列表返回了无效数据。'
+        ? builderT('builder.version.cursorInvalid')
+        : builderT('builder.version.dataInvalid')
       nextCursor.value = undefined
       return
     }
@@ -96,7 +97,7 @@ async function requestPage(cursor?: string): Promise<void> {
     if (nextCursor.value !== undefined) seenCursors.add(nextCursor.value)
   } catch (error) {
     if (!current(operationGeneration)) return
-    errorMessage.value = '版本列表加载失败，请重试。'
+    errorMessage.value = builderT('builder.version.loadError')
     emit('authorization-error', error)
   } finally {
     if (current(operationGeneration)) loading.value = false
@@ -126,7 +127,7 @@ async function create(): Promise<void> {
     versions.value = [created, ...versions.value.filter((entry) => entry.id !== created.id)]
   } catch (error) {
     if (!current(operationGeneration)) return
-    errorMessage.value = '创建版本失败，请稍后重试。'
+    errorMessage.value = builderT('builder.version.createError')
     emit('authorization-error', error)
   } finally {
     if (current(operationGeneration)) pending.value = false
@@ -151,7 +152,7 @@ async function confirmRestore(): Promise<void> {
     emit('update:show', false)
   } catch (error) {
     if (!current(operationGeneration)) return
-    errorMessage.value = '恢复版本失败，请重新加载后再试。'
+    errorMessage.value = builderT('builder.version.restoreError')
     emit('authorization-error', error)
   } finally {
     if (current(operationGeneration)) pending.value = false
@@ -180,25 +181,25 @@ watch(
     @update:show="!pending && emit('update:show', $event)"
     @after-leave="restoreFocus"
   >
-    <NDrawerContent class="builder-version-drawer" title="文档版本" closable @close="!pending && emit('update:show', false)">
+    <NDrawerContent class="builder-version-drawer" :title="builderT('builder.version.title')" closable @close="!pending && emit('update:show', false)">
       <NSpace vertical>
-        <NButton type="primary" :disabled="readOnly || pending" :loading="pending" @click="create">创建版本</NButton>
+        <NButton type="primary" :disabled="readOnly || pending" :loading="pending" @click="create">{{ builderT('builder.version.create') }}</NButton>
         <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
-        <NSpin v-if="loading && versions.length === 0" description="正在加载版本" />
-        <NEmpty v-else-if="versions.length === 0" description="暂无版本" />
+        <NSpin v-if="loading && versions.length === 0" :description="builderT('builder.version.loading')" />
+        <NEmpty v-else-if="versions.length === 0" :description="builderT('builder.version.empty')" />
         <article v-for="item in versions" :key="item.id" class="builder-version-drawer__item" :data-version-id="item.id">
           <strong>{{ item.label || item.id }}</strong>
-          <p>版本 {{ item.versionNumber }} · 修订 {{ item.sourceRevision }}</p>
-          <NButton size="small" :disabled="readOnly || pending" @click="confirmVersionId = item.id">恢复</NButton>
+          <p>{{ builderT('builder.version.meta', { version: item.versionNumber, revision: item.sourceRevision }) }}</p>
+          <NButton size="small" :disabled="readOnly || pending" @click="confirmVersionId = item.id">{{ builderT('builder.version.restore') }}</NButton>
         </article>
-        <div v-if="confirmVersionId" class="builder-version-drawer__confirm" role="alertdialog" aria-label="确认恢复版本">
-          <p>恢复会以当前服务端修订为前提，确定继续吗？</p>
+        <div v-if="confirmVersionId" class="builder-version-drawer__confirm" role="alertdialog" :aria-label="builderT('builder.version.confirmTitle')">
+          <p>{{ builderT('builder.version.confirmDescription') }}</p>
           <NSpace>
-            <NButton :disabled="pending" @click="confirmVersionId = undefined">取消</NButton>
-            <NButton type="warning" :disabled="readOnly || pending" :loading="pending" @click="confirmRestore">确认恢复</NButton>
+            <NButton :disabled="pending" @click="confirmVersionId = undefined">{{ builderT('builder.cancel') }}</NButton>
+            <NButton type="warning" :disabled="readOnly || pending" :loading="pending" @click="confirmRestore">{{ builderT('builder.version.confirmRestore') }}</NButton>
           </NSpace>
         </div>
-        <NButton v-if="canLoadMore" :loading="loading" @click="requestPage(nextCursor)">加载更多</NButton>
+        <NButton v-if="canLoadMore" :loading="loading" @click="requestPage(nextCursor)">{{ builderT('builder.loadMore') }}</NButton>
       </NSpace>
     </NDrawerContent>
   </NDrawer>

@@ -35,7 +35,7 @@ export const i18n = createI18n<[typeof zhCN], LanguageId>({
 })
 
 export function setI18nLanguage(languageId: LanguageId) {
-  i18n.global.locale = languageId
+  ;(i18n.global.locale as unknown as { value: LanguageId }).value = languageId
 }
 
 export function formatMessage(template: string, values?: Record<string, string>) {

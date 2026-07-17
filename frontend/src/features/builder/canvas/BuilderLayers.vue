@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { NButton, NDropdown, type DropdownOption } from 'naive-ui'
+import { NButton, NCard, NDropdown, NModal, NSpace, type DropdownOption } from 'naive-ui'
 
 import { i18n } from '../../../i18n'
+import { builderT } from '../builderI18n'
 import type { BuilderNode, BuilderPage } from '../core/types'
+import type { BuilderLayerAction, BuilderLayerActionPlan } from './layerActions'
 import {
   BUILDER_LAYER_MAX_INDENT,
   BUILDER_LAYER_RENDER_LIMIT,
@@ -15,6 +17,8 @@ import {
 const props = defineProps<{
   page: BuilderPage
   selectedNodeId: string | null
+  actionDisabled?: (nodeId: string, action: BuilderLayerAction) => boolean
+  performAction?: (nodeId: string, action: BuilderLayerAction) => BuilderLayerActionPlan | undefined
 }>()
 
 const emit = defineEmits<{
@@ -27,13 +31,22 @@ const focusedNodeId = ref(props.selectedNodeId ?? props.page.root.id)
 const treeRoot = ref<HTMLElement | null>(null)
 const activeMenuNodeId = ref<string | null>(null)
 const moveAnnouncement = ref('')
+const deleteNodeId = ref<string | null>(null)
+const deleteFallbackNodeId = ref<string | null>(null)
 const menuOptions = computed<DropdownOption[]>(() => [
-  { label: i18n.global.t('builder.layers.menu.moveUp'), key: 'move-up' },
-  { label: i18n.global.t('builder.layers.menu.moveDown'), key: 'move-down' },
-  { label: i18n.global.t('builder.layers.menu.moveInside'), key: 'move-inside' },
-  { label: i18n.global.t('builder.layers.menu.moveOutside'), key: 'move-outside' },
-  { label: i18n.global.t('builder.layers.menu.duplicate'), key: 'duplicate' },
-  { label: i18n.global.t('builder.layers.menu.remove'), key: 'remove' },
+  ...([
+    ['builder.layers.menu.moveUp', 'move-up'],
+    ['builder.layers.menu.moveDown', 'move-down'],
+    ['builder.layers.menu.moveInside', 'move-inside'],
+    ['builder.layers.menu.moveOutside', 'move-outside'],
+    ['builder.layers.menu.duplicate', 'duplicate'],
+    ['builder.layers.menu.remove', 'remove'],
+  ] as const).map(([label, action]) => ({
+    label: i18n.global.t(label),
+    key: action,
+    disabled: activeMenuNodeId.value === null
+      || props.actionDisabled?.(activeMenuNodeId.value, action) === true,
+  })),
 ])
 
 const visibleTree = computed(() =>
@@ -94,6 +107,25 @@ function focusNode(nodeId: string): void {
   if (target === undefined) return
   focusedNodeId.value = nodeId
   target.focus()
+}
+
+function revealNode(nodeId: string): void {
+  const parents = new Map<string, string>()
+  const pending = [props.page.root]
+  while (pending.length > 0) {
+    const node = pending.pop()!
+    for (const children of Object.values(node.children)) {
+      for (const child of children) {
+        parents.set(child.id, node.id)
+        pending.push(child)
+      }
+    }
+  }
+  let current = parents.get(nodeId)
+  while (current !== undefined) {
+    collapsed.value.delete(current)
+    current = parents.get(current)
+  }
 }
 
 function handleKeydown(event: KeyboardEvent, entry: VisibleLayerEntry): void {
@@ -173,14 +205,38 @@ function handleMenuClick(event: MouseEvent, nodeId: string): void {
   activeMenuNodeId.value = activeMenuNodeId.value === nodeId ? null : nodeId
 }
 
-async function handleMenuSelect(nodeId: string, key: string | number): Promise<void> {
-  const action = String(key)
+function actionFromKey(key: string | number): BuilderLayerAction | undefined {
+  const value = String(key)
+  return ['move-up', 'move-down', 'move-inside', 'move-outside', 'duplicate', 'remove'].includes(value)
+    ? value as BuilderLayerAction
+    : undefined
+}
+
+function deletionFallback(nodeId: string): string {
+  const current = visibleEntries.value.find((entry) => entry.node.id === nodeId)
+  if (current === undefined) return props.page.root.id
+  const siblings = visibleEntries.value.filter((entry) => entry.parentId === current.parentId)
+  const index = siblings.findIndex((entry) => entry.node.id === nodeId)
+  return siblings[index + 1]?.node.id
+    ?? siblings[index - 1]?.node.id
+    ?? current.parentId
+    ?? props.page.root.id
+}
+
+async function applyAction(nodeId: string, action: BuilderLayerAction): Promise<void> {
+  if (props.actionDisabled?.(nodeId, action) === true) return
   const before = visibleEntries.value.find((entry) => entry.node.id === nodeId)
-  activeMenuNodeId.value = null
-  emit('action', nodeId, action)
+  const plan = props.performAction?.(nodeId, action)
+  if (props.performAction !== undefined && plan === undefined) return
+  if (props.performAction === undefined) emit('action', nodeId, action)
+  const focusNodeId = plan?.focusNodeId ?? nodeId
   await nextTick()
-  const after = visibleEntries.value.find((entry) => entry.node.id === nodeId)
-  if (
+  revealNode(focusNodeId)
+  await nextTick()
+  const after = visibleEntries.value.find((entry) => entry.node.id === focusNodeId)
+  if (action === 'duplicate' && after !== undefined) {
+    moveAnnouncement.value = i18n.global.t('builder.layers.duplicated', { label: labelOf(after.node) })
+  } else if (
     action.startsWith('move-') &&
     before !== undefined &&
     after !== undefined &&
@@ -195,7 +251,42 @@ async function handleMenuSelect(nodeId: string, key: string | number): Promise<v
       position: after.positionInSet,
     })
   }
-  focusNode(nodeId)
+  focusNode(focusNodeId)
+}
+
+async function handleMenuSelect(nodeId: string, key: string | number): Promise<void> {
+  const action = actionFromKey(key)
+  activeMenuNodeId.value = null
+  if (action === undefined || props.actionDisabled?.(nodeId, action) === true) return
+  if (action === 'remove') {
+    deleteNodeId.value = nodeId
+    deleteFallbackNodeId.value = deletionFallback(nodeId)
+    return
+  }
+  await applyAction(nodeId, action)
+}
+
+function cancelDelete(): void {
+  const nodeId = deleteNodeId.value
+  deleteNodeId.value = null
+  deleteFallbackNodeId.value = null
+  if (nodeId !== null) void nextTick(() => focusNode(nodeId))
+}
+
+async function confirmDelete(): Promise<void> {
+  const nodeId = deleteNodeId.value
+  const fallback = deleteFallbackNodeId.value
+  if (nodeId === null || fallback === null) return
+  deleteNodeId.value = null
+  deleteFallbackNodeId.value = null
+  if (props.actionDisabled?.(nodeId, 'remove') === true) return
+  const plan = props.performAction?.(nodeId, 'remove')
+  if (props.performAction !== undefined && plan === undefined) return
+  if (props.performAction === undefined) emit('action', nodeId, 'remove')
+  await nextTick()
+  revealNode(fallback)
+  await nextTick()
+  focusNode(fallback)
 }
 
 function closeMenu(): void {
@@ -251,7 +342,7 @@ function stopInternalKeydown(event: KeyboardEvent): void {
             quaternary
             size="tiny"
             :tabindex="-1"
-            :aria-label="`${entry.expanded ? '折叠' : '展开'} ${labelOf(entry.node)}`"
+            :aria-label="builderT(entry.expanded ? 'builder.layers.collapse' : 'builder.layers.expand', { label: labelOf(entry.node) })"
             @click="handleCollapseClick($event, entry)"
             @keydown="stopInternalKeydown"
           >
@@ -299,9 +390,30 @@ function stopInternalKeydown(event: KeyboardEvent): void {
       data-layer-truncated
       role="status"
     >
-      图层较多，仅显示前 {{ BUILDER_LAYER_RENDER_LIMIT }} 项。请折叠暂不需要的分支以缩小范围。
+      {{ builderT('builder.layers.truncated', { limit: BUILDER_LAYER_RENDER_LIMIT }) }}
     </p>
   </nav>
+  <NModal
+    :show="deleteNodeId !== null"
+    :mask-closable="false"
+    role="alertdialog"
+    aria-modal="true"
+    :aria-label="i18n.global.t('builder.layers.delete.title')"
+  >
+    <NCard
+      class="builder-layer-delete-dialog"
+      role="alertdialog"
+      aria-modal="true"
+      :aria-label="i18n.global.t('builder.layers.delete.title')"
+      :title="i18n.global.t('builder.layers.delete.title')"
+    >
+      <p>{{ i18n.global.t('builder.layers.delete.description') }}</p>
+      <NSpace justify="end">
+        <NButton @click="cancelDelete">{{ i18n.global.t('builder.cancel') }}</NButton>
+        <NButton type="error" @click="confirmDelete">{{ i18n.global.t('builder.layers.delete.confirm') }}</NButton>
+      </NSpace>
+    </NCard>
+  </NModal>
 </template>
 
 <style scoped>

@@ -39,6 +39,7 @@ function cachedAsyncPreview(
 import { computed, markRaw, toRaw } from 'vue'
 
 import type { BuilderNode } from '../core/types'
+import { builderT } from '../builderI18n'
 import { componentDescriptorsAgree } from '../core/registry'
 import type { EditorComponentDescriptor, TemplatePackage } from '../packages/types'
 import BuilderNodeBoundary from './BuilderNodeBoundary.vue'
@@ -128,7 +129,7 @@ function selectCurrentNode(): void {
         class="builder-node-view__missing"
         role="alert"
       >
-        组件 {{ node.componentType }} 的版本 {{ node.componentVersion }} 不可用。
+        {{ builderT('builder.node.versionUnavailable', { component: node.componentType, version: node.componentVersion }) }}
       </div>
       <Suspense v-else>
         <component :is="asyncPreview" v-bind="node.props">
@@ -148,7 +149,7 @@ function selectCurrentNode(): void {
               data-render-truncated
               role="status"
             >
-              部分内容因画布渲染限制未显示。
+              {{ builderT('builder.node.truncated') }}
             </div>
           </template>
         </component>
@@ -158,7 +159,7 @@ function selectCurrentNode(): void {
             role="status"
             aria-live="polite"
           >
-            正在加载 {{ node.componentType }}
+            {{ builderT('builder.node.loading', { component: node.componentType }) }}
           </div>
         </template>
       </Suspense>

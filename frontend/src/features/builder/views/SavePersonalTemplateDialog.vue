@@ -11,6 +11,7 @@ import type {
   VersionPage,
   VersionSummary,
 } from '../api/types'
+import { builderT } from '../builderI18n'
 import type { BuilderVersionSnapshot } from './BuilderVersionDrawer.vue'
 
 const props = defineProps<{
@@ -52,15 +53,15 @@ function current(operationGeneration: number): boolean {
 
 function validate(): boolean {
   if (name.value.trim() === '' || Array.from(name.value).length > 190) {
-    errorMessage.value = '模板名称必填，且不能超过 190 个字符。'
+    errorMessage.value = builderT('builder.saveTemplate.nameInvalid')
     return false
   }
   if (slug.value.length > 80 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug.value)) {
-    errorMessage.value = 'slug 最多 80 个字符，且只能包含小写字母、数字和单个连字符。'
+    errorMessage.value = builderT('builder.saveTemplate.slugInvalid')
     return false
   }
   if (new TextEncoder().encode(description.value).byteLength > 65_535) {
-    errorMessage.value = '模板说明不能超过 65535 字节。'
+    errorMessage.value = builderT('builder.saveTemplate.descriptionInvalid')
     return false
   }
   return true
@@ -153,14 +154,14 @@ async function submit(): Promise<void> {
     if (!current(operationGeneration)) return
     if (!validSavedTemplate(savedTemplate, beforeSave.revision)) throw new Error('invalid_saved_template')
     saved.value = true
-    successMessage.value = '已保存到我的模板。'
+    successMessage.value = builderT('builder.saveTemplate.success')
     await nextTick()
     if (!current(operationGeneration)) return
     await navigateAfterSave(operationGeneration)
   } catch (error) {
     if (!current(operationGeneration)) return
     successMessage.value = ''
-    errorMessage.value = '保存个人模板失败，请检查内容后重试。'
+    errorMessage.value = builderT('builder.saveTemplate.saveError')
     emit('authorization-error', error)
   } finally {
     if (current(operationGeneration)) pending.value = false
@@ -179,7 +180,7 @@ async function navigateAfterSave(operationGeneration = generation): Promise<void
   } catch {
     if (!current(operationGeneration)) return
     navigationFailed.value = true
-    errorMessage.value = '模板已保存，但跳转到我的模板失败。'
+    errorMessage.value = builderT('builder.saveTemplate.navigationError')
   } finally {
     if (current(operationGeneration)) pending.value = false
   }
@@ -207,17 +208,17 @@ watch(() => [props.show, props.documentId, props.actorId, props.identity] as con
 
 <template>
   <NModal :show="show" :mask-closable="!pending" :close-on-esc="!pending" @update:show="!$event && close()" @after-leave="restoreFocus">
-    <NCard class="builder-save-template-dialog" title="保存为个人模板" closable @close="close">
+    <NCard class="builder-save-template-dialog" :title="builderT('builder.saveTemplate.title')" closable @close="close">
       <NForm @submit.prevent="submit">
-        <NFormItem label="模板名称" required><NInput v-model:value="name" :disabled="pending || saved" maxlength="190" /></NFormItem>
+        <NFormItem :label="builderT('builder.saveTemplate.name')" required><NInput v-model:value="name" :disabled="pending || saved" maxlength="190" /></NFormItem>
         <NFormItem label="slug" required><NInput v-model:value="slug" :disabled="pending || saved" /></NFormItem>
-        <NFormItem label="模板说明"><NInput v-model:value="description" type="textarea" :disabled="pending || saved" /></NFormItem>
+        <NFormItem :label="builderT('builder.saveTemplate.description')"><NInput v-model:value="description" type="textarea" :disabled="pending || saved" /></NFormItem>
         <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
         <p v-if="successMessage" role="status">{{ successMessage }}</p>
         <NSpace justify="end">
-          <NButton :disabled="pending" @click="close">取消</NButton>
-          <NButton v-if="!saved" attr-type="submit" type="primary" :loading="pending" :disabled="readOnly || pending">保存为模板</NButton>
-          <NButton v-else-if="navigationFailed" type="primary" :loading="pending" :disabled="pending" @click="navigateAfterSave()">重试跳转</NButton>
+          <NButton :disabled="pending" @click="close">{{ builderT('builder.cancel') }}</NButton>
+          <NButton v-if="!saved" attr-type="submit" type="primary" :loading="pending" :disabled="readOnly || pending">{{ builderT('builder.template.saveAs') }}</NButton>
+          <NButton v-else-if="navigationFailed" type="primary" :loading="pending" :disabled="pending" @click="navigateAfterSave()">{{ builderT('builder.navigation.retry') }}</NButton>
         </NSpace>
       </NForm>
     </NCard>

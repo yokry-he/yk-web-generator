@@ -9,6 +9,7 @@ import {
   findBuilderNode,
   type PublicBuilderCommand,
 } from '../core/commands'
+import { builderT } from '../builderI18n'
 import type { BuilderDocument, BuilderJsonValue, BuilderNode } from '../core/types'
 import { componentDescriptorsAgree } from '../core/registry'
 import type {
@@ -31,12 +32,12 @@ const emit = defineEmits<{
 const search = ref('')
 const errorMessage = ref('')
 
-const categoryLabels: Record<EditorComponentDescriptor['category'], string> = {
-  layout: '布局',
-  content: '内容',
-  media: '媒体',
-  interaction: '交互',
-}
+const categoryLabels = computed<Record<EditorComponentDescriptor['category'], string>>(() => ({
+  layout: builderT('builder.category.layout'),
+  content: builderT('builder.category.content'),
+  media: builderT('builder.category.media'),
+  interaction: builderT('builder.category.interaction'),
+}))
 
 const groupedComponents = computed(() => {
   const query = search.value.trim().toLocaleLowerCase()
@@ -58,7 +59,7 @@ const groupedComponents = computed(() => {
   }
   return [...groups.entries()].map(([category, entries]) => ({
     category,
-    label: categoryLabels[category],
+    label: categoryLabels.value[category],
     entries: entries.sort((left, right) =>
       left.displayName.localeCompare(right.displayName),
     ),
@@ -127,20 +128,20 @@ function insertComponent(descriptor: EditorComponentDescriptor): void {
     errorMessage.value = ''
     emit('dispatch', command)
   } catch {
-    errorMessage.value = '无法插入组件。请重新选择有效的容器和插槽。'
+    errorMessage.value = builderT('builder.components.insertError')
   }
 }
 </script>
 
 <template>
   <section class="builder-components" aria-labelledby="builder-components-title">
-    <h2 id="builder-components-title" class="builder-components__title">组件</h2>
+    <h2 id="builder-components-title" class="builder-components__title">{{ builderT('builder.panels.components') }}</h2>
     <NInput
       v-model:value="search"
       clearable
       size="small"
-      placeholder="搜索名称或类型"
-      :input-props="{ 'aria-label': '搜索组件' }"
+      :placeholder="builderT('builder.components.searchPlaceholder')"
+      :input-props="{ 'aria-label': builderT('builder.components.searchLabel') }"
     />
 
     <p v-if="errorMessage" class="builder-components__error" role="alert">
@@ -151,7 +152,7 @@ function insertComponent(descriptor: EditorComponentDescriptor): void {
       class="builder-components__empty"
       role="status"
     >
-      没有匹配的组件
+      {{ builderT('builder.components.empty') }}
     </p>
     <div v-else class="builder-components__groups">
       <section
@@ -173,7 +174,7 @@ function insertComponent(descriptor: EditorComponentDescriptor): void {
             class="builder-components__button"
             secondary
             size="small"
-            :aria-label="`插入 ${descriptor.displayName}`"
+            :aria-label="builderT('builder.components.insert', { component: descriptor.displayName })"
             @click="insertComponent(descriptor)"
           >
             <span class="builder-components__button-content">

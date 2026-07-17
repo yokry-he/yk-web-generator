@@ -12,6 +12,7 @@ import {
   TemplatePackageProvider,
 } from './provider'
 import { createTestTemplatePackage } from './testPackage'
+import { createDefaultBuilderPackageProvider } from './defaultProvider'
 import type {
   EditorComponentDescriptor,
   TemplatePackage,
@@ -116,6 +117,19 @@ function createValuePackage(
 }
 
 describe('TemplatePackageProvider', () => {
+  it('exposes the acceptance package only in development with an explicit opt-in', () => {
+    expect(() => createDefaultBuilderPackageProvider({ development: false, acceptancePackageEnabled: true })
+      .require('test-package')).toThrow(/Unsupported template package/)
+    expect(() => createDefaultBuilderPackageProvider({ development: true, acceptancePackageEnabled: false })
+      .require('test-package')).toThrow(/Unsupported template package/)
+    const enabled = createDefaultBuilderPackageProvider({
+      development: true,
+      acceptancePackageEnabled: true,
+    })
+    expect(enabled.require('test-package').id).toBe('test-package')
+    expect(enabled.require('test-package')).not.toBe(enabled.require('test-package'))
+  })
+
   it('returns independent package registries and rejects unknown IDs', () => {
     const provider = new TemplatePackageProvider([createTestTemplatePackage()])
     const first = provider.require('test-package')

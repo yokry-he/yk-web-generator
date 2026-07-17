@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { builderT } from '../builderI18n'
 import { onErrorCaptured, ref, watch } from 'vue'
 
 const props = defineProps<{ componentType: string; resetToken: object }>()
@@ -20,7 +21,7 @@ onErrorCaptured(() => {
 
 <template>
   <div v-if="failed" class="builder-node-boundary__error" role="alert">
-    组件 {{ componentType }} 无法渲染。
+    {{ builderT('builder.node.renderError', { component: componentType }) }}
   </div>
   <slot v-else />
 </template>

@@ -177,7 +177,7 @@ Phase 2 尚不包含可视化编辑器 UI、实时协同、发布流水线、对
 
 Phase 3A 在模板库提供官方/个人 Builder 模板目录，并通过 `/templates -> 开始编辑 -> /builder/:documentId` 进入独立懒加载编辑器。编辑器包含页面、组件、图层、属性面板，响应式预览，命令历史与 autosave，以及显式的版本、冲突、恢复和“保存为个人模板”工作流。完整启用条件、权限、设备矩阵、键盘操作、回滚和排障见 [Builder 编辑器运行与验收手册](docs/builder-editor-runbook.md)。
 
-前端入口由 `VITE_BUILDER_EDITOR_ENABLED` 控制（仅显式设为 `false` 时关闭）；后端仍需 `BUILDER_PERSISTENCE_ENABLED=true`、最新 003 迁移、有效平台会话和 `builder.read`/`builder.edit` 权限。当前默认前端模板包 provider 会对未知包 fail closed；真实个人主页模板包在 Phase 3B 注册。
+前端入口由 `VITE_BUILDER_EDITOR_ENABLED` 控制（仅显式设为 `false` 时关闭）；后端仍需 `BUILDER_PERSISTENCE_ENABLED=true`、最新 003 迁移、有效平台会话和 `builder.read`/`builder.edit` 权限。当前默认前端模板包 provider 会对未知包 fail closed。仅本地验收时，可在 development build 中显式设置 `VITE_BUILDER_ACCEPTANCE_PACKAGE_ENABLED=true` 注册确定性的 `test-package`；production build 始终忽略该验收包。真实个人主页模板包仍在 Phase 3B 注册。
 
 Phase 3A 自动化验证：
 

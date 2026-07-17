@@ -7,6 +7,7 @@ import {
   importRecovery,
   type BuilderRecoveryPayload,
 } from '../session/recovery'
+import { builderT } from '../builderI18n'
 
 const props = defineProps<{
   show: boolean
@@ -41,9 +42,9 @@ function parse(): void {
       documentId: props.documentId,
       ...(props.now === undefined ? {} : { now: props.now }),
     })
-    statusMessage.value = '恢复副本已验证，可选择重放或下载。'
+    statusMessage.value = builderT('builder.recovery.valid')
   } catch {
-    errorMessage.value = '无法导入：恢复副本无效、过期或不属于当前文档。'
+    errorMessage.value = builderT('builder.recovery.importInvalid')
   }
 }
 
@@ -59,15 +60,15 @@ async function run(action: 'replay' | 'discard' | 'download'): Promise<void> {
       await props.download(exportRecovery(selected.value!), `builder-recovery-${props.documentId}.json`)
     } else await props.discard()
     if (!current(operationGeneration)) return
-    if (action === 'replay') statusMessage.value = '恢复副本已重放，正在重新载入文档。'
+    if (action === 'replay') statusMessage.value = builderT('builder.recovery.replayed')
     else if (action === 'discard') {
       selected.value = null
       confirmingDiscard.value = false
-      statusMessage.value = '恢复副本已丢弃。'
-    } else statusMessage.value = '恢复副本已准备下载。'
+      statusMessage.value = builderT('builder.recovery.discarded')
+    } else statusMessage.value = builderT('builder.recovery.downloadReady')
   } catch (error) {
     if (!current(operationGeneration)) return
-    errorMessage.value = '恢复操作失败，请重试。'
+    errorMessage.value = builderT('builder.recovery.actionError')
     emit('authorization-error', error)
   } finally {
     if (current(operationGeneration)) busy.value = false
@@ -89,7 +90,7 @@ function recoveryFromProp(value: BuilderRecoveryPayload | null | undefined): Bui
       ...(props.now === undefined ? {} : { now: props.now }),
     })
   } catch {
-    errorMessage.value = '恢复副本无效，无法用于当前文档。'
+    errorMessage.value = builderT('builder.recovery.invalidCurrent')
     return null
   }
 }
@@ -107,19 +108,19 @@ watch(() => [props.show, props.actorId, props.documentId, props.recovery] as con
 
 <template>
   <NModal :show="show" :mask-closable="!busy && !pending" :close-on-esc="!busy && !pending" @update:show="!$event && close()" @after-leave="restoreFocus">
-    <NCard class="builder-recovery-dialog" title="本地恢复副本" closable @close="close">
-      <label for="builder-recovery-import">粘贴恢复 JSON</label>
+    <NCard class="builder-recovery-dialog" :title="builderT('builder.recovery.title')" closable @close="close">
+      <label for="builder-recovery-import">{{ builderT('builder.recovery.paste') }}</label>
       <NInput id="builder-recovery-import" v-model:value="serializedImport" type="textarea" :disabled="busy || pending" />
       <NSpace vertical>
-        <NButton :disabled="busy || pending || serializedImport === ''" @click="parse">导入</NButton>
+        <NButton :disabled="busy || pending || serializedImport === ''" @click="parse">{{ builderT('builder.recovery.import') }}</NButton>
         <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
         <p v-if="statusMessage" role="status">{{ statusMessage }}</p>
-        <NButton type="primary" :disabled="busy || pending || selected === null" @click="run('replay')">重放并重新载入</NButton>
-        <NButton :disabled="busy || pending || selected === null" @click="run('download')">下载恢复副本</NButton>
-        <NButton v-if="!confirmingDiscard" type="warning" :disabled="busy || pending || selected === null" @click="confirmingDiscard = true">丢弃恢复副本</NButton>
+        <NButton type="primary" :disabled="busy || pending || selected === null" @click="run('replay')">{{ builderT('builder.recovery.replay') }}</NButton>
+        <NButton :disabled="busy || pending || selected === null" @click="run('download')">{{ builderT('builder.recovery.download') }}</NButton>
+        <NButton v-if="!confirmingDiscard" type="warning" :disabled="busy || pending || selected === null" @click="confirmingDiscard = true">{{ builderT('builder.recovery.discard') }}</NButton>
         <NSpace v-else>
-          <NButton :disabled="busy || pending" @click="confirmingDiscard = false">取消</NButton>
-          <NButton type="error" :disabled="busy || pending" @click="run('discard')">确认丢弃</NButton>
+          <NButton :disabled="busy || pending" @click="confirmingDiscard = false">{{ builderT('builder.cancel') }}</NButton>
+          <NButton type="error" :disabled="busy || pending" @click="run('discard')">{{ builderT('builder.recovery.confirmDiscard') }}</NButton>
         </NSpace>
       </NSpace>
     </NCard>

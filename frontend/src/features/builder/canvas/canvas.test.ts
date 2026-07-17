@@ -784,18 +784,26 @@ describe('BuilderLayers', () => {
     wrapper.unmount()
   })
 
-  it('includes the concrete node ID in menu actions', () => {
+  it('includes the concrete node ID in confirmed menu actions', async () => {
     const page = createBuilderFixture().pages[0]!
     const wrapper = mount(BuilderLayers, {
+      attachTo: document.body,
       props: { page, selectedNodeId: null },
     })
 
     wrapper.findAllComponents(NDropdown)[0]!.vm.$emit('select', 'remove')
+    await nextTick()
+    const confirm = [...document.body.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent?.includes('确认删除'))
+    expect(confirm).toBeDefined()
+    confirm!.click()
+    await nextTick()
 
     expect(wrapper.emitted('action')?.[0]).toEqual([
       'home-page-root',
       'remove',
     ])
+    wrapper.unmount()
   })
 
   it('keeps keyboard focus inside its own tree instance', async () => {

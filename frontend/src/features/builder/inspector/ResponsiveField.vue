@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { NButton } from 'naive-ui'
 
 import type { BreakpointId, BuilderJsonValue, ResponsiveValue } from '../core/types'
+import { builderT } from '../builderI18n'
 import type { InspectorField as InspectorFieldSchema } from '../packages/types'
 import InspectorField from './InspectorField.vue'
 import { resolveResponsiveValue } from './value'
@@ -27,15 +28,20 @@ const resolved = computed(() => resolveResponsiveValue(props.value, props.breakp
 const hasOverride = computed(() =>
   props.breakpoint === 'mobile' || Object.hasOwn(props.value, props.breakpoint),
 )
-const sourceLabel: Record<BreakpointId, string> = {
-  mobile: '移动端',
-  tablet: '平板',
-  desktop: '桌面',
-}
+const sourceLabel = computed<Record<BreakpointId, string>>(() => ({
+  mobile: builderT('builder.breakpoint.mobile'),
+  tablet: builderT('builder.breakpoint.tablet'),
+  desktop: builderT('builder.breakpoint.desktop'),
+}))
 const inheritanceLabel = computed(() =>
   resolved.value.inherited
-    ? `继承${sourceLabel[resolved.value.source]}：${String(resolved.value.value)}`
-    : props.breakpoint === 'mobile' ? '移动端基准值' : `已覆盖${sourceLabel[props.breakpoint]}值`,
+    ? builderT('builder.responsive.inherited', {
+      source: sourceLabel.value[resolved.value.source],
+      value: String(resolved.value.value),
+    })
+    : props.breakpoint === 'mobile'
+      ? builderT('builder.responsive.mobileBase')
+      : builderT('builder.responsive.overridden', { source: sourceLabel.value[props.breakpoint] }),
 )
 
 function createOverride(): void {
@@ -64,7 +70,7 @@ function clearOverride(): void {
         :disabled="disabled"
         @click="createOverride"
       >
-        设为覆盖
+        {{ builderT('builder.responsive.override') }}
       </NButton>
       <NButton
         v-else-if="breakpoint !== 'mobile'"
@@ -74,7 +80,7 @@ function clearOverride(): void {
         :disabled="disabled"
         @click="clearOverride"
       >
-        使用继承值
+        {{ builderT('builder.responsive.inherit') }}
       </NButton>
     </div>
     <InspectorField

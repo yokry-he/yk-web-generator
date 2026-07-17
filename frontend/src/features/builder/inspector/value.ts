@@ -1,5 +1,6 @@
 import type { BreakpointId, BuilderJsonValue, ResponsiveValue } from '../core/types'
 import type { InspectorField } from '../packages/types'
+import { builderT } from '../builderI18n'
 
 export type InspectorParseResult =
   | { ok: true; value: string | number | boolean }
@@ -8,7 +9,11 @@ export type InspectorParseResult =
 const STRICT_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
 
 function numberError(field: Extract<InspectorField, { kind: 'number' }>): string {
-  return `请输入 ${field.min}-${field.max} 之间、步长为 ${field.step} 的数字。`
+  return builderT('builder.inspector.validation.number', {
+    min: field.min,
+    max: field.max,
+    step: field.step,
+  })
 }
 
 function followsStep(value: number, min: number, step: number): boolean {
@@ -25,12 +30,15 @@ export function parseInspectorDraft(
 ): InspectorParseResult {
   switch (field.kind) {
     case 'text': {
-      if (typeof draft !== 'string') return { ok: false, error: '请输入文本。' }
+      if (typeof draft !== 'string') return { ok: false, error: builderT('builder.inspector.validation.text') }
       if (field.required && draft.trim().length === 0) {
-        return { ok: false, error: `${field.label}不能为空。` }
+        return { ok: false, error: builderT('builder.inspector.validation.required', { label: field.label }) }
       }
       if (draft.length > field.maxLength) {
-        return { ok: false, error: `${field.label}不能超过 ${field.maxLength} 个字符。` }
+        return { ok: false, error: builderT('builder.inspector.validation.maxLength', {
+          label: field.label,
+          maxLength: field.maxLength,
+        }) }
       }
       return { ok: true, value: draft }
     }
@@ -53,11 +61,11 @@ export function parseInspectorDraft(
     case 'select':
       return typeof draft === 'string' && field.options.some((option) => option.value === draft)
         ? { ok: true, value: draft }
-        : { ok: false, error: `请选择有效的${field.label}。` }
+        : { ok: false, error: builderT('builder.inspector.validation.select', { label: field.label }) }
     case 'boolean':
       return typeof draft === 'boolean'
         ? { ok: true, value: draft }
-        : { ok: false, error: `${field.label}必须是开关值。` }
+        : { ok: false, error: builderT('builder.inspector.validation.boolean', { label: field.label }) }
   }
 }
 

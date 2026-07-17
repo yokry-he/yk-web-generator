@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { NButton, NCard, NModal, NSpace } from 'naive-ui'
 
 import { i18n } from '../../../i18n'
+import { builderT } from '../builderI18n'
 import type { BuilderConflict } from '../session/types'
 
 const props = withDefaults(defineProps<{
@@ -77,12 +78,12 @@ function restoreFocus(): void {
     @after-leave="restoreFocus"
   >
     <NCard class="builder-conflict-dialog" :title="i18n.global.t('builder.conflict.title')" closable @close="close">
-      <p>服务端已有更新（修订 {{ conflict?.serverRevision ?? '未知' }}）。请选择一种明确的安全处理方式。</p>
-      <p v-if="safeRequestId">请求编号：{{ safeRequestId }}</p>
+      <p>{{ builderT('builder.conflict.description', { revision: conflict?.serverRevision ?? builderT('builder.unknown') }) }}</p>
+      <p v-if="safeRequestId">{{ builderT('builder.requestId', { id: safeRequestId }) }}</p>
       <NSpace vertical>
-        <NButton block :disabled="disabled" @click="action('reload')">重新载入最新版本</NButton>
-        <NButton block :disabled="disabled" @click="action('export-recovery')">导出本地恢复副本</NButton>
-        <NButton block :disabled="disabled || readOnly" @click="action('version-server')">先创建服务端版本</NButton>
+        <NButton block :disabled="disabled" @click="action('reload')">{{ builderT('builder.conflict.reload') }}</NButton>
+        <NButton block :disabled="disabled" @click="action('export-recovery')">{{ builderT('builder.conflict.export') }}</NButton>
+        <NButton block :disabled="disabled || readOnly" @click="action('version-server')">{{ builderT('builder.conflict.versionServer') }}</NButton>
       </NSpace>
     </NCard>
   </NModal>

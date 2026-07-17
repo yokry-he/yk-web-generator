@@ -7,6 +7,7 @@ import {
   executeBuilderCommand,
   type PublicBuilderCommand,
 } from '../core/commands'
+import { builderT } from '../builderI18n'
 import type { ComponentRegistry } from '../core/registry'
 import type { BuilderDocument, BuilderPage } from '../core/types'
 
@@ -36,7 +37,7 @@ function validateAndDispatch(command: PageCommand): void {
     errorMessage.value = ''
     emit('dispatch', command)
   } catch {
-    errorMessage.value = '无法应用页面操作。请检查页面名称、路由和顺序。'
+    errorMessage.value = builderT('builder.pages.actionError')
   }
 }
 
@@ -45,7 +46,7 @@ function addPage(): void {
     const page = props.createPage(props.document.pages.length)
     validateAndDispatch({ type: 'AddPage', page })
   } catch {
-    errorMessage.value = '无法应用页面操作。请检查页面名称、路由和顺序。'
+    errorMessage.value = builderT('builder.pages.actionError')
   }
 }
 
@@ -91,17 +92,17 @@ function handlePageKeydown(event: KeyboardEvent, page: BuilderPage): void {
 <template>
   <section class="builder-pages" aria-labelledby="builder-pages-title">
     <div class="builder-pages__header">
-      <h2 id="builder-pages-title" class="builder-pages__title">页面</h2>
-      <NButton size="small" type="primary" @click="addPage">添加页面</NButton>
+      <h2 id="builder-pages-title" class="builder-pages__title">{{ builderT('builder.panels.pages') }}</h2>
+      <NButton size="small" type="primary" @click="addPage">{{ builderT('builder.pages.add') }}</NButton>
     </div>
 
-    <p class="builder-pages__hint">聚焦页面后使用上下方向键调整顺序。</p>
+    <p class="builder-pages__hint">{{ builderT('builder.pages.keyboardHint') }}</p>
     <p v-if="errorMessage" class="builder-pages__error" role="alert">
       {{ errorMessage }}
     </p>
 
     <div v-if="document.pages.length === 0" class="builder-pages__empty" role="status">
-      暂无页面
+      {{ builderT('builder.pages.empty') }}
     </div>
     <ol v-else class="builder-pages__list">
       <li
@@ -117,7 +118,7 @@ function handlePageKeydown(event: KeyboardEvent, page: BuilderPage): void {
         <NInput
           size="small"
           :value="page.title"
-          :input-props="{ 'aria-label': `页面名称 ${page.title}` }"
+          :input-props="{ 'aria-label': builderT('builder.pages.name', { page: page.title }) }"
           @change="updatePage(page, 'title', $event)"
         />
         <NInput
@@ -125,7 +126,7 @@ function handlePageKeydown(event: KeyboardEvent, page: BuilderPage): void {
           size="small"
           :value="page.routePath"
           :disabled="page.routePath === '/'"
-          :input-props="{ 'aria-label': `页面路由 ${page.title}` }"
+          :input-props="{ 'aria-label': builderT('builder.pages.route', { page: page.title }) }"
           @change="updatePage(page, 'routePath', $event)"
         />
         <NButton
@@ -133,10 +134,10 @@ function handlePageKeydown(event: KeyboardEvent, page: BuilderPage): void {
           secondary
           type="error"
           :disabled="page.routePath === '/'"
-          :aria-label="`删除页面 ${page.title}`"
+          :aria-label="builderT('builder.pages.delete', { page: page.title })"
           @click="removePage(page)"
         >
-          删除
+          {{ builderT('builder.layers.menu.remove') }}
         </NButton>
       </li>
     </ol>
