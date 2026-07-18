@@ -9,6 +9,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 
 import type { BuilderApiClient, BuilderDocumentEnvelope } from '../api/types'
 import { BuilderApiError } from '../api/types'
+import { findBuilderNode } from '../core/commands'
 import { createBuilderFixture } from '../core/fixtures'
 import type { BuilderDocument, BuilderNode } from '../core/types'
 import BuilderCanvas from '../canvas/BuilderCanvas.vue'
@@ -640,6 +641,85 @@ describe('responsive builder workspace', () => {
     for (const command of commands) inspector.vm.$emit('dispatch', command)
     await nextTick()
     expect(JSON.stringify(wrapper.findComponent(BuilderCanvas).props('page'))).toBe(before)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+  })
+
+  it('rejects a tablet MoveNode across slots of the same parent', async () => {
+    const initial = envelope()
+    const container = initial.document.pages[0]!.root.children.default[0]!.children.default[0]!
+    container.children.secondary = []
+    const wrapper = mountView({ width: 900, runtime: runtime(apiClient(initial)) })
+    await flushPromises()
+    await wrapper.findAll('button.builder-tool-rail__button')
+      .find((button) => button.text() === '属性')!.trigger('click')
+    await flushPromises()
+
+    wrapper.findComponent(BuilderInspector).vm.$emit('dispatch', {
+      type: 'MoveNode', nodeId: 'hero-main', parentId: container.id,
+      slot: 'secondary', index: 0,
+    })
+    await nextTick()
+
+    const updatedContainer = wrapper.findComponent(BuilderCanvas).props('page')
+      .root.children.default[0]!.children.default[0]!
+    expect(updatedContainer.children.default.map((node) => node.id)).toContain('hero-main')
+    expect(updatedContainer.children.secondary).toEqual([])
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+  })
+
+  it('allows a tablet MoveNode reorder within the exact same parent slot', async () => {
+    const initial = envelope()
+    const container = initial.document.pages[0]!.root.children.default[0]!.children.default[0]!
+    const sibling = structuredClone(container.children.default[0]!)
+    sibling.id = 'hero-sibling'
+    container.children.default.push(sibling)
+    const wrapper = mountView({ width: 900, runtime: runtime(apiClient(initial)) })
+    await flushPromises()
+    await wrapper.findAll('button.builder-tool-rail__button')
+      .find((button) => button.text() === '属性')!.trigger('click')
+    await flushPromises()
+
+    wrapper.findComponent(BuilderInspector).vm.$emit('dispatch', {
+      type: 'MoveNode', nodeId: 'hero-main', parentId: container.id,
+      slot: 'default', index: 1,
+    })
+    await nextTick()
+
+    const updatedContainer = wrapper.findComponent(BuilderCanvas).props('page')
+      .root.children.default[0]!.children.default[0]!
+    expect(updatedContainer.children.default.map((node) => node.id)).toEqual([
+      'hero-sibling', 'hero-main',
+    ])
+  })
+
+  it('allows a desktop nested MoveNode and rejects stale, root, and invalid-slot sources', async () => {
+    const initial = envelope()
+    const section = initial.document.pages[0]!.root.children.default[0]!
+    const sourceContainer = section.children.default[0]!
+    const targetContainer = structuredClone(sourceContainer)
+    targetContainer.id = 'target-container'
+    targetContainer.children.default = []
+    section.children.default.push(targetContainer)
+    const wrapper = mountView({ width: 1440, runtime: runtime(apiClient(initial)) })
+    await flushPromises()
+
+    wrapper.findComponent(BuilderInspector).vm.$emit('dispatch', {
+      type: 'MoveNode', nodeId: 'hero-main', parentId: targetContainer.id,
+      slot: 'default', index: 0,
+    })
+    await nextTick()
+    let updated = wrapper.findComponent(BuilderResourcePanel).props('document')
+    expect(findBuilderNode(updated, targetContainer.id)!.children.default.map((node) => node.id)).toEqual(['hero-main'])
+
+    const snapshot = JSON.stringify(updated)
+    for (const command of [
+      { type: 'MoveNode', nodeId: 'stale-node', parentId: sourceContainer.id, slot: 'default', index: 0 },
+      { type: 'MoveNode', nodeId: initial.document.pages[0]!.root.id, parentId: sourceContainer.id, slot: 'default', index: 0 },
+      { type: 'MoveNode', nodeId: 'hero-main', parentId: targetContainer.id, slot: 'missing', index: 0 },
+    ] as const) wrapper.findComponent(BuilderInspector).vm.$emit('dispatch', command)
+    await nextTick()
+    updated = wrapper.findComponent(BuilderResourcePanel).props('document')
+    expect(JSON.stringify(updated)).toBe(snapshot)
     expect(wrapper.find('[role="alert"]').exists()).toBe(true)
   })
 

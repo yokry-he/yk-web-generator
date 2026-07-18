@@ -1,0 +1,70 @@
+{
+  "assets": [
+    {
+      "id": "profile-portrait",
+      "path": "/personal-site/v1/assets/profile-portrait.svg",
+      "kind": "image/svg+xml"
+    },
+    {
+      "id": "intro-video",
+      "path": "/personal-site/v1/assets/intro.mp4",
+      "kind": "video"
+    }
+  ],
+  "collisions": [
+    {
+      "name": "new ID collides with an existing path",
+      "asset": {
+        "id": "/personal-site/v1/assets/profile-portrait.svg",
+        "path": "/personal-site/v1/assets/other.svg",
+        "kind": "image"
+      }
+    },
+    {
+      "name": "new path collides with an existing ID",
+      "asset": {
+        "id": "other",
+        "path": "profile-portrait",
+        "kind": "image"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "svg path is canonical image",
+      "value": "/personal-site/v1/assets/profile-portrait.svg",
+      "schemaKinds": ["image"],
+      "valid": true
+    },
+    {
+      "name": "asset id resolves exactly",
+      "value": "profile-portrait",
+      "schemaKinds": ["image"],
+      "valid": true
+    },
+    {
+      "name": "legacy svg schema aliases image",
+      "value": "/personal-site/v1/assets/profile-portrait.svg",
+      "schemaKinds": ["svg"],
+      "valid": true
+    },
+    {
+      "name": "canonical image is not video",
+      "value": "/personal-site/v1/assets/profile-portrait.svg",
+      "schemaKinds": ["video"],
+      "valid": false
+    },
+    {
+      "name": "unknown path fails closed",
+      "value": "/personal-site/v1/assets/unknown.svg",
+      "schemaKinds": ["image"],
+      "valid": false
+    },
+    {
+      "name": "basename is not a trusted match",
+      "value": "profile-portrait.svg",
+      "schemaKinds": ["image"],
+      "valid": false
+    }
+  ]
+}

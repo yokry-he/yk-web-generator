@@ -43,6 +43,7 @@ import type { InspectorField, TemplatePackage } from '../packages/types'
 import { inspectorValuesEqual } from '../inspector/value'
 import { clearRecovery, exportRecovery, memoryRecoveryStorage, saveRecovery } from '../session/recovery'
 import { capabilityFor, capabilityForViewport } from '../session/capabilities'
+import { authorizeMoveNode } from '../session/moveAuthorization'
 import { createBuilderSession, type BuilderSession } from '../session/session'
 import { BuilderSessionTransportError } from '../session/types'
 import { useWorkspaceContext } from '../../workspace/workspaceContext'
@@ -405,23 +406,11 @@ function dispatch(command: PublicBuilderCommand): void {
         case 'AddPage':
         case 'RemovePage':
           return capability.layout === true
-        case 'MoveNode': { // Reordering siblings is less powerful than changing ownership.
+        case 'MoveNode': {
           const current = document.value
-          if (current === undefined) return false
-          let currentParentId: string | undefined
-          const pending = current.pages.map((page) => page.root)
-          while (pending.length > 0) {
-            const parent = pending.pop()!
-            for (const children of Object.values(parent.children)) {
-              for (const child of children) {
-                if (child.id === command.nodeId) currentParentId = parent.id
-                pending.push(child)
-              }
-            }
-          }
-          return currentParentId === command.parentId
-            ? capability.reorder === true
-            : capability.nestedMove === true
+          const pkg = templatePackage.value
+          return current !== undefined && pkg !== null
+            && authorizeMoveNode(current, pkg, command, capability)
         }
         case 'InsertNode':
         case 'RemoveNode':

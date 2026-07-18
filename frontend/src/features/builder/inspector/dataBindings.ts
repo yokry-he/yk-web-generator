@@ -1,4 +1,9 @@
-import type { ComponentPropertySchema } from '../core/registry'
+import {
+  assetKindCompatible,
+  resolveTrustedAsset,
+  type AssetDescriptor,
+  type ComponentPropertySchema,
+} from '../core/registry'
 import type { BuilderJsonValue, DataBinding } from '../core/types'
 
 export interface DataBindingOption {
@@ -96,20 +101,11 @@ function safeEntries(value: unknown, budget: InspectionBudget): SafeEntry[] {
   return entries
 }
 
-function inferredAssetKind(value: string): 'image' | 'video' | 'svg' | 'model' | 'hdr' | undefined {
-  const path = value.split(/[?#]/, 1)[0]!.toLowerCase()
-  if (path.endsWith('.svg')) return 'svg'
-  if (/\.(?:png|jpe?g|gif|webp|avif)$/.test(path)) return 'image'
-  if (/\.(?:mp4|webm|mov)$/.test(path)) return 'video'
-  if (/\.(?:glb|gltf|obj|fbx)$/.test(path)) return 'model'
-  if (/\.(?:hdr|exr)$/.test(path)) return 'hdr'
-  return undefined
-}
-
 function valueMatchesSchema(
   value: BuilderJsonValue,
   schema: ComponentPropertySchema,
   budget: InspectionBudget,
+  assets: readonly AssetDescriptor[],
 ): boolean {
   const pending: Array<{ value: BuilderJsonValue; schema: ComponentPropertySchema }> = [{ value, schema }]
   const seen = new WeakSet<object>()
@@ -140,8 +136,8 @@ function valueMatchesSchema(
         break
       case 'asset': {
         if (typeof current.value !== 'string' || current.value.trim().length === 0) return false
-        const kind = inferredAssetKind(current.value)
-        if (kind !== undefined && !current.schema.kinds.includes(kind)) return false
+        const descriptor = resolveTrustedAsset(assets, current.value)
+        if (descriptor === undefined || !assetKindCompatible(current.schema.kinds, descriptor.kind)) return false
         break
       }
       case 'list': {
@@ -190,6 +186,7 @@ export function dataBindingOptions(
   dataSources: Record<string, BuilderJsonValue>,
   schema: ComponentPropertySchema,
   sourceId?: string,
+  assets: readonly AssetDescriptor[] = [],
 ): DataBindingOption[] {
   try {
     if (sourceId !== undefined) assertSafePathSegment(sourceId)
@@ -209,7 +206,7 @@ export function dataBindingOptions(
     while (pending.length > 0) {
       consumeNode(budget)
       const current = pending.pop()!
-      if (current.path !== '' && valueMatchesSchema(current.value, schema, budget)) {
+      if (current.path !== '' && valueMatchesSchema(current.value, schema, budget, assets)) {
         if (output.length >= MAX_BINDING_OPTIONS) throw new UnsafeBindingData()
         output.push({
           label: `${current.sourceId}.${current.path}`,

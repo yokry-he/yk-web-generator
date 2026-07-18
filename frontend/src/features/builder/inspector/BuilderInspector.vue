@@ -116,7 +116,7 @@ function bindingOptions(field: InspectorField) {
   if (field.target.type !== 'BindDataSource') return []
   const schema = descriptorState.value.descriptor?.propertySchemas[field.target.property]
   if (schema === undefined) return []
-  return dataBindingOptions(props.document.dataSources, schema, field.target.sourceId)
+  return dataBindingOptions(props.document.dataSources, schema, field.target.sourceId, props.templatePackage.catalog.assets)
 }
 
 function currentBinding(field: InspectorField, node: BuilderNode): DataBinding | undefined {
@@ -283,11 +283,6 @@ function structuredSchema(field: InspectorField) {
   return descriptorState.value.descriptor?.propertySchemas[field.target.property]
 }
 
-const assetOptions = computed(() => props.templatePackage.catalog.assets.map((asset) => ({
-  label: asset.id,
-  value: asset.path,
-})))
-
 function commitBinding(field: InspectorField, binding: DataBinding | null): void {
   try {
     const current = currentEditableField(field)
@@ -421,7 +416,7 @@ watch(
             :field="field"
             :schema="structuredSchema(field)!"
             :model-value="fieldValue(field, selectedNode!)"
-            :asset-options="assetOptions"
+            :assets="templatePackage.catalog.assets"
             :disabled="capabilityReason(field) !== ''"
             @commit="commitStructured(field, $event)"
           />

@@ -32,7 +32,7 @@ go run ./backend/cmd/template-sync apply --package personal-site
 
 - 新增 package matrix/accessibility：2 个文件、56 个测试通过。48 个 canonical template×theme cell 均从后端 canonical JSON 装载完整 8 路由 node tree，经真实 `BuilderCanvas`、package registry/runtime 和 memory router 挂载；逐 cell 断言 validation/render errors、routes、缺失 token、全部 node ID、theme application，以及 package 声明的最小宽度/overflow contract。happy-dom 不具备布局引擎，真实 `scrollWidth` 仍归下方 OPEN 浏览器门禁，不能用该 contract 断言替代。
 - 其余 package 测试覆盖完整 pages/presets/themes/effects/assets/output/migrations 协议、provider 唯一注册和深层独立快照、per-require runtime factory 隔离、clone 输入独立性、完整可信元数据门禁、主题持久化与存储异常、opt-in visitor 选择器的组件级键盘事件、长内容焦点、effect mount/change/unmount cleanup、reduced-motion/WebGL static fallback 和重复 mount/dispose 稳定性。真实生成/访客宿主尚未接入该 opt-in，浏览器键盘门禁因此仍保持 OPEN。
-- 前端 Inspector、viewport 与 provider 重点回归：3 个文件、143 个测试通过；全量 `npm test` 为 35 个文件、951 个测试通过。
+- 前端 MoveNode、Inspector 与 asset-kind 重点回归：Move/Inspector 3 个文件、123 个测试通过，asset-kind 3 个文件、107 个测试通过；全量 `npm test` 为 35 个文件、982 个测试通过。Inspector 实际挂载覆盖 20/20 descriptors、23 个 structured controls、20 个 binding controls 与 31 个 effect controls。
 - 前端 production build 通过；`BuilderEditorView` 185.31 kB（gzip 51.16 kB），`BuilderDragProvider` 93.52 kB（gzip 31.40 kB），Three.js 为独立 `three.module` chunk 734.33 kB（gzip 189.46 kB）。构建后的 WebGL manifest gate 确认四个效果可达且非 WebGL 入口不静态包含 Three.js。
 - Go 全仓测试、全仓 race、`go vet ./...` 全部通过。
 - standalone `templates/personal-homepage-vue/source` build 通过：57 modules，入口 JS 98.45 kB（gzip 40.07 kB），CSS 22.50 kB（gzip 5.32 kB）。

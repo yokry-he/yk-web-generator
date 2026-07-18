@@ -29,6 +29,29 @@ export interface ComponentEffectDescriptor {
   conflicts: string[]
 }
 
+export type CanonicalAssetKind = 'image' | 'video' | 'model' | 'hdr'
+export interface AssetDescriptor { id: string; path: string; kind: string }
+export interface AssetResolver { resolveAsset(value: string): AssetDescriptor | undefined }
+
+/** SVG is an image media subtype; legacy `svg` schemas remain compatible. */
+export function canonicalAssetKind(kind: string): CanonicalAssetKind | undefined {
+  if (kind === 'svg' || kind === 'image/svg+xml') return 'image'
+  if (kind === 'image' || kind === 'video' || kind === 'model' || kind === 'hdr') return kind
+  return undefined
+}
+
+export function assetKindCompatible(schemaKinds: readonly string[], descriptorKind: string): boolean {
+  const canonical = canonicalAssetKind(descriptorKind)
+  return canonical !== undefined && schemaKinds.some((kind) => canonicalAssetKind(kind) === canonical)
+}
+
+export function resolveTrustedAsset(
+  assets: readonly AssetDescriptor[],
+  value: string,
+): AssetDescriptor | undefined {
+  return assets.find((asset) => asset.id === value || asset.path === value)
+}
+
 /**
  * Describes one exact, versioned builder component contract.
  *
@@ -513,6 +536,7 @@ function validatedComponentDescriptor(value: unknown): ComponentDescriptor {
 export function componentPropertyValueMatches(
   schema: ComponentPropertySchema,
   value: unknown,
+  assets?: AssetResolver,
 ): boolean {
   const work: Array<{ schema: ComponentPropertySchema; value: unknown }> = [
     { schema, value },
@@ -532,9 +556,14 @@ export function componentPropertyValueMatches(
       case 'enum':
         if (typeof current.value !== 'string' || !current.schema.values.includes(current.value)) return false
         break
-      case 'asset':
+      case 'asset': {
         if (typeof current.value !== 'string' || !hasECMAScriptNonWhitespace(current.value)) return false
+        if (assets !== undefined) {
+          const descriptor = assets.resolveAsset(current.value)
+          if (descriptor === undefined || !assetKindCompatible(current.schema.kinds, descriptor.kind)) return false
+        }
         break
+      }
       case 'object': {
         if (typeof current.value !== 'object' || current.value === null) return false
         let prototype: object | null
@@ -818,6 +847,40 @@ export class ComponentRegistry {
 
   readonly #effects = new Map<string, ComponentEffectDescriptor>()
 
+  readonly #assetsById = new Map<string, AssetDescriptor>()
+
+  readonly #assetsByPath = new Map<string, AssetDescriptor>()
+
+  registerAsset(input: AssetDescriptor): void {
+    const source = exactDataRecord(input, 'asset descriptor', new Set(['id', 'path', 'kind']))
+    const kind = typeof source.kind === 'string' ? canonicalAssetKind(source.kind) : undefined
+    if (!isNonEmptyString(source.id) || !isNonEmptyString(source.path) || kind === undefined) {
+      throw new Error('Invalid asset descriptor')
+    }
+    if (
+      this.#assetsById.has(source.id) || this.#assetsByPath.has(source.path) ||
+      this.#assetsByPath.has(source.id) || this.#assetsById.has(source.path)
+    ) {
+      throw new Error('Duplicate asset descriptor ID or path')
+    }
+    const stored = explicitRecord(source, { id: source.id, path: source.path, kind })
+    this.#assetsById.set(stored.id, stored)
+    this.#assetsByPath.set(stored.path, stored)
+  }
+
+  resolveAsset(value: string): AssetDescriptor | undefined {
+    const descriptor = this.#assetsById.get(value) ?? this.#assetsByPath.get(value)
+    return descriptor === undefined
+      ? undefined
+      : explicitRecord(descriptor, { id: descriptor.id, path: descriptor.path, kind: descriptor.kind })
+  }
+
+  listAssets(): AssetDescriptor[] {
+    return [...this.#assetsById.values()].map((asset) => explicitRecord(asset, {
+      id: asset.id, path: asset.path, kind: asset.kind,
+    }))
+  }
+
   registerEffect(descriptor: ComponentEffectDescriptor): void {
     const stored = validatedEffectDescriptor(descriptor)
     if (this.#effects.has(stored.id)) throw new Error(`Duplicate component effect descriptor: ${stored.id}`)
@@ -870,6 +933,7 @@ export class ComponentRegistry {
   /** Returns a validated registry with independent descriptor storage. */
   clone(): ComponentRegistry {
     const registry = new ComponentRegistry()
+    for (const asset of this.#assetsById.values()) registry.registerAsset(asset)
     for (const effect of this.#effects.values()) registry.registerEffect(effect)
     for (const descriptor of this.#registrationOrder) {
       registry.register(descriptor)
@@ -1015,6 +1079,10 @@ export function createFixtureRegistry(): ComponentRegistry {
           'layout.slot',
           'content.hero',
         ],
+        min: 0,
+      },
+      secondary: {
+        accepts: ['content.hero'],
         min: 0,
       },
     },

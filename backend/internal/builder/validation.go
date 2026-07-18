@@ -189,7 +189,7 @@ func ValidateDocument(doc Document, registry *Registry) []ValidationError {
 					propertyPath := pathString(f.path, ".props."+property)
 					if !ok {
 						addErr(&errs, "component_property_unknown", propertyPath, fmt.Sprintf("Property %s is not declared by %s@%d.", property, desc.Type, desc.Version))
-					} else if !propertyValueMatches(schema, n.Props[property]) {
+					} else if !propertyValueMatches(schema, n.Props[property], registry) {
 						addErr(&errs, "component_property_invalid", propertyPath, fmt.Sprintf("Property %s is invalid for %s@%d.", property, desc.Type, desc.Version))
 					}
 				}

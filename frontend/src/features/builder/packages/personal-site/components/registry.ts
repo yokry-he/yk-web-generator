@@ -1,5 +1,6 @@
 import type { EditorComponentDescriptor } from '../../types'
 import { ComponentRegistry, type ComponentDescriptor } from '../../../core/registry'
+import generatedOfficialCatalog from '../catalog/officialTemplates.generated.json'
 import {
   CORE_COMPONENT_IDS,
   personalCoreDescriptors,
@@ -26,6 +27,7 @@ export function personalSiteBusinessDescriptors(): EditorComponentDescriptor[] {
 /** Builds the complete independently-owned registry used by catalog snapshots. */
 export function personalSiteComponentRegistry(): ComponentRegistry {
   const registry = new ComponentRegistry()
+  for (const asset of generatedOfficialCatalog.assets) registry.registerAsset(asset)
   for (const id of [
     'scroll-reveal', 'magnetic-pointer', 'spotlight-surface', 'kinetic-heading',
     'depth-tilt', 'particle-field', 'shader-gradient', 'image-distortion',

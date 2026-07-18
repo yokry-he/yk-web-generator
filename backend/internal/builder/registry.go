@@ -36,6 +36,36 @@ const maxPropertySchemaDepth = 8
 const maxPropertyObjectFields = 100
 const maxPropertyListItems = 1000
 
+type AssetDescriptor struct {
+	ID   string `json:"id"`
+	Path string `json:"path"`
+	Kind string `json:"kind"`
+}
+
+func canonicalAssetKind(kind string) (string, bool) {
+	switch kind {
+	case "svg", "image/svg+xml", "image":
+		return "image", true
+	case "video", "model", "hdr":
+		return kind, true
+	default:
+		return "", false
+	}
+}
+
+func assetKindCompatible(schemaKinds []string, descriptorKind string) bool {
+	canonical, ok := canonicalAssetKind(descriptorKind)
+	if !ok {
+		return false
+	}
+	for _, kind := range schemaKinds {
+		if candidate, valid := canonicalAssetKind(kind); valid && candidate == canonical {
+			return true
+		}
+	}
+	return false
+}
+
 // PropertySchema is the persistence-safe union used by both package registries
 // and server document validation. Only the fields belonging to Kind are valid.
 type PropertySchema struct {
@@ -306,13 +336,65 @@ type registryKey struct {
 
 // Registry owns cloned descriptors and enforces type/version uniqueness.
 type Registry struct {
-	descriptors map[registryKey]ComponentDescriptor
-	order       []registryKey
-	effects     map[string]ComponentEffectDescriptor
+	descriptors  map[registryKey]ComponentDescriptor
+	order        []registryKey
+	effects      map[string]ComponentEffectDescriptor
+	assetsByID   map[string]AssetDescriptor
+	assetsByPath map[string]AssetDescriptor
 }
 
 func NewRegistry() *Registry {
-	return &Registry{descriptors: map[registryKey]ComponentDescriptor{}, effects: map[string]ComponentEffectDescriptor{}}
+	return &Registry{descriptors: map[registryKey]ComponentDescriptor{}, effects: map[string]ComponentEffectDescriptor{}, assetsByID: map[string]AssetDescriptor{}, assetsByPath: map[string]AssetDescriptor{}}
+}
+
+func (r *Registry) RegisterAsset(asset AssetDescriptor) error {
+	if r == nil {
+		return fmt.Errorf("registry is nil")
+	}
+	if strings.TrimSpace(asset.ID) == "" || strings.TrimSpace(asset.Path) == "" || strings.TrimSpace(asset.Kind) == "" {
+		return fmt.Errorf("invalid asset descriptor")
+	}
+	canonicalKind, ok := canonicalAssetKind(asset.Kind)
+	if !ok {
+		return fmt.Errorf("invalid asset descriptor kind %s", asset.Kind)
+	}
+	asset.Kind = canonicalKind
+	if r.assetsByID == nil {
+		r.assetsByID = map[string]AssetDescriptor{}
+	}
+	if r.assetsByPath == nil {
+		r.assetsByPath = map[string]AssetDescriptor{}
+	}
+	if _, exists := r.assetsByID[asset.ID]; exists {
+		return fmt.Errorf("duplicate asset descriptor ID %s", asset.ID)
+	}
+	if _, exists := r.assetsByPath[asset.Path]; exists {
+		return fmt.Errorf("duplicate asset descriptor path %s", asset.Path)
+	}
+	if _, exists := r.assetsByPath[asset.ID]; exists {
+		return fmt.Errorf("asset descriptor ID %s conflicts with an existing path", asset.ID)
+	}
+	if _, exists := r.assetsByID[asset.Path]; exists {
+		return fmt.Errorf("asset descriptor path %s conflicts with an existing ID", asset.Path)
+	}
+	r.assetsByID[asset.ID] = asset
+	r.assetsByPath[asset.Path] = asset
+	return nil
+}
+
+func (r *Registry) ResolveAsset(value string) (AssetDescriptor, bool) {
+	if r == nil {
+		return AssetDescriptor{}, false
+	}
+	if asset, ok := r.assetsByID[value]; ok {
+		return asset, true
+	}
+	asset, ok := r.assetsByPath[value]
+	return asset, ok
+}
+
+func (r *Registry) AssetValueMatches(schema PropertySchema, value any) bool {
+	return propertyValueMatches(schema, value, r)
 }
 
 func validKind(k NodeKind) bool {
@@ -523,7 +605,7 @@ func validatePropertySchemas(d ComponentDescriptor) error {
 		if !ok {
 			return fmt.Errorf("default property %s is not declared by %s@%d", property, d.Type, d.Version)
 		}
-		if !propertyValueMatches(schema, value) {
+		if !propertyValueMatches(schema, value, nil) {
 			return fmt.Errorf("default property %s is invalid for %s@%d", property, d.Type, d.Version)
 		}
 	}
@@ -590,7 +672,12 @@ func validatePropertySchema(schema PropertySchema, property, component string, d
 	return nil
 }
 
-func propertyValueMatches(schema PropertySchema, value any) bool {
+func propertyValueMatches(schema PropertySchema, value any, registries ...*Registry) bool {
+	var assets *Registry
+	if len(registries) > 0 {
+		assets = registries[0]
+	}
+
 	type propertyValueTask struct {
 		schema PropertySchema
 		value  any
@@ -623,6 +710,12 @@ func propertyValueMatches(schema PropertySchema, value any) bool {
 			text, ok := current.value.(string)
 			if !ok || !hasECMAScriptNonWhitespace(text) {
 				return false
+			}
+			if assets != nil {
+				descriptor, found := assets.ResolveAsset(text)
+				if !found || !assetKindCompatible(current.schema.Kinds, descriptor.Kind) {
+					return false
+				}
 			}
 		case PropertyObject:
 			object, ok := current.value.(map[string]any)

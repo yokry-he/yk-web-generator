@@ -67,11 +67,22 @@ describe('dataBindingOptions', () => {
     }).map((entry) => entry.label)).toEqual(['profile.objectGood'])
   })
 
-  it('checks an asset kind when a path extension expresses one', () => {
+  it('fails closed for asset bindings without trusted metadata', () => {
     const dataSources = { assets: { portrait: '/asset/avatar.png', clip: '/asset/intro.mp4', opaque: 'asset_hero' } }
-    expect(dataBindingOptions(dataSources, { kind: 'asset', kinds: ['image'] }).map((entry) => entry.label)).toEqual([
+    expect(dataBindingOptions(dataSources, { kind: 'asset', kinds: ['image'] })).toEqual([])
+  })
+
+  it('resolves binding asset kinds from trusted catalog metadata instead of SVG extensions', () => {
+    const dataSources = { assets: {
+      portrait: '/personal-site/v1/assets/profile-portrait.svg',
+      opaque: 'profile-portrait',
+      unknown: '/personal-site/v1/assets/unknown.svg',
+    } }
+    const assets = [{ id: 'profile-portrait', path: '/personal-site/v1/assets/profile-portrait.svg', kind: 'image' }]
+    expect(dataBindingOptions(dataSources, { kind: 'asset', kinds: ['image'] }, undefined, assets).map((entry) => entry.label)).toEqual([
       'assets.opaque', 'assets.portrait',
     ])
+    expect(dataBindingOptions(dataSources, { kind: 'asset', kinds: ['video'] }, undefined, assets)).toEqual([])
   })
 
   it('fails closed for unsafe dot-path segments', () => {

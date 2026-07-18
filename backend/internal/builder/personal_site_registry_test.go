@@ -14,6 +14,23 @@ var personalSiteComponentCasesJSON []byte
 //go:embed testdata/personal-site-business-descriptors.json
 var personalSiteBusinessDescriptorsJSON []byte
 
+//go:embed testdata/asset-kind-cases.json
+var assetKindCasesJSON []byte
+
+type assetKindContractFixture struct {
+	Assets     []AssetDescriptor `json:"assets"`
+	Collisions []struct {
+		Name  string          `json:"name"`
+		Asset AssetDescriptor `json:"asset"`
+	} `json:"collisions"`
+	Cases []struct {
+		Name        string   `json:"name"`
+		Value       string   `json:"value"`
+		SchemaKinds []string `json:"schemaKinds"`
+		Valid       bool     `json:"valid"`
+	} `json:"cases"`
+}
+
 type personalSiteComponentCase struct {
 	Name      string         `json:"name"`
 	Valid     bool           `json:"valid"`
@@ -56,6 +73,68 @@ func TestPersonalSiteRegistryReturnsIndependentProductionRegistries(t *testing.T
 	}
 	if len(FixtureRegistry().List()) != len(second.List()) {
 		t.Fatal("fixture registry no longer aliases the production personal-site contract")
+	}
+}
+
+func TestRegistryMatchesCrossLanguageCanonicalAssetKindCasesAndOwnsAliases(t *testing.T) {
+	var fixture assetKindContractFixture
+	if err := json.Unmarshal(assetKindCasesJSON, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry()
+	for _, asset := range fixture.Assets {
+		if err := registry.RegisterAsset(asset); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, testCase := range fixture.Cases {
+		t.Run(testCase.Name, func(t *testing.T) {
+			if got := registry.AssetValueMatches(PropertySchema{Kind: PropertyAsset, Kinds: testCase.SchemaKinds}, testCase.Value); got != testCase.Valid {
+				t.Fatalf("AssetValueMatches=%v want=%v", got, testCase.Valid)
+			}
+		})
+	}
+	for _, collision := range fixture.Collisions {
+		t.Run(collision.Name, func(t *testing.T) {
+			if err := registry.RegisterAsset(collision.Asset); err == nil {
+				t.Fatalf("cross-namespace collision accepted: %+v", collision.Asset)
+			}
+		})
+	}
+	resolved, ok := registry.ResolveAsset("profile-portrait")
+	if !ok || resolved.Path != "/personal-site/v1/assets/profile-portrait.svg" || resolved.Kind != "image" {
+		t.Fatalf("resolver=%+v ok=%v", resolved, ok)
+	}
+	if err := registry.RegisterAsset(AssetDescriptor{ID: "profile-portrait", Path: "/other.svg", Kind: "image"}); err == nil {
+		t.Fatal("duplicate asset ID was accepted")
+	}
+	if err := registry.RegisterAsset(AssetDescriptor{ID: "other", Path: "/personal-site/v1/assets/profile-portrait.svg", Kind: "image"}); err == nil {
+		t.Fatal("duplicate asset path was accepted")
+	}
+}
+
+func TestPersonalSiteUpdatePropsUsesTrustedCanonicalAssetKind(t *testing.T) {
+	before := FixtureDocument()
+	hero, ok := locate(&before, "hero-main")
+	if !ok {
+		t.Fatal("fixture hero is missing")
+	}
+	hero.node.ComponentType = "profile-summary"
+	hero.node.Children = map[string][]*Node{}
+	hero.node.Effects = nil
+	descriptor, ok := PersonalSiteRegistry().Get("profile-summary", 1)
+	if !ok {
+		t.Fatal("profile-summary descriptor is missing")
+	}
+	hero.node.Props = descriptor.DefaultProps
+	registry := PersonalSiteRegistry()
+	if _, _, err := ApplyCommand(before, registry, Command{Type: CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"avatar": "/personal-site/v1/assets/profile-portrait.svg"}}); err != nil {
+		t.Fatalf("trusted SVG image rejected: %v", err)
+	}
+	for _, value := range []string{"/personal-site/v1/assets/unknown.svg", "profile-portrait.svg"} {
+		if _, _, err := ApplyCommand(before, registry, Command{Type: CommandUpdateProps, NodeID: "hero-main", Patch: map[string]any{"avatar": value}}); err == nil {
+			t.Fatalf("untrusted asset %q accepted", value)
+		}
 	}
 }
 

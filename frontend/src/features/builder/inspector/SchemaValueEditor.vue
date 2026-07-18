@@ -2,17 +2,24 @@
 import { NButton, NInput, NInputNumber, NSelect, NSwitch } from 'naive-ui'
 
 import { cloneBuilderValue } from '../core/commands'
-import type { ComponentPropertySchema } from '../core/registry'
+import { assetKindCompatible, type AssetDescriptor, type ComponentPropertySchema } from '../core/registry'
 import type { BuilderJsonValue } from '../core/types'
 
 const props = defineProps<{
   schema: ComponentPropertySchema
   modelValue: BuilderJsonValue | undefined
   label: string
-  assetOptions: Array<{ label: string; value: string }>
+  assets: readonly AssetDescriptor[]
   disabled?: boolean
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: BuilderJsonValue] }>()
+
+function assetOptions(schema: ComponentPropertySchema): Array<{ label: string; value: string }> {
+  if (schema.kind !== 'asset') return []
+  return props.assets
+    .filter((asset) => assetKindCompatible(schema.kinds, asset.kind))
+    .map((asset) => ({ label: asset.id, value: asset.path }))
+}
 
 function defaultValue(schema: ComponentPropertySchema, ordinal = 1): BuilderJsonValue {
   switch (schema.kind) {
@@ -20,7 +27,7 @@ function defaultValue(schema: ComponentPropertySchema, ordinal = 1): BuilderJson
     case 'number': return schema.min
     case 'boolean': return false
     case 'enum': return schema.values[0] ?? ''
-    case 'asset': return props.assetOptions[0]?.value ?? ''
+    case 'asset': return assetOptions(schema)[0]?.value ?? ''
     case 'list': return []
     case 'object': return Object.fromEntries(Object.entries(schema.fields).map(([key, child]) => [key, defaultValue(child, ordinal)]))
   }
@@ -97,7 +104,7 @@ function removeItem(index: number): void {
     <NSelect
       v-else-if="schema.kind === 'asset'"
       :value="typeof modelValue === 'string' ? modelValue : null"
-      :options="assetOptions"
+      :options="assetOptions(schema)"
       filterable
       :aria-label="label"
       @update:value="emit('update:modelValue', $event)"
@@ -109,7 +116,7 @@ function removeItem(index: number): void {
         :schema="childSchema"
         :model-value="objectValue()[key]"
         :label="String(key)"
-        :asset-options="assetOptions"
+        :assets="assets"
         :disabled="disabled"
         @update:model-value="updateObjectField(String(key), $event)"
       />
@@ -120,7 +127,7 @@ function removeItem(index: number): void {
           :schema="schema.item"
           :model-value="item"
           :label="`${label} ${index + 1}`"
-          :asset-options="assetOptions"
+          :assets="assets"
           :disabled="disabled"
           @update:model-value="updateListItem(index, $event)"
         />

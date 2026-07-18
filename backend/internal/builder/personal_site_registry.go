@@ -7,6 +7,11 @@ package builder
 // changing builderapp or storage ports.
 func PersonalSiteRegistry() *Registry {
 	registry := NewRegistry()
+	for _, id := range []string{"gallery-map", "gallery-prototype", "hero-editorial", "hero-scene", "hero-split", "profile-portrait", "project-atlas", "project-signal"} {
+		if err := registry.RegisterAsset(AssetDescriptor{ID: id, Path: "/personal-site/v1/assets/" + id + ".svg", Kind: "image"}); err != nil {
+			panic(err)
+		}
+	}
 	for _, id := range []string{"scroll-reveal", "magnetic-pointer", "spotlight-surface", "kinetic-heading", "depth-tilt", "particle-field", "shader-gradient", "image-distortion", "project-orbit", "terminal-sequence"} {
 		conflicts := []string{}
 		if id == "particle-field" {

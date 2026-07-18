@@ -1,5 +1,6 @@
 import {
   assertComponentDescriptor,
+  canonicalAssetKind,
   cloneComponentDescriptor,
   componentDescriptorsAgree,
   ComponentRegistry,
@@ -772,6 +773,13 @@ function cloneAndValidatePackage(source: TemplatePackage): TemplatePackage {
   }
 
   const catalog = cloneAndValidateCatalog(source.catalog, packageId, themeIds, components)
+  for (const asset of catalog.assets) {
+    const registered = components.resolveAsset(asset.id)
+    if (registered === undefined) components.registerAsset(asset)
+    else if (registered.id !== asset.id || registered.path !== asset.path || registered.kind !== canonicalAssetKind(asset.kind)) {
+      throw new Error(`Package ${packageId} asset registry differs from its catalog`)
+    }
+  }
   const runtime = cloneAndValidateRuntime(source.runtime, packageId)
 
   return {

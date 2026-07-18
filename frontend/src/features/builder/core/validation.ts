@@ -894,7 +894,7 @@ export function validateBuilderDocument(
               formatPath(path, `.props.${property}`),
               `Property ${property} is not declared by ${descriptor.type}@${descriptor.version}.`,
             )
-          } else if (!componentPropertyValueMatches(schema, node.props[property])) {
+          } else if (!componentPropertyValueMatches(schema, node.props[property], registry)) {
             addError(
               errors,
               'component_property_invalid',

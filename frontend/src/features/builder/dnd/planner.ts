@@ -6,6 +6,7 @@ import type {
 import type { BreakpointId, BuilderDocument } from '../core/types'
 import { capabilityFor } from '../session/capabilities'
 import type { BuilderDropOperation } from './types'
+import { sameNodeList } from './listLocation'
 
 interface NodeLocation {
   node: BuilderDocument['pages'][number]['root']
@@ -389,7 +390,7 @@ export function planDrop(
     }
   }
 
-  const sameList = active.parentId === parent.node.id && active.slot === slot
+  const sameList = sameNodeList(active.parentId, active.slot, parent.node.id, slot)
   assertMoveCapability(
     capabilities,
     parsedOperation.placement,

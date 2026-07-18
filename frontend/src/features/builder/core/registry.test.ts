@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import sharedAssetKindCasesJson from '../../../../../backend/internal/builder/testdata/asset-kind-cases.json?raw'
+
 import {
   ComponentRegistry,
   componentPropertyValueMatches,
@@ -32,6 +34,37 @@ function descriptor(
 }
 
 describe('ComponentRegistry', () => {
+  it('owns exact trusted asset IDs and paths across clones and rejects duplicate aliases', () => {
+    const registry = new ComponentRegistry()
+    const source = { id: 'portrait', path: '/package/portrait.svg', kind: 'image/svg+xml' }
+    registry.registerAsset(source)
+    source.path = '/mutated.svg'
+
+    expect(registry.resolveAsset('portrait')).toEqual({ id: 'portrait', path: '/package/portrait.svg', kind: 'image' })
+    expect(registry.resolveAsset('/package/portrait.svg')).toEqual({ id: 'portrait', path: '/package/portrait.svg', kind: 'image' })
+    expect(registry.clone().resolveAsset('portrait')).toEqual(registry.resolveAsset('portrait'))
+    expect(() => registry.registerAsset({ id: 'portrait', path: '/other.svg', kind: 'image' })).toThrow(/duplicate|conflict/i)
+    expect(() => registry.registerAsset({ id: 'other', path: '/package/portrait.svg', kind: 'image' })).toThrow(/duplicate|conflict/i)
+  })
+
+  it('matches the shared canonical asset kind contract without extension inference', () => {
+    const fixture = JSON.parse(sharedAssetKindCasesJson) as {
+      assets: Array<{ id: string; path: string; kind: string }>
+      collisions: Array<{ name: string; asset: { id: string; path: string; kind: string } }>
+      cases: Array<{ name: string; value: string; schemaKinds: Array<'image' | 'video' | 'svg' | 'model' | 'hdr'>; valid: boolean }>
+    }
+    const registry = new ComponentRegistry()
+    for (const asset of fixture.assets) registry.registerAsset(asset)
+    for (const testCase of fixture.cases) {
+      expect(
+        componentPropertyValueMatches({ kind: 'asset', kinds: testCase.schemaKinds }, testCase.value, registry),
+        testCase.name,
+      ).toBe(testCase.valid)
+    }
+    for (const collision of fixture.collisions) {
+      expect(() => registry.registerAsset(collision.asset), collision.name).toThrow(/duplicate|conflict/i)
+    }
+  })
   it.each([
     ['component', () => Object.assign(descriptor('content.card'), { extra: true })],
     ['slot', () => descriptor('content.card', { slots: { default: { accepts: [], min: 0, extra: true } as never } })],
