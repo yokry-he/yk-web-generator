@@ -1,0 +1,128 @@
+ALTER TABLE yk_users
+  ADD COLUMN normalized_email VARCHAR(254) NULL COMMENT '规范化登录邮箱；由认证服务按稳定规则写入，NULL 表示旧账号尚未回填，禁止保存未经规范化的别名。' AFTER email,
+  ADD COLUMN normalized_phone VARCHAR(32) NULL COMMENT 'E.164 规范化登录手机号；NULL 表示未绑定或旧账号尚未回填，不保存短信验证码明文。' AFTER normalized_email,
+  ADD COLUMN password_hash_algorithm VARCHAR(32) NULL COMMENT 'password_hash 使用的自适应哈希算法稳定编码；NULL 兼容 001 旧账号，认证成功后可渐进升级。' AFTER password_hash,
+  ADD COLUMN password_hash_parameters_json JSON NULL COMMENT '密码哈希成本、版本和盐值编码策略的非敏感 JSON 元数据；不得保存密码、验证码或可逆密钥。' AFTER password_hash_algorithm,
+  ADD COLUMN password_changed_at DATETIME(6) NULL COMMENT '密码最近成功设置或升级的 UTC 时间；NULL 表示旧账号时间未知或账号没有密码身份。' AFTER password_hash_parameters_json,
+  ADD COLUMN email_verified_at DATETIME(6) NULL COMMENT 'normalized_email 最近一次完成可信验证的 UTC 时间；NULL 表示未验证或尚未回填。' AFTER password_changed_at,
+  ADD COLUMN phone_verified_at DATETIME(6) NULL COMMENT 'normalized_phone 最近一次完成短信验证的 UTC 时间；NULL 表示未验证或尚未回填。' AFTER email_verified_at,
+  ADD UNIQUE KEY uq_users_normalized_email (normalized_email),
+  ADD UNIQUE KEY uq_users_normalized_phone (normalized_phone);
+
+ALTER TABLE yk_sessions
+  ADD COLUMN csrf_hash CHAR(64) NULL COMMENT '短时 CSRF secret 的 SHA-256 小写十六进制摘要；浏览器只接收原始 secret，数据库不保存明文。' AFTER token_hash,
+  ADD COLUMN absolute_expires_at DATETIME(6) NULL COMMENT '会话不可续期越过的绝对 UTC 过期时间；NULL 仅兼容 001 旧会话，新认证会话必须写入。' AFTER expires_at,
+  ADD COLUMN rotated_from_session_id VARCHAR(64) NULL COMMENT '轮换来源会话 ID 的审计摘要引用；不建立自外键，以便过期清理后继续保留轮换诊断信息。' AFTER absolute_expires_at,
+  ADD COLUMN rotated_at DATETIME(6) NULL COMMENT '当前会话完成令牌轮换的 UTC 时间；NULL 表示尚未轮换或属于旧会话。' AFTER rotated_from_session_id,
+  ADD COLUMN revoked_at DATETIME(6) NULL COMMENT '会话被注销、重置、禁用或管理员撤销的 UTC 时间；NULL 表示尚未显式撤销。' AFTER rotated_at,
+  ADD COLUMN revocation_reason VARCHAR(190) NULL COMMENT '会话撤销的稳定原因编码或安全摘要；不得保存内部堆栈、Cookie 或原始会话令牌。' AFTER revoked_at,
+  ADD COLUMN client_ip_hash CHAR(64) NULL COMMENT '客户端网络地址的带部署密钥摘要，用于异常检测；不保存无需保留的原始 IP。' AFTER revocation_reason,
+  ADD COLUMN user_agent_summary VARCHAR(512) NULL COMMENT '经过截断和清洗的客户端类型摘要，用于会话列表与排障；不作为认证凭据。' AFTER client_ip_hash,
+  ADD COLUMN device_id_hash CHAR(64) NULL COMMENT '可选设备标识的带部署密钥摘要，用于轮换与撤销关联；不保存原始设备指纹。' AFTER user_agent_summary,
+  ADD KEY idx_auth_sessions_absolute_expiry (absolute_expires_at),
+  ADD KEY idx_auth_sessions_user_revoked (user_id, revoked_at),
+  ADD KEY idx_auth_sessions_rotated_from (rotated_from_session_id),
+  ADD CONSTRAINT chk_auth_sessions_absolute_expiry CHECK (absolute_expires_at IS NULL OR expires_at IS NULL OR absolute_expires_at >= expires_at);
+
+ALTER TABLE yk_media_assets
+  ADD COLUMN purpose VARCHAR(32) NULL COMMENT '005 引入的受控资产用途；auth_brand 表示登录品牌资产，NULL 明确保留 002 Builder 资产既有语义。' AFTER owner_id,
+  ADD COLUMN visibility VARCHAR(32) NULL COMMENT '认证品牌交付可见性，仅允许 private 或 public；NULL 保留现有 Builder 资产访问语义且不得被公开处理器放行。' AFTER purpose,
+  ADD COLUMN derivative_of_asset_id VARCHAR(64) NULL COMMENT '响应式衍生图对应的原始媒体资产 ID；NULL 表示原始对象或旧 Builder 资产，删除安全由品牌引用检查协调。' AFTER sha256,
+  ADD COLUMN derivative_variant VARCHAR(64) NULL COMMENT '衍生图稳定规格编码，例如 desktop-1600-webp；仅 derivative_of_asset_id 非空时使用。' AFTER derivative_of_asset_id,
+  ADD COLUMN derivative_metadata_json JSON NULL COMMENT '衍生图宽度、像素密度、编码器版本和裁切策略 JSON；不得保存对象存储凭据或临时签名 URL。' AFTER derivative_variant,
+  ADD COLUMN safety_scan_status VARCHAR(32) NULL COMMENT '认证品牌资产安全处理状态，仅允许 pending、approved 或 rejected；公开交付只接受 approved。' AFTER derivative_metadata_json,
+  ADD COLUMN metadata_sanitized_at DATETIME(6) NULL COMMENT 'EXIF、GPS 和其他非必要 metadata 完成移除的 UTC 时间；NULL 表示尚未验证或旧资产。' AFTER safety_scan_status,
+  ADD KEY idx_media_assets_auth_delivery (purpose, visibility, safety_scan_status, status),
+  ADD KEY idx_media_assets_derivative_parent (derivative_of_asset_id),
+  ADD CONSTRAINT chk_media_assets_auth_purpose CHECK (purpose IS NULL OR purpose = 'auth_brand'),
+  ADD CONSTRAINT chk_media_assets_auth_visibility CHECK (visibility IS NULL OR visibility IN ('private', 'public')),
+  ADD CONSTRAINT chk_media_assets_derivative_pair CHECK ((derivative_of_asset_id IS NULL AND derivative_variant IS NULL) OR (derivative_of_asset_id IS NOT NULL AND derivative_variant IS NOT NULL)),
+  ADD CONSTRAINT chk_media_assets_safety_status CHECK (safety_scan_status IS NULL OR safety_scan_status IN ('pending', 'approved', 'rejected')),
+  ADD CONSTRAINT chk_media_assets_auth_metadata CHECK (purpose IS NULL OR (visibility IS NOT NULL AND safety_scan_status IS NOT NULL));
+
+CREATE TABLE IF NOT EXISTS yk_auth_identities (
+  id VARCHAR(64) NOT NULL COMMENT '认证身份主键；使用不可预测稳定字符串 ID，供登录、绑定和审计链路引用。',
+  user_id VARCHAR(64) NOT NULL COMMENT '身份所属平台用户 ID，引用 yk_users.id；删除用户时级联删除无法独立存在的认证身份。',
+  provider VARCHAR(32) NOT NULL COMMENT '身份供应商稳定编码，仅允许 password、email、phone、google 或 github。',
+  provider_subject VARCHAR(255) NOT NULL COMMENT '供应商返回的不可变主体标识；与 provider 共同唯一，禁止使用可变用户名代替。',
+  normalized_email VARCHAR(254) NULL COMMENT '供应商确认的规范化邮箱；无邮箱或未获可信邮箱时为 NULL，查询仍需同时校验 verified。',
+  normalized_phone VARCHAR(32) NULL COMMENT '供应商确认的 E.164 手机号；不适用或未验证时为 NULL。',
+  verified TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '身份是否已通过可信供应商或一次性挑战验证；只允许 0 或 1。',
+  verified_at DATETIME(6) NULL COMMENT '身份最近完成可信验证的 UTC 时间；verified=0 时必须为 NULL。',
+  profile_summary_json JSON NULL COMMENT '经过白名单筛选的供应商显示名、头像引用等资料摘要；不得保存 access token、refresh token 或原始响应。',
+  created_at DATETIME(6) NOT NULL COMMENT '认证身份首次绑定的 UTC 时间，精确到微秒。',
+  updated_at DATETIME(6) NOT NULL COMMENT '验证状态或安全资料摘要最近更新的 UTC 时间，精确到微秒。',
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_auth_identities_provider_subject (provider, provider_subject),
+  KEY idx_auth_identities_user_provider (user_id, provider),
+  KEY idx_auth_identities_verified_email (normalized_email, verified),
+  KEY idx_auth_identities_verified_phone (normalized_phone, verified),
+  CONSTRAINT fk_auth_identities_user FOREIGN KEY (user_id) REFERENCES yk_users (id) ON DELETE CASCADE,
+  CONSTRAINT chk_auth_identities_provider CHECK (provider IN ('password', 'email', 'phone', 'google', 'github')),
+  CONSTRAINT chk_auth_identities_verified CHECK (verified IN (0, 1)),
+  CONSTRAINT chk_auth_identities_verified_at CHECK ((verified = 0 AND verified_at IS NULL) OR (verified = 1 AND verified_at IS NOT NULL))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='统一认证身份表；以 provider 和不可变 provider_subject 唯一定位外部身份，并保存已验证联系方式与最小资料摘要。';
+
+CREATE TABLE IF NOT EXISTS yk_auth_challenges (
+  id VARCHAR(64) NOT NULL COMMENT '认证挑战主键；使用不可预测稳定字符串 ID，不向日志暴露挑战原始 secret。',
+  purpose VARCHAR(32) NOT NULL COMMENT '挑战用途，仅允许 login、password_reset 或 oauth_login；不同用途不得交叉消费。',
+  provider VARCHAR(32) NOT NULL COMMENT '挑战供应商，仅允许 email、sms、google 或 github。',
+  target_digest CHAR(64) NULL COMMENT '规范化邮箱或手机号的带部署密钥摘要；OAuth 无直接目标时为 NULL，避免明文目标进入短时表。',
+  secret_hash CHAR(64) NULL COMMENT '邮箱或短信验证码及短时重置凭据的 SHA-256 摘要；OAuth 挑战为 NULL。',
+  pkce_verifier_hash CHAR(64) NULL COMMENT 'OAuth PKCE verifier 的 SHA-256 摘要；供应商流程未使用 PKCE 时为 NULL，原始 verifier 不落库。',
+  state_hash CHAR(64) NULL COMMENT 'OAuth state 的 SHA-256 摘要；验证码挑战为 NULL，并通过唯一键防止 state 重用。',
+  expected_redirect VARCHAR(2048) NULL COMMENT '通过站内回跳校验后的预期相对路径；NULL 表示使用默认工作台，禁止保存绝对外部 URL。',
+  attempts INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '已失败验证次数；每次校验在事务中递增且不得超过 max_attempts。',
+  max_attempts INT UNSIGNED NOT NULL DEFAULT 5 COMMENT '挑战允许的最大验证次数，必须大于 0；达到上限后即使未过期也拒绝继续尝试。',
+  expires_at DATETIME(6) NOT NULL COMMENT '挑战失效的 UTC 时间；必须晚于 created_at，清理任务可删除过期且已完成审计的记录。',
+  consumed_at DATETIME(6) NULL COMMENT '挑战被原子成功消费的 UTC 时间；NULL 表示尚未消费，非空后禁止重放。',
+  request_ip_hash CHAR(64) NULL COMMENT '发起请求网络地址的带部署密钥摘要，用于限流和滥用排查；不保存原始 IP。',
+  user_agent_summary VARCHAR(512) NULL COMMENT '经过截断和清洗的请求客户端摘要；只用于风险判断与排障，不作为验证 secret。',
+  created_at DATETIME(6) NOT NULL COMMENT '挑战创建 UTC 时间，精确到微秒且后续不得改写。',
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_auth_challenges_state_hash (state_hash),
+  KEY idx_auth_challenges_target (target_digest, purpose, provider, created_at),
+  KEY idx_auth_challenges_expiry (expires_at, consumed_at),
+  CONSTRAINT chk_auth_challenges_purpose CHECK (purpose IN ('login', 'password_reset', 'oauth_login')),
+  CONSTRAINT chk_auth_challenges_provider CHECK (provider IN ('email', 'sms', 'google', 'github')),
+  CONSTRAINT chk_auth_challenges_attempts CHECK (max_attempts > 0 AND attempts <= max_attempts),
+  CONSTRAINT chk_auth_challenges_expiry CHECK (expires_at > created_at),
+  CONSTRAINT chk_auth_challenges_secret_kind CHECK ((secret_hash IS NOT NULL AND state_hash IS NULL) OR (secret_hash IS NULL AND state_hash IS NOT NULL)),
+  CONSTRAINT chk_auth_challenges_pkce_state CHECK (pkce_verifier_hash IS NULL OR state_hash IS NOT NULL)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='统一认证挑战表；仅保存一次性 secret、state 或 PKCE 的摘要、次数、过期和消费状态，原始凭据不落库。';
+
+CREATE TABLE IF NOT EXISTS yk_auth_brand_configs (
+  id VARCHAR(64) NOT NULL COMMENT '登录品牌配置主键；使用稳定字符串 ID，被品牌资产引用和审计事件关联。',
+  version BIGINT UNSIGNED NOT NULL COMMENT '全局单调递增品牌版本号，必须大于 0；发布、回滚和历史列表使用该稳定序号。',
+  status VARCHAR(32) NOT NULL COMMENT '品牌版本状态，仅允许 draft、published 或 archived；配置内容和摘要保持不可变。',
+  published_slot TINYINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN status = 'published' THEN 1 ELSE NULL END) STORED NULL COMMENT 'published 状态生成固定值 1、其他状态生成 NULL；唯一键据此保证最多一个有效发布版本。',
+  config_json JSON NOT NULL COMMENT '经过严格 schema、布局、token 和对比度校验的不可变登录品牌配置 JSON；不保存对象存储密钥。',
+  content_sha256 CHAR(64) NOT NULL COMMENT '规范化 config_json 字节及资产槽位声明的 SHA-256 小写十六进制摘要，用于完整性校验和审计。',
+  created_by VARCHAR(64) NOT NULL COMMENT '创建该版本的平台用户 ID，引用 yk_users.id；RESTRICT 防止删除创建人后丢失历史责任链。',
+  source_version BIGINT UNSIGNED NULL COMMENT '从历史版本回滚或复制时记录的来源 version；全新草稿为 NULL，不建立自外键以避免历史清理耦合。',
+  published_at DATETIME(6) NULL COMMENT '版本最近一次进入 published 状态的 UTC 时间；published 状态必须非 NULL，未发布草稿可为 NULL。',
+  created_at DATETIME(6) NOT NULL COMMENT '不可变配置内容创建 UTC 时间，精确到微秒。',
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_auth_brand_configs_version (version),
+  UNIQUE KEY uq_auth_brand_configs_published_slot (published_slot),
+  KEY idx_auth_brand_configs_content_hash (content_sha256),
+  KEY idx_auth_brand_configs_status_version (status, version),
+  CONSTRAINT fk_auth_brand_configs_creator FOREIGN KEY (created_by) REFERENCES yk_users (id) ON DELETE RESTRICT,
+  CONSTRAINT chk_auth_brand_configs_version CHECK (version > 0 AND (source_version IS NULL OR source_version > 0)),
+  CONSTRAINT chk_auth_brand_configs_status CHECK (status IN ('draft', 'published', 'archived')),
+  CONSTRAINT chk_auth_brand_configs_published_at CHECK (status <> 'published' OR published_at IS NOT NULL)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='登录品牌版本表；配置 JSON 与摘要创建后不可原地改写，published_slot 唯一键保证同一时刻最多一个发布版本。';
+
+CREATE TABLE IF NOT EXISTS yk_auth_brand_asset_references (
+  id VARCHAR(64) NOT NULL COMMENT '登录品牌资产引用主键；使用稳定字符串 ID 便于发布校验、审计和垃圾回收排障。',
+  config_id VARCHAR(64) NOT NULL COMMENT '引用所属登录品牌配置 ID；删除配置时引用级联清理。',
+  asset_id VARCHAR(64) NOT NULL COMMENT '被引用 yk_media_assets 记录；存在任一草稿、发布或历史引用时限制删除媒体资产。',
+  purpose VARCHAR(32) NOT NULL COMMENT '配置内资产槽位，仅允许 logo、logo_dark、favicon、background 或 background_mobile。',
+  created_at DATETIME(6) NOT NULL COMMENT '资产引用写入 UTC 时间，精确到微秒；用于发布校验和安全垃圾回收窗口。',
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_auth_brand_asset_refs_config_purpose (config_id, purpose),
+  KEY idx_auth_brand_asset_refs_asset (asset_id),
+  CONSTRAINT fk_auth_brand_asset_refs_config FOREIGN KEY (config_id) REFERENCES yk_auth_brand_configs (id) ON DELETE CASCADE,
+  CONSTRAINT fk_auth_brand_asset_refs_asset FOREIGN KEY (asset_id) REFERENCES yk_media_assets (id) ON DELETE RESTRICT,
+  CONSTRAINT chk_auth_brand_asset_refs_purpose CHECK (purpose IN ('logo', 'logo_dark', 'favicon', 'background', 'background_mobile'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='登录品牌资产引用表；删除配置时引用级联清理，媒体资产有任何历史引用时限制删除以保证发布与回滚安全。';

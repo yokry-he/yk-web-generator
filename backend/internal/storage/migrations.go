@@ -106,11 +106,13 @@ func DefaultMigrations() []Migration {
 	builder := generator.BuilderPersistenceMigration()
 	creationReceipts := generator.BuilderCreationReceiptMigration()
 	packageVersions := generator.BuilderPackageVersionMigration()
+	authentication := generator.AuthenticationMigration()
 	return []Migration{
 		{Version: baseline.Version, Name: "private_asset_model", Checksum: checksum(baseline.SQL), UpSQL: baseline.SQL, DownSQL: "", schemaTables: assetSchemaTables()},
 		{Version: builder.Version, Name: builder.Name, Checksum: builder.UpChecksum, UpSQL: builder.UpSQL, DownSQL: builder.DownSQL, schemaTables: builder.Tables},
 		{Version: creationReceipts.Version, Name: creationReceipts.Name, Checksum: creationReceipts.UpChecksum, UpSQL: creationReceipts.UpSQL, DownSQL: creationReceipts.DownSQL, schemaTables: creationReceipts.Tables},
 		{Version: packageVersions.Version, Name: packageVersions.Name, Checksum: packageVersions.UpChecksum, UpSQL: packageVersions.UpSQL, DownSQL: packageVersions.DownSQL, schemaTables: packageVersions.Tables},
+		{Version: authentication.Version, Name: authentication.Name, Checksum: authentication.UpChecksum, UpSQL: authentication.UpSQL, DownSQL: authentication.DownSQL, schemaTables: authentication.Tables},
 	}
 }
 

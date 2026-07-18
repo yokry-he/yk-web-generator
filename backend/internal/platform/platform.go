@@ -236,6 +236,13 @@ func DefaultRoles() []Role {
 			Description:     "Generates and packages projects from published templates.",
 			PermissionCodes: []string{"templates.read", "projects.generate", "builder.read", "builder.edit"},
 		},
+		{
+			ID:              "basic-creator",
+			Name:            "Basic Creator",
+			Label:           "Basic Creator",
+			Description:     "Creates and edits owned projects and personal templates without administrative access.",
+			PermissionCodes: []string{"templates.read", "projects.generate", "builder.read", "builder.edit"},
+		},
 	}
 }
 

@@ -150,6 +150,8 @@ func PrivateAssetSeedPlan() AssetSeedPlan {
 		})
 	}
 	for _, role := range platform.DefaultRoles() {
+		// 只收敛代码声明的稳定内置角色（包括 basic-creator）；未出现在目录中的客户自定义
+		// 角色不会被查询或更新，继续沿用既有 catalog seed 的幂等边界。
 		statements = append(statements, SeedStatement{
 			Table: "yk_roles",
 			SQL:   "INSERT INTO yk_roles (id, name, label, description, permission_codes_json) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name), label = VALUES(label), description = VALUES(description), permission_codes_json = VALUES(permission_codes_json)",

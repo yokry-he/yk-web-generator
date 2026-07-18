@@ -101,7 +101,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("outdated deployment detail: %w", storage.ErrMigrationTargetNotApplied)
 			},
-			wantError: "Builder persistence requires applied migration 004",
+			wantError: "Builder persistence requires applied migration 005",
 		},
 		{
 			name: "schema outdated",
@@ -114,7 +114,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("unsafe table detail: %w", storage.ErrMigrationSchemaMismatch)
 			},
-			wantError: "Builder persistence migration 004 verification failed",
+			wantError: "Builder persistence migration 005 verification failed",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -586,20 +586,24 @@ func TestPrivateDeploymentMigrationUsesVersionedRunner(t *testing.T) {
 	original := runPrivateMigration
 	t.Cleanup(func() { runPrivateMigration = original })
 	called := false
-	runPrivateMigration = func(context.Context) (int, error) { called = true; return 42, nil }
+	runPrivateMigration = func(context.Context) (int, error) {
+		called = true
+		return len(storage.PrivateAssetSeedPlan().Statements), nil
+	}
 	request := authorizedMigrationRequest(t)
 	response := httptest.NewRecorder()
 	handlePrivateDeploymentMigration(response, request)
 	if response.Code != http.StatusOK || !called {
 		t.Fatalf("expected runner success, code=%d called=%v body=%s", response.Code, called, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"version":"004"`) {
-		t.Fatalf("expected 004 response, got %s", response.Body.String())
+	if !strings.Contains(response.Body.String(), `"version":"005"`) {
+		t.Fatalf("expected 005 response, got %s", response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/004_builder_package_versions.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":3`) {
+	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/005_authentication_and_login_branding.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":7`) {
 		t.Fatalf("expected latest migration response metadata, got %s", response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"seedStatements":42`) {
+	wantSeedCount := fmt.Sprintf(`"seedStatements":%d`, len(storage.PrivateAssetSeedPlan().Statements))
+	if !strings.Contains(response.Body.String(), wantSeedCount) {
 		t.Fatalf("expected real seed count, got %s", response.Body.String())
 	}
 }
@@ -616,7 +620,7 @@ func TestServerUsesLatestBuilderMigrationForApplyAndStartupVerify(t *testing.T) 
 	if err := verifyBuilderMigrations(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if upTarget != "004" || verifyTarget != "004" || builderMigrationTarget != "004" {
+	if upTarget != "005" || verifyTarget != "005" || builderMigrationTarget != "005" {
 		t.Fatalf("migration targets apply=%q verify=%q server=%q", upTarget, verifyTarget, builderMigrationTarget)
 	}
 }

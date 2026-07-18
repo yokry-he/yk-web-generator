@@ -101,7 +101,7 @@ type deploymentRunRequest struct {
 
 // builderMigrationTarget is the single server-side compatibility target for
 // explicit migration, startup verification, audit metadata, and responses.
-const builderMigrationTarget = "004"
+const builderMigrationTarget = "005"
 
 var (
 	// generationRecords 和 projectRecords 是当前本地开发版的内存运行记录。
@@ -508,7 +508,7 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	migration := generator.BuilderPackageVersionMigration()
+	migration := generator.AuthenticationMigration()
 	tableCount := len(migration.Tables)
 	recordRequestAudit(r, "private_deployment.migrate", "migration", builderMigrationTarget, "success", map[string]string{
 		"tables":         strconv.Itoa(tableCount),

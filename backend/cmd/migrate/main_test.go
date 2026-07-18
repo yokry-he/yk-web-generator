@@ -44,8 +44,25 @@ func TestRunCLIRejectsInvalidSyntaxBeforeOpeningDatabase(t *testing.T) {
 	}
 }
 
+func TestUsageAdvertisesLatestAuthenticationMigration(t *testing.T) {
+	var usage bytes.Buffer
+	writeUsage(&usage)
+	for _, line := range []string{
+		"migrate verify --to 005",
+		"migrate up --to 005",
+		"CONFIRM_DESTRUCTIVE_MIGRATION=005 migrate down --to 001",
+	} {
+		if !strings.Contains(usage.String(), line) {
+			t.Errorf("usage is missing %q:\n%s", line, usage.String())
+		}
+	}
+	if strings.Contains(usage.String(), "--to 004") || strings.Contains(usage.String(), "MIGRATION=004") {
+		t.Fatalf("usage still advertises obsolete target 004:\n%s", usage.String())
+	}
+}
+
 func TestRunCLIDownRequiresExactConfirmation(t *testing.T) {
-	for _, confirmation := range []string{"", "001", "002", "003", " 004 ", "true"} {
+	for _, confirmation := range []string{"", "001", "002", "003", "004", " 005 ", "true"} {
 		var stdout, stderr bytes.Buffer
 		opened := false
 		code := runCLIWithRunner(context.Background(), []string{"down", "--to", "001"}, func(key string) string {
@@ -55,7 +72,7 @@ func TestRunCLIDownRequiresExactConfirmation(t *testing.T) {
 			return ""
 		}, &stdout, &stderr,
 			func(context.Context, storage.MySQLConfig) (*sql.DB, error) { opened = true; return nil, nil }, nil)
-		if code != 2 || opened || !strings.Contains(stderr.String(), "CONFIRM_DESTRUCTIVE_MIGRATION=004") {
+		if code != 2 || opened || !strings.Contains(stderr.String(), "CONFIRM_DESTRUCTIVE_MIGRATION=005") {
 			t.Fatalf("confirmation=%q code=%d opened=%v stderr=%q", confirmation, code, opened, stderr.String())
 		}
 	}
@@ -70,9 +87,9 @@ func TestRunCLIStatusVerifyUpAndDownCallRunner(t *testing.T) {
 		wantOutput string
 	}{
 		{"status", []string{"status"}, "", "status", "001\tprivate_asset_model\tapplied"},
-		{"verify", []string{"verify", "--to", "004"}, "", "verify:004", "verified migration target 004"},
-		{"up", []string{"up", "--to", "004"}, "", "up:004", "up migration target 004 completed"},
-		{"down", []string{"down", "--to", "001"}, "004", "down:001", "down migration target 001 completed"},
+		{"verify", []string{"verify", "--to", "005"}, "", "verify:005", "verified migration target 005"},
+		{"up", []string{"up", "--to", "005"}, "", "up:005", "up migration target 005 completed"},
+		{"down", []string{"down", "--to", "001"}, "005", "down:001", "down migration target 001 completed"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			db := openNoopDB(t)

@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"reflect"
 	"testing"
 	"time"
 )
@@ -73,6 +74,26 @@ func TestDefaultCatalogAssignsStableBuilderPermissionsToExistingRoles(t *testing
 			if containsCode(role.PermissionCodes, code) {
 				t.Fatalf("role %q unexpectedly has %q: %v", role.ID, code, role.PermissionCodes)
 			}
+		}
+	}
+}
+
+func TestDefaultCatalogProvidesBasicCreatorWithoutAdministrativePermissions(t *testing.T) {
+	role := findRole(DefaultRoles(), "basic-creator")
+	if role.ID == "" {
+		t.Fatal("expected stable basic-creator role")
+	}
+	want := []string{"templates.read", "projects.generate", "builder.read", "builder.edit"}
+	if !reflect.DeepEqual(role.PermissionCodes, want) {
+		t.Fatalf("basic-creator permissions=%v want=%v", role.PermissionCodes, want)
+	}
+	for _, denied := range []string{
+		"templates.write", "templates.publish", "builder.templates.manage",
+		"users.manage", "roles.manage", "settings.manage", "audit.read",
+		"deployments.run", "deploy_targets.manage",
+	} {
+		if containsCode(role.PermissionCodes, denied) {
+			t.Errorf("basic-creator unexpectedly includes administrative permission %q", denied)
 		}
 	}
 }

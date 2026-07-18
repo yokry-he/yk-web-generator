@@ -78,12 +78,28 @@ func TestPrivateAssetMigrationPlanSeedsBuiltInCatalogs(t *testing.T) {
 	if counts["yk_templates"] < 20 {
 		t.Fatalf("expected expanded template seeds, got %d", counts["yk_templates"])
 	}
-	if counts["yk_roles"] != 4 {
-		t.Fatalf("expected 4 platform role seeds, got %d", counts["yk_roles"])
+	if counts["yk_roles"] != 5 {
+		t.Fatalf("expected 5 platform role seeds, got %d", counts["yk_roles"])
 	}
 	if counts["yk_permissions"] < 10 {
 		t.Fatalf("expected platform permission seeds, got %d", counts["yk_permissions"])
 	}
+}
+
+func TestPrivateAssetSeedPlanIncludesIdempotentBasicCreatorRole(t *testing.T) {
+	for _, statement := range PrivateAssetSeedPlan().Statements {
+		if statement.Table != "yk_roles" || len(statement.Args) == 0 || statement.Args[0] != "basic-creator" {
+			continue
+		}
+		if !strings.Contains(statement.SQL, "ON DUPLICATE KEY UPDATE") {
+			t.Fatalf("basic-creator seed is not idempotent: %s", statement.SQL)
+		}
+		if got, ok := statement.Args[4].(string); !ok || got != `["templates.read","projects.generate","builder.read","builder.edit"]` {
+			t.Fatalf("basic-creator seed permissions=%v", statement.Args[4])
+		}
+		return
+	}
+	t.Fatal("private asset seed plan is missing basic-creator")
 }
 
 func TestPrivateAssetSeedPlanContainsOnlyIdempotentDML(t *testing.T) {
