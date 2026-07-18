@@ -1896,8 +1896,9 @@
     ],
     "projectId": "creative-archive-project-source",
     "revision": 0,
-    "schemaVersion": 1,
-    "templatePackageId": "personal-site"
+    "schemaVersion": 2,
+    "templatePackageId": "personal-site",
+    "templatePackageVersion": "1.0.0"
   },
   "effects": [
     "particle-field",

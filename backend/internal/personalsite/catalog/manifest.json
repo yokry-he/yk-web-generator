@@ -7,37 +7,37 @@
     {
       "file": "templates/technical-vanguard.json",
       "id": "official-template-01-technical-vanguard",
-      "sha256": "7a6f1dcb412b63ccbebada35b38105beb7976ae9d1a0ef279bbc77461bfd64e1",
+      "sha256": "fe3bcd98c8576291ac19d608212e8d439105d0e9a798e3ced027a070a3e43be7",
       "slug": "technical-vanguard"
     },
     {
       "file": "templates/open-source-builder.json",
       "id": "official-template-02-open-source-builder",
-      "sha256": "6bd58d68e7d6a454a1ff87b90b7b1375030a5cf70b2c23a7f7b6099872a153f7",
+      "sha256": "12fb1e4478bf19ea36a32cf724ef686f3da38ce515faa9c1ecba19faaa3e2e0f",
       "slug": "open-source-builder"
     },
     {
       "file": "templates/indie-creator.json",
       "id": "official-template-03-indie-creator",
-      "sha256": "fb3c4321342f05f9ea1090a2a8026d7134f47686167d40f9eb89d16fb572e94f",
+      "sha256": "4f8d0274c0270745a562eab95f55a9d0265e23eadacd2621ed65cc4afb6b3132",
       "slug": "indie-creator"
     },
     {
       "file": "templates/digital-atelier.json",
       "id": "official-template-04-digital-atelier",
-      "sha256": "4e48e1a0355a3a30260aad4ca5d3e0ea2f2c20e526afbc7aedf324de9dd24659",
+      "sha256": "b62e7066ed76c43549c3eee0b6119e0291dcc99a2d3f783790495be9bb970b2e",
       "slug": "digital-atelier"
     },
     {
       "file": "templates/design-engineer-portfolio.json",
       "id": "official-template-05-design-engineer-portfolio",
-      "sha256": "7608913c80043fb18ad3ca92f03875e88731c81b47aceb489aeeef7bc68c3e44",
+      "sha256": "85b0b5f53eeb66b09f154b5e5f7fad4cecd234e809d233585d9d3b96d71296a6",
       "slug": "design-engineer-portfolio"
     },
     {
       "file": "templates/creative-archive.json",
       "id": "official-template-06-creative-archive",
-      "sha256": "036aae975c12470bbc49da91c553878ffb38316fa4b88ffaae3b8341e1014cbd",
+      "sha256": "6c14108fc5b3e46a685af4ac9d6b42b3c5355568bf6165378736f025ae452c19",
       "slug": "creative-archive"
     }
   ]

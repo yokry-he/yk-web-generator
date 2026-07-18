@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { NButton, NDrawer, NInputNumber, NSelect } from 'naive-ui'
+import { NButton, NDrawer, NDropdown, NInputNumber, NSelect } from 'naive-ui'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 import type { BuilderApiClient, BuilderDocumentEnvelope } from '../api/types'
@@ -335,7 +335,7 @@ describe('responsive builder workspace', () => {
     expect(unavailable.get('[data-builder-state="unavailable"]').text()).not.toContain('secret')
   })
 
-  it('exposes every desktop resource and the five mobile actions', async () => {
+  it('exposes every desktop resource and compact mobile actions', async () => {
     const desktop = mountView({ runtime: runtime(apiClient()) })
     await flushPromises()
     expect(desktop.findAll('button.builder-tool-rail__button').map((button) => button.text())).toEqual([
@@ -366,7 +366,7 @@ describe('responsive builder workspace', () => {
 
     const mobile = mountView({ width: 390, runtime: runtime(apiClient()) })
     await flushPromises()
-    expect(mobile.get('[aria-label="移动编辑操作"]').findAll('button').map((button) => button.text())).toEqual(['内容', '主题', '版本', '模板', '保存'])
+    expect(mobile.get('[aria-label="移动编辑操作"]').findAll('button').map((button) => button.text())).toEqual(['内容', '主题', '更多', '保存'])
     const mobileTheme = mobile.get('[aria-label="移动编辑操作"]').findAll('button')[1]!
     await mobileTheme.trigger('click')
     expect(mobileTheme.attributes('aria-pressed')).toBe('true')
@@ -420,15 +420,15 @@ describe('responsive builder workspace', () => {
     localStorage.clear()
   })
 
-  it.each([320, 390])('keeps five mobile actions in one bounded row at %dpx', async (width) => {
+  it.each([320, 390])('keeps compact mobile actions in one bounded row at %dpx', async (width) => {
     const wrapper = mountView({ width, runtime: runtime(apiClient()) })
     await flushPromises()
     const nav = wrapper.get('.builder-mobile-actions')
     const body = wrapper.get('.builder-editor__body')
     const buttons = nav.findAll('.builder-mobile-actions__button')
-    expect(buttons).toHaveLength(5)
+    expect(buttons).toHaveLength(4)
     expect(buttons.every((button) => button.attributes('tabindex') !== '-1')).toBe(true)
-    expect(resolvedCssProperty(nav.element, 'grid-template-columns', width)).toContain('repeat(5')
+    expect(resolvedCssProperty(nav.element, 'grid-template-columns', width)).toContain('repeat(4')
     expect(resolvedCssProperty(nav.element, 'grid-template-rows', width)).not.toBe('')
     expect(resolvedCssProperty(nav.element, 'min-height', width)).toBe('var(--builder-mobile-actions-height)')
     expect(resolvedCssProperty(body.element, 'padding-bottom', width)).toBe('var(--builder-mobile-actions-height)')
@@ -558,6 +558,32 @@ describe('responsive builder workspace', () => {
     expect(updated.pages[0].root.children.default[0].children.default[0].children.default[0].props.heading).toBe('已更新标题')
   })
 
+  it('maps hosted internal navigation to Builder page selection without entering the app router', async () => {
+    const initial = envelope()
+    const work = structuredClone(initial.document.pages[0]!)
+    work.id = 'work-page'
+    work.key = 'work'
+    work.title = 'Work page'
+    work.routePath = '/work'
+    work.sortOrder = 1
+    const pending = [work.root]
+    while (pending.length > 0) {
+      const node = pending.pop()!
+      node.id = `work-${node.id}`
+      for (const children of Object.values(node.children)) pending.push(...children)
+    }
+    initial.document.pages.push(work)
+    initial.pageRevisions[work.id] = 0
+    const wrapper = mountView({ runtime: runtime(apiClient(initial)) })
+    await flushPromises()
+
+    wrapper.findComponent(BuilderCanvas).vm.$emit('navigate', '/work')
+    await nextTick()
+
+    expect(wrapper.findComponent(BuilderTopbar).props('pageTitle')).toBe('Work page')
+    expect(wrapper.findComponent(BuilderCanvas).props('navigationMode')).toBe('host')
+  })
+
   it('adds a valid cloned page with fresh iterative IDs and no source mutation', async () => {
     const initial = envelope()
     const sourceSnapshot = JSON.stringify(initial.document.pages[0])
@@ -568,7 +594,7 @@ describe('responsive builder workspace', () => {
     await nextTick()
     const updated = wrapper.findComponent(BuilderResourcePanel).props('document')
     expect(updated.pages).toHaveLength(2)
-    expect(validateBuilderDocument(updated, selectedRuntime.packageProvider.require('test-package').components)).toEqual([])
+    expect(validateBuilderDocument(updated, selectedRuntime.packageProvider.require('test-package', '1.0.0').components)).toEqual([])
     expect(JSON.stringify(initial.document.pages[0])).toBe(sourceSnapshot)
     const ids = (root: typeof updated.pages[0]['root']) => {
       const result: string[] = []
@@ -646,7 +672,7 @@ describe('responsive builder workspace', () => {
     expect(wrapper.findAll('[role="alert"]').some((notice) => notice.text() === '当前页面内容过大，无法复制。')).toBe(true)
   })
 
-  it('keeps mobile history unavailable after a content edit', async () => {
+  it('provides mobile undo and redo through the compact overflow after a content edit', async () => {
     const wrapper = mountView({ width: 390, runtime: runtime(apiClient()) })
     await flushPromises()
     document.body.appendChild(wrapper.element)
@@ -661,10 +687,40 @@ describe('responsive builder workspace', () => {
     await flushPromises()
     const topbar = wrapper.findComponent(BuilderTopbar)
     expect(topbar.props('compact')).toBe(true)
-    expect(topbar.props('canUndo')).toBe(false)
+    expect(topbar.props('canUndo')).toBe(true)
     expect(topbar.find('button[aria-label="撤销"]').exists()).toBe(false)
     expect(wrapper.findComponent(BuilderCanvas).props('page').root.children.default[0].children.default[0].children.default[0].props.heading).toBe('手机内容')
+    const actions = wrapper.findComponent(BuilderMobileActions)
+    const menu = actions.findComponent(NDropdown)
+    expect(menu.props('options')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'undo', disabled: false }),
+      expect.objectContaining({ key: 'redo', disabled: true }),
+    ]))
+    ;(menu.vm.$.vnode.props?.onSelect as ((key: string) => void))('undo')
+    await nextTick()
+    expect(wrapper.findComponent(BuilderCanvas).props('page').root.children.default[0].children.default[0].children.default[0].props.heading).toBe('Build a memorable personal presence')
+    ;(menu.vm.$.vnode.props?.onSelect as ((key: string) => void))('redo')
+    await nextTick()
+    expect(wrapper.findComponent(BuilderCanvas).props('page').root.children.default[0].children.default[0].children.default[0].props.heading).toBe('手机内容')
     wrapper.unmount()
+  })
+
+  it('opens mobile version and template flows from the compact overflow', async () => {
+    const wrapper = mountView({ width: 390, runtime: runtime(apiClient()) })
+    await flushPromises()
+    const actions = wrapper.findComponent(BuilderMobileActions)
+    const menu = actions.findComponent(NDropdown)
+    const select = menu.vm.$.vnode.props?.onSelect as ((key: string) => void)
+
+    select('version')
+    await nextTick()
+    expect(wrapper.findComponent(BuilderVersionDrawer).props('show')).toBe(true)
+    wrapper.findComponent(BuilderVersionDrawer).vm.$emit('update:show', false)
+    await nextTick()
+
+    select('template')
+    await nextTick()
+    expect(wrapper.findComponent(SavePersonalTemplateDialog).props('show')).toBe(true)
   })
 
   it('exposes an explicit mobile retry action after a save error', async () => {
@@ -1093,6 +1149,25 @@ describe('BuilderTopbar', () => {
 })
 
 describe('BuilderMobileActions', () => {
+  it('keeps secondary history and document actions in an accessible compact menu', () => {
+    const wrapper = mount(BuilderMobileActions, {
+      props: { saveStatus: 'saved', canUndo: true, canRedo: false },
+    })
+    const menu = wrapper.getComponent(NDropdown)
+    expect(menu.props('options')).toEqual([
+      { key: 'undo', label: '撤销', disabled: false },
+      { key: 'redo', label: '重做', disabled: true },
+      { key: 'version', label: '版本', disabled: false },
+      { key: 'template', label: '模板', disabled: false },
+    ])
+    const trigger = menu.get('button')
+    expect(trigger.attributes('aria-label')).toBe('更多编辑操作')
+    ;(menu.vm.$.vnode.props?.onSelect as ((key: string) => void))('undo')
+    ;(menu.vm.$.vnode.props?.onSelect as ((key: string) => void))('version')
+    expect(wrapper.emitted('undo')).toHaveLength(1)
+    expect(wrapper.emitted('version')).toHaveLength(1)
+  })
+
   it('emits retry for errors and shows loading while saving or retrying', async () => {
     const wrapper = mount(BuilderMobileActions, { props: { saveStatus: 'error' } })
     const action = () => wrapper.findAllComponents(NButton).at(-1)!

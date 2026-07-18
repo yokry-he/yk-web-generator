@@ -32,8 +32,8 @@ func (systemClock) Now() time.Time { return time.Now() }
 
 type personalSiteRegistryProvider struct{}
 
-func (personalSiteRegistryProvider) RegistryFor(packageID string) (*builder.Registry, error) {
-	if packageID != "personal-site" {
+func (personalSiteRegistryProvider) RegistryFor(packageID, packageVersion string) (*builder.Registry, error) {
+	if packageID != "personal-site" || packageVersion != "1.0.0" {
 		return nil, builderapp.ErrTemplatePackageUnsupported
 	}
 	return builder.PersonalSiteRegistry(), nil

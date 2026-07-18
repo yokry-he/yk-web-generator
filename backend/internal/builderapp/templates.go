@@ -31,6 +31,8 @@ type SavePersonalTemplateRequest struct {
 type CloneTemplateRequest struct {
 	TemplateID         string
 	TemplateVersion    *uint64
+	PresetID           string
+	ThemeID            string
 	ProjectName        string
 	ProjectDescription string
 	StackJSON          json.RawMessage
@@ -141,7 +143,7 @@ func (service *Service) SavePersonalTemplate(ctx context.Context, actor Actor, r
 			if err != nil {
 				return err
 			}
-			template = TemplateSummary{ID: id, TemplatePackageID: current.Document.TemplatePackageID, OwnerID: actor.ID, Kind: TemplatePersonal, Name: request.Name, Slug: request.Slug, Description: request.Description, Status: TemplateDraft, CreatedAt: now, UpdatedAt: now}
+			template = TemplateSummary{ID: id, TemplatePackageID: current.Document.TemplatePackageID, TemplatePackageVersion: current.Document.TemplatePackageVersion, OwnerID: actor.ID, Kind: TemplatePersonal, Name: request.Name, Slug: request.Slug, Description: request.Description, Status: TemplateDraft, CreatedAt: now, UpdatedAt: now}
 		} else {
 			if !ValidRepositoryID(request.TemplateID) {
 				return ErrInvalidArgument
@@ -156,7 +158,7 @@ func (service *Service) SavePersonalTemplate(ctx context.Context, actor Actor, r
 			if locked.Template.Kind == TemplateOfficial {
 				return ErrTemplateImmutable
 			}
-			if locked.Template.Kind == TemplatePersonal && locked.Template.OwnerID == actor.ID && locked.Template.ID == request.TemplateID && (locked.Template.TemplatePackageID != current.Document.TemplatePackageID || locked.Template.Slug != request.Slug) {
+			if locked.Template.Kind == TemplatePersonal && locked.Template.OwnerID == actor.ID && locked.Template.ID == request.TemplateID && (locked.Template.TemplatePackageID != current.Document.TemplatePackageID || locked.Template.TemplatePackageVersion != current.Document.TemplatePackageVersion || locked.Template.Slug != request.Slug) {
 				return ErrTemplateImmutable
 			}
 			if locked.Template.Kind != TemplatePersonal || locked.Template.OwnerID != actor.ID || locked.Template.ID != request.TemplateID || locked.Template.Status == TemplateArchived || locked.Template.CurrentVersionNumber == nil || *locked.Template.CurrentVersionNumber != locked.VersionNumber {
@@ -185,7 +187,7 @@ func (service *Service) SavePersonalTemplate(ctx context.Context, actor Actor, r
 		}
 		number := latest + 1
 		template.CurrentVersionNumber = &number
-		result = StoredTemplateVersion{Template: template, ID: versionID, TemplateID: template.ID, VersionNumber: number, SchemaVersion: current.Document.SchemaVersion, DocumentJSON: payload, ContentSHA256: checksum, ReleaseNotes: request.ReleaseNotes, CreatedBy: actor.ID, CreatedAt: now}
+		result = StoredTemplateVersion{Template: template, ID: versionID, TemplateID: template.ID, TemplatePackageVersion: current.Document.TemplatePackageVersion, VersionNumber: number, SchemaVersion: current.Document.SchemaVersion, DocumentJSON: payload, ContentSHA256: checksum, ReleaseNotes: request.ReleaseNotes, CreatedBy: actor.ID, CreatedAt: now}
 		if err := store.CreateTemplateVersion(ctx, StoredTemplate{TemplateSummary: template}, result); err != nil {
 			return err
 		}
@@ -202,7 +204,7 @@ func (service *Service) SavePersonalTemplate(ctx context.Context, actor Actor, r
 }
 
 func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request CloneTemplateRequest) (result CloneTemplateResult, returnErr error) {
-	if service == nil || strings.TrimSpace(actor.ID) == "" || !ValidRepositoryID(request.TemplateID) || request.TemplateVersion == nil || *request.TemplateVersion == 0 || *request.TemplateVersion > MaxJavaScriptSafeInteger || strings.TrimSpace(request.ProjectName) == "" || !validProjectCloneJSON(request) || validateIdempotencyKey(request.IdempotencyKey) != nil || request.RequestID != "" && !ValidCloneRequestID(request.RequestID) {
+	if service == nil || strings.TrimSpace(actor.ID) == "" || !ValidRepositoryID(request.TemplateID) || request.TemplateVersion == nil || *request.TemplateVersion == 0 || *request.TemplateVersion > MaxJavaScriptSafeInteger || request.PresetID != "" && !ValidRepositoryID(request.PresetID) || request.ThemeID != "" && !ValidRepositoryID(request.ThemeID) || strings.TrimSpace(request.ProjectName) == "" || !validProjectCloneJSON(request) || validateIdempotencyKey(request.IdempotencyKey) != nil || request.RequestID != "" && !ValidCloneRequestID(request.RequestID) {
 		return CloneTemplateResult{}, ErrInvalidArgument
 	}
 	wantFingerprint, err := cloneTemplateFingerprint(request)
@@ -249,6 +251,10 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 	if err != nil {
 		return CloneTemplateResult{}, service.withConflictAudit(ctx, actor, request.TemplateID, err)
 	}
+	document, err = customizeClonedPersonalSite(document, preflight, request.PresetID, request.ThemeID)
+	if err != nil {
+		return CloneTemplateResult{}, err
+	}
 	if err := validateCreateDocumentPageCount(document, service.limits); err != nil {
 		return CloneTemplateResult{}, err
 	}
@@ -281,7 +287,7 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 		return CloneTemplateResult{}, service.withConflictAudit(ctx, actor, request.TemplateID, err)
 	}
 	document.Revision = 0
-	registry, err := service.registry.RegistryFor(document.TemplatePackageID)
+	registry, err := service.registry.RegistryFor(document.TemplatePackageID, document.TemplatePackageVersion)
 	if err != nil {
 		return CloneTemplateResult{}, err
 	}
@@ -341,6 +347,74 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 	return CloneTemplateResult{Project: project.Clone(), Document: documentResult, Response: response}, nil
 }
 
+type personalSitePresetProfile struct {
+	Role     string
+	Headline string
+	Summary  string
+}
+
+var personalSitePresetProfiles = map[string]personalSitePresetProfile{
+	"technical-leader": {Role: "技术负责人", Headline: "把复杂系统变成可持续的产品能力", Summary: "专注系统架构、工程效能、团队领导与技术写作。"},
+	"indie-maker":      {Role: "独立开发者", Headline: "从真实问题出发，持续交付有价值的产品", Summary: "展示产品作品、增长证据、构建日志与客户价值。"},
+	"design-engineer":  {Role: "设计工程师", Headline: "在设计精度与工程质量之间建立同一种语言", Summary: "聚焦设计系统、交互原型、视觉工艺与创作过程。"},
+}
+
+var personalSiteThemeIDs = map[string]bool{
+	"editorial-minimal": true, "digital-studio": true, "creative-gallery": true, "dark-terminal": true,
+	"mist-blue-porcelain": true, "citrus-grid": true, "botanical-calm": true, "lavender-glass": true,
+}
+
+// customizeClonedPersonalSite applies only catalog-governed preset fields and
+// theme IDs. Arbitrary JSON merge input is intentionally unsupported so clone
+// customization cannot mutate structural identities or bypass validation.
+func customizeClonedPersonalSite(document builder.Document, version StoredTemplateVersion, presetID, themeID string) (builder.Document, error) {
+	if presetID == "" && themeID == "" {
+		return document, nil
+	}
+	if version.Template.Kind != TemplateOfficial || document.TemplatePackageID != "personal-site" || document.TemplatePackageVersion != "1.0.0" {
+		return builder.Document{}, ErrInvalidArgument
+	}
+	if themeID != "" {
+		if !personalSiteThemeIDs[themeID] {
+			return builder.Document{}, ErrInvalidArgument
+		}
+		document.GlobalSettings.DefaultThemeID = themeID
+	}
+	if presetID == "" {
+		return document, nil
+	}
+	profile, ok := personalSitePresetProfiles[presetID]
+	if !ok {
+		return builder.Document{}, ErrInvalidArgument
+	}
+	identity, _ := document.DataSources["identity"].(map[string]any)
+	if identity == nil {
+		identity = map[string]any{}
+		document.DataSources["identity"] = identity
+	}
+	identity["role"], identity["headline"], identity["summary"] = profile.Role, profile.Headline, profile.Summary
+	for _, page := range document.Pages {
+		applyPersonalSiteProfile(page.Root, profile)
+	}
+	return document, nil
+}
+
+func applyPersonalSiteProfile(node *builder.Node, profile personalSitePresetProfile) {
+	if node == nil {
+		return
+	}
+	for key, value := range map[string]string{"role": profile.Role, "headline": profile.Headline, "summary": profile.Summary} {
+		if _, exists := node.Props[key]; exists {
+			node.Props[key] = value
+		}
+	}
+	for _, children := range node.Children {
+		for _, child := range children {
+			applyPersonalSiteProfile(child, profile)
+		}
+	}
+}
+
 func (service *Service) migrateTemplateRaw(version StoredTemplateVersion) (builder.Document, error) {
 	if err := validateStoredTemplateVersion(version, version.TemplateID); err != nil {
 		return builder.Document{}, err
@@ -349,7 +423,7 @@ func (service *Service) migrateTemplateRaw(version StoredTemplateVersion) (build
 	if err != nil {
 		return builder.Document{}, fmt.Errorf("inspect raw template version: %w: %v", ErrValidation, err)
 	}
-	registry, err := service.registry.RegistryFor(metadata.TemplatePackageID)
+	registry, err := service.registry.RegistryFor(metadata.TemplatePackageID, metadata.TemplatePackageVersion)
 	if err != nil {
 		return builder.Document{}, err
 	}
@@ -368,14 +442,14 @@ func (service *Service) migrateTemplateRaw(version StoredTemplateVersion) (build
 	if err != nil {
 		return builder.Document{}, fmt.Errorf("migrate raw template version: %w: %v", ErrValidation, err)
 	}
-	if document.SchemaVersion != builder.CurrentSchemaVersion || document.TemplatePackageID != version.Template.TemplatePackageID {
+	if document.SchemaVersion != builder.CurrentSchemaVersion || document.TemplatePackageID != version.Template.TemplatePackageID || document.TemplatePackageVersion != version.TemplatePackageVersion || document.TemplatePackageVersion != version.Template.TemplatePackageVersion {
 		return builder.Document{}, ErrValidation
 	}
 	return document, nil
 }
 
 func validateStoredTemplateVersion(version StoredTemplateVersion, templateID string) error {
-	if !ValidRepositoryID(version.ID) || version.TemplateID != templateID || !ValidRepositoryID(version.TemplateID) || version.VersionNumber == 0 || version.VersionNumber > MaxJavaScriptSafeInteger || version.SchemaVersion <= 0 || !validVersionChecksum(version.ContentSHA256) || !validVersionTimestamp(version.CreatedAt) || len(version.DocumentJSON) == 0 {
+	if !ValidRepositoryID(version.ID) || version.TemplateID != templateID || !ValidRepositoryID(version.TemplateID) || strings.TrimSpace(version.TemplatePackageVersion) == "" || version.VersionNumber == 0 || version.VersionNumber > MaxJavaScriptSafeInteger || version.SchemaVersion <= 0 || !validVersionChecksum(version.ContentSHA256) || !validVersionTimestamp(version.CreatedAt) || len(version.DocumentJSON) == 0 {
 		return ErrValidation
 	}
 	digest := sha256.Sum256(version.DocumentJSON)
@@ -383,7 +457,7 @@ func validateStoredTemplateVersion(version StoredTemplateVersion, templateID str
 		return ErrValidation
 	}
 	metadata, canonical, err := builder.InspectRawDocumentJSON(version.DocumentJSON)
-	if err != nil || !bytes.Equal(canonical, version.DocumentJSON) || metadata.SchemaVersion != version.SchemaVersion || metadata.TemplatePackageID != version.Template.TemplatePackageID {
+	if err != nil || !bytes.Equal(canonical, version.DocumentJSON) || metadata.SchemaVersion != version.SchemaVersion || metadata.TemplatePackageID != version.Template.TemplatePackageID || metadata.TemplatePackageVersion != version.TemplatePackageVersion || version.TemplatePackageVersion != version.Template.TemplatePackageVersion {
 		return ErrValidation
 	}
 	return nil
@@ -416,7 +490,7 @@ func validPersonalTemplateText(request SavePersonalTemplateRequest) bool {
 func validateTemplateSummary(template TemplateSummary) error {
 	ownerValid := template.Kind == TemplateOfficial && template.OwnerID == "" || template.Kind == TemplatePersonal && ValidRepositoryID(template.OwnerID)
 	currentValid := template.CurrentVersionNumber == nil || *template.CurrentVersionNumber > 0 && *template.CurrentVersionNumber <= MaxJavaScriptSafeInteger
-	if !ValidRepositoryID(template.ID) || strings.TrimSpace(template.TemplatePackageID) == "" || !template.Kind.Valid() || !template.Status.Valid() || !ownerValid || strings.TrimSpace(template.Name) == "" || !utf8.ValidString(template.Name) || utf8.RuneCountInString(template.Name) > 190 || !personalTemplateSlugPattern.MatchString(template.Slug) || len(template.Slug) > 190 || !utf8.ValidString(template.Description) || len(template.Description) > 65535 || !currentValid || !validVersionTimestamp(template.CreatedAt) || !validVersionTimestamp(template.UpdatedAt) || template.UpdatedAt.Before(template.CreatedAt) {
+	if !ValidRepositoryID(template.ID) || strings.TrimSpace(template.TemplatePackageID) == "" || strings.TrimSpace(template.TemplatePackageVersion) == "" || !template.Kind.Valid() || !template.Status.Valid() || !ownerValid || strings.TrimSpace(template.Name) == "" || !utf8.ValidString(template.Name) || utf8.RuneCountInString(template.Name) > 190 || !personalTemplateSlugPattern.MatchString(template.Slug) || len(template.Slug) > 190 || !utf8.ValidString(template.Description) || len(template.Description) > 65535 || !currentValid || !validVersionTimestamp(template.CreatedAt) || !validVersionTimestamp(template.UpdatedAt) || template.UpdatedAt.Before(template.CreatedAt) {
 		return ErrValidation
 	}
 	return nil

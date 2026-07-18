@@ -33,11 +33,12 @@ const (
 // CreateDocumentRequest contains exactly one document source: an owned initial
 // document or an immutable template version reference.
 type CreateDocumentRequest struct {
-	ProjectID         string
-	TemplatePackageID string
-	TemplateID        string
-	TemplateVersion   *uint64
-	InitialDocument   *builder.Document
+	ProjectID              string
+	TemplatePackageID      string
+	TemplatePackageVersion string
+	TemplateID             string
+	TemplateVersion        *uint64
+	InitialDocument        *builder.Document
 }
 
 // DocumentResult is the API-neutral current aggregate. ETag is the unquoted
@@ -118,7 +119,7 @@ func dependencyIsNil(value any) bool {
 }
 
 func (service *Service) CreateDocument(ctx context.Context, actor Actor, request CreateDocumentRequest) (DocumentResult, error) {
-	if service == nil || strings.TrimSpace(actor.ID) == "" || strings.TrimSpace(request.ProjectID) == "" || strings.TrimSpace(request.TemplatePackageID) == "" {
+	if service == nil || strings.TrimSpace(actor.ID) == "" || strings.TrimSpace(request.ProjectID) == "" || strings.TrimSpace(request.TemplatePackageID) == "" || strings.TrimSpace(request.TemplatePackageVersion) == "" {
 		return DocumentResult{}, fmt.Errorf("create builder document arguments: %w", ErrInvalidArgument)
 	}
 	hasInitial := request.InitialDocument != nil
@@ -139,7 +140,7 @@ func (service *Service) CreateDocument(ctx context.Context, actor Actor, request
 	if err := validateCreateDocumentPageCount(document, service.limits); err != nil {
 		return DocumentResult{}, err
 	}
-	registry, err := service.registry.RegistryFor(request.TemplatePackageID)
+	registry, err := service.registry.RegistryFor(request.TemplatePackageID, request.TemplatePackageVersion)
 	if err != nil {
 		return DocumentResult{}, err
 	}
@@ -153,7 +154,11 @@ func (service *Service) CreateDocument(ctx context.Context, actor Actor, request
 	}
 	document.ID = documentID
 	document.ProjectID = request.ProjectID
+	if document.TemplatePackageID != request.TemplatePackageID || document.TemplatePackageVersion != request.TemplatePackageVersion {
+		return DocumentResult{}, fmt.Errorf("document package pin does not match request: %w", ErrValidation)
+	}
 	document.TemplatePackageID = request.TemplatePackageID
+	document.TemplatePackageVersion = request.TemplatePackageVersion
 	document.Revision = 0
 	if sourceTemplate != nil {
 		if err := remapTemplatePageIDs(&document, documentID); err != nil {
@@ -256,7 +261,8 @@ func sameTemplateVersionIdentity(preflight, locked StoredTemplateVersion) bool {
 	return preflight.ID == locked.ID && preflight.TemplateID == locked.TemplateID && preflight.VersionNumber == locked.VersionNumber &&
 		preflight.SchemaVersion == locked.SchemaVersion && preflight.ContentSHA256 == locked.ContentSHA256 &&
 		bytes.Equal(preflight.DocumentJSON, locked.DocumentJSON) &&
-		preflight.Template.ID == locked.Template.ID && preflight.Template.TemplatePackageID == locked.Template.TemplatePackageID &&
+		preflight.Template.ID == locked.Template.ID && preflight.Template.TemplatePackageID == locked.Template.TemplatePackageID && preflight.Template.TemplatePackageVersion == locked.Template.TemplatePackageVersion &&
+		preflight.TemplatePackageVersion == locked.TemplatePackageVersion &&
 		preflight.Template.OwnerID == locked.Template.OwnerID && preflight.Template.Kind == locked.Template.Kind &&
 		preflight.Template.Status == locked.Template.Status && equalOptionalUint64(preflight.Template.CurrentVersionNumber, locked.Template.CurrentVersionNumber)
 }
@@ -268,7 +274,7 @@ func equalOptionalUint64(left, right *uint64) bool {
 func templateVersionVisibleToActor(version StoredTemplateVersion, actor Actor, request CreateDocumentRequest) bool {
 	template := version.Template
 	metadataValid := version.TemplateID == request.TemplateID && version.VersionNumber == *request.TemplateVersion &&
-		template.ID == request.TemplateID && template.TemplatePackageID == request.TemplatePackageID &&
+		template.ID == request.TemplateID && template.TemplatePackageID == request.TemplatePackageID && template.TemplatePackageVersion == request.TemplatePackageVersion && version.TemplatePackageVersion == request.TemplatePackageVersion &&
 		version.SchemaVersion == builder.BuilderSchemaVersion && template.Kind.Valid() && template.Status.Valid() &&
 		(template.Kind == TemplateOfficial && template.OwnerID == "" || template.Kind == TemplatePersonal && strings.TrimSpace(template.OwnerID) != "")
 	if !metadataValid {

@@ -233,8 +233,8 @@ describe('personal-site package integration', () => {
 
   it('registers once and returns independently owned package snapshots', () => {
     const provider = new TemplatePackageProvider([createPersonalSitePackage])
-    const first = provider.require('personal-site')
-    const second = provider.require('personal-site')
+    const first = provider.require('personal-site', '1.0.0')
+    const second = provider.require('personal-site', '1.0.0')
 
     expect(first).not.toBe(second)
     expect(first.components).not.toBe(second.components)

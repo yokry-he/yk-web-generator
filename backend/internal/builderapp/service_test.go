@@ -13,6 +13,8 @@ import (
 	"yk-web-generator/backend/internal/builder"
 )
 
+const testTemplatePackageVersion = "1.0.0"
+
 func TestDefaultLimitsMatchPublishedContract(t *testing.T) {
 	limits := DefaultLimits()
 	if limits.MaxCommands != 100 || limits.MaxPages != 32 || limits.MaxBodyBytes != 2<<20 {
@@ -505,7 +507,7 @@ func TestStoredTemplateVersionCloneIncludesJoinedTemplateSnapshot(t *testing.T) 
 	currentVersion := uint64(7)
 	version := StoredTemplateVersion{
 		Template: TemplateSummary{
-			ID: "template-1", TemplatePackageID: "personal-site", OwnerID: "actor-1",
+			ID: "template-1", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, OwnerID: "actor-1",
 			Kind: TemplatePersonal, Status: TemplatePublished, Name: "Portfolio", Slug: "portfolio",
 			CurrentVersionNumber: &currentVersion,
 		},
@@ -546,7 +548,7 @@ func TestAuditEventCloneOwnsMetadata(t *testing.T) {
 
 func TestRegistryProviderContractReturnsSeparateRegistries(t *testing.T) {
 	var provider RegistryProvider = registryProviderFake{}
-	first, err := provider.RegistryFor("personal-site")
+	first, err := provider.RegistryFor("personal-site", testTemplatePackageVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +560,7 @@ func TestRegistryProviderContractReturnsSeparateRegistries(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	second, err := provider.RegistryFor("personal-site")
+	second, err := provider.RegistryFor("personal-site", testTemplatePackageVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -682,8 +684,8 @@ func TestCreateDocumentPersistsValidatedIndependentClone(t *testing.T) {
 	audit := &recordingAuditSink{}
 	service.audit = audit
 	document := builder.FixtureDocument()
-	document.ID, document.ProjectID, document.TemplatePackageID, document.Revision = "client-id", "other-project", "other-package", 99
-	result, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-1", TemplatePackageID: "personal-site", InitialDocument: &document})
+	document.ID, document.ProjectID, document.Revision = "client-id", "other-project", 99
+	result, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-1", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, InitialDocument: &document})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -705,11 +707,29 @@ func TestCreateDocumentPersistsValidatedIndependentClone(t *testing.T) {
 	}
 }
 
+func TestCreateDocumentRejectsUnsupportedExactPackageVersion(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	transactions.store.projects["project-version"] = StoredProject{ID: "project-version", CreatedBy: "actor-1"}
+	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_version"}}, DefaultLimits())
+	document := builder.FixtureDocument()
+	document.TemplatePackageVersion = "9.9.9"
+
+	_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{
+		ProjectID: "project-version", TemplatePackageID: "personal-site", TemplatePackageVersion: "9.9.9", InitialDocument: &document,
+	})
+	if !errors.Is(err, ErrTemplatePackageUnsupported) {
+		t.Fatalf("unsupported exact package version error = %v", err)
+	}
+	if len(transactions.store.documents) != 0 {
+		t.Fatal("unsupported exact package version reached persistence")
+	}
+}
+
 func TestCreateDocumentRejectsMissingProjectOrDuplicateProject(t *testing.T) {
 	transactions := newServiceTransactionsFake()
 	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_missing", "bdoc_duplicate"}}, DefaultLimits())
 	document := builder.FixtureDocument()
-	request := CreateDocumentRequest{ProjectID: "project-1", TemplatePackageID: "personal-site", InitialDocument: &document}
+	request := CreateDocumentRequest{ProjectID: "project-1", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, InitialDocument: &document}
 	if _, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), request); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing project error = %v", err)
 	}
@@ -798,7 +818,7 @@ func TestCreateDocumentRejectsMoreThan32PagesAndOversizedPage(t *testing.T) {
 	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
 	tooMany := builder.FixtureDocument()
 	tooMany.Pages = make([]builder.Page, 33)
-	request := CreateDocumentRequest{ProjectID: "project-limit", TemplatePackageID: "personal-site", InitialDocument: &tooMany}
+	request := CreateDocumentRequest{ProjectID: "project-limit", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, InitialDocument: &tooMany}
 	if _, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), request); !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("too many pages error = %v", err)
 	}
@@ -841,7 +861,7 @@ func TestCreateDocumentRejectsDuplicateSortOrderBeforeTransaction(t *testing.T) 
 	}
 	document.Pages = append(document.Pages, duplicate)
 
-	_, err = service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-sort", TemplatePackageID: "personal-site", InitialDocument: &document})
+	_, err = service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-sort", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, InitialDocument: &document})
 	if !errors.Is(err, ErrValidation) {
 		t.Fatalf("duplicate sort order error = %v", err)
 	}
@@ -857,7 +877,7 @@ func TestCreateDocumentPreservesRepositoryConflict(t *testing.T) {
 	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_conflict"}}, DefaultLimits())
 	document := builder.FixtureDocument()
 
-	_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-conflict", TemplatePackageID: "personal-site", InitialDocument: &document})
+	_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-conflict", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, InitialDocument: &document})
 	if !errors.Is(err, ErrRepositoryConflict) || errors.Is(err, ErrProjectBuilderExists) {
 		t.Fatalf("repository conflict was reclassified: %v", err)
 	}
@@ -873,16 +893,16 @@ func TestCreateDocumentRequiresExactlyOneSourceAndNormalizesTemplateReference(t 
 		t.Fatal(err)
 	}
 	versionNumber := uint64(4)
-	transactions.read.templates[serviceTemplateKey("template-1", versionNumber)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-1", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-version-4", TemplateID: "template-1", VersionNumber: versionNumber, SchemaVersion: 1, DocumentJSON: payload}
+	transactions.read.templates[serviceTemplateKey("template-1", versionNumber)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-1", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-version-4", TemplateID: "template-1", TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: versionNumber, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload}
 	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_template"}}, DefaultLimits())
 	actor := NewActor("actor-1", nil)
-	if _, err := service.CreateDocument(t.Context(), actor, CreateDocumentRequest{ProjectID: "project-template", TemplatePackageID: "personal-site"}); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := service.CreateDocument(t.Context(), actor, CreateDocumentRequest{ProjectID: "project-template", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("missing source error = %v", err)
 	}
-	if _, err := service.CreateDocument(t.Context(), actor, CreateDocumentRequest{ProjectID: "project-template", TemplatePackageID: "personal-site", TemplateID: "template-1", TemplateVersion: &versionNumber, InitialDocument: &document}); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := service.CreateDocument(t.Context(), actor, CreateDocumentRequest{ProjectID: "project-template", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, TemplateID: "template-1", TemplateVersion: &versionNumber, InitialDocument: &document}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("multiple source error = %v", err)
 	}
-	result, err := service.CreateDocument(t.Context(), actor, CreateDocumentRequest{ProjectID: "project-template", TemplatePackageID: "personal-site", TemplateID: "template-1", TemplateVersion: &versionNumber})
+	result, err := service.CreateDocument(t.Context(), actor, CreateDocumentRequest{ProjectID: "project-template", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, TemplateID: "template-1", TemplateVersion: &versionNumber})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -925,9 +945,9 @@ func TestCreateDocumentTemplateAuthorizationIsFailClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 			version := uint64(1)
-			transactions.read.templates[serviceTemplateKey("template-auth", version)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-auth", TemplatePackageID: "personal-site", OwnerID: test.owner, Kind: test.kind, Status: test.status}, ID: "template-version-auth", TemplateID: "template-auth", VersionNumber: version, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload}
+			transactions.read.templates[serviceTemplateKey("template-auth", version)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-auth", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, OwnerID: test.owner, Kind: test.kind, Status: test.status}, ID: "template-version-auth", TemplateID: "template-auth", TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: version, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload}
 			service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_auth"}}, DefaultLimits())
-			_, err = service.CreateDocument(t.Context(), test.actor, CreateDocumentRequest{ProjectID: "project-auth", TemplatePackageID: "personal-site", TemplateID: "template-auth", TemplateVersion: &version})
+			_, err = service.CreateDocument(t.Context(), test.actor, CreateDocumentRequest{ProjectID: "project-auth", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, TemplateID: "template-auth", TemplateVersion: &version})
 			if test.allowed && err != nil {
 				t.Fatalf("allowed template rejected: %v", err)
 			}
@@ -944,7 +964,7 @@ func TestCreateDocumentHidesInvalidTemplateRepositoryMetadata(t *testing.T) {
 	version := uint64(1)
 	transactions.read.templateErrors[serviceTemplateKey("template-hidden", version)] = ErrValidation
 	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
-	_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-hidden-template", TemplatePackageID: "personal-site", TemplateID: "template-hidden", TemplateVersion: &version})
+	_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-hidden-template", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, TemplateID: "template-hidden", TemplateVersion: &version})
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("invalid private template metadata leaked: %v", err)
 	}
@@ -969,13 +989,13 @@ func TestCreateDocumentReauthorizesLockedTemplateVersion(t *testing.T) {
 			}
 			versionNumber := uint64(1)
 			key := serviceTemplateKey("template-race", versionNumber)
-			external := StoredTemplateVersion{Template: TemplateSummary{ID: "template-race", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-race-v1", TemplateID: "template-race", VersionNumber: versionNumber, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: "stable-hash"}
+			external := StoredTemplateVersion{Template: TemplateSummary{ID: "template-race", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-race-v1", TemplateID: "template-race", TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: versionNumber, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: "stable-hash"}
 			transactions.read.templates[key] = external
 			locked := external.Clone()
 			mutate(&locked)
 			transactions.store.lockedTemplates[key] = locked
 			service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_template_race"}}, DefaultLimits())
-			_, err = service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-template-race", TemplatePackageID: "personal-site", TemplateID: "template-race", TemplateVersion: &versionNumber})
+			_, err = service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-template-race", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, TemplateID: "template-race", TemplateVersion: &versionNumber})
 			if !errors.Is(err, ErrNotFound) {
 				t.Fatalf("stale template authorization error = %v", err)
 			}
@@ -996,10 +1016,10 @@ func TestCreateDocumentPreservesLockedTemplateInfrastructureError(t *testing.T) 
 	}
 	versionNumber := uint64(1)
 	key := serviceTemplateKey("template-infra", versionNumber)
-	transactions.read.templates[key] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-infra", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-infra-v1", TemplateID: "template-infra", VersionNumber: versionNumber, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: "stable-hash"}
+	transactions.read.templates[key] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-infra", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-infra-v1", TemplateID: "template-infra", TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: versionNumber, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: "stable-hash"}
 	transactions.store.lockedTemplateErr = ErrPersistenceUnavailable
 	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_template_infra"}}, DefaultLimits())
-	_, err = service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-template-infra", TemplatePackageID: "personal-site", TemplateID: "template-infra", TemplateVersion: &versionNumber})
+	_, err = service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-template-infra", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, TemplateID: "template-infra", TemplateVersion: &versionNumber})
 	if !errors.Is(err, ErrPersistenceUnavailable) || errors.Is(err, ErrNotFound) {
 		t.Fatalf("locked template infrastructure error = %v", err)
 	}
@@ -1016,13 +1036,13 @@ func TestCreateDocumentRemapsTemplatePageIDsPerDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	version := uint64(1)
-	transactions.read.templates[serviceTemplateKey("template-clone", version)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-clone", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-version-clone", TemplateID: "template-clone", VersionNumber: version, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload}
+	transactions.read.templates[serviceTemplateKey("template-clone", version)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-clone", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-version-clone", TemplateID: "template-clone", TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: version, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload}
 	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_clone_1", "bdoc_clone_2"}}, DefaultLimits())
-	first, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-clone-1", TemplatePackageID: "personal-site", TemplateID: "template-clone", TemplateVersion: &version})
+	first, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-clone-1", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, TemplateID: "template-clone", TemplateVersion: &version})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-clone-2", TemplatePackageID: "personal-site", TemplateID: "template-clone", TemplateVersion: &version})
+	second, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-clone-2", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, TemplateID: "template-clone", TemplateVersion: &version})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1049,11 +1069,11 @@ func TestCreateDocumentChecksCanonicalPageSizeAfterTemplateRemap(t *testing.T) {
 		t.Fatal(err)
 	}
 	version := uint64(1)
-	transactions.read.templates[serviceTemplateKey("template-remap-size", version)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-remap-size", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-remap-size-v1", TemplateID: "template-remap-size", VersionNumber: version, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: "hash-before-remap"}
+	transactions.read.templates[serviceTemplateKey("template-remap-size", version)] = StoredTemplateVersion{Template: TemplateSummary{ID: "template-remap-size", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, Kind: TemplateOfficial, Status: TemplatePublished}, ID: "template-remap-size-v1", TemplateID: "template-remap-size", TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: version, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: "hash-before-remap"}
 	limits := DefaultLimits()
 	limits.MaxPageJSONBytes = len(pageJSON) + 10
 	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_remap_size"}}, limits)
-	_, err = service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-remap-size", TemplatePackageID: "personal-site", TemplateID: "template-remap-size", TemplateVersion: &version})
+	_, err = service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-remap-size", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, TemplateID: "template-remap-size", TemplateVersion: &version})
 	if !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("remapped canonical page size error = %v", err)
 	}
@@ -1096,7 +1116,7 @@ func TestCreateDocumentRejectsPersistentPageBoundsBeforeTransaction(t *testing.T
 			document := builder.FixtureDocument()
 			test.mutate(&document.Pages[0])
 			service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_bounds"}}, DefaultLimits())
-			_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-bounds", TemplatePackageID: "personal-site", InitialDocument: &document})
+			_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-bounds", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, InitialDocument: &document})
 			if test.valid && err != nil {
 				t.Fatalf("valid boundary rejected: %v", err)
 			}
@@ -1124,7 +1144,7 @@ func TestCreateDocumentRejectsInvalidUTF8PageStringsBeforeTransaction(t *testing
 			document := builder.FixtureDocument()
 			mutate(&document.Pages[0])
 			service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_utf8"}}, DefaultLimits())
-			_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-utf8", TemplatePackageID: "personal-site", InitialDocument: &document})
+			_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-utf8", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, InitialDocument: &document})
 			if !errors.Is(err, ErrValidation) {
 				t.Fatalf("invalid UTF-8 %s error = %v", name, err)
 			}
@@ -1151,7 +1171,7 @@ func TestCreateDocumentRejectsUnsupportedSchemaBeforeTransaction(t *testing.T) {
 	service := mustService(t, transactions, &recordingIDGenerator{values: []string{"bdoc_schema"}}, DefaultLimits())
 	document := builder.FixtureDocument()
 	document.SchemaVersion = builder.BuilderSchemaVersion + 1
-	_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-schema", TemplatePackageID: "personal-site", InitialDocument: &document})
+	_, err := service.CreateDocument(t.Context(), NewActor("actor-1", nil), CreateDocumentRequest{ProjectID: "project-schema", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, InitialDocument: &document})
 	if !errors.Is(err, ErrValidation) {
 		t.Fatalf("unsupported schema error = %v", err)
 	}
@@ -1544,8 +1564,8 @@ func (idGeneratorFake) NewID(string) (string, error) { return "id", nil }
 
 type registryProviderFake struct{}
 
-func (registryProviderFake) RegistryFor(packageID string) (*builder.Registry, error) {
-	if packageID != "personal-site" {
+func (registryProviderFake) RegistryFor(packageID, packageVersion string) (*builder.Registry, error) {
+	if packageID != "personal-site" || packageVersion != testTemplatePackageVersion {
 		return nil, ErrTemplatePackageUnsupported
 	}
 	return builder.FixtureRegistry(), nil

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import registrySource from './registry.ts?raw'
 
 import {
   ComponentRegistry,
@@ -32,6 +33,14 @@ function descriptor(
 }
 
 describe('ComponentRegistry', () => {
+  it('keeps package-owned personal effect IDs out of the generic core registry implementation', () => {
+    for (const id of [
+      'scroll-reveal', 'magnetic-pointer', 'spotlight-surface', 'kinetic-heading',
+      'depth-tilt', 'particle-field', 'shader-gradient', 'image-distortion',
+      'project-orbit', 'terminal-sequence',
+    ]) expect(registrySource).not.toContain(`'${id}'`)
+  })
+
   it.each([
     ['component', () => Object.assign(descriptor('content.card'), { extra: true })],
     ['slot', () => descriptor('content.card', { slots: { default: { accepts: [], min: 0, extra: true } as never } })],

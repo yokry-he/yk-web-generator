@@ -4,11 +4,30 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 // @ts-expect-error The build gate remains executable plain ESM for npm lifecycle scripts.
-import { parseCanonicalJSON, validateSvgText, verifyTarget } from '../../../../../../scripts/sync-personal-site-assets.mjs'
+import * as assetBuildGate from '../../../../../../scripts/sync-personal-site-assets.mjs'
+
+const {
+  parseCanonicalJSON,
+  validateDefaultAssetReference,
+  validateSvgText,
+  verifyTarget,
+} = assetBuildGate
 
 const meta = { id: 'test', width: 100, height: 50 }
 
 describe('personal-site asset build gate', () => {
+  it('accepts only canonical package URLs or stable asset URNs in descriptor defaults', () => {
+    const canonical = new Set(['/personal-site/v1/assets/profile-portrait.svg'])
+    expect(() => validateDefaultAssetReference('/personal-site/v1/assets/profile-portrait.svg', canonical, 'fixture')).not.toThrow()
+    expect(() => validateDefaultAssetReference('urn:yk-web-generator:personal-site-placeholder:avatar-01', canonical, 'fixture')).not.toThrow()
+    for (const value of [
+      '/personal-site/assets/profile-placeholder.svg',
+      '/personal-site/v1/assets/unknown.svg',
+      'urn:yk-web-generator:asset:User:avatar',
+      'https://example.test/image.svg',
+    ]) expect(() => validateDefaultAssetReference(value, canonical, 'fixture')).toThrow(/asset reference/i)
+  })
+
   it('rejects duplicate JSON keys and non-canonical JSON', () => {
     expect(() => parseCanonicalJSON('{"assets":[],"assets":[]}\n', 'fixture')).toThrow(/duplicate/i)
     expect(() => parseCanonicalJSON('{"packageId":"personal-site", "assets":[]}\n', 'fixture')).toThrow(/canonical/i)

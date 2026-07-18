@@ -79,11 +79,11 @@ type IDGenerator interface {
 	NewID(prefix string) (string, error)
 }
 
-// RegistryProvider 按模板包返回独立拥有的注册表。每次成功调用都必须返回新的
+// RegistryProvider 按模板包的精确版本返回独立拥有的注册表。每次成功调用都必须返回新的
 // *builder.Registry；调用方注册额外描述符不能影响未来调用。未知包返回
 // ErrTemplatePackageUnsupported，具体包装配不属于应用边界。
 type RegistryProvider interface {
-	RegistryFor(templatePackageID string) (*builder.Registry, error)
+	RegistryFor(templatePackageID, templatePackageVersion string) (*builder.Registry, error)
 }
 
 // MigrationRegistryProvider is an optional capability for template packages

@@ -170,7 +170,7 @@ for (let index = 0; index < specs.length; index += 1) {
     assetIds: [], dataSources: { identity: { introduction: `${spec.name} brings clear thinking and careful craft to complex digital work. 作品注重清晰、可靠与长期价值。`, name: spec.name } },
     globalSettings: { breakpoints: [{ id: 'mobile', minWidth: 0 }, { id: 'tablet', minWidth: 768 }, { id: 'desktop', minWidth: 1200 }], defaultThemeId: spec.themes[0], seoDefaults: { description: spec.description, titleSuffix: ` | ${spec.name}` }, typography: { body: 'Inter, sans-serif', display: 'Inter, sans-serif', mono: 'JetBrains Mono, monospace' } },
     id: `${spec.slug}-document-source`, pages: routes.map((routePath, pageIndex) => ({ id: `${spec.slug}-${keys[pageIndex]}-page`, key: keys[pageIndex], root: wrap(spec, keys[pageIndex], spec.pages[pageIndex]), routePath, seo: { description: `${titles[pageIndex]} page for ${spec.name}.`, title: titles[pageIndex] }, sortOrder: pageIndex, title: titles[pageIndex] })),
-    projectId: `${spec.slug}-project-source`, revision: 0, schemaVersion: 1, templatePackageId: 'personal-site',
+    projectId: `${spec.slug}-project-source`, revision: 0, schemaVersion: 2, templatePackageId: 'personal-site', templatePackageVersion: packageVersion,
   }
   const usage = collect(document)
   rejectAssetPathsOutsideSchema(document.dataSources, `${spec.slug}.dataSources`)

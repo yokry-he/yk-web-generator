@@ -35,6 +35,7 @@ export interface TemplateFilter extends PageQuery {
 export interface TemplateSummary {
   id: string
   templatePackageId: string
+  templatePackageVersion: string
   ownerId?: string
   kind: TemplateKind
   name: string
@@ -54,6 +55,8 @@ export interface TemplatePage {
 
 export interface CloneTemplatePayload {
   versionNumber: number
+  presetId?: string
+  themeId?: string
   projectName: string
   projectDescription?: string
 }
@@ -115,6 +118,7 @@ export interface StoredTemplateVersion {
   template: TemplateSummary
   id: string
   templateId: string
+  templatePackageVersion: string
   versionNumber: number
   schemaVersion: number
   document: BuilderDocument

@@ -23,6 +23,8 @@ import StartTemplateDialog, {
   type StartTemplateDestination,
 } from "../features/builder/views/StartTemplateDialog.vue";
 import { getTrustedOfficialTemplateViewMetadata } from "../features/builder/packages/personal-site";
+import { PERSONAL_PRESETS } from "../features/builder/packages/personal-site/catalog/presets";
+import { PERSONAL_THEMES } from "../features/builder/packages/personal-site/catalog/themes";
 import type { BuilderTemplateSummary, TemplateOption } from "../types";
 
 type TemplateDrawerMode = "detail" | "variables" | "files";
@@ -68,6 +70,18 @@ const builderLimitReached = ref(false);
 const builderRetryGeneration = ref(0);
 const startDialogOpen = ref(false);
 const startTemplate = ref<BuilderTemplateSummary | null>(null);
+const startCustomization = computed(() => {
+  const selected = startTemplate.value;
+  if (selected === null) return undefined;
+  const metadata = trustedOfficialMetadata(selected);
+  if (metadata === undefined) return undefined;
+  return {
+    presets: PERSONAL_PRESETS.map(({ id, name }) => ({ id, name })),
+    themes: PERSONAL_THEMES.map(({ id, name }) => ({ id, name })),
+    defaultPresetId: metadata.defaultPreset.id,
+    defaultThemeId: metadata.recommendedThemes[0]?.id,
+  };
+});
 const startSessionIdentity = ref(0);
 const startTrigger = ref<HTMLElement | undefined>(undefined);
 const builderTabList = ref<HTMLElement | null>(null);
@@ -1008,6 +1022,7 @@ function openTemplateExample(template: TemplateOption) {
     <StartTemplateDialog
       :show="startDialogOpen"
       :template="startTemplate"
+      :customization="startCustomization"
       :clone-template="canEditBuilderTemplates ? builderApi.cloneTemplate.bind(builderApi) : undefined"
       :replace-route="replaceAfterClone"
       :session-identity="startSessionIdentity"

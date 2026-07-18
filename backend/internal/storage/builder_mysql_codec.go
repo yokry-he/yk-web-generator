@@ -15,22 +15,23 @@ import (
 )
 
 type builderDocumentRow struct {
-	id                    string
-	projectID             string
-	templatePackageID     string
-	sourceTemplateID      string
-	sourceTemplateVersion *uint64
-	schemaVersion         int
-	revision              uint64
-	status                builderapp.DocumentStatus
-	defaultThemeID        string
-	globalSettingsJSON    []byte
-	dataSourcesJSON       []byte
-	assetIDsJSON          []byte
-	createdBy             string
-	updatedBy             string
-	createdAt             time.Time
-	updatedAt             time.Time
+	id                     string
+	projectID              string
+	templatePackageID      string
+	templatePackageVersion string
+	sourceTemplateID       string
+	sourceTemplateVersion  *uint64
+	schemaVersion          int
+	revision               uint64
+	status                 builderapp.DocumentStatus
+	defaultThemeID         string
+	globalSettingsJSON     []byte
+	dataSourcesJSON        []byte
+	assetIDsJSON           []byte
+	createdBy              string
+	updatedBy              string
+	createdAt              time.Time
+	updatedAt              time.Time
 }
 
 type builderPageRow struct {
@@ -71,7 +72,7 @@ func encodeStoredDocument(stored builderapp.StoredDocument, limits builderapp.Li
 	if len(stored.PageRevisions) != len(stored.Document.Pages) {
 		return encodedStoredDocument{}, validationError("page revision set does not match pages", nil)
 	}
-	registry, err := registryFor(provider, stored.Document.TemplatePackageID)
+	registry, err := registryFor(provider, stored.Document.TemplatePackageID, stored.Document.TemplatePackageVersion)
 	if err != nil {
 		return encodedStoredDocument{}, err
 	}
@@ -104,7 +105,7 @@ func encodeStoredDocument(stored builderapp.StoredDocument, limits builderapp.Li
 		return encodedStoredDocument{}, validationError("marshal asset ids", err)
 	}
 	result := encodedStoredDocument{document: builderDocumentRow{
-		id: owned.Document.ID, projectID: owned.Document.ProjectID, templatePackageID: owned.Document.TemplatePackageID,
+		id: owned.Document.ID, projectID: owned.Document.ProjectID, templatePackageID: owned.Document.TemplatePackageID, templatePackageVersion: owned.Document.TemplatePackageVersion,
 		sourceTemplateID: owned.SourceTemplateID, sourceTemplateVersion: cloneUint64(owned.SourceTemplateVersionNumber),
 		schemaVersion: owned.Document.SchemaVersion, revision: owned.Revision, status: owned.Status,
 		defaultThemeID: owned.Document.GlobalSettings.DefaultThemeID, globalSettingsJSON: globalJSON,
@@ -167,7 +168,7 @@ func assembleStoredDocument(row builderDocumentRow, pageRows []builderPageRow, p
 		}
 		return pageRows[i].sortOrder < pageRows[j].sortOrder
 	})
-	document := builder.Document{ID: row.id, ProjectID: row.projectID, TemplatePackageID: row.templatePackageID, SchemaVersion: row.schemaVersion, Revision: revision, GlobalSettings: global, DataSources: dataSources, AssetIDs: assetIDs, Pages: make([]builder.Page, 0, len(pageRows))}
+	document := builder.Document{ID: row.id, ProjectID: row.projectID, TemplatePackageID: row.templatePackageID, TemplatePackageVersion: row.templatePackageVersion, SchemaVersion: row.schemaVersion, Revision: revision, GlobalSettings: global, DataSources: dataSources, AssetIDs: assetIDs, Pages: make([]builder.Page, 0, len(pageRows))}
 	pageRevisions := make(map[string]uint64, len(pageRows))
 	for _, pageRow := range pageRows {
 		if pageRow.documentID != row.id {
@@ -193,7 +194,7 @@ func assembleStoredDocument(row builderDocumentRow, pageRows []builderPageRow, p
 		pageRevisions[page.ID] = pageRow.pageRevision
 		document.Pages = append(document.Pages, page)
 	}
-	registry, err := registryFor(provider, document.TemplatePackageID)
+	registry, err := registryFor(provider, document.TemplatePackageID, document.TemplatePackageVersion)
 	if err != nil {
 		return builderapp.StoredDocument{}, err
 	}
@@ -212,11 +213,11 @@ func assembleStoredDocument(row builderDocumentRow, pageRows []builderPageRow, p
 	return owned, nil
 }
 
-func registryFor(provider builderapp.RegistryProvider, packageID string) (*builder.Registry, error) {
+func registryFor(provider builderapp.RegistryProvider, packageID, packageVersion string) (*builder.Registry, error) {
 	if provider == nil {
 		return nil, validationError("registry provider is required", nil)
 	}
-	registry, err := provider.RegistryFor(packageID)
+	registry, err := provider.RegistryFor(packageID, packageVersion)
 	if err != nil {
 		if errors.Is(err, builderapp.ErrTemplatePackageUnsupported) {
 			return nil, err

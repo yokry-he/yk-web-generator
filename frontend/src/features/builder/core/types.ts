@@ -1,4 +1,4 @@
-export const BUILDER_SCHEMA_VERSION = 1 as const
+export const BUILDER_SCHEMA_VERSION = 2 as const
 
 export type BuilderSchemaVersion = typeof BUILDER_SCHEMA_VERSION
 
@@ -74,6 +74,7 @@ export interface BuilderDocument {
   id: string
   projectId: string
   templatePackageId: string
+  templatePackageVersion: string
   schemaVersion: BuilderSchemaVersion
   revision: number
   globalSettings: {

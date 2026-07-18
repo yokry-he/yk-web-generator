@@ -73,10 +73,11 @@ func schemaVersion(v map[string]any) (int, error) {
 // RawDocumentMetadata contains only stable envelope fields needed before a
 // historical document is migrated into the current strong model.
 type RawDocumentMetadata struct {
-	ID                string
-	TemplatePackageID string
-	SchemaVersion     int
-	Revision          int
+	ID                     string
+	TemplatePackageID      string
+	TemplatePackageVersion string
+	SchemaVersion          int
+	Revision               int
 }
 
 // InspectRawDocumentJSON performs a strict single-value generic decode with
@@ -103,7 +104,30 @@ func InspectRawDocumentJSON(input []byte) (RawDocumentMetadata, json.RawMessage,
 	if err != nil {
 		return RawDocumentMetadata{}, nil, fmt.Errorf("invalid builder revision: %w", err)
 	}
-	return RawDocumentMetadata{ID: id, TemplatePackageID: templatePackageID, SchemaVersion: version, Revision: revision}, canonical, nil
+	templatePackageVersion, _ := value["templatePackageVersion"].(string)
+	if version >= 2 && templatePackageVersion == "" {
+		return RawDocumentMetadata{}, nil, fmt.Errorf("raw builder document templatePackageVersion must be a non-empty string")
+	}
+	return RawDocumentMetadata{ID: id, TemplatePackageID: templatePackageID, TemplatePackageVersion: templatePackageVersion, SchemaVersion: version, Revision: revision}, canonical, nil
+}
+
+// PersonalSiteMigrationRegistry owns the audited legacy package pin. Schema-v1
+// personal-site snapshots predate package-version persistence and can only have
+// been produced by personal-site@1.0.0; unknown package families remain closed.
+func PersonalSiteMigrationRegistry() *MigrationRegistry {
+	registry := NewMigrationRegistry()
+	_ = registry.Register(1, 2, func(value map[string]any) (map[string]any, error) {
+		if value["templatePackageId"] != "personal-site" {
+			return nil, fmt.Errorf("legacy package version is unknown")
+		}
+		if existing, ok := value["templatePackageVersion"]; ok && existing != nil && existing != "" {
+			return nil, fmt.Errorf("legacy package version field is ambiguous")
+		}
+		value["templatePackageVersion"] = "1.0.0"
+		value["schemaVersion"] = 2
+		return value, nil
+	})
+	return registry
 }
 
 // MigrateRawJSON applies an instance-scoped migration chain to a generically

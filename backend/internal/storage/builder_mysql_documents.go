@@ -24,7 +24,7 @@ func (s *mySQLBuilderStore) CreateDocument(ctx context.Context, stored builderap
 		return err
 	}
 	row := encoded.document
-	_, err = s.exec.ExecContext(ctx, `INSERT INTO yk_builder_documents (id,project_id,template_package_id,source_template_id,source_template_version_number,schema_version,revision,status,default_theme_id,global_settings_json,data_sources_json,asset_ids_json,created_by,updated_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, row.id, row.projectID, row.templatePackageID, nullableString(row.sourceTemplateID), nullableUint64(row.sourceTemplateVersion), row.schemaVersion, row.revision, row.status, nullableString(row.defaultThemeID), row.globalSettingsJSON, row.dataSourcesJSON, row.assetIDsJSON, nullableString(row.createdBy), nullableString(row.updatedBy), row.createdAt, row.updatedAt)
+	_, err = s.exec.ExecContext(ctx, `INSERT INTO yk_builder_documents (id,project_id,template_package_id,template_package_version,source_template_id,source_template_version_number,schema_version,revision,status,default_theme_id,global_settings_json,data_sources_json,asset_ids_json,created_by,updated_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, row.id, row.projectID, row.templatePackageID, row.templatePackageVersion, nullableString(row.sourceTemplateID), nullableUint64(row.sourceTemplateVersion), row.schemaVersion, row.revision, row.status, nullableString(row.defaultThemeID), row.globalSettingsJSON, row.dataSourcesJSON, row.assetIDsJSON, nullableString(row.createdBy), nullableString(row.updatedBy), row.createdAt, row.updatedAt)
 	if err := mapCreateDocumentWriteError(err); err != nil {
 		return err
 	}
@@ -93,7 +93,7 @@ func (s *mySQLBuilderStore) SaveDocument(ctx context.Context, stored builderapp.
 	row := encoded.document
 	var resultRows uint64
 	if save.Global {
-		result, err := s.exec.ExecContext(ctx, `UPDATE yk_builder_documents SET schema_version=?,revision=?,status=?,default_theme_id=?,global_settings_json=?,data_sources_json=?,asset_ids_json=?,source_template_id=?,source_template_version_number=?,updated_by=?,updated_at=? WHERE id=? AND revision=?`, row.schemaVersion, row.revision, row.status, nullableString(row.defaultThemeID), row.globalSettingsJSON, row.dataSourcesJSON, row.assetIDsJSON, nullableString(row.sourceTemplateID), nullableUint64(row.sourceTemplateVersion), nullableString(row.updatedBy), row.updatedAt, row.id, oldRevision)
+		result, err := s.exec.ExecContext(ctx, `UPDATE yk_builder_documents SET template_package_version=?,schema_version=?,revision=?,status=?,default_theme_id=?,global_settings_json=?,data_sources_json=?,asset_ids_json=?,source_template_id=?,source_template_version_number=?,updated_by=?,updated_at=? WHERE id=? AND revision=?`, row.templatePackageVersion, row.schemaVersion, row.revision, row.status, nullableString(row.defaultThemeID), row.globalSettingsJSON, row.dataSourcesJSON, row.assetIDsJSON, nullableString(row.sourceTemplateID), nullableUint64(row.sourceTemplateVersion), nullableString(row.updatedBy), row.updatedAt, row.id, oldRevision)
 		if err != nil {
 			return mapWriteError("save builder document globals", err, builderapp.ErrValidation)
 		}

@@ -6,15 +6,19 @@
 
 前端默认 `TemplatePackageProvider` 始终且只注册一次 `personal-site`。development 环境可额外显式启用 `test-package`，但不能覆盖正式包。编辑器按文档 `templatePackageId` 解析包；未知包继续 fail closed。Templates 页仍以 Builder API 的官方/个人记录为准；只有 ID、package、kind/status/owner、slug、name、description 和 current version 全部匹配 canonical 清单的官方记录，才会补充 cover、受众、页面预览、默认预设、推荐主题、组件以及 package/template version。个人模板、伪造同 ID 记录与旧生成器目录不会被替换或受信任增强。
 
-Themes 和 Presets 页在既有目录之前增量展示 8 个个人站点主题与 3 个身份预设。访客主题选择使用 `yk.personal-site.theme` 保存显式选择，恢复顺序为显式选择、follow-system、项目默认、安全默认 `editorial-minimal`。主题 runtime 只写自身 `data-theme` 和 `--personal-*` token，并在 dispose 时恢复原值。
+Themes 和 Presets 页在既有目录之前增量展示 8 个个人站点主题与 3 个身份预设。访客主题选择使用 `yk.personal-site.theme` 保存显式选择，恢复顺序为显式选择、follow-system、项目默认、安全默认 `editorial-minimal`。follow-system 期间 runtime 监听 `prefers-color-scheme` 的 `change`；切换到显式主题或 dispose 时移除监听。浏览器拒绝 storage 读写时，当前会话仍可切换主题。主题 runtime 只写自身 `data-theme` 和 `--personal-*` token，并在 dispose 时恢复原值。
+
+Builder 画布以 host navigation 模式承接包组件的站内链接：合法站内 route 会阻止工作台自身 router 导航，并映射到文档页面选择；访客宿主可选择 native 模式，或在 host 模式中把同一 `navigate` 协议交给自身 router。非安全协议会在通用渲染边界被阻止，外链新窗口仍须同时声明 `noopener noreferrer`。
+
+组件 descriptor 的默认资产只能使用 `assets.json` 中的 canonical `/personal-site/v1/assets/*` URL，或受控 `urn:yk-web-generator:asset:*` / `urn:yk-web-generator:personal-site-placeholder:*` 标识。`npm run build`、`npm run assets:verify` 会扫描 descriptor 字面量并拒绝旧路径、未知 package URL 与非法 URN，因此默认值不能绕过 package asset manifest。
 
 编辑器画布始终以文档 `defaultThemeId` 为权威，不读取访客偏好；访客主题选择器是 opt-in 协议，当前编辑器不会启用，后续生成输出或访客宿主必须在自身 visitor preview 边界显式传入 `visitorThemeSwitcher`。Assets 面板列出全部可信 package assets，并区分当前文档引用；用户上传仍属于后续资产里程碑。History 面板操作当前编辑会话的本地 command undo/redo，服务器版本继续从顶部和移动端“版本”入口管理。
 
-后端不会在服务启动时自动同步官方模板。先显式迁移/验证 003，再由运维人员运行：
+后端不会在服务启动时自动同步官方模板。先显式迁移/验证 004，再由运维人员运行：
 
 ```bash
-go run ./backend/cmd/migrate up --to 003
-go run ./backend/cmd/migrate verify --to 003
+go run ./backend/cmd/migrate up --to 004
+go run ./backend/cmd/migrate verify --to 004
 go run ./backend/cmd/template-sync status
 go run ./backend/cmd/template-sync apply --package personal-site --dry-run
 go run ./backend/cmd/template-sync apply --package personal-site

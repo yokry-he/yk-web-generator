@@ -177,6 +177,46 @@ function domRect(
 }
 
 describe('BuilderCanvas', () => {
+  it('delegates internal links to a host router while preventing unsafe or app-router navigation', async () => {
+    const props = nonFailingCanvasFixture()
+    const descriptor = props.templatePackage.editorComponents.get('personal-hero')!
+    props.templatePackage.editorComponents.set('personal-hero', {
+      ...descriptor,
+      preview: async () => defineComponent({
+        setup: () => () => h('div', [
+          h('a', { href: '/work', 'data-internal-link': '' }, 'Work'),
+          h('a', { href: 'https://example.test/', target: '_blank', rel: 'noopener noreferrer', 'data-external-link': '' }, 'External'),
+          h('a', { href: 'javascript:alert(1)', 'data-unsafe-link': '' }, 'Unsafe'),
+		  h('a', { href: 'work', 'data-relative-link': '' }, 'Relative'),
+		  h('a', { href: '\\work', 'data-backslash-link': '' }, 'Backslash'),
+		  h('a', { href: '//example.test/work', 'data-protocol-relative-link': '' }, 'Protocol relative'),
+        ]),
+      }),
+    })
+    const wrapper = mount(BuilderCanvas, { props: { ...props, navigationMode: 'host' } })
+    await flushPromises()
+
+    const internal = wrapper.get('[data-internal-link]').element
+    expect(internal.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(false)
+    expect(wrapper.emitted('navigate')).toEqual([['/work']])
+    expect(internal.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))).toBe(true)
+    expect(wrapper.emitted('navigate')).toEqual([['/work']])
+    expect(wrapper.get('[data-unsafe-link]').element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(false)
+	for (const selector of ['[data-relative-link]', '[data-backslash-link]', '[data-protocol-relative-link]']) {
+		expect(wrapper.get(selector).element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(false)
+	}
+    expect(wrapper.get('[data-external-link]').attributes()).toMatchObject({
+      href: 'https://example.test/',
+      target: '_blank',
+      rel: 'noopener noreferrer',
+    })
+
+    await wrapper.setProps({ navigationMode: 'native' })
+    expect(internal.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(true)
+    expect(wrapper.emitted('navigate')).toEqual([['/work']])
+    wrapper.unmount()
+  })
+
   it('keeps the document theme authoritative over saved visitor preferences', async () => {
     localStorage.setItem('yk.personal-site.theme', 'alternate')
     const props = nonFailingCanvasFixture()

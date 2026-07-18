@@ -54,9 +54,10 @@ const props = withDefaults(defineProps<{
     truncatedSlots: Map<string, Set<string>>
   }
   interactive?: boolean
+  navigationMode?: 'native' | 'host'
 }>(), { interactive: true })
 
-const emit = defineEmits<{ select: [nodeId: string] }>()
+const emit = defineEmits<{ select: [nodeId: string]; navigate: [route: string] }>()
 const effectRoot = ref<HTMLElement | null>(null)
 const effectFallbacks = ref<string[]>([])
 let effectGeneration = 0
@@ -181,6 +182,50 @@ function isTruncated(slotName: string): boolean {
 function selectCurrentNode(): void {
   if (props.interactive) emit('select', props.node.id)
 }
+
+function internalRoute(href: string): string | undefined {
+  const route = href.trim()
+  if (!route.startsWith('/') || route.startsWith('//') || /[\\\u0000-\u001f\u007f]/u.test(route)) return undefined
+  return route
+}
+
+function isSafeExternalAnchor(anchor: HTMLAnchorElement, href: string): boolean {
+  try {
+	const candidate = href.trim()
+	// Relative and backslash paths are ambiguous across editor/visitor hosts.
+	// Internal navigation must use an absolute application route beginning `/`.
+	if (!/^(?:https?:\/\/|mailto:|tel:)/iu.test(candidate) || /[\\\u0000-\u001f\u007f]/u.test(candidate)) return false
+    const url = new URL(candidate, anchor.ownerDocument.baseURI)
+    if (!['https:', 'http:', 'mailto:', 'tel:'].includes(url.protocol)) return false
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && (url.username !== '' || url.password !== '')) return false
+    if (anchor.target !== '_blank') return true
+    const rel = new Set(anchor.rel.split(/\s+/u).filter(Boolean).map((token) => token.toLowerCase()))
+    return rel.has('noopener') && rel.has('noreferrer')
+  } catch {
+    return false
+  }
+}
+
+function handleNavigation(event: MouseEvent): void {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  const anchor = target.closest('a')
+  if (!(anchor instanceof HTMLAnchorElement) || !event.currentTarget || !(event.currentTarget as Element).contains(anchor)) return
+  const href = anchor.getAttribute('href') ?? ''
+  const route = internalRoute(href)
+  if (route !== undefined) {
+    if (props.navigationMode !== 'host') return
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    event.stopPropagation()
+    emit('navigate', route)
+    return
+  }
+  if (!isSafeExternalAnchor(anchor, href)) {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+}
 </script>
 
 <template>
@@ -189,6 +234,7 @@ function selectCurrentNode(): void {
     class="builder-node-view"
     :data-builder-node-id="node.id"
     :data-effect-fallback="effectFallbacks.length > 0 ? effectFallbacks.join(' ') : undefined"
+    @click.capture="handleNavigation"
     @click.stop="selectCurrentNode"
   >
     <BuilderNodeBoundary
@@ -212,7 +258,9 @@ function selectCurrentNode(): void {
               :template-package="templatePackage"
               :render-plan="renderPlan"
               :interactive="interactive"
+              :navigation-mode="navigationMode"
               @select="emit('select', $event)"
+              @navigate="emit('navigate', $event)"
             />
             <div
               v-if="isTruncated(slotName)"

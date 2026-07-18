@@ -44,7 +44,7 @@ func TestOfficialTemplateSyncValidatesCatalogBeforeRepositoryAccess(t *testing.T
 		"package identity":  func(c *personalsite.Catalog) { c.PackageID = "other" },
 		"semantic version":  func(c *personalsite.Catalog) { c.PackageVersion = "1.0" },
 		"asset byte budget": func(c *personalsite.Catalog) { c.Assets[0].ByteSize = personalsite.MaxAssetBytes + 1 },
-		"template version":  func(c *personalsite.Catalog) { c.Templates[0].TemplateVersion = 2 },
+		"template version":  func(c *personalsite.Catalog) { c.Templates[0].TemplateVersion = 0 },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -187,6 +187,8 @@ func TestOfficialTemplateSyncChangedSnapshotAdvancesAndFailureIsolated(t *testin
 	}
 	changedCatalog := catalog
 	changedCatalog.Templates = append([]personalsite.Template(nil), catalog.Templates...)
+	changedCatalog.Templates[0].TemplateVersion = 2
+	changedCatalog.Templates[1].TemplateVersion = 2
 	changedCatalog.Templates[0].Document.GlobalSettings.DefaultThemeID = "editorial-minimal"
 	changedCatalog.Templates[1].Document.GlobalSettings.DefaultThemeID = "editorial-minimal"
 	transactions.store.failTemplate = catalog.Templates[1].ID
@@ -218,10 +220,32 @@ func TestOfficialTemplateSyncPackageVersionOnlyIsUnchanged(t *testing.T) {
 		t.Fatalf("result=%#v writes=%d err=%v", result, transactions.store.writes-writesBefore, err)
 	}
 	next.Templates[0].Document.GlobalSettings.DefaultThemeID = "editorial-minimal"
+	next.Templates[0].TemplateVersion = 2
 	changed, err := syncer.Sync(t.Context(), next, OfficialSyncOptions{})
 	version := transactions.store.templates[next.Templates[0].ID]
 	if err != nil || len(changed.Updated) != 1 || len(changed.Unchanged) != 5 || version.VersionNumber != 2 || version.ReleaseNotes != "personal-site@1.0.1" {
 		t.Fatalf("changed=%#v version=%#v err=%v", changed, version, err)
+	}
+}
+
+func TestOfficialTemplateSyncRejectsSkippedOrStaleContentVersions(t *testing.T) {
+	catalog, _ := personalsite.LoadCatalog()
+	transactions := newOfficialSyncTransactions()
+	syncer, _ := NewOfficialTemplateSynchronizer(transactions, officialSyncClock{time.Date(2026, 7, 18, 0, 0, 0, 0, time.UTC)}, nil)
+	if _, err := syncer.Sync(t.Context(), catalog, OfficialSyncOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for name, version := range map[string]int{"stale": 1, "skipped": 3} {
+		t.Run(name, func(t *testing.T) {
+			next := catalog
+			next.Templates = append([]personalsite.Template(nil), catalog.Templates...)
+			next.Templates[0].Document.GlobalSettings.DefaultThemeID = "editorial-minimal"
+			next.Templates[0].TemplateVersion = version
+			result, err := syncer.Sync(t.Context(), next, OfficialSyncOptions{})
+			if err != nil || result.Rejected[next.Templates[0].ID] != "validation_failed" || transactions.store.templates[next.Templates[0].ID].VersionNumber != 1 {
+				t.Fatalf("result=%#v err=%v", result, err)
+			}
+		})
 	}
 }
 

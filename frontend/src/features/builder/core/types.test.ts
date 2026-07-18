@@ -18,15 +18,16 @@ function expectNodeDefaults(
   expect(node.children).toHaveProperty('default')
 }
 
-describe('builder document v1 contract', () => {
-  it('creates the expected v1 page and breakpoint structure', () => {
+describe('builder current document contract', () => {
+  it('creates the expected page and breakpoint structure', () => {
     const document = createBuilderFixture()
 
     expect(document).toMatchObject({
       id: 'builder-fixture-v1',
       projectId: 'fixture-project',
       templatePackageId: 'personal-site',
-      schemaVersion: 1,
+      schemaVersion: 2,
+      templatePackageVersion: '1.0.0',
       revision: 0,
     })
     expect(document.dataSources).toEqual({})

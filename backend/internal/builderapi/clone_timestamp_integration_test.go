@@ -24,8 +24,8 @@ func TestCloneTemplateRealNanosecondClockCommitsAndReturnsExactReplay(t *testing
 	versionNumber := uint64(1)
 	templateTime := time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)
 	template := builderapp.StoredTemplateVersion{
-		Template: builderapp.TemplateSummary{ID: "btpl_api_clock", TemplatePackageID: "personal-site", Kind: builderapp.TemplateOfficial, Name: "Clock", Slug: "clock", Status: builderapp.TemplatePublished, CurrentVersionNumber: &versionNumber, CreatedAt: templateTime, UpdatedAt: templateTime},
-		ID:       "btplv_api_clock", TemplateID: "btpl_api_clock", VersionNumber: versionNumber, SchemaVersion: builder.CurrentSchemaVersion,
+		Template: builderapp.TemplateSummary{ID: "btpl_api_clock", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, Kind: builderapp.TemplateOfficial, Name: "Clock", Slug: "clock", Status: builderapp.TemplatePublished, CurrentVersionNumber: &versionNumber, CreatedAt: templateTime, UpdatedAt: templateTime},
+		ID:       "btplv_api_clock", TemplateID: "btpl_api_clock", TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: versionNumber, SchemaVersion: builder.CurrentSchemaVersion,
 		DocumentJSON: payload, ContentSHA256: hex.EncodeToString(digest[:]), CreatedAt: templateTime,
 	}
 	state := &cloneTimestampState{template: template, receipts: map[string]builderapp.CreationReceipt{}, projects: map[string]builderapp.StoredProject{}, documents: map[string]builderapp.StoredDocument{}}
@@ -261,8 +261,8 @@ func (ids *cloneTimestampIDs) NewID(string) (string, error) {
 
 type cloneTimestampRegistry struct{}
 
-func (cloneTimestampRegistry) RegistryFor(packageID string) (*builder.Registry, error) {
-	if packageID != "personal-site" {
+func (cloneTimestampRegistry) RegistryFor(packageID, packageVersion string) (*builder.Registry, error) {
+	if packageID != "personal-site" || packageVersion != "1.0.0" {
 		return nil, builderapp.ErrTemplatePackageUnsupported
 	}
 	return builder.FixtureRegistry(), nil

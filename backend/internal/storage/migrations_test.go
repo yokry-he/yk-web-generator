@@ -420,7 +420,7 @@ func TestMigrationRunnerStatusSortedAndExecutionMSClamped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(statuses) != 3 || statuses[0].Version != "001" || statuses[1].Version != "002" || statuses[2].Version != "003" || !statuses[0].Applied || statuses[1].Applied || statuses[2].Applied {
+	if len(statuses) != 4 || statuses[0].Version != "001" || statuses[1].Version != "002" || statuses[2].Version != "003" || statuses[3].Version != "004" || !statuses[0].Applied || statuses[1].Applied || statuses[2].Applied || statuses[3].Applied {
 		t.Fatalf("unexpected sorted statuses: %+v", statuses)
 	}
 	fake.assertDone(t)

@@ -24,6 +24,8 @@ const MaxCloneRequestIDBytes = 128
 type cloneTemplateFingerprintInput struct {
 	TemplateID         string          `json:"templateId"`
 	TemplateVersion    *uint64         `json:"versionNumber"`
+	PresetID           string          `json:"presetId,omitempty"`
+	ThemeID            string          `json:"themeId,omitempty"`
 	ProjectName        string          `json:"projectName"`
 	ProjectDescription string          `json:"projectDescription,omitempty"`
 	StackJSON          json.RawMessage `json:"stack"`
@@ -33,7 +35,7 @@ type cloneTemplateFingerprintInput struct {
 }
 
 func cloneTemplateFingerprint(request CloneTemplateRequest) (string, error) {
-	canonical, err := json.Marshal(cloneTemplateFingerprintInput{request.TemplateID, request.TemplateVersion, request.ProjectName, request.ProjectDescription, request.StackJSON, request.FeaturesJSON, request.VariablesJSON, request.ProjectStatus})
+	canonical, err := json.Marshal(cloneTemplateFingerprintInput{request.TemplateID, request.TemplateVersion, request.PresetID, request.ThemeID, request.ProjectName, request.ProjectDescription, request.StackJSON, request.FeaturesJSON, request.VariablesJSON, request.ProjectStatus})
 	if err != nil {
 		return "", fmt.Errorf("marshal canonical template clone request: %w: %v", ErrInvalidArgument, err)
 	}

@@ -2,7 +2,8 @@
   "id": "builder-fixture-v1",
   "projectId": "fixture-project",
   "templatePackageId": "personal-site",
-  "schemaVersion": 1,
+  "templatePackageVersion": "1.0.0",
+  "schemaVersion": 2,
   "revision": 0,
   "globalSettings": {
     "defaultThemeId": "personal-light",

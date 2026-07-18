@@ -218,19 +218,19 @@ done
 assert_contains "${CASE_EVENTS}" "phase=synthetic_cleanup"
 assert_contains "${CASE_EVENTS}" "phase2_verify_"
 assert_contains "${CASE_EVENTS}" "LEFT(BINARY id,OCTET_LENGTH('phase2_verify_'))"
-assert_contains "${CASE_EVENTS}" "go confirm=003 run ./backend/cmd/migrate down --to 001"
+assert_contains "${CASE_EVENTS}" "go confirm=004 run ./backend/cmd/migrate down --to 001"
 assert_sequence "${CASE_EVENTS}" \
-  "go confirm= run ./backend/cmd/migrate up --to 003" \
-  "go confirm= run ./backend/cmd/migrate verify --to 003" \
+  "go confirm= run ./backend/cmd/migrate up --to 004" \
+  "go confirm= run ./backend/cmd/migrate verify --to 004" \
   "go confirm= run ./backend/cmd/migrate status" \
   "phase=before_schema" \
   "phase=synthetic_integration" \
   "phase=writer_connections_final" \
   "phase=foreign_rows_final" \
-  "go confirm=003 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=004 run ./backend/cmd/migrate down --to 001" \
   "phase=after_down_schema" \
-  "go confirm= run ./backend/cmd/migrate up --to 003" \
-  "go confirm= run ./backend/cmd/migrate verify --to 003" \
+  "go confirm= run ./backend/cmd/migrate up --to 004" \
+  "go confirm= run ./backend/cmd/migrate verify --to 004" \
   "go confirm= run ./backend/cmd/migrate status"
 
 cleanup_events="$(tr '\n' ' ' <"${CASE_EVENTS}")"
@@ -275,20 +275,20 @@ assert_not_contains "${CASE_EVENTS}" "down --to 001"
 
 run_case trap 1
 [[ "${CASE_STATUS}" -eq 42 ]] || fail "trap scenario status=${CASE_STATUS}, want original inspection status 42"
-assert_contains "${CASE_OUTPUT}" "attempting final migration up to 003"
+assert_contains "${CASE_OUTPUT}" "attempting final migration up to 004"
 assert_contains "${CASE_OUTPUT}" "Manual recovery"
 assert_contains "${CASE_OUTPUT}" "--recover-latest"
 assert_contains "${CASE_OUTPUT}" "BUILDER_MIGRATION_ENV_FILE="
 assert_contains "${CASE_OUTPUT}" "host=127.0.0.1:3307 database=contract_builder"
 assert_not_contains "${CASE_OUTPUT}" "contract-secret"
 assert_sequence "${CASE_EVENTS}" \
-  "go confirm=003 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=004 run ./backend/cmd/migrate down --to 001" \
   "phase=after_down_schema" \
   "phase=writer_connections_recovery" \
   "phase=foreign_rows_recovery" \
-  "go confirm=003 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=004 run ./backend/cmd/migrate down --to 001" \
   "phase=recovery_ledger" \
-  "go confirm= run ./backend/cmd/migrate up --to 003"
+  "go confirm= run ./backend/cmd/migrate up --to 004"
 
 run_case api_running 1
 [[ "${CASE_STATUS}" -ne 0 ]] || fail "api-running gate unexpectedly succeeded"
@@ -383,10 +383,10 @@ assert_not_contains "${RECOVERY_OUTPUT}" "contract-secret"
 assert_sequence "${RECOVERY_EVENTS}" \
   "phase=writer_connections_recovery" \
   "phase=foreign_rows_recovery" \
-  "go confirm=003 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=004 run ./backend/cmd/migrate down --to 001" \
   "phase=recovery_ledger" \
-  "go confirm= run ./backend/cmd/migrate up --to 003" \
-  "go confirm= run ./backend/cmd/migrate verify --to 003" \
+  "go confirm= run ./backend/cmd/migrate up --to 004" \
+  "go confirm= run ./backend/cmd/migrate verify --to 004" \
   "go confirm= run ./backend/cmd/migrate status"
 assert_not_contains "${RECOVERY_EVENTS}" "phase=synthetic_integration"
 

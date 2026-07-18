@@ -57,7 +57,7 @@ func TestAuditDeliveryFailureIsObservableWithoutReversingCommittedMutation(t *te
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(originalLogger) })
 	document := fixtureDocumentForAudit()
-	result, err := service.CreateDocument(t.Context(), NewActor("actor-audit", nil), CreateDocumentRequest{ProjectID: "project-audit", TemplatePackageID: "personal-site", InitialDocument: &document})
+	result, err := service.CreateDocument(t.Context(), NewActor("actor-audit", nil), CreateDocumentRequest{ProjectID: "project-audit", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, InitialDocument: &document})
 	if err != nil || result.Document.ID != "bdoc_audit" {
 		t.Fatalf("audit failure reversed committed result=%#v err=%v", result, err)
 	}

@@ -73,7 +73,7 @@ func rejectDuplicateTopLevelJSONKeys(data []byte) error {
 	return nil
 }
 
-const BuilderSchemaVersion = 1
+const BuilderSchemaVersion = 2
 
 type NodeKind string
 
@@ -406,22 +406,23 @@ func (g *GlobalSettings) UnmarshalJSON(data []byte) error {
 // explicit migrations. Revision is instead the optimistic-concurrency counter
 // for edits within the same schema version.
 type Document struct {
-	ID                string         `json:"id"`
-	ProjectID         string         `json:"projectId"`
-	TemplatePackageID string         `json:"templatePackageId"`
-	SchemaVersion     int            `json:"schemaVersion"`
-	Revision          int            `json:"revision"`
-	GlobalSettings    GlobalSettings `json:"globalSettings"`
-	DataSources       map[string]any `json:"dataSources"`
-	AssetIDs          []string       `json:"assetIds"`
-	Pages             []Page         `json:"pages"`
+	ID                     string         `json:"id"`
+	ProjectID              string         `json:"projectId"`
+	TemplatePackageID      string         `json:"templatePackageId"`
+	TemplatePackageVersion string         `json:"templatePackageVersion"`
+	SchemaVersion          int            `json:"schemaVersion"`
+	Revision               int            `json:"revision"`
+	GlobalSettings         GlobalSettings `json:"globalSettings"`
+	DataSources            map[string]any `json:"dataSources"`
+	AssetIDs               []string       `json:"assetIds"`
+	Pages                  []Page         `json:"pages"`
 }
 
 // UnmarshalJSON rejects absent revision/schema fields before zero values can
 // hide the difference. Revision zero is valid for a new document, so presence
 // cannot be inferred from its decoded numeric value.
 func (d *Document) UnmarshalJSON(data []byte) error {
-	if err := requireJSONFields(data, "builder document", "id", "projectId", "templatePackageId", "schemaVersion", "revision", "globalSettings", "dataSources", "assetIds", "pages"); err != nil {
+	if err := requireJSONFields(data, "builder document", "id", "projectId", "templatePackageId", "templatePackageVersion", "schemaVersion", "revision", "globalSettings", "dataSources", "assetIds", "pages"); err != nil {
 		return err
 	}
 	if err := rejectNullArrayElements(data, "builder document", "assetIds"); err != nil {

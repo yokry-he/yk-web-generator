@@ -7,6 +7,7 @@ import {
   NFormItem,
   NInput,
   NModal,
+  NSelect,
   NSpace,
   type InputInst,
 } from 'naive-ui'
@@ -20,6 +21,13 @@ import {
 import { builderT } from '../builderI18n'
 
 export type StartTemplateDestination = 'edit' | 'projects'
+
+export interface StartTemplateCustomization {
+  presets: ReadonlyArray<{ id: string; name: string }>
+  themes: ReadonlyArray<{ id: string; name: string }>
+  defaultPresetId?: string
+  defaultThemeId?: string
+}
 
 interface FrozenOperation {
   templateId: string
@@ -36,6 +44,7 @@ interface CreatedClone {
 const props = defineProps<{
   show: boolean
   template: TemplateSummary | null
+  customization?: StartTemplateCustomization
   cloneTemplate?: (
     templateId: string,
     payload: CloneTemplatePayload,
@@ -55,6 +64,8 @@ const emit = defineEmits<{
 }>()
 
 const projectName = ref('')
+const presetId = ref('')
+const themeId = ref('')
 const pending = ref(false)
 const operation = ref<FrozenOperation | null>(null)
 const createdClone = ref<CreatedClone | null>(null)
@@ -80,6 +91,8 @@ const createdDocumentInvalid = computed(() =>
 const projectNameDescription = computed(() => errorMessage.value
   ? 'start-template-project-name-help start-template-project-name-error'
   : 'start-template-project-name-help')
+const presetOptions = computed(() => props.customization?.presets.map((entry) => ({ label: entry.name, value: entry.id })) ?? [])
+const themeOptions = computed(() => props.customization?.themes.map((entry) => ({ label: entry.name, value: entry.id })) ?? [])
 
 function secureIdempotencyKey(): string {
   if (
@@ -108,6 +121,10 @@ function resetState(clearName: boolean): void {
   errorMessage.value = ''
   requestId.value = ''
   if (clearName) projectName.value = ''
+	if (clearName) {
+		presetId.value = props.customization?.defaultPresetId ?? ''
+		themeId.value = props.customization?.defaultThemeId ?? ''
+	}
 }
 
 function close(): void {
@@ -252,6 +269,8 @@ function start(destination: StartTemplateDestination): void {
   const payload = Object.freeze<CloneTemplatePayload>({
     versionNumber: selected.currentVersionNumber!,
     projectName: name,
+    ...(presetId.value ? { presetId: presetId.value } : {}),
+    ...(themeId.value ? { themeId: themeId.value } : {}),
   })
   const frozen = Object.freeze<FrozenOperation>({
     templateId: selected.id,
@@ -329,6 +348,13 @@ watch(
             }"
             clearable
           />
+        </NFormItem>
+
+		<NFormItem v-if="presetOptions.length" :label="builderT('builder.start.preset')">
+          <NSelect v-model:value="presetId" :options="presetOptions" :disabled="fieldsLocked" />
+        </NFormItem>
+		<NFormItem v-if="themeOptions.length" :label="builderT('builder.start.theme')">
+          <NSelect v-model:value="themeId" :options="themeOptions" :disabled="fieldsLocked" />
         </NFormItem>
 
         <p id="start-template-project-name-help" class="start-template-dialog__help">

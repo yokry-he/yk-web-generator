@@ -20,7 +20,13 @@ import {
   safeDeepCloneCatalogValue,
   safeDeepFreezeCatalogValue,
 } from '../catalog/safeValue'
-import { applyTheme, resolveVisitorTheme, themeTokenCssVariable } from './theme'
+import {
+  applyTheme,
+  createVisitorThemePreference,
+  FOLLOW_SYSTEM_THEME,
+  resolveVisitorTheme,
+  themeTokenCssVariable,
+} from './theme'
 
 const themesCss = readFileSync(resolve(
   process.cwd(),
@@ -260,6 +266,66 @@ describe('personal-site public theme catalog', () => {
 })
 
 describe('personal-site visitor theme runtime', () => {
+  it('tracks system changes only in follow-system mode and removes the listener on explicit selection and dispose', () => {
+    const root = document.createElement('main')
+    let matches = false
+    const listeners = new Set<(event: { matches: boolean }) => void>()
+    const systemColorScheme = {
+      get matches() { return matches },
+      addEventListener: (_type: 'change', listener: (event: { matches: boolean }) => void) => listeners.add(listener),
+      removeEventListener: (_type: 'change', listener: (event: { matches: boolean }) => void) => listeners.delete(listener),
+    }
+    const storage = {
+      getItem: () => FOLLOW_SYSTEM_THEME,
+      setItem: () => { throw new Error('storage unavailable') },
+    }
+
+    const preference = createVisitorThemePreference({
+      root,
+      storage,
+      projectThemeId: 'citrus-grid',
+      systemDark: false,
+      systemColorScheme,
+    })
+    expect(preference.preference).toBe(FOLLOW_SYSTEM_THEME)
+    expect(preference.themeId).toBe('editorial-minimal')
+    expect(listeners.size).toBe(1)
+
+    matches = true
+    for (const listener of listeners) listener({ matches })
+    expect(preference.themeId).toBe('dark-terminal')
+    expect(root.dataset.theme).toBe('dark-terminal')
+
+    preference.select('botanical-calm')
+    expect(preference.themeId).toBe('botanical-calm')
+    expect(listeners.size).toBe(0)
+    preference.select(FOLLOW_SYSTEM_THEME)
+    expect(preference.themeId).toBe('dark-terminal')
+    expect(listeners.size).toBe(1)
+
+    preference.dispose()
+    expect(listeners.size).toBe(0)
+  })
+
+  it('keeps current-session switching available when storage reads and writes throw', () => {
+    const root = document.createElement('main')
+    const preference = createVisitorThemePreference({
+      root,
+      storage: {
+        getItem: () => { throw new Error('blocked read') },
+        setItem: () => { throw new Error('blocked write') },
+      },
+      projectThemeId: 'citrus-grid',
+      systemDark: false,
+    })
+
+    expect(preference.themeId).toBe('citrus-grid')
+    expect(() => preference.select('dark-terminal')).not.toThrow()
+    expect(preference.preference).toBe('dark-terminal')
+    expect(preference.themeId).toBe('dark-terminal')
+    preference.dispose()
+  })
+
   it('uses explicit, system, project, then safe theme precedence', () => {
     expect(resolveVisitorTheme({ saved: 'dark-terminal', systemDark: false, project: 'citrus-grid' })).toBe('dark-terminal')
     expect(resolveVisitorTheme({ saved: 'follow-system', systemDark: true, project: 'citrus-grid' })).toBe('dark-terminal')

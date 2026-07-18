@@ -79,14 +79,41 @@ func TestMySQLBuilderReadStoreGetDocumentUsesOneConsistentSnapshot(t *testing.T)
 	}
 }
 
+func TestMySQLBuilderReadStoreGetDocumentMapsNullPackageVersionToValidation(t *testing.T) {
+	now := time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC)
+	document := builder.FixtureDocument()
+	stored := builderapp.StoredDocument{Document: document, Status: builderapp.DocumentDraft, PageRevisions: map[string]uint64{document.Pages[0].ID: 0}, CreatedAt: now, UpdatedAt: now}
+	encoded, err := encodeStoredDocument(stored, builderapp.DefaultLimits(), fixtureRegistryProvider{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &snapshotDriverState{versions: []encodedStoredDocument{encoded}, nullDocumentPackageVersion: true, documentRead: make(chan struct{}), releasePages: make(chan struct{})}
+	driverName := fmt.Sprintf("builder-null-package-version-%d", snapshotDriverSequence.Add(1))
+	sql.Register(driverName, snapshotTestDriver{state: state})
+	db, err := sql.Open(driverName, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	_, err = NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits()).ReadStore().GetDocument(t.Context(), document.ID)
+	if !errors.Is(err, builderapp.ErrValidation) || errors.Is(err, builderapp.ErrPersistenceUnavailable) {
+		t.Fatalf("NULL package version error=%v, want a stable validation error only", err)
+	}
+	if strings.Contains(err.Error(), "converting NULL to string") {
+		t.Fatalf("NULL package version leaked a database Scan error: %v", err)
+	}
+}
+
 type snapshotDriverState struct {
-	mu           sync.Mutex
-	versions     []encodedStoredDocument
-	generation   int
-	events       []string
-	documentRead chan struct{}
-	releasePages chan struct{}
-	documentOnce sync.Once
+	mu                         sync.Mutex
+	versions                   []encodedStoredDocument
+	generation                 int
+	events                     []string
+	documentRead               chan struct{}
+	releasePages               chan struct{}
+	documentOnce               sync.Once
+	nullDocumentPackageVersion bool
 }
 
 func (state *snapshotDriverState) record(event string) {
@@ -147,7 +174,11 @@ func (connection *snapshotTestConnection) QueryContext(ctx context.Context, quer
 	encoded := connection.state.versions[generation]
 	if strings.Contains(query, "FROM yk_builder_documents") {
 		connection.state.record("document-query")
-		return &snapshotRows{values: [][]driver.Value{documentDriverValues(encoded.document)}, afterNext: func() {
+		values := documentDriverValues(encoded.document)
+		if connection.state.nullDocumentPackageVersion {
+			values[3] = nil
+		}
+		return &snapshotRows{values: [][]driver.Value{values}, afterNext: func() {
 			connection.state.documentOnce.Do(func() { close(connection.state.documentRead) })
 		}}, nil
 	}
@@ -205,7 +236,7 @@ func (rows *snapshotRows) Next(destination []driver.Value) error {
 }
 
 func documentDriverValues(row builderDocumentRow) []driver.Value {
-	return []driver.Value{row.id, row.projectID, row.templatePackageID, nil, nil, int64(row.schemaVersion), int64(row.revision), string(row.status), row.defaultThemeID, row.globalSettingsJSON, row.dataSourcesJSON, row.assetIDsJSON, row.createdBy, row.updatedBy, row.createdAt, row.updatedAt}
+	return []driver.Value{row.id, row.projectID, row.templatePackageID, row.templatePackageVersion, nil, nil, int64(row.schemaVersion), int64(row.revision), string(row.status), row.defaultThemeID, row.globalSettingsJSON, row.dataSourcesJSON, row.assetIDsJSON, row.createdBy, row.updatedBy, row.createdAt, row.updatedAt}
 }
 
 func pageDriverValues(row builderPageRow) []driver.Value {

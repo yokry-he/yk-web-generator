@@ -151,9 +151,9 @@ const definitions: Record<CoreComponentId, CoreDefinition> = {
   'profile-summary': {
     displayName: 'Profile summary',
     category: 'content',
-    defaultProps: { name: 'Lin Chen', role: 'Design engineer', summary: 'I turn complex systems into useful, humane products.', avatar: '/personal-site/assets/profile-placeholder.svg', avatarAlt: 'Portrait of Lin Chen' },
+    defaultProps: { name: 'Lin Chen', role: 'Design engineer', summary: 'I turn complex systems into useful, humane products.', avatar: '/personal-site/v1/assets/profile-portrait.svg', avatarAlt: 'Portrait of Lin Chen' },
     emptyProps: { name: '', role: '', summary: '', avatar: '', avatarAlt: '' },
-    fixtureProps: { name: 'Lin Chen', role: 'Design engineer', summary: 'I design and build durable interfaces for teams working on difficult technical products.', avatar: '/personal-site/assets/profile-placeholder.svg', avatarAlt: 'Portrait of Lin Chen' },
+    fixtureProps: { name: 'Lin Chen', role: 'Design engineer', summary: 'I design and build durable interfaces for teams working on difficult technical products.', avatar: '/personal-site/v1/assets/profile-portrait.svg', avatarAlt: 'Portrait of Lin Chen' },
     propertySchemas: { name: text(false, 80), role: text(false, 100), summary: text(false, 500), avatar: asset(), avatarAlt: text(true, 160) },
     inspectorProperty: 'summary',
     dataProperties: ['name', 'role', 'summary'],
@@ -264,8 +264,8 @@ const definitions: Record<CoreComponentId, CoreDefinition> = {
     defaultProps: { heading: 'Gallery', items: [] },
     emptyProps: { heading: '', items: [] },
     fixtureProps: { heading: 'Process gallery', items: [
-      { id: 'systems-map', src: '/personal-site/assets/gallery-systems-map.svg', alt: 'Systems map made of connected modules', caption: 'Mapping dependencies before changing the interface.' },
-      { id: 'prototype', src: '/personal-site/assets/gallery-prototype.svg', alt: 'Interface prototype on a blue canvas', caption: 'Testing hierarchy with a high-fidelity prototype.' },
+      { id: 'systems-map', src: '/personal-site/v1/assets/gallery-map.svg', alt: 'Systems map made of connected modules', caption: 'Mapping dependencies before changing the interface.' },
+      { id: 'prototype', src: '/personal-site/v1/assets/gallery-prototype.svg', alt: 'Interface prototype on a blue canvas', caption: 'Testing hierarchy with a high-fidelity prototype.' },
     ] },
     propertySchemas: { heading: text(false, 100), items: list(30, object({ id: text(true, 80), src: asset(), alt: text(true, 180), caption: text(false, 300) })) },
     inspectorProperty: 'heading',

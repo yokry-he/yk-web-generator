@@ -184,6 +184,9 @@ func (syncer *OfficialTemplateSynchronizer) syncTemplateOnce(ctx context.Context
 		createdAt := now
 		switch {
 		case errors.Is(getErr, ErrNotFound):
+			if item.TemplateVersion != 1 {
+				return ErrValidation
+			}
 			state = "created"
 		case getErr != nil:
 			return getErr
@@ -198,20 +201,27 @@ func (syncer *OfficialTemplateSynchronizer) syncTemplateOnce(ctx context.Context
 			// package-only release cannot create a duplicate immutable snapshot;
 			// the release marker advances only with the next content change.
 			if current.ContentSHA256 == hash {
+				if uint64(item.TemplateVersion) != current.VersionNumber {
+					return ErrValidation
+				}
 				state = "unchanged"
 				return nil
 			}
 			if current.VersionNumber >= MaxJavaScriptSafeInteger {
 				return ErrRevisionOutOfRange
 			}
-			state, versionNumber, createdAt = "updated", current.VersionNumber+1, current.Template.CreatedAt
+			if uint64(item.TemplateVersion) != current.VersionNumber+1 {
+				return ErrValidation
+			}
+			state, versionNumber, createdAt = "updated", uint64(item.TemplateVersion), current.Template.CreatedAt
 		}
 		if dryRun {
 			return errDryRunRollback
 		}
 		currentNumber := versionNumber
-		summary := TemplateSummary{ID: item.ID, TemplatePackageID: catalog.PackageID, OwnerID: "", Kind: TemplateOfficial, Name: item.Name, Slug: item.Slug, Description: item.Description, Status: TemplatePublished, CurrentVersionNumber: &currentNumber, CreatedAt: createdAt, UpdatedAt: now}
-		version := StoredTemplateVersion{Template: summary, ID: officialVersionID(item.ID, versionNumber), TemplateID: item.ID, VersionNumber: versionNumber, SchemaVersion: item.Document.SchemaVersion, DocumentJSON: canonical, ContentSHA256: hash, ReleaseNotes: release, CreatedBy: officialSyncActor, CreatedAt: now}
+		packageVersion := item.Document.TemplatePackageVersion
+		summary := TemplateSummary{ID: item.ID, TemplatePackageID: catalog.PackageID, TemplatePackageVersion: packageVersion, OwnerID: "", Kind: TemplateOfficial, Name: item.Name, Slug: item.Slug, Description: item.Description, Status: TemplatePublished, CurrentVersionNumber: &currentNumber, CreatedAt: createdAt, UpdatedAt: now}
+		version := StoredTemplateVersion{Template: summary, ID: officialVersionID(item.ID, versionNumber), TemplateID: item.ID, TemplatePackageVersion: packageVersion, VersionNumber: versionNumber, SchemaVersion: item.Document.SchemaVersion, DocumentJSON: canonical, ContentSHA256: hash, ReleaseNotes: release, CreatedBy: officialSyncActor, CreatedAt: now}
 		return store.CreateTemplateVersion(ctx, StoredTemplate{TemplateSummary: summary}, version)
 	})
 	if dryRun && errors.Is(err, errDryRunRollback) {
@@ -247,7 +257,7 @@ func validateOfficialCatalog(catalog personalsite.Catalog) error {
 		ids[record.ID] = true
 	}
 	for _, template := range catalog.Templates {
-		if !ValidRepositoryID(template.ID) || template.PackageID != catalog.PackageID || template.PackageVersion != catalog.PackageVersion || template.TemplateVersion != 1 || strings.TrimSpace(template.Name) == "" || !officialSlugPattern.MatchString(template.Slug) || ids[template.ID] || slugs[template.Slug] {
+		if !ValidRepositoryID(template.ID) || template.PackageID != catalog.PackageID || template.PackageVersion != catalog.PackageVersion || template.TemplateVersion <= 0 || uint64(template.TemplateVersion) > MaxJavaScriptSafeInteger || strings.TrimSpace(template.Name) == "" || !officialSlugPattern.MatchString(template.Slug) || ids[template.ID] || slugs[template.Slug] {
 			return ErrValidation
 		}
 		if problems := builder.ValidateDocument(template.Document, builder.PersonalSiteRegistry()); len(problems) != 0 {

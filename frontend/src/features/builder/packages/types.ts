@@ -122,6 +122,11 @@ export interface PackageThemeRuntime {
     storage: Pick<Storage, 'getItem' | 'setItem'>
     projectThemeId: string
     systemDark: boolean
+    systemColorScheme?: {
+      readonly matches: boolean
+      addEventListener(type: 'change', listener: (event: { readonly matches: boolean }) => void): void
+      removeEventListener(type: 'change', listener: (event: { readonly matches: boolean }) => void): void
+    }
   }): PackageThemePreference
 }
 export interface PackageEffectController extends PackageDisposable {

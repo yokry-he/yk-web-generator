@@ -9,6 +9,8 @@ import {
   validatePackageAssetManifest,
 } from './assets'
 import { findUnknownTemplateAssetReferences, loadOfficialTemplates } from './templates'
+import { personalCoreDescriptors } from '../components/core/descriptors'
+import { personalShowcaseDescriptors } from '../components/showcase/descriptors'
 
 const PUBLIC_ROOT = realpathSync(resolve(process.cwd(), 'public'))
 
@@ -21,6 +23,32 @@ function publicAssetPath(path: string): string {
 }
 
 describe('personal-site package asset catalog', () => {
+  it('keeps every descriptor default asset on a canonical package URL or a stable asset URN', () => {
+    const canonicalPaths = new Set(loadPackageAssets().map((asset) => asset.path))
+    const assetUrn = /^urn:yk-web-generator:(?:asset|personal-site-placeholder):[a-z0-9]+(?:-[a-z0-9]+)*(?::[a-z0-9]+(?:-[a-z0-9]+)*)*$/
+    const pending = [...personalCoreDescriptors(), ...personalShowcaseDescriptors()].flatMap((descriptor) =>
+      Object.entries(descriptor.propertySchemas).map(([property, schema]) => ({
+        context: `${descriptor.type}.${property}`,
+        schema,
+        value: descriptor.defaultProps[property],
+      })),
+    )
+    while (pending.length > 0) {
+      const { context, schema, value } = pending.pop()!
+      if (schema.kind === 'asset') {
+        expect(canonicalPaths.has(value as string) || assetUrn.test(value as string), context).toBe(true)
+      } else if (schema.kind === 'object' && value !== null && typeof value === 'object') {
+        for (const [field, childSchema] of Object.entries(schema.fields)) pending.push({
+          context: `${context}.${field}`,
+          schema: childSchema,
+          value: (value as Record<string, unknown>)[field],
+        })
+      } else if (schema.kind === 'list' && Array.isArray(value)) {
+        value.forEach((item, index) => pending.push({ context: `${context}[${index}]`, schema: schema.item, value: item }))
+      }
+    }
+  })
+
   it('verifies exact bytes, metadata, safety, and template coverage', () => {
     const assets = loadPackageAssets()
     expect(assets.length).toBeGreaterThan(0)

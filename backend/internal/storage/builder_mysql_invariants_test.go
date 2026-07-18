@@ -214,8 +214,8 @@ func TestVersionWritesRejectIdentityBoundsBeforeSQL(t *testing.T) {
 		t.Fatalf("invalid stored version reached SQL: %v", err)
 	}
 	current := builderapp.MaxJavaScriptSafeInteger + 1
-	summary := builderapp.TemplateSummary{ID: "template_1", TemplatePackageID: "personal-site", Kind: builderapp.TemplateOfficial, Name: "Template", Slug: "stable", Status: builderapp.TemplateDraft, CurrentVersionNumber: &current}
-	invalidTemplateVersion := builderapp.StoredTemplateVersion{Template: summary, ID: "version_1", TemplateID: summary.ID, VersionNumber: current}
+	summary := builderapp.TemplateSummary{ID: "template_1", TemplatePackageID: "personal-site", TemplatePackageVersion: "1.0.0", Kind: builderapp.TemplateOfficial, Name: "Template", Slug: "stable", Status: builderapp.TemplateDraft, CurrentVersionNumber: &current}
+	invalidTemplateVersion := builderapp.StoredTemplateVersion{Template: summary, ID: "version_1", TemplateID: summary.ID, TemplatePackageVersion: "1.0.0", VersionNumber: current}
 	if err := store.CreateTemplateVersion(t.Context(), builderapp.StoredTemplate{TemplateSummary: summary}, invalidTemplateVersion); !errors.Is(err, builderapp.ErrValidation) {
 		t.Fatalf("unsafe template version reached SQL: %v", err)
 	}
@@ -250,8 +250,8 @@ func TestTemplateSnapshotLimitIsRejectedBeforeSQL(t *testing.T) {
 	store := &mySQLBuilderStore{transactional: true, limits: limits, registry: fixtureRegistryProvider{}}
 	now := time.Date(2026, 7, 15, 1, 0, 0, 0, time.UTC)
 	current := uint64(1)
-	summary := builderapp.TemplateSummary{ID: "template_limit", TemplatePackageID: "personal-site", Kind: builderapp.TemplateOfficial, Name: "Template", Slug: "template-limit", Status: builderapp.TemplateDraft, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}
-	version := builderapp.StoredTemplateVersion{Template: summary, ID: "template_version_limit", TemplateID: summary.ID, VersionNumber: 1, SchemaVersion: document.SchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotDigest(payload), CreatedAt: now}
+	summary := builderapp.TemplateSummary{ID: "template_limit", TemplatePackageID: "personal-site", TemplatePackageVersion: "1.0.0", Kind: builderapp.TemplateOfficial, Name: "Template", Slug: "template-limit", Status: builderapp.TemplateDraft, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}
+	version := builderapp.StoredTemplateVersion{Template: summary, ID: "template_version_limit", TemplateID: summary.ID, TemplatePackageVersion: "1.0.0", VersionNumber: 1, SchemaVersion: document.SchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotDigest(payload), CreatedAt: now}
 	if err := store.CreateTemplateVersion(t.Context(), builderapp.StoredTemplate{TemplateSummary: summary}, version); !errors.Is(err, builderapp.ErrLimitExceeded) {
 		t.Fatalf("oversized template snapshot reached SQL: %v", err)
 	}
@@ -336,18 +336,19 @@ func TestSnapshotMirrorAndHashValidation(t *testing.T) {
 
 func TestTemplateImmutableIdentityValidation(t *testing.T) {
 	now := time.Date(2026, 7, 15, 1, 0, 0, 123456000, time.UTC)
-	existing := builderapp.TemplateSummary{ID: "tpl_1", TemplatePackageID: "personal-site", Kind: builderapp.TemplateOfficial, Name: "Old", Slug: "stable", Status: builderapp.TemplateDraft, CreatedAt: now, UpdatedAt: now}
+	existing := builderapp.TemplateSummary{ID: "tpl_1", TemplatePackageID: "personal-site", TemplatePackageVersion: "1.0.0", Kind: builderapp.TemplateOfficial, Name: "Old", Slug: "stable", Status: builderapp.TemplateDraft, CreatedAt: now, UpdatedAt: now}
 	allowed := existing
 	allowed.Name, allowed.Description, allowed.Status = "New", "changed", builderapp.TemplatePublished
 	if err := validateTemplateImmutableIdentity(existing, allowed); err != nil {
 		t.Fatalf("mutable fields rejected: %v", err)
 	}
 	for name, mutate := range map[string]func(*builderapp.TemplateSummary){
-		"package": func(v *builderapp.TemplateSummary) { v.TemplatePackageID = "other" },
-		"owner":   func(v *builderapp.TemplateSummary) { v.OwnerID = "user" },
-		"kind":    func(v *builderapp.TemplateSummary) { v.Kind = builderapp.TemplatePersonal },
-		"slug":    func(v *builderapp.TemplateSummary) { v.Slug = "other" },
-		"created": func(v *builderapp.TemplateSummary) { v.CreatedAt = v.CreatedAt.Add(time.Microsecond) },
+		"package":         func(v *builderapp.TemplateSummary) { v.TemplatePackageID = "other" },
+		"package version": func(v *builderapp.TemplateSummary) { v.TemplatePackageVersion = "2.0.0" },
+		"owner":           func(v *builderapp.TemplateSummary) { v.OwnerID = "user" },
+		"kind":            func(v *builderapp.TemplateSummary) { v.Kind = builderapp.TemplatePersonal },
+		"slug":            func(v *builderapp.TemplateSummary) { v.Slug = "other" },
+		"created":         func(v *builderapp.TemplateSummary) { v.CreatedAt = v.CreatedAt.Add(time.Microsecond) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			copy := allowed

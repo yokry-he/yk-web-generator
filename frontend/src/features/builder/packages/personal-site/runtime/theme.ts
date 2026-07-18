@@ -97,6 +97,11 @@ export interface VisitorThemePreferenceOptions {
   storage: Pick<Storage, 'getItem' | 'setItem'>
   projectThemeId: string | null | undefined
   systemDark: boolean
+  systemColorScheme?: {
+    readonly matches: boolean
+    addEventListener(type: 'change', listener: (event: { readonly matches: boolean }) => void): void
+    removeEventListener(type: 'change', listener: (event: { readonly matches: boolean }) => void): void
+  }
   key?: string
 }
 
@@ -136,14 +141,46 @@ export function createVisitorThemePreference(
   const key = options.key ?? PERSONAL_SITE_VISITOR_THEME_KEY
   let saved: string | null = null
   try { saved = options.storage.getItem(key) } catch { saved = null }
+  const currentSystemDark = (): boolean => {
+    try { return options.systemColorScheme?.matches ?? options.systemDark } catch { return options.systemDark }
+  }
   let themeId = resolveVisitorTheme({
     saved,
-    systemDark: options.systemDark,
+    systemDark: currentSystemDark(),
     project: options.projectThemeId,
   })
   let preference = isPersonalThemeId(saved) || saved === FOLLOW_SYSTEM_THEME ? saved : themeId
   let application = applyTheme(options.root, themeId)
   let active = true
+  let listening = false
+  const handleSystemChange = (event: { readonly matches: boolean }): void => {
+    if (!active || preference !== FOLLOW_SYSTEM_THEME) return
+    const nextThemeId = event.matches ? SYSTEM_DARK_THEME_ID : SAFE_PERSONAL_THEME_ID
+    if (nextThemeId === themeId) return
+    try {
+      const next = applyTheme(options.root, nextThemeId)
+      application.dispose()
+      application = next
+      themeId = nextThemeId
+    } catch {
+      // A host DOM failure leaves the last successfully applied theme active.
+    }
+  }
+  const synchronizeSystemListener = (): void => {
+    const colorScheme = options.systemColorScheme
+    const shouldListen = active && preference === FOLLOW_SYSTEM_THEME && colorScheme !== undefined
+    if (shouldListen === listening || colorScheme === undefined) return
+    try {
+      if (shouldListen) colorScheme.addEventListener('change', handleSystemChange)
+      else colorScheme.removeEventListener('change', handleSystemChange)
+      listening = shouldListen
+    } catch {
+		// Failed registration means no listener was installed. Failed removal
+		// keeps the state truthful so a later lifecycle boundary may retry.
+		if (shouldListen) listening = false
+    }
+  }
+  synchronizeSystemListener()
   return {
     get themeId() { return themeId },
     get preference() { return preference },
@@ -151,7 +188,7 @@ export function createVisitorThemePreference(
       if (!active) throw new Error('personal-site visitor theme preference is disposed')
       if (!isPersonalThemeId(nextPreference) && nextPreference !== FOLLOW_SYSTEM_THEME) throw new Error(`Unknown personal-site theme ${String(nextPreference)}`)
       const nextThemeId = nextPreference === FOLLOW_SYSTEM_THEME
-        ? (options.systemDark ? SYSTEM_DARK_THEME_ID : SAFE_PERSONAL_THEME_ID)
+        ? (currentSystemDark() ? SYSTEM_DARK_THEME_ID : SAFE_PERSONAL_THEME_ID)
         : nextPreference
       const next = applyTheme(options.root, nextThemeId)
       try { options.storage.setItem(key, nextPreference) } catch { /* Current-session switching remains available. */ }
@@ -159,10 +196,12 @@ export function createVisitorThemePreference(
       application = next
       themeId = nextThemeId
       preference = nextPreference
+      synchronizeSystemListener()
     },
     dispose() {
       if (!active) return
       active = false
+      synchronizeSystemListener()
       application.dispose()
     },
   }

@@ -9,6 +9,7 @@ import { findBuilderNode } from '../core/commands'
 import { createTestTemplatePackage } from '../packages/testPackage'
 import type { InspectorField, TemplatePackage } from '../packages/types'
 import BuilderInspector from './BuilderInspector.vue'
+import DataBindingField from './DataBindingField.vue'
 import InspectorFieldControl from './InspectorField.vue'
 import ResponsiveField from './ResponsiveField.vue'
 import {
@@ -350,7 +351,7 @@ describe('BuilderInspector', () => {
 
   it('maps all five declared targets and rejects commands that fail prevalidation', async () => {
     const document = createBuilderFixture()
-    document.dataSources.profile = {}
+    document.dataSources.profile = { name: 'Lin' }
     const hero = findBuilderNode(document, 'hero-main')!
     hero.responsive.gap = { base: 8, tablet: 10 }
     hero.effects = [{ id: 'scroll-reveal', enabled: true, intensity: 'low', options: {} }]
@@ -368,9 +369,10 @@ describe('BuilderInspector', () => {
     })
     const controls = wrapper.findAllComponents(InspectorFieldControl)
     const control = (label: string) => controls.find((candidate) => candidate.props('field').label === label)!
+    const binding = wrapper.findComponent(DataBindingField)
     control('标题').vm.$emit('commit', '更新')
     wrapper.findComponent(ResponsiveField).vm.$emit('commit', 'tablet', 12)
-    control('绑定路径').vm.$emit('commit', 'name')
+    binding.vm.$emit('commit', { sourceId: 'profile', path: 'name' })
     control('可见').vm.$emit('commit', false)
     control('强度').vm.$emit('commit', 'medium')
     await wrapper.vm.$nextTick()
@@ -384,7 +386,7 @@ describe('BuilderInspector', () => {
       type: 'UpdateResponsiveValue', nodeId: 'hero-main', property: 'gap', breakpoint: 'tablet', clear: true,
     })
 
-    control('绑定路径').vm.$emit('commit', ' ')
+    binding.vm.$emit('commit', { sourceId: 'profile', path: 'missing' })
     await wrapper.vm.$nextTick()
     expect(wrapper.emitted('dispatch')).toHaveLength(6)
     expect(wrapper.get('[role="alert"]').text()).toContain('无法应用')
@@ -402,13 +404,22 @@ describe('BuilderInspector', () => {
     const tablet = mount(BuilderInspector, {
       props: { document, templatePackage: packageWithInspector([numberField]), selectedNodeId: 'hero-main', breakpoint: 'tablet' },
     })
-    expect(tablet.findComponent(InspectorFieldControl).props('disabled')).toBe(false)
+    expect(tablet.findComponent(InspectorFieldControl).props('disabled')).toBe(true)
 
     const mobile = mount(BuilderInspector, {
       props: { document, templatePackage: packageWithInspector([numberField]), selectedNodeId: 'hero-main', breakpoint: 'mobile' },
     })
     expect(mobile.findComponent(InspectorFieldControl).props('disabled')).toBe(true)
     expect(mobile.text()).toContain('当前设备不支持布局编辑')
+
+    const responsive = {
+      ...numberField, key: 'responsive-gap', group: 'responsive',
+      target: { type: 'UpdateResponsiveValue', property: 'gap' },
+    } as const satisfies InspectorField
+    const mobileResponsive = mount(BuilderInspector, {
+      props: { document, templatePackage: packageWithInspector([responsive]), selectedNodeId: 'hero-main', breakpoint: 'mobile' },
+    })
+    expect(mobileResponsive.findComponent(ResponsiveField).props('disabled')).toBe(false)
   })
 
   it('centrally rejects invalid, stale, disabled, and mismatched child events', async () => {
@@ -452,7 +463,9 @@ describe('BuilderInspector', () => {
     await wrapper.setProps({ breakpoint: 'mobile' })
     wrapper.findComponent(ResponsiveField).vm.$emit('commit', 'mobile', 12)
     await wrapper.vm.$nextTick()
-    expect(wrapper.emitted('dispatch')).toBeUndefined()
+    expect(wrapper.emitted('dispatch')?.[0]?.[0]).toMatchObject({
+      type: 'UpdateResponsiveValue', breakpoint: 'mobile', value: 12,
+    })
   })
 
   it('binds only to data sources owned by the current document', async () => {
@@ -465,12 +478,12 @@ describe('BuilderInspector', () => {
     const wrapper = mount(BuilderInspector, {
       props: { document, templatePackage: packageWithInspector([field]), selectedNodeId: 'hero-main', breakpoint: 'desktop' },
     })
-    wrapper.findComponent(InspectorFieldControl).vm.$emit('commit', 'name')
+    wrapper.findComponent(DataBindingField).vm.$emit('commit', { sourceId: 'profile', path: 'name' })
     await wrapper.vm.$nextTick()
     expect(wrapper.emitted('dispatch')).toBeUndefined()
 
-    document.dataSources = { profile: {} }
-    wrapper.findComponent(InspectorFieldControl).vm.$emit('commit', 'name')
+    document.dataSources = { profile: { name: 'Lin' } }
+    wrapper.findComponent(DataBindingField).vm.$emit('commit', { sourceId: 'profile', path: 'name' })
     await wrapper.vm.$nextTick()
     expect(wrapper.emitted('dispatch')).toHaveLength(1)
   })
@@ -488,7 +501,7 @@ describe('BuilderInspector', () => {
       props: { document, templatePackage: packageWithInspector([field]), selectedNodeId: 'hero-main', breakpoint: 'desktop' },
     })
 
-    wrapper.findComponent(InspectorFieldControl).vm.$emit('commit', '')
+    wrapper.findComponent(DataBindingField).vm.$emit('commit', null)
     await wrapper.vm.$nextTick()
 
     expect(wrapper.emitted('dispatch')).toEqual([[
@@ -496,6 +509,38 @@ describe('BuilderInspector', () => {
         type: 'BindDataSource', nodeId: 'hero-main', property: 'heading', binding: null,
       },
     ]])
+  })
+
+  it('offers schema-compatible binding paths from current document data sources', async () => {
+    const field = {
+      ...textField, key: 'binding', label: '绑定路径', group: 'data', required: false,
+      target: { type: 'BindDataSource', property: 'heading', sourceId: 'profile' },
+    } as const satisfies InspectorField
+    const document = createBuilderFixture()
+    document.dataSources = {
+      profile: { name: 'Lin', stats: { followers: 42 }, tags: ['vue'] },
+      other: { title: 'Ignored by the descriptor source filter' },
+    }
+    const wrapper = mount(BuilderInspector, {
+      props: { document, templatePackage: packageWithInspector([field]), selectedNodeId: 'hero-main', breakpoint: 'desktop' },
+    })
+    const binding = wrapper.getComponent(DataBindingField)
+
+    expect(binding.props('options').map((option) => option.label)).toEqual([
+      'profile.name',
+      'profile.tags.0',
+    ])
+    binding.vm.$emit('commit', { sourceId: 'profile', path: 'name' })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('dispatch')?.[0]?.[0]).toEqual({
+      type: 'BindDataSource', nodeId: 'hero-main', property: 'heading',
+      binding: { sourceId: 'profile', path: 'name' },
+    })
+
+    binding.vm.$emit('commit', { sourceId: 'profile', path: 'stats.followers' })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('dispatch')).toHaveLength(1)
+    expect(wrapper.get('[role="alert"]').text()).toContain('无法应用')
   })
 
   it('clears transient dispatch errors when inspector context changes', async () => {

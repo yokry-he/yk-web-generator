@@ -7,8 +7,8 @@
 前端 `VITE_BUILDER_EDITOR_ENABLED` 仅在值为 `false` 时关闭 Builder；关闭后模板库不加载 Builder 目录，直接访问编辑器会返回 `/templates`。后端必须显式设置 `BUILDER_PERSISTENCE_ENABLED=true`，并在启动服务前完成 MySQL 迁移：
 
 ```bash
-go run ./backend/cmd/migrate up --to 003
-go run ./backend/cmd/migrate verify --to 003
+go run ./backend/cmd/migrate up --to 004
+go run ./backend/cmd/migrate verify --to 004
 go run ./backend/cmd/migrate status
 ```
 

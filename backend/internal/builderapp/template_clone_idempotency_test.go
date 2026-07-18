@@ -242,8 +242,8 @@ func templateCloneIdempotencyFixture(t *testing.T) (*serviceTransactionsFake, *S
 	}
 	now := time.Date(2026, 7, 17, 0, 0, 0, 0, time.UTC)
 	version := uint64(1)
-	template := TemplateSummary{ID: "btpl_idempotent", TemplatePackageID: document.TemplatePackageID, Kind: TemplateOfficial, Name: "Idempotent", Slug: "idempotent", Status: TemplatePublished, CurrentVersionNumber: &version, CreatedAt: now, UpdatedAt: now}
-	storedVersion := StoredTemplateVersion{Template: template, ID: "btplv_idempotent", TemplateID: template.ID, VersionNumber: version, SchemaVersion: document.SchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: now}
+	template := TemplateSummary{ID: "btpl_idempotent", TemplatePackageID: document.TemplatePackageID, TemplatePackageVersion: document.TemplatePackageVersion, Kind: TemplateOfficial, Name: "Idempotent", Slug: "idempotent", Status: TemplatePublished, CurrentVersionNumber: &version, CreatedAt: now, UpdatedAt: now}
+	storedVersion := StoredTemplateVersion{Template: template, ID: "btplv_idempotent", TemplateID: template.ID, TemplatePackageVersion: document.TemplatePackageVersion, VersionNumber: version, SchemaVersion: document.SchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: now}
 	transactions.read.templates[serviceTemplateKey(template.ID, version)] = storedVersion
 	transactions.store.templateVersions[serviceTemplateKey(template.ID, version)] = storedVersion
 	request := CloneTemplateRequest{

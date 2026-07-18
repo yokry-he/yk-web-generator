@@ -182,9 +182,9 @@ describe('builder editor capabilities', () => {
         nestedMove: false,
         reorder: false,
         content: true,
-        layout: false,
+        layout: 'limited',
         theme: true,
-        history: false,
+        history: true,
         version: true,
       },
     })

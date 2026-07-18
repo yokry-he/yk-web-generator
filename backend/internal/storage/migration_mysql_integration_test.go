@@ -15,6 +15,7 @@ import (
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 
+	"yk-web-generator/backend/internal/builderapp"
 	"yk-web-generator/backend/internal/generator"
 )
 
@@ -198,51 +199,115 @@ func TestMigrationRunnerMySQL84Integration(t *testing.T) {
 		}
 	})
 
-	t.Run("clean_003_roundtrips_through_002_and_001", func(t *testing.T) {
+	t.Run("clean_004_roundtrips_through_002_and_001", func(t *testing.T) {
 		reset(t)
 		runner := &MigrationRunner{DB: db, Migrations: DefaultMigrations()}
-		if err := runner.Up(ctx, "003"); err != nil {
-			t.Fatalf("clean MySQL 8.4 up 003 failed: %v", err)
+		if err := runner.Up(ctx, "004"); err != nil {
+			t.Fatalf("clean MySQL 8.4 up 004 failed: %v", err)
 		}
-		if err := runner.Verify(ctx, "003"); err != nil {
-			t.Fatalf("verify clean 003: %v", err)
+		if err := runner.Verify(ctx, "004"); err != nil {
+			t.Fatalf("verify clean 004: %v", err)
 		}
-		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002", "003"})
+		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002", "003", "004"})
 		assertBuilderMigrationTableCount(t, ctx, db, database, 9)
 
 		if err := runner.Down(ctx, "002"); err != nil {
-			t.Fatalf("down 003 to 002: %v", err)
+			t.Fatalf("down 004 through 003 to 002: %v", err)
 		}
 		if err := runner.Verify(ctx, "002"); err != nil {
 			t.Fatalf("verify 002 after 003 down: %v", err)
 		}
 		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002"})
 		assertBuilderMigrationTableCount(t, ctx, db, database, 8)
-		if err := runner.Up(ctx, "003"); err != nil {
-			t.Fatalf("restore 003 from 002: %v", err)
+		if err := runner.Up(ctx, "004"); err != nil {
+			t.Fatalf("restore 004 from 002: %v", err)
 		}
-		if err := runner.Verify(ctx, "003"); err != nil {
-			t.Fatalf("verify restored 003 from 002: %v", err)
+		if err := runner.Verify(ctx, "004"); err != nil {
+			t.Fatalf("verify restored 004 from 002: %v", err)
 		}
-		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002", "003"})
+		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002", "003", "004"})
 		assertBuilderMigrationTableCount(t, ctx, db, database, 9)
 
 		if err := runner.Down(ctx, "001"); err != nil {
-			t.Fatalf("down 003 through 002 to 001: %v", err)
+			t.Fatalf("down 004 through 002 to 001: %v", err)
 		}
 		if err := runner.Verify(ctx, "001"); err != nil {
 			t.Fatalf("verify clean 001 recovery point: %v", err)
 		}
 		assertMigrationLedgerVersions(t, ctx, db, []string{"001"})
 		assertBuilderMigrationTableCount(t, ctx, db, database, 0)
+		if err := runner.Up(ctx, "004"); err != nil {
+			t.Fatalf("restore 004 from 001: %v", err)
+		}
+		if err := runner.Verify(ctx, "004"); err != nil {
+			t.Fatalf("verify restored 004 from 001: %v", err)
+		}
+		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002", "003", "004"})
+		assertBuilderMigrationTableCount(t, ctx, db, database, 9)
+	})
+
+	t.Run("004_backfills_only_personal_site_and_roundtrips_to_003", func(t *testing.T) {
+		reset(t)
+		runner := &MigrationRunner{DB: db, Migrations: DefaultMigrations()}
 		if err := runner.Up(ctx, "003"); err != nil {
-			t.Fatalf("restore 003 from 001: %v", err)
+			t.Fatalf("prepare legacy 003 schema: %v", err)
 		}
 		if err := runner.Verify(ctx, "003"); err != nil {
-			t.Fatalf("verify restored 003 from 001: %v", err)
+			t.Fatalf("verify prepared 003 schema: %v", err)
 		}
-		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002", "003"})
-		assertBuilderMigrationTableCount(t, ctx, db, database, 9)
+
+		const fixtureSQL = `
+INSERT INTO yk_projects (id,name,stack_json,features_json,variables_json,status,created_at,updated_at) VALUES
+  ('project_personal_legacy','personal legacy',JSON_OBJECT(),JSON_OBJECT(),JSON_OBJECT(),'draft',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)),
+  ('project_unknown_legacy','unknown legacy',JSON_OBJECT(),JSON_OBJECT(),JSON_OBJECT(),'draft',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6));
+INSERT INTO yk_builder_documents (id,project_id,template_package_id,schema_version,revision,status,global_settings_json,data_sources_json,asset_ids_json,created_at,updated_at) VALUES
+  ('doc_personal_legacy','project_personal_legacy','personal-site',1,0,'draft',JSON_OBJECT(),JSON_OBJECT(),JSON_ARRAY(),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)),
+  ('doc_unknown_legacy','project_unknown_legacy','unknown-package',1,0,'draft',JSON_OBJECT(),JSON_OBJECT(),JSON_ARRAY(),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6));
+INSERT INTO yk_builder_templates (id,template_package_id,kind,name,slug,status,current_version_number,created_at,updated_at) VALUES
+  ('tpl_personal_legacy','personal-site','official','personal legacy','personal-legacy','published',1,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)),
+  ('tpl_unknown_legacy','unknown-package','official','unknown legacy','unknown-legacy','published',1,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6));
+INSERT INTO yk_builder_template_versions (id,template_id,version_number,schema_version,document_json,content_sha256,created_at) VALUES
+  ('tplv_personal_legacy','tpl_personal_legacy',1,1,JSON_OBJECT('schemaVersion',1),REPEAT('a',64),UTC_TIMESTAMP(6)),
+  ('tplv_unknown_legacy','tpl_unknown_legacy',1,1,JSON_OBJECT('schemaVersion',1),REPEAT('b',64),UTC_TIMESTAMP(6));`
+		if _, err := db.ExecContext(ctx, fixtureSQL); err != nil {
+			t.Fatalf("insert 003 legacy package fixtures: %v", err)
+		}
+
+		assertPackageVersionColumnCount(t, ctx, db, database, 0)
+		if err := runner.Up(ctx, "004"); err != nil {
+			t.Fatalf("upgrade legacy 003 fixtures to 004: %v", err)
+		}
+		if err := runner.Verify(ctx, "004"); err != nil {
+			t.Fatalf("verify upgraded legacy 004 schema: %v", err)
+		}
+		assertLegacyPackageVersions(t, ctx, db)
+
+		transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+		if _, err := transactions.ReadStore().GetDocument(ctx, "doc_unknown_legacy"); !errors.Is(err, builderapp.ErrValidation) {
+			t.Fatalf("unknown legacy document must fail closed with validation error, got %v", err)
+		}
+		if _, err := transactions.ReadStore().GetTemplateVersion(ctx, "tpl_unknown_legacy", nil); !errors.Is(err, builderapp.ErrValidation) {
+			t.Fatalf("unknown legacy template version must fail closed with validation error, got %v", err)
+		}
+		listed, err := transactions.ReadStore().ListTemplates(ctx, builderapp.TemplateFilter{VisibilityAll: true, Page: builderapp.PageRequest{Limit: 10}})
+		if err != nil || len(listed) != 1 || listed[0].ID != "tpl_personal_legacy" {
+			t.Fatalf("template list must exclude unknown legacy package row: listed=%#v err=%v", listed, err)
+		}
+
+		if err := runner.Down(ctx, "003"); err != nil {
+			t.Fatalf("down 004 to 003: %v", err)
+		}
+		if err := runner.Verify(ctx, "003"); err != nil {
+			t.Fatalf("verify 003 after 004 down: %v", err)
+		}
+		assertPackageVersionColumnCount(t, ctx, db, database, 0)
+		if err := runner.Up(ctx, "004"); err != nil {
+			t.Fatalf("restore 004 after legacy down roundtrip: %v", err)
+		}
+		if err := runner.Verify(ctx, "004"); err != nil {
+			t.Fatalf("verify restored 004 after legacy down roundtrip: %v", err)
+		}
+		assertLegacyPackageVersions(t, ctx, db)
 	})
 
 	for _, malformed := range []struct {
@@ -458,5 +523,42 @@ func assertBuilderMigrationTableCount(t *testing.T, ctx context.Context, db *sql
 	}
 	if got != want {
 		t.Fatalf("Builder migration table count=%d want=%d", got, want)
+	}
+}
+
+func assertPackageVersionColumnCount(t *testing.T, ctx context.Context, db *sql.DB, database string, want int) {
+	t.Helper()
+	const tables = "'yk_builder_documents','yk_builder_templates','yk_builder_template_versions'"
+	query := "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=? AND table_name IN (" + tables + ") AND column_name='template_package_version'"
+	var got int
+	if err := db.QueryRowContext(ctx, query, database).Scan(&got); err != nil {
+		t.Fatalf("count package version columns: %v", err)
+	}
+	if got != want {
+		t.Fatalf("package version column count=%d want=%d", got, want)
+	}
+}
+
+func assertLegacyPackageVersions(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	for _, test := range []struct {
+		name, query, id, want string
+	}{
+		{name: "personal document", query: "SELECT COALESCE(template_package_version,'<NULL>') FROM yk_builder_documents WHERE id=?", id: "doc_personal_legacy", want: "1.0.0"},
+		{name: "unknown document", query: "SELECT COALESCE(template_package_version,'<NULL>') FROM yk_builder_documents WHERE id=?", id: "doc_unknown_legacy", want: "<NULL>"},
+		{name: "personal template", query: "SELECT COALESCE(template_package_version,'<NULL>') FROM yk_builder_templates WHERE id=?", id: "tpl_personal_legacy", want: "1.0.0"},
+		{name: "unknown template", query: "SELECT COALESCE(template_package_version,'<NULL>') FROM yk_builder_templates WHERE id=?", id: "tpl_unknown_legacy", want: "<NULL>"},
+		{name: "personal template version", query: "SELECT COALESCE(template_package_version,'<NULL>') FROM yk_builder_template_versions WHERE id=?", id: "tplv_personal_legacy", want: "1.0.0"},
+		{name: "unknown template version", query: "SELECT COALESCE(template_package_version,'<NULL>') FROM yk_builder_template_versions WHERE id=?", id: "tplv_unknown_legacy", want: "<NULL>"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var got string
+			if err := db.QueryRowContext(ctx, test.query, test.id).Scan(&got); err != nil {
+				t.Fatalf("read legacy package version: %v", err)
+			}
+			if got != test.want {
+				t.Fatalf("legacy package version=%q want=%q", got, test.want)
+			}
+		})
 	}
 }

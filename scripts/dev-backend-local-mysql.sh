@@ -118,9 +118,9 @@ start_local_mysql
 wait_for_mysql
 ensure_local_database
 
-echo "应用并验证 Builder persistence latest migration 003..."
-go run ./backend/cmd/migrate up --to 003
-go run ./backend/cmd/migrate verify --to 003
+echo "应用并验证 Builder persistence latest migration 004..."
+go run ./backend/cmd/migrate up --to 004
+go run ./backend/cmd/migrate verify --to 004
 go run ./backend/cmd/migrate status
 export BUILDER_PERSISTENCE_ENABLED="true"
 

@@ -83,6 +83,19 @@ export class BuilderMigrationRegistry {
 }
 
 const defaultMigrationRegistry = new BuilderMigrationRegistry()
+defaultMigrationRegistry.register(1, 2, (input) => {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    throw new Error('Legacy builder document must be an object.')
+  }
+  const value = input as Record<string, unknown>
+  if (value.templatePackageId !== 'personal-site') {
+    throw new Error('Legacy template package version is unknown.')
+  }
+  if (value.templatePackageVersion !== undefined && value.templatePackageVersion !== '') {
+    throw new Error('Legacy template package version is ambiguous.')
+  }
+  return { ...value, schemaVersion: 2, templatePackageVersion: '1.0.0' }
+})
 
 /** Registers one exact `from -> from + 1` migration. */
 export function registerBuilderMigration(

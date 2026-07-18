@@ -8,7 +8,7 @@ import (
 )
 
 func TestBuilderDynamicJSONNumbersPreserveLexicalPrecision(t *testing.T) {
-	raw := bytes.Replace(canonicalDocumentV1, []byte(`"dataSources": {}`), []byte(`"dataSources": {"big":900719925474099312345,"decimal":0.123456789012345678901}`), 1)
+	raw := bytes.Replace(canonicalDocumentFixture, []byte(`"dataSources": {}`), []byte(`"dataSources": {"big":900719925474099312345,"decimal":0.123456789012345678901}`), 1)
 	raw = bytes.Replace(raw, []byte(`"props": {}`), []byte(`"props": {"big":900719925474099312345,"decimal":0.123456789012345678901}`), 1)
 	var document Document
 	if err := json.Unmarshal(raw, &document); err != nil {

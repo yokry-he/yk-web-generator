@@ -24,14 +24,20 @@ const props = withDefaults(defineProps<{
   interactive?: boolean
   themeId?: string
   visitorThemeSwitcher?: boolean
+  navigationMode?: 'native' | 'host'
 }>(), {
   scale: 1,
   interactive: true,
   themeId: '',
   visitorThemeSwitcher: false,
+  navigationMode: 'native',
 })
 
-const emit = defineEmits<{ select: [nodeId: string | null]; 'apply-theme': [themeId: string] }>()
+const emit = defineEmits<{
+  select: [nodeId: string | null]
+  'apply-theme': [themeId: string]
+  navigate: [route: string]
+}>()
 
 // These limits keep editor DOM and Vue component depth bounded while leaving
 // ample room for ordinary personal-site documents.
@@ -134,11 +140,14 @@ function mountThemePreference(): void {
     selectedThemePreference.value = projectThemeId
     return
   }
+	let systemColorScheme: MediaQueryList | undefined
+	try { systemColorScheme = window.matchMedia?.('(prefers-color-scheme: dark)') } catch { systemColorScheme = undefined }
   themePreference = props.templatePackage.runtime.themes.createPreference({
     root,
     storage: safeVisitorStorage(),
     projectThemeId,
-    systemDark: window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false,
+    systemDark: systemColorScheme?.matches ?? false,
+    systemColorScheme,
   })
   selectedThemePreference.value = themePreference.preference
 }
@@ -279,7 +288,9 @@ onBeforeUnmount(() => {
         :template-package="templatePackage"
         :render-plan="renderPlan"
         :interactive="interactive"
+        :navigation-mode="navigationMode"
         @select="emit('select', $event)"
+        @navigate="emit('navigate', $event)"
       />
     </main>
     <div

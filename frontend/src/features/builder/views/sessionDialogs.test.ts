@@ -231,12 +231,12 @@ function personalTemplateResult(name: string, slug: string, revision = 3) {
   source.templatePackageId = 'personal-site'
   return {
     template: {
-      id: 'btpl_personal', templatePackageId: 'personal-site', ownerId: 'actor_fixture',
+      id: 'btpl_personal', templatePackageId: 'personal-site', templatePackageVersion: '1.0.0', ownerId: 'actor_fixture',
       kind: 'personal' as const, name, slug, status: 'draft' as const,
       currentVersionNumber: 1, createdAt: '2026-07-15T09:00:00Z', updatedAt: '2026-07-15T09:00:00Z',
     },
-    id: 'btplv_personal', templateId: 'btpl_personal', versionNumber: 1,
-    schemaVersion: 1, document: source, contentSha256: 'a'.repeat(64),
+    id: 'btplv_personal', templateId: 'btpl_personal', templatePackageVersion: '1.0.0', versionNumber: 1,
+    schemaVersion: 2, document: source, contentSha256: 'a'.repeat(64),
     createdBy: 'actor_fixture', createdAt: '2026-07-15T09:00:00Z', requestId: '',
   }
 }

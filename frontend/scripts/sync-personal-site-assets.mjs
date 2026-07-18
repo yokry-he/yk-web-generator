@@ -14,12 +14,31 @@ const generatedMetadataFile = join(
   frontendRoot,
   'src/features/builder/packages/personal-site/catalog/officialTemplates.generated.json',
 )
+const descriptorFiles = [
+  join(frontendRoot, 'src/features/builder/packages/personal-site/components/core/descriptors.ts'),
+  join(frontendRoot, 'src/features/builder/packages/personal-site/components/showcase/descriptors.ts'),
+]
 const ASSET_FIELDS = ['alt', 'byteSize', 'height', 'id', 'license', 'licenseSource', 'mimeType', 'path', 'performanceTier', 'sha256', 'storageKey', 'width']
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg'
 const SVG_ELEMENTS = new Set(['svg', 'title', 'desc', 'rect', 'circle', 'path'])
 const SVG_ATTRIBUTES = new Set(['xmlns', 'width', 'height', 'viewBox', 'role', 'aria-labelledby', 'id', 'x', 'y', 'rx', 'fill', 'stroke', 'stroke-width', 'cx', 'cy', 'r', 'd', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray'])
 const UNSAFE_URL = /(?:https?:|data:|javascript:|\/\/|url\s*\()/i
 const SAFE_PAINT = /^(?:none|#[0-9A-Fa-f]{3,8})$/
+const ASSET_URN = /^urn:yk-web-generator:(?:asset|personal-site-placeholder):[a-z0-9]+(?:-[a-z0-9]+)*(?::[a-z0-9]+(?:-[a-z0-9]+)*)*$/
+
+export function validateDefaultAssetReference(reference, canonicalPaths, context) {
+  if (canonicalPaths.has(reference) || ASSET_URN.test(reference)) return
+  throw new Error(`${context} has an invalid default asset reference ${reference}`)
+}
+
+async function verifyDescriptorDefaultAssets(assets) {
+  const canonicalPaths = new Set(assets.map((asset) => asset.path))
+  for (const file of descriptorFiles) {
+    const source = await readFile(file, 'utf8')
+    const references = source.matchAll(/['"](\/personal-site\/[^'"]+|urn:yk-web-generator:[^'"]+)['"]/g)
+    for (const match of references) validateDefaultAssetReference(match[1], canonicalPaths, file)
+  }
+}
 
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical)
@@ -324,6 +343,8 @@ async function syncPublic() {
 async function main() {
   const mode = process.argv[2]
   await verifyGeneratedOfficialMetadata()
+  const { assets } = await readAssetCatalog()
+  await verifyDescriptorDefaultAssets(assets)
   if (mode === '--sync-public') return syncPublic()
   if (mode === '--verify-public') return verifyTarget(publicRoot, await verifiedSourceAssets(), false)
   if (mode === '--verify-dist') return verifyTarget(distRoot, await verifiedSourceAssets(), false)

@@ -325,6 +325,7 @@ describe('personal-site component descriptor parity fixture', () => {
     expect(descriptor.propertySchemas).toEqual({
       eyebrow: { kind: 'text', required: false, maxLength: 60 },
       heading: { kind: 'text', required: true, maxLength: 120 },
+      tone: { kind: 'enum', values: ['calm'] },
     })
     expect(descriptor.allowedEffects).toEqual([
       'scroll-reveal',

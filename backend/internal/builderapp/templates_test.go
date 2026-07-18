@@ -66,7 +66,7 @@ func TestSavePersonalTemplateProjectionAndIdentityAreFailClosed(t *testing.T) {
 	transactions.read.documentProjects[document.ID] = DocumentProjectAccess{DocumentID: document.ID, ProjectID: document.ProjectID, ProjectCreatedBy: "owner"}
 	number := uint64(1)
 	payload, _ := json.Marshal(document)
-	version := StoredTemplateVersion{Template: TemplateSummary{ID: "btpl_identity", TemplatePackageID: "personal-site", OwnerID: "owner", Kind: TemplatePersonal, Slug: "stable-slug", Status: TemplateDraft, CurrentVersionNumber: &number}, ID: "btplv_identity", TemplateID: "btpl_identity", VersionNumber: 1, SchemaVersion: 1, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)}
+	version := StoredTemplateVersion{Template: TemplateSummary{ID: "btpl_identity", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, OwnerID: "owner", Kind: TemplatePersonal, Slug: "stable-slug", Status: TemplateDraft, CurrentVersionNumber: &number}, ID: "btplv_identity", TemplateID: "btpl_identity", TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: 1, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)}
 	transactions.store.templateVersions[serviceTemplateKey(version.TemplateID, 1)] = version
 	request.TemplateID, request.Slug = version.TemplateID, "changed-slug"
 	if _, err := service.SavePersonalTemplate(t.Context(), NewActor("owner", nil), request); !errors.Is(err, ErrTemplateImmutable) {
@@ -85,7 +85,7 @@ func TestSavePersonalTemplateRejectsVersionOverflowWithoutAllocatingID(t *testin
 	old.DataSources["changed"] = false
 	payload, _ := json.Marshal(old)
 	latest := uint64(MaxJavaScriptSafeInteger)
-	version := StoredTemplateVersion{Template: TemplateSummary{ID: "btpl_max", TemplatePackageID: "personal-site", OwnerID: "owner", Kind: TemplatePersonal, Name: "Max", Slug: "max", Status: TemplateDraft, CurrentVersionNumber: &latest}, ID: "btplv_max", TemplateID: "btpl_max", VersionNumber: latest, SchemaVersion: 1, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)}
+	version := StoredTemplateVersion{Template: TemplateSummary{ID: "btpl_max", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, OwnerID: "owner", Kind: TemplatePersonal, Name: "Max", Slug: "max", Status: TemplateDraft, CurrentVersionNumber: &latest}, ID: "btplv_max", TemplateID: "btpl_max", TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: latest, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)}
 	transactions.store.templateVersions[serviceTemplateKey(version.TemplateID, latest)] = version
 	ids := &recordingIDGenerator{}
 	service := mustService(t, transactions, ids, DefaultLimits())
@@ -103,7 +103,7 @@ func TestSavePersonalTemplateHidesOfficialAndRejectsInvalidSlug(t *testing.T) {
 	transactions.store.documents[document.ID] = storedDocumentForTest(document, 0, "owner")
 	payload, _ := json.Marshal(document)
 	number := uint64(1)
-	official := StoredTemplateVersion{Template: TemplateSummary{ID: "btpl_official", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Status: TemplatePublished, CurrentVersionNumber: &number}, ID: "btplv_official", TemplateID: "btpl_official", VersionNumber: 1, SchemaVersion: 1, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)}
+	official := StoredTemplateVersion{Template: TemplateSummary{ID: "btpl_official", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, Kind: TemplateOfficial, Status: TemplatePublished, CurrentVersionNumber: &number}, ID: "btplv_official", TemplateID: "btpl_official", TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: 1, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)}
 	transactions.store.templateVersions[serviceTemplateKey(official.TemplateID, 1)] = official
 	service := mustService(t, transactions, &recordingIDGenerator{}, DefaultLimits())
 	base := SavePersonalTemplateRequest{DocumentID: document.ID, TemplateID: official.TemplateID, BaseRevision: 0, Name: "No", Slug: "valid-slug"}
@@ -131,8 +131,8 @@ func TestCloneTemplateCreatesNewProjectAndRemapsEveryStructuralID(t *testing.T) 
 	}
 	current := uint64(2)
 	now := time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)
-	template := TemplateSummary{ID: "btpl_clone", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Name: "Clone", Slug: "clone", Status: TemplatePublished, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}
-	old := StoredTemplateVersion{Template: template, ID: "btplv_clone_v1", TemplateID: template.ID, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: now}
+	template := TemplateSummary{ID: "btpl_clone", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, Kind: TemplateOfficial, Name: "Clone", Slug: "clone", Status: TemplatePublished, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}
+	old := StoredTemplateVersion{Template: template, ID: "btplv_clone_v1", TemplateID: template.ID, TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: 1, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: now}
 	transactions.store.templateVersions[serviceTemplateKey(template.ID, 1)] = old
 	transactions.read.templates[serviceTemplateKey(template.ID, 1)] = old
 	version := uint64(1)
@@ -190,6 +190,31 @@ func TestCloneTemplateCreatesNewProjectAndRemapsEveryStructuralID(t *testing.T) 
 	}
 }
 
+func TestCustomizeClonedPersonalSiteUsesOnlyCatalogAllowlist(t *testing.T) {
+	document := builder.FixtureDocument()
+	document.DataSources = map[string]any{"identity": map[string]any{"name": "Original"}}
+	document.Pages[0].Root.Props["headline"] = "Original headline"
+	version := StoredTemplateVersion{Template: TemplateSummary{Kind: TemplateOfficial}}
+
+	customized, err := customizeClonedPersonalSite(document, version, "design-engineer", "lavender-glass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := customized.DataSources["identity"].(map[string]any)
+	if customized.GlobalSettings.DefaultThemeID != "lavender-glass" || identity["role"] != "设计工程师" || customized.Pages[0].Root.Props["headline"] != "在设计精度与工程质量之间建立同一种语言" {
+		t.Fatalf("customization=%#v identity=%#v", customized.GlobalSettings, identity)
+	}
+	for _, invalid := range []struct{ preset, theme string }{{"unknown", ""}, {"", "unknown"}} {
+		if _, err := customizeClonedPersonalSite(document, version, invalid.preset, invalid.theme); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("invalid customization %#v error=%v", invalid, err)
+		}
+	}
+	version.Template.Kind = TemplatePersonal
+	if _, err := customizeClonedPersonalSite(document, version, "design-engineer", ""); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("personal template customization error=%v", err)
+	}
+}
+
 func TestCloneTemplateNormalizesRealClockToUTCMicrosecondsBeforeCommit(t *testing.T) {
 	transactions := newServiceTransactionsFake()
 	document := builder.FixtureDocument()
@@ -200,8 +225,8 @@ func TestCloneTemplateNormalizesRealClockToUTCMicrosecondsBeforeCommit(t *testin
 	versionNumber := uint64(1)
 	templateTime := time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)
 	template := StoredTemplateVersion{
-		Template: TemplateSummary{ID: "btpl_clone_clock", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Name: "Clock", Slug: "clock", Status: TemplatePublished, CurrentVersionNumber: &versionNumber, CreatedAt: templateTime, UpdatedAt: templateTime},
-		ID:       "btplv_clone_clock", TemplateID: "btpl_clone_clock", VersionNumber: versionNumber, SchemaVersion: builder.CurrentSchemaVersion,
+		Template: TemplateSummary{ID: "btpl_clone_clock", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, Kind: TemplateOfficial, Name: "Clock", Slug: "clock", Status: TemplatePublished, CurrentVersionNumber: &versionNumber, CreatedAt: templateTime, UpdatedAt: templateTime},
+		ID:       "btplv_clone_clock", TemplateID: "btpl_clone_clock", TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: versionNumber, SchemaVersion: builder.CurrentSchemaVersion,
 		DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: templateTime,
 	}
 	transactions.store.templateVersions[serviceTemplateKey(template.TemplateID, versionNumber)] = template
@@ -282,8 +307,8 @@ func TestCloneTemplateRejectsGeneratedIDCollidingWithUnvisitedSource(t *testing.
 	payload, _ := json.Marshal(document)
 	number := uint64(1)
 	now := time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)
-	template := TemplateSummary{ID: "btpl_collision", TemplatePackageID: "personal-site", Kind: TemplateOfficial, Name: "Collision", Slug: "collision", Status: TemplatePublished, CurrentVersionNumber: &number, CreatedAt: now, UpdatedAt: now}
-	version := StoredTemplateVersion{Template: template, ID: "btplv_collision", TemplateID: template.ID, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: now}
+	template := TemplateSummary{ID: "btpl_collision", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, Kind: TemplateOfficial, Name: "Collision", Slug: "collision", Status: TemplatePublished, CurrentVersionNumber: &number, CreatedAt: now, UpdatedAt: now}
+	version := StoredTemplateVersion{Template: template, ID: "btplv_collision", TemplateID: template.ID, TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: 1, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: now}
 	transactions.read.templates[serviceTemplateKey(template.ID, 1)] = version
 	transactions.store.templateVersions[serviceTemplateKey(template.ID, 1)] = version
 	request := CloneTemplateRequest{TemplateID: template.ID, TemplateVersion: &number, ProjectName: "Collision", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft"}
@@ -313,8 +338,8 @@ func TestTemplateListAndReadAreVisibilityFailClosed(t *testing.T) {
 	now := time.Date(2026, 7, 15, 1, 0, 0, 0, time.UTC)
 	number := uint64(1)
 	makeVersion := func(id, owner string, kind TemplateKind, status TemplateStatus) StoredTemplateVersion {
-		summary := TemplateSummary{ID: id, TemplatePackageID: "personal-site", OwnerID: owner, Kind: kind, Name: id, Slug: strings.ReplaceAll(strings.TrimPrefix(id, "btpl_"), "_", "-"), Status: status, CurrentVersionNumber: &number, CreatedAt: now, UpdatedAt: now}
-		return StoredTemplateVersion{Template: summary, ID: "btplv_" + strings.TrimPrefix(id, "btpl_"), TemplateID: id, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: now}
+		summary := TemplateSummary{ID: id, TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, OwnerID: owner, Kind: kind, Name: id, Slug: strings.ReplaceAll(strings.TrimPrefix(id, "btpl_"), "_", "-"), Status: status, CurrentVersionNumber: &number, CreatedAt: now, UpdatedAt: now}
+		return StoredTemplateVersion{Template: summary, ID: "btplv_" + strings.TrimPrefix(id, "btpl_"), TemplateID: id, TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: 1, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotSHAForTest(payload), CreatedAt: now}
 	}
 	for _, version := range []StoredTemplateVersion{makeVersion("btpl_official_public", "", TemplateOfficial, TemplatePublished), makeVersion("btpl_official_draft", "", TemplateOfficial, TemplateDraft), makeVersion("btpl_personal_owner", "owner", TemplatePersonal, TemplateDraft), makeVersion("btpl_personal_other", "other", TemplatePersonal, TemplatePublished)} {
 		transactions.read.templates[serviceTemplateKey(version.TemplateID, 1)] = version

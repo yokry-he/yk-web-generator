@@ -65,6 +65,9 @@ func ValidateDocument(doc Document, registry *Registry) []ValidationError {
 	if doc.SchemaVersion != BuilderSchemaVersion {
 		addErr(&errs, "schema_version_unsupported", "schemaVersion", fmt.Sprintf("Schema version %d is unsupported; expected %d.", doc.SchemaVersion, BuilderSchemaVersion))
 	}
+	if strings.TrimSpace(doc.TemplatePackageVersion) == "" {
+		addErr(&errs, "template_package_version_required", "templatePackageVersion", "Template package version is required.")
+	}
 	pageIDs, pageKeys, routes, nodeIDs := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	home := 0
 	active := map[*Node]bool{}

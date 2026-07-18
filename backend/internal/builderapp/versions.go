@@ -175,10 +175,10 @@ func (service *Service) RestoreVersion(ctx context.Context, actor Actor, documen
 		if err != nil {
 			return err
 		}
-		if targetMetadata.TemplatePackageID != current.Document.TemplatePackageID {
+		if targetMetadata.TemplatePackageID != current.Document.TemplatePackageID || targetMetadata.TemplatePackageVersion != "" && targetMetadata.TemplatePackageVersion != current.Document.TemplatePackageVersion {
 			return fmt.Errorf("builder version ownership differs from current document: %w", ErrValidation)
 		}
-		registry, err := service.registry.RegistryFor(current.Document.TemplatePackageID)
+		registry, err := service.registry.RegistryFor(current.Document.TemplatePackageID, current.Document.TemplatePackageVersion)
 		if err != nil {
 			return err
 		}
@@ -198,7 +198,7 @@ func (service *Service) RestoreVersion(ctx context.Context, actor Actor, documen
 			return fmt.Errorf("migrate builder version from raw JSON: %w: %v", ErrValidation, err)
 		}
 		targetRevision, revisionErr := StorageRevision(targetDocument.Revision)
-		if revisionErr != nil || targetDocument.ID != documentID || targetDocument.SchemaVersion != builder.CurrentSchemaVersion || targetRevision != target.SourceRevision || targetDocument.ProjectID != current.Document.ProjectID || targetDocument.TemplatePackageID != current.Document.TemplatePackageID {
+		if revisionErr != nil || targetDocument.ID != documentID || targetDocument.SchemaVersion != builder.CurrentSchemaVersion || targetRevision != target.SourceRevision || targetDocument.ProjectID != current.Document.ProjectID || targetDocument.TemplatePackageID != current.Document.TemplatePackageID || targetDocument.TemplatePackageVersion != current.Document.TemplatePackageVersion {
 			return fmt.Errorf("migrated builder version mirrors or ownership differ from current document: %w", ErrValidation)
 		}
 		if _, _, err := service.ensureProtectionVersion(ctx, store, actor, current); err != nil {
@@ -292,7 +292,7 @@ func (service *Service) canonicalCurrentVersionSnapshot(current StoredDocument) 
 	if current.Revision > MaxJavaScriptSafeInteger {
 		return nil, "", ErrRevisionOutOfRange
 	}
-	registry, err := service.registry.RegistryFor(current.Document.TemplatePackageID)
+	registry, err := service.registry.RegistryFor(current.Document.TemplatePackageID, current.Document.TemplatePackageVersion)
 	if err != nil {
 		return nil, "", err
 	}

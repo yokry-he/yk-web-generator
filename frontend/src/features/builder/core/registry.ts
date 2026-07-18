@@ -1,4 +1,5 @@
 import type { BuilderNodeKind } from './types'
+import { FIXTURE_EFFECTS, FIXTURE_HERO_EFFECT_IDS } from './fixtureEffects'
 
 export interface ComponentSlotDescriptor {
   accepts: string[]
@@ -956,21 +957,10 @@ export class ComponentRegistry {
 /** Creates the versioned layout/content registry used by the builder fixture. */
 export function createFixtureRegistry(): ComponentRegistry {
   const registry = new ComponentRegistry()
-  for (const id of [
-    'scroll-reveal', 'magnetic-pointer', 'spotlight-surface', 'kinetic-heading',
-    'depth-tilt', 'particle-field', 'shader-gradient', 'image-distortion',
-    'project-orbit', 'terminal-sequence',
-  ]) {
-    registry.registerEffect({
-      id,
-      conflicts:
-        id === 'particle-field'
-          ? ['shader-gradient']
-          : id === 'shader-gradient'
-            ? ['particle-field']
-            : [],
-    })
-  }
+  for (const effect of FIXTURE_EFFECTS) registry.registerEffect({
+    id: effect.id,
+    conflicts: [...effect.conflicts],
+  })
   type FixtureDescriptor = Omit<
     ComponentDescriptor,
     'version' | 'propertySchemas' | 'allowedEffects' | 'accessibility' | 'performanceTier'
@@ -1085,12 +1075,14 @@ export function createFixtureRegistry(): ComponentRegistry {
     defaultProps: {
       eyebrow: 'Personal site',
       heading: 'Build a memorable personal presence',
+      tone: 'calm',
     },
     propertySchemas: {
       eyebrow: { kind: 'text', required: false, maxLength: 60 },
       heading: { kind: 'text', required: true, maxLength: 120 },
+      tone: { kind: 'enum', values: ['calm'] },
     },
-    allowedEffects: ['scroll-reveal', 'particle-field', 'shader-gradient'],
+    allowedEffects: [...FIXTURE_HERO_EFFECT_IDS],
     accessibility: {
       label: 'Hero',
       requiresAltText: false,

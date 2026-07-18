@@ -106,6 +106,7 @@ const SHAPE_FIELDS: Record<
     'id',
     'projectId',
     'templatePackageId',
+    'templatePackageVersion',
     'schemaVersion',
     'revision',
     'globalSettings',
@@ -405,6 +406,7 @@ function validatePersistedShape(
         string(value('id'), at('id'))
         string(value('projectId'), at('projectId'))
         string(value('templatePackageId'), at('templatePackageId'))
+        string(value('templatePackageVersion'), at('templatePackageVersion'))
         integer(value('schemaVersion'), at('schemaVersion'), 1)
         integer(value('revision'), at('revision'), 0)
         tasks.push({

@@ -56,11 +56,12 @@ type Handler struct {
 }
 
 type CreateDocumentRequest struct {
-	ProjectID         string            `json:"projectId"`
-	TemplatePackageID string            `json:"templatePackageId"`
-	TemplateID        string            `json:"templateId,omitempty"`
-	TemplateVersion   *uint64           `json:"templateVersion,omitempty"`
-	InitialDocument   *builder.Document `json:"initialDocument,omitempty"`
+	ProjectID              string            `json:"projectId"`
+	TemplatePackageID      string            `json:"templatePackageId"`
+	TemplatePackageVersion string            `json:"templatePackageVersion"`
+	TemplateID             string            `json:"templateId,omitempty"`
+	TemplateVersion        *uint64           `json:"templateVersion,omitempty"`
+	InitialDocument        *builder.Document `json:"initialDocument,omitempty"`
 }
 
 type CommandBatchRequest struct {
@@ -90,6 +91,8 @@ type SaveTemplateRequest struct {
 
 type CloneTemplateRequest struct {
 	VersionNumber      *uint64 `json:"versionNumber"`
+	PresetID           string  `json:"presetId,omitempty"`
+	ThemeID            string  `json:"themeId,omitempty"`
 	ProjectName        string  `json:"projectName"`
 	ProjectDescription string  `json:"projectDescription,omitempty"`
 }
@@ -124,30 +127,32 @@ type versionPageResponse struct {
 }
 
 type templateSummaryResponse struct {
-	ID                   string                    `json:"id"`
-	TemplatePackageID    string                    `json:"templatePackageId"`
-	OwnerID              string                    `json:"ownerId,omitempty"`
-	Kind                 builderapp.TemplateKind   `json:"kind"`
-	Name                 string                    `json:"name"`
-	Slug                 string                    `json:"slug"`
-	Description          string                    `json:"description,omitempty"`
-	Status               builderapp.TemplateStatus `json:"status"`
-	CurrentVersionNumber *uint64                   `json:"currentVersionNumber,omitempty"`
-	CreatedAt            time.Time                 `json:"createdAt"`
-	UpdatedAt            time.Time                 `json:"updatedAt"`
+	ID                     string                    `json:"id"`
+	TemplatePackageID      string                    `json:"templatePackageId"`
+	TemplatePackageVersion string                    `json:"templatePackageVersion"`
+	OwnerID                string                    `json:"ownerId,omitempty"`
+	Kind                   builderapp.TemplateKind   `json:"kind"`
+	Name                   string                    `json:"name"`
+	Slug                   string                    `json:"slug"`
+	Description            string                    `json:"description,omitempty"`
+	Status                 builderapp.TemplateStatus `json:"status"`
+	CurrentVersionNumber   *uint64                   `json:"currentVersionNumber,omitempty"`
+	CreatedAt              time.Time                 `json:"createdAt"`
+	UpdatedAt              time.Time                 `json:"updatedAt"`
 }
 
 type storedTemplateVersionResponse struct {
-	Template      templateSummaryResponse `json:"template"`
-	ID            string                  `json:"id"`
-	TemplateID    string                  `json:"templateId"`
-	VersionNumber uint64                  `json:"versionNumber"`
-	SchemaVersion int                     `json:"schemaVersion"`
-	Document      json.RawMessage         `json:"document"`
-	ContentSHA256 string                  `json:"contentSha256"`
-	ReleaseNotes  string                  `json:"releaseNotes,omitempty"`
-	CreatedBy     string                  `json:"createdBy,omitempty"`
-	CreatedAt     time.Time               `json:"createdAt"`
+	Template               templateSummaryResponse `json:"template"`
+	ID                     string                  `json:"id"`
+	TemplateID             string                  `json:"templateId"`
+	TemplatePackageVersion string                  `json:"templatePackageVersion"`
+	VersionNumber          uint64                  `json:"versionNumber"`
+	SchemaVersion          int                     `json:"schemaVersion"`
+	Document               json.RawMessage         `json:"document"`
+	ContentSHA256          string                  `json:"contentSha256"`
+	ReleaseNotes           string                  `json:"releaseNotes,omitempty"`
+	CreatedBy              string                  `json:"createdBy,omitempty"`
+	CreatedAt              time.Time               `json:"createdAt"`
 }
 
 type templatePageResponse struct {
@@ -312,11 +317,11 @@ func (handler *Handler) createDocument(w http.ResponseWriter, request *http.Requ
 	}
 	hasInitial := body.InitialDocument != nil
 	hasTemplate := body.TemplateID != "" || body.TemplateVersion != nil
-	if !validID(body.ProjectID) || !validID(body.TemplatePackageID) || hasInitial == hasTemplate || hasTemplate && (!validID(body.TemplateID) || body.TemplateVersion == nil || *body.TemplateVersion == 0 || *body.TemplateVersion > builderapp.MaxJavaScriptSafeInteger) {
+	if !validID(body.ProjectID) || !validID(body.TemplatePackageID) || !validRuneText(body.TemplatePackageVersion, 64, false) || hasInitial == hasTemplate || hasTemplate && (!validID(body.TemplateID) || body.TemplateVersion == nil || *body.TemplateVersion == 0 || *body.TemplateVersion > builderapp.MaxJavaScriptSafeInteger) {
 		handler.writeTransportError(w, context.requestID, badRequest("invalid_request", "Document creation request is invalid."))
 		return
 	}
-	result, err := handler.service.CreateDocument(request.Context(), context.actor, builderapp.CreateDocumentRequest{ProjectID: body.ProjectID, TemplatePackageID: body.TemplatePackageID, TemplateID: body.TemplateID, TemplateVersion: body.TemplateVersion, InitialDocument: body.InitialDocument})
+	result, err := handler.service.CreateDocument(request.Context(), context.actor, builderapp.CreateDocumentRequest{ProjectID: body.ProjectID, TemplatePackageID: body.TemplatePackageID, TemplatePackageVersion: body.TemplatePackageVersion, TemplateID: body.TemplateID, TemplateVersion: body.TemplateVersion, InitialDocument: body.InitialDocument})
 	if err != nil {
 		handler.writeApplicationError(w, context.requestID, err)
 		return
@@ -556,7 +561,7 @@ func (handler *Handler) cloneTemplate(w http.ResponseWriter, request *http.Reque
 		handler.writeTransportError(w, context.requestID, badRequest("invalid_request", "Template clone request is invalid."))
 		return
 	}
-	applicationRequest := builderapp.CloneTemplateRequest{TemplateID: context.route.templateID, TemplateVersion: body.VersionNumber, ProjectName: body.ProjectName, ProjectDescription: body.ProjectDescription, StackJSON: json.RawMessage(`{"frontend":"vue","language":"typescript"}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft", IdempotencyKey: keys[0], RequestID: context.requestID}
+	applicationRequest := builderapp.CloneTemplateRequest{TemplateID: context.route.templateID, TemplateVersion: body.VersionNumber, PresetID: body.PresetID, ThemeID: body.ThemeID, ProjectName: body.ProjectName, ProjectDescription: body.ProjectDescription, StackJSON: json.RawMessage(`{"frontend":"vue","language":"typescript"}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft", IdempotencyKey: keys[0], RequestID: context.requestID}
 	fingerprint, fingerprintErr := builderapp.CloneTemplateRequestFingerprint(applicationRequest)
 	if fingerprintErr != nil {
 		handler.writeApplicationError(w, context.requestID, fingerprintErr)
@@ -622,7 +627,7 @@ func (handler *Handler) writeDocument(w http.ResponseWriter, status int, request
 
 func validDocumentResult(expectedDocumentID, expectedProjectID, expectedTemplatePackageID string, result builderapp.DocumentResult) bool {
 	revision, revisionErr := builderapp.BuilderRevision(result.Revision)
-	if revisionErr != nil || !validID(result.Document.ID) || !validID(result.Document.ProjectID) || !validRuneText(result.Document.TemplatePackageID, 190, false) || result.Document.SchemaVersion != builder.CurrentSchemaVersion || expectedDocumentID != "" && result.Document.ID != expectedDocumentID || expectedProjectID != "" && result.Document.ProjectID != expectedProjectID || expectedTemplatePackageID != "" && result.Document.TemplatePackageID != expectedTemplatePackageID || result.Document.Revision != revision || result.ETag != fmt.Sprintf("builder-%s-r%d", result.Document.ID, result.Revision) || !validApplicationETag(result.ETag) || len(result.PageRevisions) != len(result.Document.Pages) {
+	if revisionErr != nil || !validID(result.Document.ID) || !validID(result.Document.ProjectID) || !validRuneText(result.Document.TemplatePackageID, 190, false) || !validRuneText(result.Document.TemplatePackageVersion, 64, false) || result.Document.SchemaVersion != builder.CurrentSchemaVersion || expectedDocumentID != "" && result.Document.ID != expectedDocumentID || expectedProjectID != "" && result.Document.ProjectID != expectedProjectID || expectedTemplatePackageID != "" && result.Document.TemplatePackageID != expectedTemplatePackageID || result.Document.Revision != revision || result.ETag != fmt.Sprintf("builder-%s-r%d", result.Document.ID, result.Revision) || !validApplicationETag(result.ETag) || len(result.PageRevisions) != len(result.Document.Pages) {
 		return false
 	}
 	seen := make(map[string]bool, len(result.Document.Pages))
@@ -655,7 +660,7 @@ func validStoredVersion(version builderapp.StoredVersion, documentID, versionID 
 func validTemplateSummary(template builderapp.TemplateSummary) bool {
 	ownerValid := template.Kind == builderapp.TemplateOfficial && template.OwnerID == "" || template.Kind == builderapp.TemplatePersonal && validID(template.OwnerID)
 	currentValid := template.CurrentVersionNumber == nil || *template.CurrentVersionNumber > 0 && *template.CurrentVersionNumber <= builderapp.MaxJavaScriptSafeInteger
-	return validID(template.ID) && validID(template.TemplatePackageID) && template.Kind.Valid() && template.Status.Valid() && ownerValid && validRuneText(template.Name, 190, false) && validTemplateSlug(template.Slug) && validByteText(template.Description, 65535, true) && currentValid && validTimestamp(template.CreatedAt) && validTimestamp(template.UpdatedAt) && !template.UpdatedAt.Before(template.CreatedAt)
+	return validID(template.ID) && validID(template.TemplatePackageID) && validRuneText(template.TemplatePackageVersion, 64, false) && template.Kind.Valid() && template.Status.Valid() && ownerValid && validRuneText(template.Name, 190, false) && validTemplateSlug(template.Slug) && validByteText(template.Description, 65535, true) && currentValid && validTimestamp(template.CreatedAt) && validTimestamp(template.UpdatedAt) && !template.UpdatedAt.Before(template.CreatedAt)
 }
 
 func validStoredTemplateVersion(version builderapp.StoredTemplateVersion, actor builderapp.Actor, documentID string, baseRevision uint64) bool {
@@ -664,7 +669,7 @@ func validStoredTemplateVersion(version builderapp.StoredTemplateVersion, actor 
 	}
 	metadata, canonical, err := builder.InspectRawDocumentJSON(version.DocumentJSON)
 	revision, revisionErr := builderapp.StorageRevision(metadata.Revision)
-	return err == nil && revisionErr == nil && reflect.DeepEqual([]byte(canonical), []byte(version.DocumentJSON)) && metadata.ID == documentID && revision == baseRevision && metadata.SchemaVersion == version.SchemaVersion && metadata.TemplatePackageID == version.Template.TemplatePackageID && checksum(version.DocumentJSON) == version.ContentSHA256
+	return err == nil && revisionErr == nil && reflect.DeepEqual([]byte(canonical), []byte(version.DocumentJSON)) && metadata.ID == documentID && revision == baseRevision && metadata.SchemaVersion == version.SchemaVersion && metadata.TemplatePackageID == version.Template.TemplatePackageID && metadata.TemplatePackageVersion == version.TemplatePackageVersion && version.TemplatePackageVersion == version.Template.TemplatePackageVersion && checksum(version.DocumentJSON) == version.ContentSHA256
 }
 
 func templateVisibleToActor(template builderapp.TemplateSummary, actor builderapp.Actor) bool {
@@ -1123,11 +1128,11 @@ func storedVersionDTO(version builderapp.StoredVersion) storedVersionResponse {
 }
 
 func templateSummaryDTO(template builderapp.TemplateSummary) templateSummaryResponse {
-	return templateSummaryResponse{ID: template.ID, TemplatePackageID: template.TemplatePackageID, OwnerID: template.OwnerID, Kind: template.Kind, Name: template.Name, Slug: template.Slug, Description: template.Description, Status: template.Status, CurrentVersionNumber: template.CurrentVersionNumber, CreatedAt: template.CreatedAt, UpdatedAt: template.UpdatedAt}
+	return templateSummaryResponse{ID: template.ID, TemplatePackageID: template.TemplatePackageID, TemplatePackageVersion: template.TemplatePackageVersion, OwnerID: template.OwnerID, Kind: template.Kind, Name: template.Name, Slug: template.Slug, Description: template.Description, Status: template.Status, CurrentVersionNumber: template.CurrentVersionNumber, CreatedAt: template.CreatedAt, UpdatedAt: template.UpdatedAt}
 }
 
 func storedTemplateVersionDTO(version builderapp.StoredTemplateVersion) storedTemplateVersionResponse {
-	return storedTemplateVersionResponse{Template: templateSummaryDTO(version.Template), ID: version.ID, TemplateID: version.TemplateID, VersionNumber: version.VersionNumber, SchemaVersion: version.SchemaVersion, Document: version.DocumentJSON, ContentSHA256: version.ContentSHA256, ReleaseNotes: version.ReleaseNotes, CreatedBy: version.CreatedBy, CreatedAt: version.CreatedAt}
+	return storedTemplateVersionResponse{Template: templateSummaryDTO(version.Template), ID: version.ID, TemplateID: version.TemplateID, TemplatePackageVersion: version.TemplatePackageVersion, VersionNumber: version.VersionNumber, SchemaVersion: version.SchemaVersion, Document: version.DocumentJSON, ContentSHA256: version.ContentSHA256, ReleaseNotes: version.ReleaseNotes, CreatedBy: version.CreatedBy, CreatedAt: version.CreatedAt}
 }
 
 func projectDTO(project builderapp.StoredProject) projectResponse {

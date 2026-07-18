@@ -79,7 +79,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - `PLATFORM_ADMIN_NAME`：平台初始管理员显示名称。
 - `PLATFORM_ADMIN_PASSWORD`：平台初始管理员密码。生产或演示环境必须显式设置。
 - `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`：MySQL 连接配置。
-- `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有最新 003 已应用且 `verify --to 003` 成功后才可设为 `true`。
+- `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有最新 004 已应用且 `verify --to 004` 成功后才可设为 `true`。
 - `ALLOW_PRIVATE_DB_MIGRATION`：只有设置为 `true` 时，`POST /api/private-deployment/migrate` 才会执行数据库迁移。
 - `PREVIEW_WORKSPACE_DIR`、`PREVIEW_BASE_URL`、`PREVIEW_TTL_MINUTES`、`PREVIEW_BIND_HOST`、`PREVIEW_PYTHON_PATH`：预览 worker 配置。
 - `DEPLOYMENT_WORKSPACE_DIR`、`DEPLOYMENT_BIND_HOST`、`DEPLOYMENT_PYTHON_PATH`：部署 worker 配置。
@@ -106,29 +106,31 @@ deployments/mysql/002_builder_persistence.up.sql
 deployments/mysql/002_builder_persistence.down.sql
 deployments/mysql/003_builder_creation_receipts.up.sql
 deployments/mysql/003_builder_creation_receipts.down.sql
+deployments/mysql/004_builder_package_versions.up.sql
+deployments/mysql/004_builder_package_versions.down.sql
 ```
 
-后端执行的 schema 由 `internal/generator/asset_schema.go`、`builder_schema.go` 和 `builder_creation_receipt_schema.go` 的静态契约生成；测试锁定生成 SQL 与 `deployments/mysql` 审计副本逐字一致，禁止只修改其中一份。
+后端执行的 schema 由 `internal/generator/asset_schema.go`、`builder_schema.go`、`builder_creation_receipt_schema.go` 和 `builder_package_version_schema.go` 的静态契约生成；测试锁定生成 SQL 与 `deployments/mysql` 审计副本逐字一致，禁止只修改其中一份。
 
 Builder API 启用前的标准命令是：
 
 ```bash
-go run ./backend/cmd/migrate up --to 003
-go run ./backend/cmd/migrate verify --to 003
+go run ./backend/cmd/migrate up --to 004
+go run ./backend/cmd/migrate verify --to 004
 go run ./backend/cmd/migrate status
 ```
 
-`verify` 不执行 DDL，也不创建 ledger；它只检查截至 003 的版本已记账、checksum 未漂移且 live schema 符合契约。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空数据库中运行：
+`verify` 不执行 DDL，也不创建 ledger；它只检查截至 004 的版本已记账、checksum 未漂移且 live schema 符合契约。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空数据库中运行：
 
 ```bash
 CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 ./scripts/verify-builder-migration.sh
 ```
 
-脚本会拒绝任何非 `phase2_verify_` Builder/媒体业务行，并在 down 后异常退出时恢复完整 latest 链到 003。`--recover-002` 仅是 `--recover-latest` 的兼容别名。生产回滚应用代码时应保留 002/003 数据表，只回滚应用，不要运行破坏性的 migration down。
+脚本会拒绝任何非 `phase2_verify_` Builder/媒体业务行，并在 down 后异常退出时恢复完整 latest 链到 004。`--recover-002` 仅是 `--recover-latest` 的兼容别名。生产回滚应用代码时应保留 002/003/004 数据结构，只回滚应用，不要运行破坏性的 migration down。
 
 ### 官方 personal-site 模板同步
 
-官方模板不会在 API 启动或 migration 中隐式写入。确认 003 已应用并通过 verify 后，由运维人员
+官方模板不会在 API 启动或 migration 中隐式写入。确认 004 已应用并通过 verify 后，由运维人员
 显式运行同步 CLI；它复用上面的 `MYSQL_*` 环境变量，并且不会输出 DSN、密码或模板快照：
 
 ```bash
@@ -190,7 +192,10 @@ go test -count=1 ./backend/internal/storage -v
 ```
 
 该单一命令会在同一隔离库上运行 Builder repository/service 并发测试，以及迁移测试自身的
-`003 -> 002 -> 003`、`003 -> 001 -> 003` roundtrip、ledger、9 表恢复和失败清理合同。
+`004 -> 002 -> 004`、`004 -> 001 -> 004` roundtrip、ledger、9 表恢复和失败清理合同。004
+还会从真实 003 schema 构造 `personal-site` 与未知模板包的历史 document/template/version 行，
+验证仅 `personal-site` 回填 `1.0.0`、未知包保持 `NULL` 并在 repository 读取时 fail closed；随后
+执行 `004 -> 003 -> 004`，确认三个 package version 列删除、003 验收通过且恢复后再次正确回填。
 
 repository 把 Builder 聚合作为文档主行、按 `sort_order,id` 排序的页面行和独立页面修订号装配；
 持久化 JSON 会经过严格单值解码、模板包 registry、迁移与领域校验。版本游标采用不透明的

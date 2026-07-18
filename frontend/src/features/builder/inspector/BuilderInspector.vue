@@ -15,6 +15,7 @@ import type {
   BuilderEffectConfig,
   BuilderJsonValue,
   BuilderNode,
+  DataBinding,
   ResponsiveValue,
 } from '../core/types'
 import type {
@@ -23,8 +24,10 @@ import type {
   TemplatePackage,
 } from '../packages/types'
 import { capabilityFor } from '../session/capabilities'
+import DataBindingField from './DataBindingField.vue'
 import InspectorFieldControl from './InspectorField.vue'
 import ResponsiveField from './ResponsiveField.vue'
+import { dataBindingOptions, dataBindingsEqual } from './dataBindings'
 import { inspectorValuesEqual, parseInspectorDraft, resolveResponsiveValue } from './value'
 
 const props = defineProps<{
@@ -97,10 +100,22 @@ const groups = computed(() => {
 
 function capabilityReason(field: InspectorField): string {
   const capability = capabilityFor(props.breakpoint)[field.capability]
-  if (capability !== false) return ''
+  if (capability === true || capability === 'limited' && field.target.type === 'UpdateResponsiveValue') return ''
   return field.capability === 'layout'
     ? builderT('builder.inspector.layoutUnsupported')
     : builderT('builder.inspector.contentUnsupported')
+}
+
+function bindingOptions(field: InspectorField) {
+  if (field.target.type !== 'BindDataSource') return []
+  const schema = descriptorState.value.descriptor?.propertySchemas[field.target.property]
+  if (schema === undefined) return []
+  return dataBindingOptions(props.document.dataSources, schema, field.target.sourceId)
+}
+
+function currentBinding(field: InspectorField, node: BuilderNode): DataBinding | undefined {
+  if (field.target.type !== 'BindDataSource') return undefined
+  return node.bindings[field.target.property]
 }
 
 function breakpointKey(breakpoint: BreakpointId): 'base' | 'tablet' | 'desktop' {
@@ -203,7 +218,7 @@ function currentEditableField(field: InspectorField): InspectorField {
   if (selectedNode.value === undefined || descriptor === undefined) throw new Error('missing_field_context')
   const current = descriptor.inspector.find((candidate) => candidate.key === field.key)
   if (current === undefined || !inspectorValuesEqual(current, field)) throw new Error('stale_field')
-  if (capabilityFor(props.breakpoint)[current.capability] === false) throw new Error('field_disabled')
+  if (capabilityReason(current) !== '') throw new Error('field_disabled')
   return current
 }
 
@@ -225,9 +240,30 @@ function validateAndDispatch(command: InspectorCommand): void {
 function commitField(field: InspectorField, value: string | number | boolean): void {
   try {
     const current = currentEditableField(field)
+    if (current.target.type === 'BindDataSource') throw new Error('invalid_binding_control')
     const parsed = parseInspectorDraft(current, value)
     if (!parsed.ok) throw new Error('invalid_field_value')
     validateAndDispatch(commandFor(current, parsed.value))
+  } catch {
+    rejectFieldCommand()
+  }
+}
+
+function commitBinding(field: InspectorField, binding: DataBinding | null): void {
+  try {
+    const current = currentEditableField(field)
+    if (current.target.type !== 'BindDataSource') throw new Error('invalid_binding_target')
+    if (binding !== null && !bindingOptions(current).some((option) => dataBindingsEqual(option.binding, binding))) {
+      throw new Error('stale_binding_option')
+    }
+    const node = selectedNode.value
+    if (node === undefined) throw new Error('missing_node')
+    validateAndDispatch({
+      type: 'BindDataSource',
+      nodeId: node.id,
+      property: current.target.property,
+      binding,
+    })
   } catch {
     rejectFieldCommand()
   }
@@ -321,8 +357,18 @@ watch(
             @commit="(targetBreakpoint, value) => commitResponsive(field, targetBreakpoint, value)"
             @clear="clearResponsive(field, $event)"
           />
+          <DataBindingField
+            v-for="field in group.fields.filter((candidate) => candidate.target.type === 'BindDataSource')"
+            :key="`${selectedNode!.id}:${field.key}`"
+            :field="field"
+            :model-value="currentBinding(field, selectedNode!)"
+            :options="bindingOptions(field)"
+            :disabled="capabilityReason(field) !== ''"
+            :disabled-reason="capabilityReason(field)"
+            @commit="commitBinding(field, $event)"
+          />
           <InspectorFieldControl
-            v-for="field in group.fields.filter((candidate) => candidate.target.type !== 'UpdateResponsiveValue')"
+            v-for="field in group.fields.filter((candidate) => candidate.target.type !== 'UpdateResponsiveValue' && candidate.target.type !== 'BindDataSource')"
             :key="`${selectedNode!.id}:${field.key}`"
             :field="field"
             :model-value="fieldValue(field, selectedNode!)"

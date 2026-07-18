@@ -4,6 +4,7 @@ import {
   componentDescriptorsAgree,
   ComponentRegistry,
   type ComponentDescriptor,
+  type ComponentPropertySchema,
 } from '../core/registry'
 import type {
   EditorComponentDescriptor,
@@ -612,6 +613,7 @@ function validateEditorDescriptor(
       )
     }
     keys.add(validated.key)
+    validateInspectorSchemaTarget(validated, snapshot.propertySchemas, packageId, componentId)
     validatedInspector.push(validated)
   }
   const core = cloneComponentDescriptor(coreDescriptorFromEditor(snapshot))
@@ -622,6 +624,45 @@ function validateEditorDescriptor(
     inspector: validatedInspector,
     preview: snapshot.preview,
   }
+}
+
+function validateInspectorSchemaTarget(
+  field: InspectorField,
+  schemas: Record<string, ComponentPropertySchema>,
+  packageId: string,
+  componentId: string,
+): void {
+  const target = field.target
+  if (
+    target.type !== 'UpdateProps' &&
+    target.type !== 'UpdateResponsiveValue' &&
+    target.type !== 'BindDataSource'
+  ) return
+  const schema = schemas[target.property]
+  if (schema === undefined) {
+    invalidInspector(
+      packageId,
+      componentId,
+      field.key,
+      `target property ${target.property} is absent from propertySchemas`,
+    )
+  }
+  if (target.type === 'BindDataSource') return
+  if (field.kind === 'text' && schema.kind === 'text') {
+    if (field.required === schema.required && field.maxLength === schema.maxLength) return
+    invalidInspector(packageId, componentId, field.key, `text field constraints do not match propertySchemas.${target.property}`)
+  }
+  if (field.kind === 'number' && schema.kind === 'number') {
+    if (field.min === schema.min && field.max === schema.max) return
+    invalidInspector(packageId, componentId, field.key, `number field constraints do not match propertySchemas.${target.property}`)
+  }
+  if (field.kind === 'boolean' && schema.kind === 'boolean') return
+  if (field.kind === 'select' && schema.kind === 'enum') {
+    const options = field.options.map((option) => option.value)
+    if (options.length === schema.values.length && options.every((value, index) => value === schema.values[index])) return
+    invalidInspector(packageId, componentId, field.key, `select options do not match propertySchemas.${target.property}`)
+  }
+  invalidInspector(packageId, componentId, field.key, `field kind does not match propertySchemas.${target.property}`)
 }
 
 function cloneAndValidatePackage(source: TemplatePackage): TemplatePackage {
@@ -928,10 +969,13 @@ export class TemplatePackageProvider {
     }
   }
 
-  require(id: string): TemplatePackage {
+  require(id: string, version: string): TemplatePackage {
     const registered = this.#packages.get(id)
     if (registered === undefined) {
       throw new Error(`Unsupported template package ${id}`)
+    }
+    if (registered.snapshot.version !== version) {
+      throw new Error(`Unsupported template package version ${id}@${version}`)
     }
     const loaded = registered.factory()
     const runtime = cloneAndValidateRuntime(loaded.runtime, registered.snapshot.id)

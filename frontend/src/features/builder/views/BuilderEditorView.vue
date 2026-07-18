@@ -232,7 +232,10 @@ async function loadDocument(): Promise<void> {
   try {
     const envelope = await client.getDocument(props.documentId)
     if (generation !== loadGeneration) return
-    const loadedPackage = markRaw(toRaw(runtime.packageProvider).require(envelope.document.templatePackageId))
+    const loadedPackage = markRaw(toRaw(runtime.packageProvider).require(
+      envelope.document.templatePackageId,
+      envelope.document.templatePackageVersion,
+    ))
     const nextSession = createBuilderSession({
       api: sessionTransport(client, envelope, actorId.value),
       registry: loadedPackage.components,
@@ -342,6 +345,19 @@ function selectPage(pageId: string): void {
   if (!document.value?.pages.some((page) => page.id === pageId)) return
   selectedPageId.value = pageId
   selectedNodeId.value = null
+}
+
+function selectPageByRoute(route: string): void {
+  if (typeof route !== 'string' || !route.startsWith('/') || route.startsWith('//')) return
+  const page = document.value?.pages.find((candidate) => {
+    if (candidate.routePath === route) return true
+    const pattern = candidate.routePath.split('/')
+    const actual = route.split('/')
+    return pattern.length === actual.length && pattern.every((segment, index) =>
+      segment.startsWith(':') ? actual[index] !== '' : segment === actual[index],
+    )
+  })
+  if (page !== undefined) selectPage(page.id)
 }
 
 function selectNode(nodeId: string | null): void {
@@ -633,7 +649,7 @@ onBeforeUnmount(() => {
       <div class="builder-editor__canvas">
         <div class="builder-editor__canvas-viewport" :data-preview-breakpoint="previewBreakpoint" :style="{ '--builder-preview-width': previewViewportWidth }">
           <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
-            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="null" :interactive="false" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="selectNode" @apply-theme="applyDocumentTheme" />
+            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="null" :interactive="false" navigation-mode="host" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="selectNode" @navigate="selectPageByRoute" @apply-theme="applyDocumentTheme" />
           </div>
         </div>
       </div>
@@ -679,7 +695,7 @@ onBeforeUnmount(() => {
         <div class="builder-editor__canvas">
           <div class="builder-editor__canvas-viewport" :data-preview-breakpoint="previewBreakpoint" :style="{ '--builder-preview-width': previewViewportWidth }">
           <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
-            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="selectNode" @apply-theme="applyDocumentTheme" />
+            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" navigation-mode="host" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="selectNode" @navigate="selectPageByRoute" @apply-theme="applyDocumentTheme" />
           </div>
           </div>
         </div>
@@ -694,7 +710,7 @@ onBeforeUnmount(() => {
       <div class="builder-editor__canvas">
         <div class="builder-editor__canvas-viewport" :data-preview-breakpoint="previewBreakpoint" :style="{ '--builder-preview-width': previewViewportWidth }">
         <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
-          <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="selectNode" @apply-theme="applyDocumentTheme" />
+          <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" navigation-mode="host" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="selectNode" @navigate="selectPageByRoute" @apply-theme="applyDocumentTheme" />
         </div>
         </div>
       </div>
@@ -748,10 +764,14 @@ onBeforeUnmount(() => {
       v-if="viewport.isMobile.value && !previewing"
       :active="resourceDrawerOpen && resourceKind === 'themes' ? 'theme' : inspectorDrawerOpen ? 'content' : undefined"
       :save-status="sessionState!.status"
+      :can-undo="historyAvailable && session!.canUndo.value"
+      :can-redo="historyAvailable && session!.canRedo.value"
       @content="mobileContent"
       @theme="mobileTheme"
       @version="openVersions"
       @template="openSaveTemplate"
+      @undo="session!.undo()"
+      @redo="session!.redo()"
       @save="save"
       @retry="retry"
     />

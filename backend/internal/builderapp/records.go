@@ -238,17 +238,18 @@ func (status TemplateStatus) Valid() bool {
 // TemplateSummary 是模板目录记录。OwnerID 仅在 personal 类型下有值；当前版本指针
 // 为空表示尚无可克隆版本。
 type TemplateSummary struct {
-	ID                   string
-	TemplatePackageID    string
-	OwnerID              string
-	Kind                 TemplateKind
-	Name                 string
-	Slug                 string
-	Description          string
-	Status               TemplateStatus
-	CurrentVersionNumber *uint64
-	CreatedAt            time.Time
-	UpdatedAt            time.Time
+	ID                     string
+	TemplatePackageID      string
+	TemplatePackageVersion string
+	OwnerID                string
+	Kind                   TemplateKind
+	Name                   string
+	Slug                   string
+	Description            string
+	Status                 TemplateStatus
+	CurrentVersionNumber   *uint64
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
 }
 
 // StoredTemplate 是创建模板版本时同步写入的模板主记录。嵌入 summary 可保证列表与
@@ -266,16 +267,17 @@ func (t StoredTemplate) Clone() StoredTemplate {
 // 同一查询连接得到的完整元数据快照，必须与该版本所属模板保持一致；DocumentJSON
 // 与 checksum 创建后不得更新，Clone 确保调用方不能修改仓储缓存内容。
 type StoredTemplateVersion struct {
-	Template      TemplateSummary
-	ID            string
-	TemplateID    string
-	VersionNumber uint64
-	SchemaVersion int
-	DocumentJSON  json.RawMessage
-	ContentSHA256 string
-	ReleaseNotes  string
-	CreatedBy     string
-	CreatedAt     time.Time
+	Template               TemplateSummary
+	ID                     string
+	TemplateID             string
+	TemplatePackageVersion string
+	VersionNumber          uint64
+	SchemaVersion          int
+	DocumentJSON           json.RawMessage
+	ContentSHA256          string
+	ReleaseNotes           string
+	CreatedBy              string
+	CreatedAt              time.Time
 }
 
 func (v StoredTemplateVersion) Clone() StoredTemplateVersion {

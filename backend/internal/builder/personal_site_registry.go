@@ -77,7 +77,7 @@ func PersonalSiteRegistry() *Registry {
 			"copyright": text(false, 120), "links": list(6, object(map[string]PropertySchema{"label": text(true, 32), "to": text(true, 120)})),
 		}, []string{"scroll-reveal"}, 1, false),
 		core("profile-summary", "Profile summary", map[string]any{
-			"name": "Lin Chen", "role": "Design engineer", "summary": "I turn complex systems into useful, humane products.", "avatar": "/personal-site/assets/profile-placeholder.svg", "avatarAlt": "Portrait of Lin Chen",
+			"name": "Lin Chen", "role": "Design engineer", "summary": "I turn complex systems into useful, humane products.", "avatar": "/personal-site/v1/assets/profile-portrait.svg", "avatarAlt": "Portrait of Lin Chen",
 		}, map[string]PropertySchema{
 			"name": text(false, 80), "role": text(false, 100), "summary": text(false, 500), "avatar": asset(), "avatarAlt": text(true, 160),
 		}, []string{"scroll-reveal", "spotlight-surface"}, 1, true),
@@ -112,7 +112,7 @@ func PersonalSiteRegistry() *Registry {
 		core("editorial-hero", "Editorial hero", map[string]any{
 			"heading": "Designing useful systems", "summary": "A focused introduction to a body of work.",
 			"cta":   map[string]any{"label": "View projects", "to": "/projects"},
-			"image": "/personal-site/assets/gallery-prototype.svg", "imageAlt": "Interface prototype arranged on a blue canvas",
+			"image": "/personal-site/v1/assets/hero-editorial.svg", "imageAlt": "Interface prototype arranged on a blue canvas",
 		}, map[string]PropertySchema{
 			"heading": text(false, 140), "summary": text(false, 420), "cta": ctaSchema,
 			"image": asset(), "imageAlt": text(true, 180),
@@ -120,14 +120,14 @@ func PersonalSiteRegistry() *Registry {
 		core("split-hero", "Split hero", map[string]any{
 			"heading": "Clear thinking, carefully made", "summary": "Introduce the work beside a strong visual.",
 			"cta":   map[string]any{"label": "About me", "to": "/about"},
-			"image": "/personal-site/assets/gallery-systems-map.svg", "imageAlt": "Connected modules forming a systems map",
+			"image": "/personal-site/v1/assets/hero-split.svg", "imageAlt": "Connected modules forming a systems map",
 		}, map[string]PropertySchema{
 			"heading": text(false, 140), "summary": text(false, 420), "cta": ctaSchema,
 			"image": asset(), "imageAlt": text(true, 180),
 		}, []string{"scroll-reveal", "magnetic-pointer"}, 1, true),
 		core("scene-hero-3d", "Scene hero 3D", map[string]any{
 			"heading": "Spatial work, accessible first", "summary": "A poster remains visible before any optional scene loads.",
-			"poster": "/personal-site/assets/gallery-systems-map.svg", "posterAlt": "Layered spatial grid with connected project markers", "hotspots": []any{},
+			"poster": "/personal-site/v1/assets/hero-scene.svg", "posterAlt": "Layered spatial grid with connected project markers", "hotspots": []any{},
 		}, map[string]PropertySchema{
 			"heading": text(false, 140), "summary": text(false, 420), "poster": asset(), "posterAlt": text(true, 180),
 			"hotspots": list(8, object(map[string]PropertySchema{"id": text(true, 80), "label": text(true, 60), "detail": text(true, 240)})),

@@ -113,7 +113,7 @@ writer_connections() {
 }
 
 # A failed multi-statement DownSQL may have committed some DROP statements
-# while leaving a 003 or 002 ledger row in place. Recovery therefore inspects each
+# while leaving a 004, 003, or 002 ledger row in place. Recovery therefore inspects each
 # still-present table independently; querying all nine unconditionally would
 # itself fail as soon as one table had already been dropped.
 recovery_foreign_row_count() {
@@ -148,12 +148,12 @@ complete_latest_recovery() {
   foreign_rows="$(recovery_foreign_row_count)" || return 1
   [[ "${foreign_rows}" =~ ^[0-9]+$ && "${foreign_rows}" == "0" ]] || { echo "recovery found non-synthetic rows in remaining Builder tables" >&2; return 1; }
 
-  echo "Completing migrations 003 and 002 down in version order before recovery..." >&2
-  CONFIRM_DESTRUCTIVE_MIGRATION=003 migrate down --to 001 || return 1
-  ledger_rows="$(mysql_query "/* phase=recovery_ledger */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version IN ('002','003');")" || return 1
-  [[ "${ledger_rows}" == "0" ]] || { echo "recovery could not confirm deletion of migration 002/003 ledger rows" >&2; return 1; }
-  migrate up --to 003 || return 1
-  migrate verify --to 003 || return 1
+  echo "Completing migrations 004, 003, and 002 down in version order before recovery..." >&2
+  CONFIRM_DESTRUCTIVE_MIGRATION=004 migrate down --to 001 || return 1
+  ledger_rows="$(mysql_query "/* phase=recovery_ledger */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version IN ('002','003','004');")" || return 1
+  [[ "${ledger_rows}" == "0" ]] || { echo "recovery could not confirm deletion of migration 002/003/004 ledger rows" >&2; return 1; }
+  migrate up --to 004 || return 1
+  migrate verify --to 004 || return 1
   migrate status || return 1
 }
 
@@ -161,13 +161,13 @@ recover_after_down() {
   local status=$?
   trap - EXIT
   if [[ "${MIGRATION_DOWN}" -eq 1 ]]; then
-    echo "Verification exited after migration down; attempting final migration up to 003." >&2
+    echo "Verification exited after migration down; attempting final migration up to 004." >&2
     set +e
     complete_latest_recovery
     local up_status=$?
     set -e
     if [[ "${up_status}" -eq 0 ]]; then
-      echo "Automatic recovery restored and verified migration 003." >&2
+      echo "Automatic recovery restored and verified migration 004." >&2
     else
       echo "Automatic recovery failed." >&2
     fi
@@ -199,9 +199,9 @@ if [[ "${CONFIRM_BUILDER_MIGRATION_ROLLBACK:-}" != "1" ]]; then
 fi
 
 if [[ "${MODE}" == "recover" ]]; then
-  echo "Completing interrupted rollback and restoring latest migration 003..."
+  echo "Completing interrupted rollback and restoring latest migration 004..."
   complete_latest_recovery || fail "latest migration recovery did not complete"
-  echo "Latest migration 003 recovery completed successfully."
+  echo "Latest migration 004 recovery completed successfully."
   exit 0
 fi
 
@@ -209,9 +209,9 @@ initial_writer_connections="$(writer_connections writer_connections)"
 [[ "${initial_writer_connections}" =~ ^[0-9]+$ ]] || fail "root processlist gate returned an invalid count"
 [[ "${initial_writer_connections}" == "0" ]] || fail "target database has other active connections; stop all external writers"
 
-echo "Applying and verifying latest migration 003 before inspection..."
-migrate up --to 003
-migrate verify --to 003
+echo "Applying and verifying latest migration 004 before inspection..."
+migrate up --to 004
+migrate verify --to 004
 migrate status
 
 builder_tables="'yk_builder_documents','yk_builder_pages','yk_builder_command_receipts','yk_builder_versions','yk_builder_templates','yk_builder_template_versions','yk_media_assets','yk_builder_asset_references','yk_builder_creation_receipts'"
@@ -351,9 +351,9 @@ final_writer_connections="$(writer_connections writer_connections_final)"
 final_foreign_rows="$(foreign_row_count foreign_rows_final)"
 [[ "${final_foreign_rows}" == "0" ]] || fail "non-synthetic Builder rows appeared before rollback"
 
-echo "Rolling migrations 003 and 002 down to 001..."
+echo "Rolling migrations 004, 003, and 002 down to 001..."
 MIGRATION_DOWN=1
-CONFIRM_DESTRUCTIVE_MIGRATION=003 migrate down --to 001
+CONFIRM_DESTRUCTIVE_MIGRATION=004 migrate down --to 001
 
 after_schema_count="$(mysql_query "/* phase=after_down_schema */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (${builder_tables});")"
 [[ "${after_schema_count}" == "0" ]] || fail "Builder tables remain after rollback: ${after_schema_count}"
@@ -361,11 +361,11 @@ after_schema_count="$(mysql_query "/* phase=after_down_schema */ SELECT COUNT(*)
 echo "Selected 001 row counts after rollback:"
 baseline_after="$(baseline_query 001_after)"
 printf '%s\n' "${baseline_after}"
-[[ "${baseline_after}" == "${baseline_before}" ]] || fail "selected 001 row counts changed across migration 003/002 rollback"
+[[ "${baseline_after}" == "${baseline_before}" ]] || fail "selected 001 row counts changed across migration 004/003/002 rollback"
 
-echo "Restoring and verifying latest migration 003..."
-migrate up --to 003
-migrate verify --to 003
+echo "Restoring and verifying latest migration 004..."
+migrate up --to 004
+migrate verify --to 004
 migrate status
 MIGRATION_DOWN=0
 

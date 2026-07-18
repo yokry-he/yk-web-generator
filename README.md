@@ -88,7 +88,7 @@ backend/internal/builder/
   clone.go          BuilderDocument/Command 唯一规范 clone、所有权与资源预算边界
   migration.go      服务端 schema 迁移管线
   fixture.go        嵌入并严格解码共享 v1 fixture
-  testdata/document-v1.json
+  testdata/document-v1.json  历史路径保留；当前内容是 schema v2 的跨语言规范 fixture
                     TypeScript 与 Go 唯一共享的规范 fixture
 ```
 
@@ -110,7 +110,7 @@ BuilderDocument
 - JSON 持久化边界在 TypeScript 与 Go 两端都执行严格检查。TypeScript 在语义校验前，以迭代方式验证 required own enumerable data property、结构化对象的精确字段白名单、JSON 值域和引用环，访问器属性不会被执行；Go 在 `json.Unmarshal` 时按精确大小写拒绝未知或缺失字段。两端对已经成功解码的合法领域模型继续使用 canonical semantic `ValidationError`（组件、版本、ID、slot 与 placement）；JSON shape/解码错误文本不要求跨语言逐字一致。
 - `dataSources`、`props`、样式属性、响应式属性、binding 属性、children slot 和 effect option 等动态 Record 允许业务自定义键，但值必须满足各自的严格结构。JSON 数据不得包含 `undefined`、函数、symbol、bigint、非有限数字或引用环；响应式值始终持有自己的 `base` 字段，首次只写 tablet/desktop 时以 `base: null` 表示尚无移动端覆盖。
 - 命令执行具备原子性：校验失败不会修改输入；成功时返回新文档和可执行的 inverse。新命令会清空 redo 栈，历史最多保留 100 步。
-- `backend/internal/builder/testdata/document-v1.json` 是 v1 fixture 的唯一事实源，固定使用两空格缩进并保留文件末尾换行。前端通过静态 JSON import 使用它，Go 通过 `go:embed` 使用同一文件，因此浏览器运行时不依赖文件系统。
+- `backend/internal/builder/testdata/document-v1.json` 因兼容既有 import 保留历史文件名，当前是 schema v2 fixture 的唯一事实源（包含精确 `templatePackageVersion`），固定使用两空格缩进并保留文件末尾换行。真正的 v1→v2 行为由迁移测试中的显式旧 JSON 覆盖。前端通过静态 JSON import 使用它，Go 通过 `go:embed` 使用同一文件，因此浏览器运行时不依赖文件系统。
 - `createBuilderFixture()` 与 `FixtureDocument()` 每次都返回完全独立的对象；调用方修改嵌套节点、数组或 map 不会污染后续调用。
 
 ### 扩展 Builder 核心
@@ -150,11 +150,11 @@ Phase 2 已在该核心之上交付 MySQL repository、应用用例、HTTP API�
 
 ## 个人站点 Builder Phase 2 persistence/API
 
-Builder persistence 兼容默认值为 `BUILDER_PERSISTENCE_ENABLED=false`。关闭时 `/api/builder/*` 返回 503，但健康检查和原有生成/预览/部署 API 不受影响。启用前必须显式执行迁移并通过只读验证；API 启动只验证最新 003 ledger/checksum/live schema，不会自动迁移：
+Builder persistence 兼容默认值为 `BUILDER_PERSISTENCE_ENABLED=false`。关闭时 `/api/builder/*` 返回 503，但健康检查和原有生成/预览/部署 API 不受影响。启用前必须显式执行迁移并通过只读验证；API 启动只验证最新 004 ledger/checksum/live schema，不会自动迁移：
 
 ```bash
-go run ./backend/cmd/migrate up --to 003
-go run ./backend/cmd/migrate verify --to 003
+go run ./backend/cmd/migrate up --to 004
+go run ./backend/cmd/migrate verify --to 004
 go run ./backend/cmd/migrate status
 ```
 
@@ -177,7 +177,7 @@ Phase 2 尚不包含可视化编辑器 UI、实时协同、发布流水线、对
 
 Phase 3A 在模板库提供官方/个人 Builder 模板目录，并通过 `/templates -> 开始编辑 -> /builder/:documentId` 进入独立懒加载编辑器。编辑器包含页面、组件、图层、属性面板，响应式预览，命令历史与 autosave，以及显式的版本、冲突、恢复和“保存为个人模板”工作流。完整启用条件、权限、设备矩阵、键盘操作、回滚和排障见 [Builder 编辑器运行与验收手册](docs/builder-editor-runbook.md)。
 
-前端入口由 `VITE_BUILDER_EDITOR_ENABLED` 控制（仅显式设为 `false` 时关闭）；后端仍需 `BUILDER_PERSISTENCE_ENABLED=true`、最新 003 迁移、有效平台会话和 `builder.read`/`builder.edit` 权限。默认 provider 已注册正式 `personal-site@1.0.0`，并继续对未知包 fail closed。仅本地验收时，可在 development build 中显式设置 `VITE_BUILDER_ACCEPTANCE_PACKAGE_ENABLED=true` 额外注册确定性的 `test-package`；production build 始终忽略该验收包。
+前端入口由 `VITE_BUILDER_EDITOR_ENABLED` 控制（仅显式设为 `false` 时关闭）；后端仍需 `BUILDER_PERSISTENCE_ENABLED=true`、最新 004 迁移、有效平台会话和 `builder.read`/`builder.edit` 权限。默认 provider 已注册正式 `personal-site@1.0.0`，并继续对未知包或不匹配版本 fail closed。仅本地验收时，可在 development build 中显式设置 `VITE_BUILDER_ACCEPTANCE_PACKAGE_ENABLED=true` 额外注册确定性的 `test-package`；production build 始终忽略该验收包。
 
 Phase 3A 自动化验证：
 
@@ -202,7 +202,7 @@ git diff --check
 
 Phase 3B 已接入完整 `personal-site` 包：3 个身份预设、6 个不可变官方模板、8 个真实页面、20 个业务组件、8 个可持久化切换主题、10 个具备静态 fallback 的效果，以及 8 个受控 SVG 资产。模板库仍从 Builder API 读取官方/个人记录；可信 package metadata 只增量丰富命中的官方模板，旧生成器、非 personal 模板和个人模板不被覆盖。
 
-官方模板不会随服务启动隐式写库。应用 003 后，显式运行 `go run ./backend/cmd/template-sync apply --package personal-site`；重复运行应报告 6 个 `unchanged` 且不产生新版本。启用、完整验证、浏览器 OPEN gate、回滚和排障见 [Personal Site Package 运行与验收手册](docs/personal-site-package-runbook.md)。
+官方模板不会随服务启动隐式写库。应用 004 后，显式运行 `go run ./backend/cmd/template-sync apply --package personal-site`；重复运行应报告 6 个 `unchanged` 且不产生新版本。启用、完整验证、浏览器 OPEN gate、回滚和排障见 [Personal Site Package 运行与验收手册](docs/personal-site-package-runbook.md)。
 
 ## Run
 

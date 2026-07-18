@@ -513,7 +513,7 @@ func (service *Service) planCommandBatchInStore(ctx context.Context, actor Actor
 			return commandBatchPlan{}, ErrRevisionOutOfRange
 		}
 	}
-	registry, err := service.registry.RegistryFor(current.Document.TemplatePackageID)
+	registry, err := service.registry.RegistryFor(current.Document.TemplatePackageID, current.Document.TemplatePackageVersion)
 	if err != nil {
 		return commandBatchPlan{}, err
 	}

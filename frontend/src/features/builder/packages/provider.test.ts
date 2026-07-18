@@ -152,25 +152,25 @@ function createValuePackage(
 describe('TemplatePackageProvider', () => {
   it('exposes the acceptance package only in development with an explicit opt-in', () => {
     expect(() => createDefaultBuilderPackageProvider({ development: false, acceptancePackageEnabled: true })
-      .require('test-package')).toThrow(/Unsupported template package/)
+      .require('test-package', '1.0.0')).toThrow(/Unsupported template package/)
     expect(() => createDefaultBuilderPackageProvider({ development: true, acceptancePackageEnabled: false })
-      .require('test-package')).toThrow(/Unsupported template package/)
+      .require('test-package', '1.0.0')).toThrow(/Unsupported template package/)
     const enabled = createDefaultBuilderPackageProvider({
       development: true,
       acceptancePackageEnabled: true,
     })
-    expect(enabled.require('test-package').id).toBe('test-package')
-    expect(enabled.require('test-package')).not.toBe(enabled.require('test-package'))
+    expect(enabled.require('test-package', '1.0.0').id).toBe('test-package')
+    expect(enabled.require('test-package', '1.0.0')).not.toBe(enabled.require('test-package', '1.0.0'))
   })
 
   it('returns independent package registries and rejects unknown IDs', () => {
     const provider = new TemplatePackageProvider([createTestTemplatePackage])
-    const first = provider.require('test-package')
-    const second = provider.require('test-package')
+    const first = provider.require('test-package', '1.0.0')
+    const second = provider.require('test-package', '1.0.0')
 
     expect(first).not.toBe(second)
     expect(first.components).not.toBe(second.components)
-    expect(() => provider.require('personal-site')).toThrow(
+    expect(() => provider.require('personal-site', '1.0.0')).toThrow(
       'Unsupported template package personal-site',
     )
   })
@@ -232,8 +232,8 @@ describe('TemplatePackageProvider', () => {
       return templatePackage
     }])
 
-    const first = provider.require('test-package')
-    const second = provider.require('test-package')
+    const first = provider.require('test-package', '1.0.0')
+    const second = provider.require('test-package', '1.0.0')
     const firstRoot = { dataset: {} } as unknown as HTMLElement
     const secondRoot = { dataset: {} } as unknown as HTMLElement
     first.runtime.themes.apply(firstRoot, 'default')
@@ -254,7 +254,7 @@ describe('TemplatePackageProvider', () => {
       ...createTestTemplatePackage(),
       runtime: sharedRuntime,
     })])
-    expect(() => provider.require('test-package')).toThrow(/reused a runtime capability/)
+    expect(() => provider.require('test-package', '1.0.0')).toThrow(/reused a runtime capability/)
   })
 
   it('rejects duplicate and invalid package IDs', () => {
@@ -305,7 +305,7 @@ describe('TemplatePackageProvider', () => {
       }),
     ])
 
-    expect(provider.require('test-package').version).toBe(version)
+    expect(provider.require('test-package', version).version).toBe(version)
   })
 
   it('requires every registry component to have an agreeing editor descriptor', () => {
@@ -337,15 +337,17 @@ describe('TemplatePackageProvider', () => {
       templatePackage.editorComponents.get('content.hero')!.defaultProps = {
         heading: 'Build a memorable personal presence',
         eyebrow: 'Personal site',
+        tone: 'calm',
       }
     })
     expect(
       new TemplatePackageProvider([accepted])
-        .require('test-package')
+        .require('test-package', '1.0.0')
         .components.get('content.hero', 1)?.defaultProps,
     ).toEqual({
       eyebrow: 'Personal site',
       heading: 'Build a memorable personal presence',
+      tone: 'calm',
     })
 
     expect(
@@ -377,7 +379,7 @@ describe('TemplatePackageProvider', () => {
     const provider = new TemplatePackageProvider([
       createValuePackage(nullPrototypeDefaultProps('same'), { value: 'same' }),
     ])
-    const templatePackage = provider.require('value-package')
+    const templatePackage = provider.require('value-package', '1.0.0')
 
     expect(Object.getPrototypeOf(
       templatePackage.components.get('content.value', 1)!.defaultProps,
@@ -395,8 +397,8 @@ describe('TemplatePackageProvider', () => {
       ),
     ])
 
-    const first = provider.require('value-package')
-    const second = provider.require('value-package')
+    const first = provider.require('value-package', '1.0.0')
+    const second = provider.require('value-package', '1.0.0')
     const firstProps = first.components.get('content.value', 1)!.defaultProps
     const secondEditorProps = second.editorComponents.get(
       'content.value',
@@ -704,7 +706,7 @@ describe('TemplatePackageProvider', () => {
         maxLength: MAX_TEXT_FIELD_LENGTH,
         group: 'content',
         capability: 'content',
-        target: { type: 'UpdateProps', property: 'heading' },
+        target: { type: 'BindDataSource', property: 'heading', sourceId: 'profile' },
       }]
     })])).not.toThrow()
 
@@ -803,14 +805,32 @@ describe('TemplatePackageProvider', () => {
 
   it('returns independent inspector target metadata', () => {
     const provider = new TemplatePackageProvider([createTestTemplatePackage])
-    const first = provider.require('test-package')
-    const second = provider.require('test-package')
+    const first = provider.require('test-package', '1.0.0')
+    const second = provider.require('test-package', '1.0.0')
     const firstTarget = first.editorComponents.get('content.hero')!.inspector[0]!.target
     const secondTarget = second.editorComponents.get('content.hero')!.inspector[0]!.target
 
     expect(firstTarget).not.toBe(secondTarget)
     ;(firstTarget as Extract<typeof firstTarget, { type: 'UpdateProps' }>).property = 'changed'
     expect((secondTarget as Extract<typeof secondTarget, { type: 'UpdateProps' }>).property).toBe('heading')
+  })
+
+  it('rejects inspector property targets that drift from the component schema', () => {
+    expect(() => new TemplatePackageProvider([
+      createPackage((templatePackage) => {
+        templatePackage.editorComponents.get('content.hero')!.inspector[0]!.target = {
+          type: 'UpdateProps', property: 'missing',
+        }
+      }),
+    ])).toThrow('target property missing is absent from propertySchemas')
+
+    expect(() => new TemplatePackageProvider([
+      createPackage((templatePackage) => {
+        const field = templatePackage.editorComponents.get('content.hero')!.inspector[0]!
+        if (field.kind !== 'text') throw new Error('fixture field must be text')
+        field.maxLength = 12
+      }),
+    ])).toThrow('text field constraints do not match propertySchemas.heading')
   })
 
   it('rejects inherited inspector fields, targets, and select options', () => {
@@ -898,7 +918,7 @@ describe('TemplatePackageProvider', () => {
     const provider = new TemplatePackageProvider([createPackage((value) => {
       value.editorComponents.get('content.hero')!.inspector = [field]
     })])
-    const output = provider.require('test-package').editorComponents.get('content.hero')!.inspector[0]!
+    const output = provider.require('test-package', '1.0.0').editorComponents.get('content.hero')!.inspector[0]!
     expect(Object.getPrototypeOf(output)).toBe(Object.prototype)
     expect(Object.getPrototypeOf(output.target)).toBe(Object.prototype)
     expect(output.kind === 'select' && Object.getPrototypeOf(output.options[0]!)).toBe(Object.prototype)
@@ -939,7 +959,7 @@ describe('TemplatePackageProvider', () => {
         else if (location === 'target') fields[0]!.target = proxy as never
         else if (fields[1]!.kind === 'select') fields[1]!.options = [proxy as never]
       })])
-      const inspector = provider.require('test-package').editorComponents.get('content.hero')!.inspector
+      const inspector = provider.require('test-package', '1.0.0').editorComponents.get('content.hero')!.inspector
       const output = location === 'field'
         ? inspector[0]
         : location === 'target'
@@ -996,7 +1016,7 @@ describe('TemplatePackageProvider', () => {
     ;(source.catalog.themes[0]!.tokens as Record<string, string>).injected = 'Mutated'
     source.runtime.effects.resolve = () => { throw new Error('Mutated runtime') }
 
-    const stored = provider.require('test-package')
+    const stored = provider.require('test-package', '1.0.0')
     expect(stored.version).toBe('1.0.0')
     expect(stored.themeIds).toEqual(['default'])
     expect(stored.catalog.pages[0]!.title).toBe('Home')
@@ -1030,8 +1050,8 @@ describe('TemplatePackageProvider', () => {
     Object.defineProperty(source, 'catalog', { configurable: true, enumerable: true, get: throwingGetter })
     Object.defineProperty(source, Symbol('late-source-state'), { configurable: true, enumerable: true, get: throwingGetter })
 
-    const first = provider.require('test-package')
-    const second = provider.require('test-package')
+    const first = provider.require('test-package', '1.0.0')
+    const second = provider.require('test-package', '1.0.0')
     expect(first.version).toBe('1.0.0')
     expect(second.catalog.pages[0]!.title).toBe('Home')
     expect(first.runtime).not.toBe(second.runtime)
@@ -1041,7 +1061,7 @@ describe('TemplatePackageProvider', () => {
 
   it('defensively clones every mutable value returned by require', () => {
     const provider = new TemplatePackageProvider([createTestTemplatePackage])
-    const first = provider.require('test-package')
+    const first = provider.require('test-package', '1.0.0')
 
     first.version = '9.9.9'
     ;(first.themeIds as string[])[0] = 'mutated'
@@ -1059,7 +1079,7 @@ describe('TemplatePackageProvider', () => {
     first.catalog.pages[0]!.title = 'Mutated'
     ;(first.catalog.themes[0]!.tokens as Record<string, string>).injected = 'Mutated'
 
-    const second = provider.require('test-package')
+    const second = provider.require('test-package', '1.0.0')
     const secondHero = second.editorComponents.get('content.hero')!
     expect(second.version).toBe('1.0.0')
     expect(second.themeIds).toEqual(['default'])
@@ -1080,7 +1100,7 @@ describe('TemplatePackageProvider', () => {
   it('loads the deterministic preview component', async () => {
     const provider = new TemplatePackageProvider([createTestTemplatePackage])
     const preview = await provider
-      .require('test-package')
+      .require('test-package', '1.0.0')
       .editorComponents.get('content.hero')!
       .preview()
 

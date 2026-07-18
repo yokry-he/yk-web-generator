@@ -177,12 +177,15 @@ func (s *mySQLBuilderStore) GetDocument(ctx context.Context, id string, lock bui
 	if err := s.checkLock(lock); err != nil {
 		return builderapp.StoredDocument{}, err
 	}
-	query := `SELECT id,project_id,template_package_id,source_template_id,source_template_version_number,schema_version,revision,status,default_theme_id,global_settings_json,data_sources_json,asset_ids_json,created_by,updated_by,created_at,updated_at FROM yk_builder_documents WHERE id=?`
+	query := `SELECT id,project_id,template_package_id,template_package_version,source_template_id,source_template_version_number,schema_version,revision,status,default_theme_id,global_settings_json,data_sources_json,asset_ids_json,created_by,updated_by,created_at,updated_at FROM yk_builder_documents WHERE id=?`
 	if lock == builderapp.LockUpdate {
 		query += ` FOR UPDATE`
 	}
 	row, err := scanDocumentRow(s.exec.QueryRowContext(ctx, query, id))
 	if err != nil {
+		if errors.Is(err, builderapp.ErrValidation) {
+			return builderapp.StoredDocument{}, err
+		}
 		return builderapp.StoredDocument{}, mapQueryError("get builder document", err)
 	}
 	if lock == builderapp.LockUpdate {
@@ -300,11 +303,15 @@ type rowScanner interface{ Scan(...any) error }
 
 func scanDocumentRow(scanner rowScanner) (builderDocumentRow, error) {
 	var row builderDocumentRow
-	var sourceTemplateID, defaultThemeID, createdBy, updatedBy sql.NullString
+	var templatePackageVersion, sourceTemplateID, defaultThemeID, createdBy, updatedBy sql.NullString
 	var sourceVersion sql.NullInt64
-	if err := scanner.Scan(&row.id, &row.projectID, &row.templatePackageID, &sourceTemplateID, &sourceVersion, &row.schemaVersion, &row.revision, &row.status, &defaultThemeID, &row.globalSettingsJSON, &row.dataSourcesJSON, &row.assetIDsJSON, &createdBy, &updatedBy, &row.createdAt, &row.updatedAt); err != nil {
+	if err := scanner.Scan(&row.id, &row.projectID, &row.templatePackageID, &templatePackageVersion, &sourceTemplateID, &sourceVersion, &row.schemaVersion, &row.revision, &row.status, &defaultThemeID, &row.globalSettingsJSON, &row.dataSourcesJSON, &row.assetIDsJSON, &createdBy, &updatedBy, &row.createdAt, &row.updatedAt); err != nil {
 		return builderDocumentRow{}, err
 	}
+	if !templatePackageVersion.Valid || strings.TrimSpace(templatePackageVersion.String) == "" {
+		return builderDocumentRow{}, validationError("persistent builder document template package version is missing", nil)
+	}
+	row.templatePackageVersion = templatePackageVersion.String
 	row.sourceTemplateID = sourceTemplateID.String
 	row.defaultThemeID = defaultThemeID.String
 	row.createdBy = createdBy.String

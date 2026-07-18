@@ -331,7 +331,8 @@ function isBuilderDocument(value: unknown): value is BuilderDocument {
     !isRepositoryId(value.id) ||
     !isRepositoryId(value.projectId) ||
     !isNonEmptyString(value.templatePackageId) ||
-    value.schemaVersion !== 1 ||
+    !isNonEmptyString(value.templatePackageVersion) ||
+    value.schemaVersion !== 2 ||
     !isSafeRevision(value.revision) ||
     !isRecord(value.globalSettings) ||
     !isString(value.globalSettings.defaultThemeId) ||
@@ -386,6 +387,7 @@ function isTemplateSummary(value: unknown): boolean {
     !isRecord(value) ||
     !isRepositoryId(value.id) ||
     !isRepositoryId(value.templatePackageId) ||
+    !isNonEmptyString(value.templatePackageVersion) ||
     typeof value.kind !== 'string' ||
     !templateKinds.has(value.kind) ||
     typeof value.status !== 'string' ||
@@ -510,12 +512,12 @@ function isStoredTemplateVersionForDocument(
   sourceRevision: number,
 ): value is Omit<StoredTemplateVersion, 'requestId'> {
   if (!isRecord(value) || !hasOnlyKeys(value, [
-    'template', 'id', 'templateId', 'versionNumber', 'schemaVersion',
+    'template', 'id', 'templateId', 'templatePackageVersion', 'versionNumber', 'schemaVersion',
     'document', 'contentSha256', 'createdBy', 'createdAt',
   ], ['releaseNotes'])) return false
   if (!isTemplateSummary(value.template) || !isRecord(value.template)
     || !hasOnlyKeys(value.template, [
-      'id', 'templatePackageId', 'ownerId', 'kind', 'name', 'slug', 'status',
+      'id', 'templatePackageId', 'templatePackageVersion', 'ownerId', 'kind', 'name', 'slug', 'status',
       'currentVersionNumber', 'createdAt', 'updatedAt',
     ], ['description'])) return false
   return value.template.kind === 'personal'
@@ -524,13 +526,16 @@ function isStoredTemplateVersionForDocument(
     && isRepositoryId(value.id)
     && isRepositoryId(value.templateId)
     && value.templateId === value.template.id
+    && isNonEmptyString(value.templatePackageVersion)
+    && value.templatePackageVersion === value.template.templatePackageVersion
     && isPositiveSafeInteger(value.versionNumber)
     && value.template.currentVersionNumber === value.versionNumber
-    && value.schemaVersion === 1
+    && value.schemaVersion === 2
     && isBuilderDocument(value.document)
     && value.document.id === documentId
     && value.document.revision === sourceRevision
     && value.document.templatePackageId === value.template.templatePackageId
+    && value.document.templatePackageVersion === value.templatePackageVersion
     && typeof value.contentSha256 === 'string' && checksumPattern.test(value.contentSha256)
     && isOptionalString(value.releaseNotes)
     && value.createdBy === value.template.ownerId

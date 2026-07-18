@@ -54,6 +54,7 @@ function summary(overrides: Record<string, unknown> = {}) {
   return {
     id: 'btpl_official',
     templatePackageId: 'personal-site',
+    templatePackageVersion: '1.0.0',
     kind: 'official',
     name: '个人主页',
     slug: 'personal-home',

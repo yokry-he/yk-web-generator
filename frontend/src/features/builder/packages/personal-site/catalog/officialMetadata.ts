@@ -118,6 +118,7 @@ export function getTrustedOfficialTemplateViewMetadata(
   const metadata = byId.get(template.id)
   if (metadata === undefined ||
     template.templatePackageId !== metadata.packageId ||
+    template.templatePackageVersion !== metadata.packageVersion ||
     template.kind !== 'official' ||
     template.status !== 'published' ||
     template.ownerId !== undefined ||

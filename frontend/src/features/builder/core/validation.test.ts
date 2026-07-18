@@ -560,7 +560,7 @@ describe('validateBuilderDocument', () => {
 
   it('reports unsupported schema versions as validation data', () => {
     const document = createBuilderFixture()
-    ;(document as { schemaVersion: number }).schemaVersion = 2
+    ;(document as { schemaVersion: number }).schemaVersion = 3
 
     expectError(document, 'schema_version_unsupported', 'schemaVersion')
   })

@@ -6,11 +6,13 @@ import { NModal } from 'naive-ui'
 
 import { BuilderApiError, type BuilderApiClient, type TemplateSummary } from '../api/types'
 import StartTemplateDialog from './StartTemplateDialog.vue'
+import type { StartTemplateCustomization } from './StartTemplateDialog.vue'
 
 function template(id = 'btpl_start'): TemplateSummary {
   return {
     id,
     templatePackageId: 'personal-site',
+    templatePackageVersion: '1.0.0',
     kind: 'official',
     name: '个人主页',
     slug: 'personal-home',
@@ -35,6 +37,7 @@ function mountDialog(options: {
   selectedTemplate?: TemplateSummary
   sessionIdentity?: number
   returnFocus?: HTMLElement
+  customization?: StartTemplateCustomization
   replaceRoute?: (destination: 'edit' | 'projects', documentId: string) => void | Promise<void>
 } = {}) {
   const cloneTemplate = options.cloneTemplate ?? vi.fn(async () => cloneResult())
@@ -46,6 +49,7 @@ function mountDialog(options: {
     props: {
       show: true,
       template: options.selectedTemplate ?? template(),
+      customization: options.customization,
       cloneTemplate,
       replaceRoute,
       createOperationKey: () => keys[keyIndex++] ?? keys.at(-1)!,
@@ -72,6 +76,25 @@ afterEach(() => {
 })
 
 describe('StartTemplateDialog', () => {
+  it('includes the trusted default preset and theme in the frozen clone request', async () => {
+    const customization: StartTemplateCustomization = {
+      presets: [{ id: 'design-engineer', name: '设计工程师' }],
+      themes: [{ id: 'lavender-glass', name: 'Lavender Glass' }],
+      defaultPresetId: 'design-engineer',
+      defaultThemeId: 'lavender-glass',
+    }
+    const { wrapper, cloneTemplate } = mountDialog({ customization })
+    await wrapper.get('input').setValue('定制主页')
+    await button(wrapper, '创建并编辑').trigger('click')
+    await flushPromises()
+    expect(cloneTemplate).toHaveBeenCalledWith('btpl_start', {
+      versionNumber: 3,
+      projectName: '定制主页',
+      presetId: 'design-engineer',
+      themeId: 'lavender-glass',
+    }, 'clone-key-1')
+  })
+
   it('clones once, disables both destinations while pending, and replaces the editor route', async () => {
     let resolveClone!: (value: ReturnType<typeof cloneResult>) => void
     const cloneTemplate = vi.fn(() => new Promise<ReturnType<typeof cloneResult>>((resolve) => { resolveClone = resolve }))

@@ -101,7 +101,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("outdated deployment detail: %w", storage.ErrMigrationTargetNotApplied)
 			},
-			wantError: "Builder persistence requires applied migration 003",
+			wantError: "Builder persistence requires applied migration 004",
 		},
 		{
 			name: "schema outdated",
@@ -114,7 +114,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("unsafe table detail: %w", storage.ErrMigrationSchemaMismatch)
 			},
-			wantError: "Builder persistence migration 003 verification failed",
+			wantError: "Builder persistence migration 004 verification failed",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -343,19 +343,22 @@ func TestBuilderPersistenceAuthenticationAndPermissionFailures(t *testing.T) {
 
 func TestBuilderProductionRegistryProviderIsIndependentAndRejectsUnknownPackages(t *testing.T) {
 	provider := personalSiteRegistryProvider{}
-	first, err := provider.RegistryFor("personal-site")
+	first, err := provider.RegistryFor("personal-site", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := provider.RegistryFor("personal-site")
+	second, err := provider.RegistryFor("personal-site", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first == second || len(first.List()) == 0 || len(first.List()) != len(second.List()) {
 		t.Fatalf("provider registries are not independent: first=%p second=%p", first, second)
 	}
-	if _, err := provider.RegistryFor("unknown"); !errors.Is(err, builderapp.ErrTemplatePackageUnsupported) {
+	if _, err := provider.RegistryFor("unknown", "1.0.0"); !errors.Is(err, builderapp.ErrTemplatePackageUnsupported) {
 		t.Fatalf("unknown package error=%v", err)
+	}
+	if _, err := provider.RegistryFor("personal-site", "9.9.9"); !errors.Is(err, builderapp.ErrTemplatePackageUnsupported) {
+		t.Fatalf("unknown package version error=%v", err)
 	}
 }
 
@@ -399,7 +402,12 @@ func TestBuilderMutationFlowsThroughServerIntoPlatformAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	document := builder.FixtureDocument()
-	body, err := json.Marshal(builderapi.CreateDocumentRequest{ProjectID: store.project.ID, TemplatePackageID: "personal-site", InitialDocument: &document})
+	body, err := json.Marshal(builderapi.CreateDocumentRequest{
+		ProjectID:              store.project.ID,
+		TemplatePackageID:      "personal-site",
+		TemplatePackageVersion: "1.0.0",
+		InitialDocument:        &document,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -585,10 +593,10 @@ func TestPrivateDeploymentMigrationUsesVersionedRunner(t *testing.T) {
 	if response.Code != http.StatusOK || !called {
 		t.Fatalf("expected runner success, code=%d called=%v body=%s", response.Code, called, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"version":"003"`) {
-		t.Fatalf("expected 003 response, got %s", response.Body.String())
+	if !strings.Contains(response.Body.String(), `"version":"004"`) {
+		t.Fatalf("expected 004 response, got %s", response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/003_builder_creation_receipts.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":1`) {
+	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/004_builder_package_versions.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":3`) {
 		t.Fatalf("expected latest migration response metadata, got %s", response.Body.String())
 	}
 	if !strings.Contains(response.Body.String(), `"seedStatements":42`) {

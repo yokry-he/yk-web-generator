@@ -314,7 +314,7 @@ describe('migrateBuilderDocument', () => {
     const input = createBuilderFixture()
     const output = migrateBuilderDocument(input, components)
 
-    expect(CURRENT_SCHEMA_VERSION).toBe(1)
+    expect(CURRENT_SCHEMA_VERSION).toBe(2)
     expect(output).toEqual(input)
     expect(output).not.toBe(input)
     expect(output.pages).not.toBe(input.pages)

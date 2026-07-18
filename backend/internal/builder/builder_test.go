@@ -163,7 +163,7 @@ func TestStructuredPersistenceModelsRejectUnknownExactCaseFields(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var payload map[string]any
-			if err := json.Unmarshal(canonicalDocumentV1, &payload); err != nil {
+			if err := json.Unmarshal(canonicalDocumentFixture, &payload); err != nil {
 				t.Fatal(err)
 			}
 			tc.mutate(payload)
@@ -182,7 +182,7 @@ func TestStructuredPersistenceModelsRejectUnknownExactCaseFields(t *testing.T) {
 
 func TestDynamicRecordKeysRemainLegalUnderStrictModelDecoding(t *testing.T) {
 	var payload map[string]any
-	if err := json.Unmarshal(canonicalDocumentV1, &payload); err != nil {
+	if err := json.Unmarshal(canonicalDocumentFixture, &payload); err != nil {
 		t.Fatal(err)
 	}
 	payload["dataSources"].(map[string]any)["custom-source"] = map[string]any{"providerSpecific": map[string]any{"freeForm": true}}
@@ -210,7 +210,7 @@ func TestDynamicRecordKeysRemainLegalUnderStrictModelDecoding(t *testing.T) {
 
 func TestCanonicalFixtureDecoderRejectsTamperedUnknownField(t *testing.T) {
 	var payload map[string]any
-	if err := json.Unmarshal(canonicalDocumentV1, &payload); err != nil {
+	if err := json.Unmarshal(canonicalDocumentFixture, &payload); err != nil {
 		t.Fatal(err)
 	}
 	payload["rogue"] = true

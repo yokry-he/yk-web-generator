@@ -7,13 +7,13 @@ import type { BuilderDocument } from './types'
 import type { BuilderCommand } from './commands'
 import { validateBuilderDocument } from './validation'
 
-describe('builder v1 shared contract', () => {
+describe('builder current shared contract', () => {
   it('loads the canonical JSON as a valid, statically typed document', () => {
     const fixture = createBuilderFixture()
 
     expectTypeOf(fixture).toEqualTypeOf<BuilderDocument>()
     expect(fixture).toEqual(canonicalDocument)
-    expect(fixture.schemaVersion).toBe(1)
+    expect(fixture.schemaVersion).toBe(2)
     expect(fixture.pages.length).toBeGreaterThan(0)
     expect(validateBuilderDocument(fixture, createFixtureRegistry())).toEqual([])
   })

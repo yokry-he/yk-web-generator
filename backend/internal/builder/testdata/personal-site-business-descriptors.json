@@ -110,7 +110,7 @@
     ],
     "slots": {},
     "defaultProps": {
-      "avatar": "/personal-site/assets/profile-placeholder.svg",
+      "avatar": "/personal-site/v1/assets/profile-portrait.svg",
       "avatarAlt": "Portrait of Lin Chen",
       "name": "Lin Chen",
       "role": "Design engineer",
@@ -593,7 +593,7 @@
         "to": "/projects"
       },
       "heading": "Designing useful systems",
-      "image": "/personal-site/assets/gallery-prototype.svg",
+      "image": "/personal-site/v1/assets/hero-editorial.svg",
       "imageAlt": "Interface prototype arranged on a blue canvas",
       "summary": "A focused introduction to a body of work."
     },
@@ -662,7 +662,7 @@
         "to": "/about"
       },
       "heading": "Clear thinking, carefully made",
-      "image": "/personal-site/assets/gallery-systems-map.svg",
+      "image": "/personal-site/v1/assets/hero-split.svg",
       "imageAlt": "Connected modules forming a systems map",
       "summary": "Introduce the work beside a strong visual."
     },
@@ -728,7 +728,7 @@
     "defaultProps": {
       "heading": "Spatial work, accessible first",
       "hotspots": [],
-      "poster": "/personal-site/assets/gallery-systems-map.svg",
+      "poster": "/personal-site/v1/assets/hero-scene.svg",
       "posterAlt": "Layered spatial grid with connected project markers",
       "summary": "A poster remains visible before any optional scene loads."
     },

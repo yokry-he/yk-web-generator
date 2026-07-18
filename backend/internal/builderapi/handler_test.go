@@ -16,6 +16,8 @@ import (
 	"yk-web-generator/backend/internal/builderapp"
 )
 
+const testTemplatePackageVersion = "1.0.0"
+
 type fakeService struct {
 	calls          []string
 	errByCall      map[string]error
@@ -49,11 +51,11 @@ func newFakeService() *fakeService {
 		Revision      uint64            `json:"revision"`
 		PageRevisions map[string]uint64 `json:"pageRevisions"`
 	}{Document: document, Revision: 0, PageRevisions: result.PageRevisions})
-	version := builderapp.StoredVersion{VersionSummary: builderapp.VersionSummary{ID: "bver_api", DocumentID: document.ID, VersionNumber: 1, SourceRevision: 0, SchemaVersion: 1, ContentSHA256: checksum(documentJSON), CreatedBy: "actor_api", CreatedAt: now}, DocumentJSON: documentJSON}
-	templateSummary := builderapp.TemplateSummary{ID: "btpl_api", TemplatePackageID: "personal-site", Kind: builderapp.TemplateOfficial, Name: "API", Slug: "api", Status: builderapp.TemplatePublished, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}
+	version := builderapp.StoredVersion{VersionSummary: builderapp.VersionSummary{ID: "bver_api", DocumentID: document.ID, VersionNumber: 1, SourceRevision: 0, SchemaVersion: builder.BuilderSchemaVersion, ContentSHA256: checksum(documentJSON), CreatedBy: "actor_api", CreatedAt: now}, DocumentJSON: documentJSON}
+	templateSummary := builderapp.TemplateSummary{ID: "btpl_api", TemplatePackageID: "personal-site", TemplatePackageVersion: testTemplatePackageVersion, Kind: builderapp.TemplateOfficial, Name: "API", Slug: "api", Status: builderapp.TemplatePublished, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}
 	savedSummary := templateSummary
 	savedSummary.Kind, savedSummary.Status, savedSummary.OwnerID = builderapp.TemplatePersonal, builderapp.TemplateDraft, "actor_api"
-	template := builderapp.StoredTemplateVersion{Template: savedSummary, ID: "btplv_api", TemplateID: savedSummary.ID, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: documentJSON, ContentSHA256: checksum(documentJSON), CreatedBy: "actor_api", CreatedAt: now}
+	template := builderapp.StoredTemplateVersion{Template: savedSummary, ID: "btplv_api", TemplateID: savedSummary.ID, TemplatePackageVersion: testTemplatePackageVersion, VersionNumber: 1, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: documentJSON, ContentSHA256: checksum(documentJSON), CreatedBy: "actor_api", CreatedAt: now}
 	return &fakeService{errByCall: map[string]error{}, document: result, command: builderapp.CommandBatchResult{Document: document, Revision: 0, PageRevisions: result.PageRevisions, Response: builderapp.ResponseRecord{Outcome: builderapp.ResponseSucceeded, ETag: result.ETag, JSON: commandJSON}}, version: version, versions: builderapp.VersionPage{Versions: []builderapp.VersionSummary{version.VersionSummary}, NextCursor: "next"}, template: template, templates: builderapp.TemplatePage{Templates: []builderapp.TemplateSummary{templateSummary}, NextCursor: "templates-next"}, clone: builderapp.CloneTemplateResult{Project: builderapp.StoredProject{ID: "project_clone", Name: "Clone", StackJSON: json.RawMessage(`{"frontend":"vue","language":"typescript"}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), Status: "draft", CreatedBy: "actor_api", CreatedAt: now, UpdatedAt: now}, Document: builderapp.DocumentResult{Document: cloneDocumentForProject(document, "project_clone"), Revision: 0, PageRevisions: result.PageRevisions, ETag: result.ETag}}}
 }
 
@@ -331,10 +333,10 @@ func TestAllRouteOutputsRejectCrossResourceMirrors(t *testing.T) {
 		headers                  map[string]string
 		mutate                   func(*fakeService)
 	}{
-		{name: "create project mirror", method: http.MethodPost, path: "/api/builder/documents", body: `{"projectId":"project_api","templatePackageId":"personal-site","templateId":"btpl_api","templateVersion":1}`, mutate: func(service *fakeService) { service.document.Document.ProjectID = "project_other" }},
-		{name: "create template package mirror", method: http.MethodPost, path: "/api/builder/documents", body: `{"projectId":"project_api","templatePackageId":"personal-site","templateId":"btpl_api","templateVersion":1}`, mutate: func(service *fakeService) { service.document.Document.TemplatePackageID = "other-package" }},
-		{name: "create schema envelope", method: http.MethodPost, path: "/api/builder/documents", body: `{"projectId":"project_api","templatePackageId":"personal-site","templateId":"btpl_api","templateVersion":1}`, mutate: func(service *fakeService) { service.document.Document.SchemaVersion = 0 }},
-		{name: "create future schema envelope", method: http.MethodPost, path: "/api/builder/documents", body: `{"projectId":"project_api","templatePackageId":"personal-site","templateId":"btpl_api","templateVersion":1}`, mutate: func(service *fakeService) { service.document.Document.SchemaVersion = builder.CurrentSchemaVersion + 1 }},
+		{name: "create project mirror", method: http.MethodPost, path: "/api/builder/documents", body: `{"projectId":"project_api","templatePackageId":"personal-site","templatePackageVersion":"1.0.0","templateId":"btpl_api","templateVersion":1}`, mutate: func(service *fakeService) { service.document.Document.ProjectID = "project_other" }},
+		{name: "create template package mirror", method: http.MethodPost, path: "/api/builder/documents", body: `{"projectId":"project_api","templatePackageId":"personal-site","templatePackageVersion":"1.0.0","templateId":"btpl_api","templateVersion":1}`, mutate: func(service *fakeService) { service.document.Document.TemplatePackageID = "other-package" }},
+		{name: "create schema envelope", method: http.MethodPost, path: "/api/builder/documents", body: `{"projectId":"project_api","templatePackageId":"personal-site","templatePackageVersion":"1.0.0","templateId":"btpl_api","templateVersion":1}`, mutate: func(service *fakeService) { service.document.Document.SchemaVersion = 0 }},
+		{name: "create future schema envelope", method: http.MethodPost, path: "/api/builder/documents", body: `{"projectId":"project_api","templatePackageId":"personal-site","templatePackageVersion":"1.0.0","templateId":"btpl_api","templateVersion":1}`, mutate: func(service *fakeService) { service.document.Document.SchemaVersion = builder.CurrentSchemaVersion + 1 }},
 		{name: "create version document", method: http.MethodPost, path: "/api/builder/documents/bdoc_api/versions", body: `{"baseRevision":0}`, headers: map[string]string{"If-Match": `"builder-bdoc_api-r0"`}, mutate: func(service *fakeService) { service.version.DocumentID = "bdoc_other" }},
 		{name: "list version document", method: http.MethodGet, path: "/api/builder/documents/bdoc_api/versions", mutate: func(service *fakeService) { service.versions.Versions[0].DocumentID = "bdoc_other" }},
 		{name: "list version limit", method: http.MethodGet, path: "/api/builder/documents/bdoc_api/versions?limit=1", mutate: func(service *fakeService) {
@@ -427,7 +429,7 @@ func TestExactRoutesMethodsDTOsFiltersAndActorSource(t *testing.T) {
 		status                         int
 		headers                        map[string]string
 	}{
-		{name: "create document", method: http.MethodPost, path: "/api/builder/documents", body: fmt.Sprintf(`{"projectId":"project_api","templatePackageId":"personal-site","initialDocument":%s}`, initial), call: "createDocument", status: http.StatusCreated},
+		{name: "create document", method: http.MethodPost, path: "/api/builder/documents", body: fmt.Sprintf(`{"projectId":"project_api","templatePackageId":"personal-site","templatePackageVersion":"1.0.0","initialDocument":%s}`, initial), call: "createDocument", status: http.StatusCreated},
 		{name: "get document", method: http.MethodGet, path: "/api/builder/documents/bdoc_api", call: "getDocument", status: http.StatusOK},
 		{name: "commands", method: http.MethodPost, path: "/api/builder/documents/bdoc_api/commands", body: fmt.Sprintf(`{"baseRevision":0,"clientSessionId":"client-1","commands":%s}`, commands), headers: map[string]string{"Idempotency-Key": "route-key", "If-Match": `"builder-bdoc_api-r0"`}, call: "commands", status: http.StatusOK},
 		{name: "create version", method: http.MethodPost, path: "/api/builder/documents/bdoc_api/versions", body: `{"label":"v1","description":"snapshot","baseRevision":0}`, headers: map[string]string{"If-Match": `"builder-bdoc_api-r0"`}, call: "createVersion", status: http.StatusCreated},
@@ -452,7 +454,7 @@ func TestExactRoutesMethodsDTOsFiltersAndActorSource(t *testing.T) {
 			if route.call == "listTemplates" && (service.lastFilter.Kind != builderapp.TemplateOfficial || service.lastFilter.Status != builderapp.TemplatePublished || service.lastFilter.TemplatePackageID != "personal-site" || service.lastFilter.Page.Limit != 20 || service.lastFilter.Page.Cursor != "opaque") {
 				t.Fatalf("template filter=%#v", service.lastFilter)
 			}
-			if route.call == "createDocument" && (service.lastCreate.ProjectID != "project_api" || service.lastCreate.TemplatePackageID != "personal-site" || service.lastCreate.InitialDocument == nil || service.lastCreate.TemplateID != "") {
+			if route.call == "createDocument" && (service.lastCreate.ProjectID != "project_api" || service.lastCreate.TemplatePackageID != "personal-site" || service.lastCreate.TemplatePackageVersion != testTemplatePackageVersion || service.lastCreate.InitialDocument == nil || service.lastCreate.TemplateID != "") {
 				t.Fatalf("create request=%#v", service.lastCreate)
 			}
 			if route.call == "commands" && (service.lastCommand.DocumentID != "bdoc_api" || service.lastCommand.BaseRevision != 0 || service.lastCommand.IdempotencyKey != "route-key" || service.lastCommand.ClientSessionID != "client-1") {
@@ -518,7 +520,7 @@ func TestRequestValidationAndTemplateFiltersFailClosed(t *testing.T) {
 			body := test.body
 			if body == "create-source-xor" {
 				document, _ := json.Marshal(builder.FixtureDocument())
-				body = fmt.Sprintf(`{"projectId":"project_api","templatePackageId":"personal-site","templateId":"btpl_api","templateVersion":1,"initialDocument":%s}`, document)
+				body = fmt.Sprintf(`{"projectId":"project_api","templatePackageId":"personal-site","templatePackageVersion":"1.0.0","templateId":"btpl_api","templateVersion":1,"initialDocument":%s}`, document)
 			}
 			headers := authorizedHeaders()
 			for key, value := range test.headers {

@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -19,14 +21,15 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"yk-web-generator/backend/internal/builder"
+	"yk-web-generator/backend/internal/builderapi"
 	"yk-web-generator/backend/internal/builderapp"
 	"yk-web-generator/backend/internal/personalsite"
 )
 
 type fixtureRegistryProvider struct{}
 
-func (fixtureRegistryProvider) RegistryFor(packageID string) (*builder.Registry, error) {
-	if packageID != "personal-site" {
+func (fixtureRegistryProvider) RegistryFor(packageID, packageVersion string) (*builder.Registry, error) {
+	if packageID != "personal-site" || packageVersion != "1.0.0" {
 		return nil, builderapp.ErrTemplatePackageUnsupported
 	}
 	return builder.FixtureRegistry(), nil
@@ -34,8 +37,8 @@ func (fixtureRegistryProvider) RegistryFor(packageID string) (*builder.Registry,
 
 type personalSiteIntegrationRegistryProvider struct{}
 
-func (personalSiteIntegrationRegistryProvider) RegistryFor(packageID string) (*builder.Registry, error) {
-	if packageID != "personal-site" {
+func (personalSiteIntegrationRegistryProvider) RegistryFor(packageID, packageVersion string) (*builder.Registry, error) {
+	if packageID != "personal-site" || packageVersion != "1.0.0" {
 		return nil, builderapp.ErrTemplatePackageUnsupported
 	}
 	return builder.PersonalSiteRegistry(), nil
@@ -43,7 +46,7 @@ func (personalSiteIntegrationRegistryProvider) RegistryFor(packageID string) (*b
 
 type rejectingRegistryProvider struct{}
 
-func (rejectingRegistryProvider) RegistryFor(string) (*builder.Registry, error) {
+func (rejectingRegistryProvider) RegistryFor(string, string) (*builder.Registry, error) {
 	return nil, errors.New("registry access is forbidden while reading immutable raw snapshots")
 }
 
@@ -242,7 +245,7 @@ func builderIntegrationDB(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	runner := MigrationRunner{DB: db, Migrations: DefaultMigrations(), Now: func() time.Time { return time.Now().UTC() }}
-	if err := runner.Up(t.Context(), "003"); err != nil {
+	if err := runner.Up(t.Context(), "004"); err != nil {
 		t.Fatalf("apply builder migrations: %v", err)
 	}
 	if err := cleanBuilderIntegrationRows(t.Context(), db); err != nil {
@@ -370,6 +373,108 @@ func TestMySQLOfficialTemplateSyncPackageVersionOnlyIsZeroWrite(t *testing.T) {
 	if err != nil || len(result.Unchanged) != 6 || len(result.Updated) != 0 || len(result.Rejected) != 0 || !reflect.DeepEqual(before, after) {
 		t.Fatalf("result=%#v rowsChanged=%v err=%v", result, !reflect.DeepEqual(before, after), err)
 	}
+}
+
+func TestMySQLOfficialTemplateSyncAdvancesRealContentToV2AndAPIReportsCurrent(t *testing.T) {
+	db := builderIntegrationDB(t)
+	catalog, err := personalsite.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	transactions := NewMySQLTransactions(db, personalSiteIntegrationRegistryProvider{}, builderapp.DefaultLimits())
+	firstSync, err := builderapp.NewOfficialTemplateSynchronizer(transactions, integrationClock{time.Date(2026, 7, 18, 6, 0, 0, 0, time.UTC)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, syncErr := firstSync.Sync(t.Context(), catalog, builderapp.OfficialSyncOptions{}); syncErr != nil || len(result.Created) != len(catalog.Templates) || len(result.Rejected) != 0 {
+		t.Fatalf("seed official v1 result=%#v err=%v", result, syncErr)
+	}
+
+	changed := catalog
+	changed.Templates = append([]personalsite.Template(nil), catalog.Templates...)
+	documentJSON, err := json.Marshal(changed.Templates[0].Document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(documentJSON, &changed.Templates[0].Document); err != nil {
+		t.Fatal(err)
+	}
+	changed.Templates[0].TemplateVersion = 2
+	if !changeFirstOfficialHeroHeading(changed.Templates[0].Document.Pages[0].Root) {
+		t.Fatal("official fixture has no editable hero heading")
+	}
+	secondSync, err := builderapp.NewOfficialTemplateSynchronizer(transactions, integrationClock{time.Date(2026, 7, 18, 6, 1, 0, 0, time.UTC)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := secondSync.Sync(t.Context(), changed, builderapp.OfficialSyncOptions{})
+	if err != nil || len(result.Updated) != 1 || result.Updated[0] != changed.Templates[0].ID || len(result.Unchanged) != len(changed.Templates)-1 || len(result.Rejected) != 0 {
+		t.Fatalf("official real-content v2 result=%#v err=%v", result, err)
+	}
+	current, err := transactions.ReadStore().GetTemplateVersion(t.Context(), changed.Templates[0].ID, nil)
+	if err != nil || current.VersionNumber != 2 || current.Template.CurrentVersionNumber == nil || *current.Template.CurrentVersionNumber != 2 || current.TemplatePackageVersion != "1.0.0" {
+		t.Fatalf("stored current official version=%#v err=%v", current, err)
+	}
+
+	service, err := builderapp.NewService(transactions, integrationClock{time.Date(2026, 7, 18, 6, 2, 0, 0, time.UTC)}, &integrationIDGenerator{}, personalSiteIntegrationRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := builderapi.NewHandler(builderapi.Config{
+		Service: service,
+		Authenticate: func(request *http.Request) (builderapp.Actor, bool) {
+			return builderapp.NewActor("api_gate_actor", []string{"builder.read"}), request.Header.Get("Authorization") == "Bearer gate"
+		},
+		Limits:       builderapp.DefaultLimits(),
+		NewRequestID: func() (string, error) { return "req_mysql84_gate", nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/builder/templates?kind=official&status=published&templatePackageId=personal-site&limit=20", nil)
+	request.Header.Set("Authorization", "Bearer gate")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("list official templates API status=%d body=%s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Templates []struct {
+			ID                     string  `json:"id"`
+			TemplatePackageVersion string  `json:"templatePackageVersion"`
+			CurrentVersionNumber   *uint64 `json:"currentVersionNumber"`
+		} `json:"templates"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode template API response: %v", err)
+	}
+	found := false
+	for _, template := range payload.Templates {
+		if template.ID == changed.Templates[0].ID {
+			found = template.TemplatePackageVersion == "1.0.0" && template.CurrentVersionNumber != nil && *template.CurrentVersionNumber == 2
+		}
+	}
+	if !found {
+		t.Fatalf("API did not expose official current v2 with exact package version: %#v", payload.Templates)
+	}
+}
+
+func changeFirstOfficialHeroHeading(node *builder.Node) bool {
+	if node == nil {
+		return false
+	}
+	if heading, ok := node.Props["heading"].(string); ok && heading != "" {
+		node.Props["heading"] = heading + " — v2"
+		return true
+	}
+	for _, slot := range node.Children {
+		for _, child := range slot {
+			if changeFirstOfficialHeroHeading(child) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func TestMySQLOfficialTemplateSyncRejectsMetadataDriftWithoutRepair(t *testing.T) {
@@ -521,8 +626,8 @@ func TestMySQLBuilderServiceClonesTemplatePagesForTwoProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := uint64(1)
-	template := builderapp.StoredTemplate{TemplateSummary: builderapp.TemplateSummary{ID: "template_clone_service", TemplatePackageID: "personal-site", Kind: builderapp.TemplateOfficial, Name: "Clone", Slug: "clone-service", Status: builderapp.TemplatePublished, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}}
-	version := builderapp.StoredTemplateVersion{Template: template.TemplateSummary, ID: "template_clone_service_v1", TemplateID: template.ID, VersionNumber: current, SchemaVersion: document.SchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotDigest(payload), CreatedBy: "admin", CreatedAt: now}
+	template := builderapp.StoredTemplate{TemplateSummary: builderapp.TemplateSummary{ID: "template_clone_service", TemplatePackageID: "personal-site", TemplatePackageVersion: "1.0.0", Kind: builderapp.TemplateOfficial, Name: "Clone", Slug: "clone-service", Status: builderapp.TemplatePublished, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}}
+	version := builderapp.StoredTemplateVersion{Template: template.TemplateSummary, ID: "template_clone_service_v1", TemplateID: template.ID, TemplatePackageVersion: "1.0.0", VersionNumber: current, SchemaVersion: document.SchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotDigest(payload), CreatedBy: "admin", CreatedAt: now}
 	projects := []builderapp.StoredProject{
 		{ID: "project_template_clone_1", Name: "Clone one", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), Status: "draft", CreatedBy: "actor-1", CreatedAt: now, UpdatedAt: now},
 		{ID: "project_template_clone_2", Name: "Clone two", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), Status: "draft", CreatedBy: "actor-1", CreatedAt: now, UpdatedAt: now},
@@ -541,11 +646,11 @@ func TestMySQLBuilderServiceClonesTemplatePagesForTwoProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := service.CreateDocument(t.Context(), builderapp.NewActor("actor-1", nil), builderapp.CreateDocumentRequest{ProjectID: projects[0].ID, TemplatePackageID: "personal-site", TemplateID: template.ID, TemplateVersion: &current})
+	first, err := service.CreateDocument(t.Context(), builderapp.NewActor("actor-1", nil), builderapp.CreateDocumentRequest{ProjectID: projects[0].ID, TemplatePackageID: "personal-site", TemplatePackageVersion: "1.0.0", TemplateID: template.ID, TemplateVersion: &current})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := service.CreateDocument(t.Context(), builderapp.NewActor("actor-1", nil), builderapp.CreateDocumentRequest{ProjectID: projects[1].ID, TemplatePackageID: "personal-site", TemplateID: template.ID, TemplateVersion: &current})
+	second, err := service.CreateDocument(t.Context(), builderapp.NewActor("actor-1", nil), builderapp.CreateDocumentRequest{ProjectID: projects[1].ID, TemplatePackageID: "personal-site", TemplatePackageVersion: "1.0.0", TemplateID: template.ID, TemplateVersion: &current})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -582,8 +687,8 @@ func TestMySQLBuilderTemplateAuthorizationLockOrdering(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := uint64(1)
-	template := builderapp.StoredTemplate{TemplateSummary: builderapp.TemplateSummary{ID: "template_auth_lock", TemplatePackageID: "personal-site", Kind: builderapp.TemplateOfficial, Name: "Lock", Slug: "auth-lock", Status: builderapp.TemplatePublished, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}}
-	version := builderapp.StoredTemplateVersion{Template: template.TemplateSummary, ID: "template_auth_lock_v1", TemplateID: template.ID, VersionNumber: current, SchemaVersion: document.SchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotDigest(payload), CreatedBy: "admin", CreatedAt: now}
+	template := builderapp.StoredTemplate{TemplateSummary: builderapp.TemplateSummary{ID: "template_auth_lock", TemplatePackageID: "personal-site", TemplatePackageVersion: "1.0.0", Kind: builderapp.TemplateOfficial, Name: "Lock", Slug: "auth-lock", Status: builderapp.TemplatePublished, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}}
+	version := builderapp.StoredTemplateVersion{Template: template.TemplateSummary, ID: "template_auth_lock_v1", TemplateID: template.ID, TemplatePackageVersion: "1.0.0", VersionNumber: current, SchemaVersion: document.SchemaVersion, DocumentJSON: payload, ContentSHA256: snapshotDigest(payload), CreatedBy: "admin", CreatedAt: now}
 	project := builderapp.StoredProject{ID: "project_template_auth_lock", Name: "Auth lock", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), Status: "draft", CreatedBy: "actor-1", CreatedAt: now, UpdatedAt: now}
 	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
 		if err := store.CreateProject(t.Context(), project); err != nil {
@@ -604,7 +709,7 @@ func TestMySQLBuilderTemplateAuthorizationLockOrdering(t *testing.T) {
 	}
 	createDone := make(chan error, 1)
 	go func() {
-		_, err := service.CreateDocument(context.Background(), builderapp.NewActor("actor-1", nil), builderapp.CreateDocumentRequest{ProjectID: project.ID, TemplatePackageID: "personal-site", TemplateID: template.ID, TemplateVersion: &current})
+		_, err := service.CreateDocument(context.Background(), builderapp.NewActor("actor-1", nil), builderapp.CreateDocumentRequest{ProjectID: project.ID, TemplatePackageID: "personal-site", TemplatePackageVersion: "1.0.0", TemplateID: template.ID, TemplateVersion: &current})
 		createDone <- err
 	}()
 	<-reached
@@ -1324,8 +1429,8 @@ func TestMySQLBuilderRepositoryMapsRouteAndTemplateVersionDuplicates(t *testing.
 
 	snapshot, _ := json.Marshal(builder.FixtureDocument())
 	current := uint64(1)
-	template := builderapp.StoredTemplate{TemplateSummary: builderapp.TemplateSummary{ID: "tpl_unique", TemplatePackageID: "personal-site", OwnerID: "user_test", Kind: builderapp.TemplatePersonal, Name: "Unique", Slug: "unique", Status: builderapp.TemplateDraft, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}}
-	version := builderapp.StoredTemplateVersion{Template: template.TemplateSummary, ID: "tplver_unique", TemplateID: template.ID, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: snapshot, ContentSHA256: snapshotDigest(snapshot), CreatedAt: now}
+	template := builderapp.StoredTemplate{TemplateSummary: builderapp.TemplateSummary{ID: "tpl_unique", TemplatePackageID: "personal-site", TemplatePackageVersion: "1.0.0", OwnerID: "user_test", Kind: builderapp.TemplatePersonal, Name: "Unique", Slug: "unique", Status: builderapp.TemplateDraft, CurrentVersionNumber: &current, CreatedAt: now, UpdatedAt: now}}
+	version := builderapp.StoredTemplateVersion{Template: template.TemplateSummary, ID: "tplver_unique", TemplateID: template.ID, TemplatePackageVersion: "1.0.0", VersionNumber: 1, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: snapshot, ContentSHA256: snapshotDigest(snapshot), CreatedAt: now}
 	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error { return store.CreateTemplateVersion(t.Context(), template, version) }); err != nil {
 		t.Fatal(err)
 	}
@@ -1920,9 +2025,9 @@ func TestMySQLBuilderRepositoryTemplatesAppendAndProtectIdentity(t *testing.T) {
 		return payload
 	}
 	current1 := uint64(1)
-	summary1 := builderapp.TemplateSummary{ID: "template_append", TemplatePackageID: "personal-site", Kind: builderapp.TemplateOfficial, Name: "Template", Slug: "stable", Status: builderapp.TemplateDraft, CurrentVersionNumber: &current1, CreatedAt: now, UpdatedAt: now}
+	summary1 := builderapp.TemplateSummary{ID: "template_append", TemplatePackageID: "personal-site", TemplatePackageVersion: "1.0.0", Kind: builderapp.TemplateOfficial, Name: "Template", Slug: "stable", Status: builderapp.TemplateDraft, CurrentVersionNumber: &current1, CreatedAt: now, UpdatedAt: now}
 	snapshot1 := makeSnapshot(0)
-	version1 := builderapp.StoredTemplateVersion{Template: summary1, ID: "template_version_1", TemplateID: summary1.ID, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: snapshot1, ContentSHA256: snapshotDigest(snapshot1), CreatedAt: now}
+	version1 := builderapp.StoredTemplateVersion{Template: summary1, ID: "template_version_1", TemplateID: summary1.ID, TemplatePackageVersion: "1.0.0", VersionNumber: 1, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: snapshot1, ContentSHA256: snapshotDigest(snapshot1), CreatedAt: now}
 	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
 		return store.CreateTemplateVersion(t.Context(), builderapp.StoredTemplate{TemplateSummary: summary1}, version1)
 	}); err != nil {
@@ -1932,7 +2037,7 @@ func TestMySQLBuilderRepositoryTemplatesAppendAndProtectIdentity(t *testing.T) {
 	summary2 := summary1
 	summary2.Name, summary2.Status, summary2.CurrentVersionNumber, summary2.UpdatedAt = "Template v2", builderapp.TemplatePublished, &current2, now.Add(time.Second)
 	snapshot2 := makeSnapshot(1)
-	version2 := builderapp.StoredTemplateVersion{Template: summary2, ID: "template_version_2", TemplateID: summary2.ID, VersionNumber: 2, SchemaVersion: 1, DocumentJSON: snapshot2, ContentSHA256: snapshotDigest(snapshot2), CreatedAt: now.Add(time.Second)}
+	version2 := builderapp.StoredTemplateVersion{Template: summary2, ID: "template_version_2", TemplateID: summary2.ID, TemplatePackageVersion: "1.0.0", VersionNumber: 2, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: snapshot2, ContentSHA256: snapshotDigest(snapshot2), CreatedAt: now.Add(time.Second)}
 	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
 		return store.CreateTemplateVersion(t.Context(), builderapp.StoredTemplate{TemplateSummary: summary2}, version2)
 	}); err != nil {
@@ -1941,7 +2046,7 @@ func TestMySQLBuilderRepositoryTemplatesAppendAndProtectIdentity(t *testing.T) {
 	otherCurrent := uint64(1)
 	otherSummary := summary1
 	otherSummary.ID, otherSummary.Name, otherSummary.Slug, otherSummary.Status, otherSummary.CurrentVersionNumber = "template_other", "Other", "other", builderapp.TemplatePublished, &otherCurrent
-	otherVersion := builderapp.StoredTemplateVersion{Template: otherSummary, ID: "template_other_version_1", TemplateID: otherSummary.ID, VersionNumber: 1, SchemaVersion: 1, DocumentJSON: snapshot1, ContentSHA256: snapshotDigest(snapshot1), CreatedAt: now}
+	otherVersion := builderapp.StoredTemplateVersion{Template: otherSummary, ID: "template_other_version_1", TemplateID: otherSummary.ID, TemplatePackageVersion: "1.0.0", VersionNumber: 1, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: snapshot1, ContentSHA256: snapshotDigest(snapshot1), CreatedAt: now}
 	if err := transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
 		return store.CreateTemplateVersion(t.Context(), builderapp.StoredTemplate{TemplateSummary: otherSummary}, otherVersion)
 	}); err != nil {
@@ -1993,7 +2098,7 @@ func TestMySQLBuilderRepositoryTemplatesAppendAndProtectIdentity(t *testing.T) {
 	}
 	document3.TemplatePackageID = mutated.TemplatePackageID
 	snapshot3, _ = json.Marshal(document3)
-	version3 := builderapp.StoredTemplateVersion{Template: mutated, ID: "template_version_3", TemplateID: mutated.ID, VersionNumber: 3, SchemaVersion: 1, DocumentJSON: snapshot3, ContentSHA256: snapshotDigest(snapshot3), CreatedAt: now.Add(2 * time.Second)}
+	version3 := builderapp.StoredTemplateVersion{Template: mutated, ID: "template_version_3", TemplateID: mutated.ID, TemplatePackageVersion: mutated.TemplatePackageVersion, VersionNumber: 3, SchemaVersion: builder.BuilderSchemaVersion, DocumentJSON: snapshot3, ContentSHA256: snapshotDigest(snapshot3), CreatedAt: now.Add(2 * time.Second)}
 	err = transactions.WithinTransaction(t.Context(), func(store builderapp.Store) error {
 		return store.CreateTemplateVersion(t.Context(), builderapp.StoredTemplate{TemplateSummary: mutated}, version3)
 	})

@@ -64,6 +64,43 @@ func TestBuilderCreationReceiptMigrationContract(t *testing.T) {
 	}
 }
 
+func TestBuilderPackageVersionMigrationContract(t *testing.T) {
+	migration := BuilderPackageVersionMigration()
+	assertMigrationFileMatches(t, migration.UpPath, migration.UpSQL)
+	assertMigrationFileMatches(t, migration.DownPath, migration.DownSQL)
+	if migration.Version != "004" || migration.Name != "builder_package_versions" {
+		t.Fatalf("unexpected package version migration identity: %#v", migration)
+	}
+	if len(migration.Tables) != 3 {
+		t.Fatalf("expected three altered table contracts, got %d", len(migration.Tables))
+	}
+	for _, required := range []string{
+		"ALTER TABLE yk_builder_documents ADD COLUMN template_package_version",
+		"ALTER TABLE yk_builder_templates ADD COLUMN template_package_version",
+		"ALTER TABLE yk_builder_template_versions ADD COLUMN template_package_version",
+		"UPDATE yk_builder_documents SET template_package_version = '1.0.0' WHERE template_package_id = 'personal-site'",
+		"UPDATE yk_builder_templates SET template_package_version = '1.0.0' WHERE template_package_id = 'personal-site'",
+		"UPDATE yk_builder_template_versions v JOIN yk_builder_templates t ON t.id = v.template_id",
+	} {
+		if !strings.Contains(migration.UpSQL, required) {
+			t.Errorf("004 up SQL is missing %q", required)
+		}
+	}
+	if strings.Contains(migration.UpSQL, "template_package_version VARCHAR(64) NOT NULL") {
+		t.Fatal("004 must leave unknown legacy packages NULL so the application can fail closed")
+	}
+	for _, required := range []string{
+		"ALTER TABLE yk_builder_template_versions DROP COLUMN template_package_version",
+		"ALTER TABLE yk_builder_templates DROP COLUMN template_package_version",
+		"ALTER TABLE yk_builder_documents DROP COLUMN template_package_version",
+		"DELETE FROM yk_schema_migrations WHERE version = '004'",
+	} {
+		if !strings.Contains(migration.DownSQL, required) {
+			t.Errorf("004 down SQL is missing %q", required)
+		}
+	}
+}
+
 func TestBuilderMigrationReturnsIndependentSchemaMetadata(t *testing.T) {
 	first := BuilderPersistenceMigration()
 	first.Tables[0].Columns[0].Name = "mutated"
