@@ -108,8 +108,8 @@ deployments/mysql/003_builder_creation_receipts.up.sql
 deployments/mysql/003_builder_creation_receipts.down.sql
 deployments/mysql/004_builder_package_versions.up.sql
 deployments/mysql/004_builder_package_versions.down.sql
-deployments/mysql/005_authentication_persistence.up.sql
-deployments/mysql/005_authentication_persistence.down.sql
+deployments/mysql/005_authentication_and_login_branding.up.sql
+deployments/mysql/005_authentication_and_login_branding.down.sql
 ```
 
 后端执行的 schema 由 `internal/generator/asset_schema.go`、`builder_schema.go`、`builder_creation_receipt_schema.go` 和 `builder_package_version_schema.go` 的静态契约生成；测试锁定生成 SQL 与 `deployments/mysql` 审计副本逐字一致，禁止只修改其中一份。

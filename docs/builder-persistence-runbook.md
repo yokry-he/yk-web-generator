@@ -26,7 +26,7 @@ Phase 2 当前包含持久化 repository、应用服务、HTTP API、乐观并�
 - `002_builder_persistence`：Builder 持久化与媒体资产元数据，共 8 张表。
 - `003_builder_creation_receipts`：创建型操作的跨项目幂等租约与终态响应，共 1 张表；不修改 001/002 对象。
 - `004_builder_package_versions`：为文档、模板目录和不可变模板版本增加精确 package version；仅对可证明的 personal-site 历史行回填 `1.0.0`，未知包保持 NULL 并由应用失败关闭。
-- `005_authentication_persistence`：新增 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表，并在账号、会话与媒体表增加 23 个认证列及配套索引/CHECK。
+- `005_authentication_and_login_branding`（`deployments/mysql/005_authentication_and_login_branding.up.sql`、`deployments/mysql/005_authentication_and_login_branding.down.sql`）：新增 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表，并在账号、会话与媒体表增加 23 个认证列及配套索引/CHECK。
 - `yk_schema_migrations`：迁移 ledger，保存版本、名称、up/down checksum、耗时和应用时间。
 
 | 表 | 职责 | 关键约束 |

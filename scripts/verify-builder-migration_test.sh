@@ -66,6 +66,11 @@ assert_contains "${MIGRATION_RUNBOOK}" "migrate recovery-plan"
 assert_contains "${MIGRATION_RUNBOOK}" "23 个认证列"
 assert_contains "${MIGRATION_RUNBOOK}" "部分完成的 005/004"
 assert_contains "${MIGRATION_RUNBOOK}" "MySQL 8.4"
+for migration_doc in "${BACKEND_README}" "${MIGRATION_RUNBOOK}"; do
+  assert_contains "${migration_doc}" "deployments/mysql/005_authentication_and_login_branding.up.sql"
+  assert_contains "${migration_doc}" "deployments/mysql/005_authentication_and_login_branding.down.sql"
+  assert_not_contains "${migration_doc}" "005_authentication_persistence"
+done
 
 FAKE_BIN="${TEMP_DIR}/bin"
 mkdir -p "${FAKE_BIN}"
