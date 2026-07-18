@@ -83,6 +83,10 @@ printf '%s ' "$@" >>"${VERIFY_EVENT_LOG}"
 printf '\n' >>"${VERIFY_EVENT_LOG}"
 if [[ " $* " == *" recovery-plan "* ]]; then
   case "${VERIFY_SCENARIO:-success}" in
+    recovery_ledger_drift)
+      echo "migration_checksum_mismatch: recovery ledger integrity drift" >&2
+      exit 46
+      ;;
     recovery_unowned_005|recovery_last_unowned_005|recovery_unowned_004|recovery_last_unowned_004)
       echo "migration_schema_mismatch: foreign recovery object" >&2
       exit 46
@@ -655,6 +659,25 @@ set -e
 [[ "${RECOVERY_STATUS}" -ne 0 ]] || fail "recovery with authentication business rows unexpectedly succeeded"
 assert_contains "${RECOVERY_OUTPUT}" "non-synthetic authentication or Builder rows"
 assert_contains "${RECOVERY_EVENTS}" "phase=recovery_table_exists_yk_auth_identities"
+assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
+
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery_ledger_drift" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-latest >"${RECOVERY_OUTPUT}" 2>&1
+RECOVERY_STATUS=$?
+set -e
+[[ "${RECOVERY_STATUS}" -ne 0 ]] || fail "recovery with ledger integrity drift unexpectedly succeeded"
+assert_contains "${RECOVERY_OUTPUT}" "migration_checksum_mismatch"
+assert_contains "${RECOVERY_EVENTS}" "migrate recovery-plan"
+assert_no_recovery_mutation "${RECOVERY_EVENTS}"
 assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
 
 : >"${RECOVERY_OUTPUT}"

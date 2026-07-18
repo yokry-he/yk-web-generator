@@ -34,6 +34,13 @@ func (r *MigrationRunner) RecoveryPlan(ctx context.Context) (states []MigrationR
 		return nil, err
 	}
 	err = r.withLock(ctx, func(conn migrationConnection) error {
+		applied, loadErr := loadAppliedLedger(ctx, conn)
+		if loadErr != nil {
+			return loadErr
+		}
+		if validateErr := validateAppliedChecksums(catalog, applied, true); validateErr != nil {
+			return validateErr
+		}
 		var planErr error
 		states, planErr = recoverySchemaPlan(ctx, conn, catalog)
 		return planErr

@@ -6,12 +6,14 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"yk-web-generator/backend/internal/generator"
 )
 
 func TestMigrationRunnerRecoveryPlanIsReadOnly(t *testing.T) {
-	steps := append([]dbStep{acquireStep()}, schemaVerificationSteps(recoveryTestTables(t))...)
+	steps := []dbStep{acquireStep(), ledgerStep(canonicalRecoveryLedgerRows())}
+	steps = append(steps, schemaVerificationSteps(recoveryTestTables(t))...)
 	steps = append(steps, releaseStep())
 	runner, fake := newScriptedMigrationRunner(t, steps)
 	states, err := runner.RecoveryPlan(context.Background())
@@ -23,10 +25,53 @@ func TestMigrationRunnerRecoveryPlanIsReadOnly(t *testing.T) {
 		if call.kind == "exec" {
 			t.Fatalf("read-only recovery plan executed mutation: %s", call.query)
 		}
-		if !strings.Contains(call.query, "information_schema.") && !strings.Contains(call.query, "SELECT DATABASE()") && !strings.Contains(call.query, "GET_LOCK") && !strings.Contains(call.query, "RELEASE_LOCK") {
+		if !strings.Contains(call.query, "information_schema.") && !strings.Contains(call.query, "SELECT DATABASE()") && !strings.Contains(call.query, "SELECT version, name, checksum") && !strings.Contains(call.query, "GET_LOCK") && !strings.Contains(call.query, "RELEASE_LOCK") {
 			t.Fatalf("recovery plan issued unexpected query: %s", call.query)
 		}
 	}
+}
+
+func TestMigrationRunnerRecoveryPlanRejectsLedgerIntegrityDriftBeforeSchemaInspection(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		edit func([][]driver.Value)
+	}{
+		{"004_name", func(rows [][]driver.Value) { rows[3][1] = "foreign_004" }},
+		{"005_name", func(rows [][]driver.Value) { rows[4][1] = "foreign_005" }},
+		{"004_up_checksum", func(rows [][]driver.Value) { rows[3][2] = strings.Repeat("a", 64) }},
+		{"005_up_checksum", func(rows [][]driver.Value) { rows[4][2] = strings.Repeat("b", 64) }},
+		{"004_down_checksum", func(rows [][]driver.Value) { rows[3][3] = strings.Repeat("c", 64) }},
+		{"005_down_checksum", func(rows [][]driver.Value) { rows[4][3] = strings.Repeat("d", 64) }},
+		{"unknown_applied_version", func(rows [][]driver.Value) {
+			rows[4][0], rows[4][1] = "999", "foreign_migration"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ledger := cloneDriverRows(canonicalRecoveryLedgerRows())
+			test.edit(ledger)
+			steps := []dbStep{acquireStep(), ledgerStep(ledger), releaseStep()}
+			runner, fake := newScriptedMigrationRunner(t, steps)
+			states, err := runner.RecoveryPlan(t.Context())
+			if states != nil || !errors.Is(err, ErrMigrationChecksumMismatch) {
+				t.Fatalf("states=%+v err=%v, want fail-closed ledger mismatch", states, err)
+			}
+			fake.assertDone(t)
+			for _, call := range fake.calls {
+				if call.kind == "exec" || strings.Contains(call.query, "information_schema.") || strings.Contains(call.query, "SELECT DATABASE()") {
+					t.Fatalf("ledger drift reached schema inspection or mutation: %s", call.query)
+				}
+			}
+		})
+	}
+}
+
+func canonicalRecoveryLedgerRows() [][]driver.Value {
+	migrations := DefaultMigrations()
+	rows := make([][]driver.Value, 0, len(migrations))
+	for index, migration := range migrations {
+		rows = append(rows, []driver.Value{migration.Version, migration.Name, migration.Checksum, checksum(migration.DownSQL), time.Unix(int64(index+1), 0), int64(index + 1)})
+	}
+	return rows
 }
 
 func TestRecoverySchemaPlanReturnsEveryCanonical005And004Object(t *testing.T) {
