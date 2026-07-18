@@ -19,7 +19,7 @@ import type {
   TemplateOption,
   WriteProjectResponse,
 } from '../types'
-import { authSession } from '../features/auth/session'
+import { apiPathSegment, authSession } from '../features/auth/session'
 import type { ApplicationRequestSource } from '../features/auth/session'
 
 async function request<T>(source: ApplicationRequestSource, url: string, init?: RequestInit): Promise<T> {
@@ -55,28 +55,28 @@ export function useApi(source: ApplicationRequestSource = authSession) {
     getAuditEvents: () => request<AuditEvent[]>(source, '/api/audit-events'),
     getStacks: () => request<StackCatalog>(source, '/api/stacks'),
     getProjects: () => request<ProjectRecord[]>(source, '/api/projects'),
-    getProjectBlueprint: (projectId: string) => request<Blueprint>(source, `/api/projects/${projectId}/blueprint`),
-    getProjectArtifacts: (projectId: string) => request<ProjectArtifactsResponse>(source, `/api/projects/${projectId}/artifacts`),
+    getProjectBlueprint: (projectId: string) => request<Blueprint>(source, `/api/projects/${apiPathSegment(projectId)}/blueprint`),
+    getProjectArtifacts: (projectId: string) => request<ProjectArtifactsResponse>(source, `/api/projects/${apiPathSegment(projectId)}/artifacts`),
     startProjectPreview: (projectId: string) =>
-      request<PreviewSession>(source, `/api/projects/${projectId}/preview`, {
+      request<PreviewSession>(source, `/api/projects/${apiPathSegment(projectId)}/preview`, {
         method: 'POST',
       }),
     stopPreview: (sessionId: string) =>
-      request<PreviewSession>(source, `/api/preview-sessions/${sessionId}/stop`, {
+      request<PreviewSession>(source, `/api/preview-sessions/${apiPathSegment(sessionId)}/stop`, {
         method: 'POST',
       }),
     getDeployTargets: () => request<DeployTarget[]>(source, '/api/deploy-targets'),
     getDeploymentRuns: () => request<DeploymentRun[]>(source, '/api/deployment-runs'),
     deployProject: (projectId: string, targetId: string) =>
-      request<DeploymentRun>(source, `/api/projects/${projectId}/deployments`, {
+      request<DeploymentRun>(source, `/api/projects/${apiPathSegment(projectId)}/deployments`, {
         method: 'POST',
         body: JSON.stringify({ targetId }),
       }),
     stopDeployment: (runId: string) =>
-      request<DeploymentRun>(source, `/api/deployment-runs/${runId}/stop`, {
+      request<DeploymentRun>(source, `/api/deployment-runs/${apiPathSegment(runId)}/stop`, {
         method: 'POST',
       }),
-    getJobLogs: (jobId: string) => requestText(source, `/api/jobs/${jobId}/logs`),
+    getJobLogs: (jobId: string) => requestText(source, `/api/jobs/${apiPathSegment(jobId)}/logs`),
     getTemplateFamilies: () => request<TemplateFamily[]>(source, '/api/template-families'),
     getTemplates: () => request<TemplateOption[]>(source, '/api/templates'),
     getIndustryPacks: () => request<IndustryPack[]>(source, '/api/industry-packs'),

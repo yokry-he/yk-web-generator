@@ -23,20 +23,32 @@ const DEFAULT_AUTH_TIMEOUT_MS = 8_000
 const MIN_AUTH_TIMEOUT_MS = 100
 const MAX_AUTH_TIMEOUT_MS = 30_000
 const APPLICATION_URL_BASE = 'http://yk-application.invalid'
-const encodedDotSegmentPattern = /(?:^|\/)\%2e(?:\%2e)?(?:\/|\%2f|$)/i
-const encodedPathSeparatorPattern = /\%(?:2f|5c)/i
+const applicationAPIPathPattern = /^\/api(?:\/[A-Za-z0-9_-]+)+$/
+const apiPathSegmentPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+
+/** Matches the shared backend VARCHAR(64) repository identity contract. */
+export function apiPathSegment(value: string): string {
+  if (typeof value !== 'string' || !apiPathSegmentPattern.test(value)) {
+    throw new TypeError('Value must be a valid API path segment.')
+  }
+  return value
+}
 
 function isApplicationAPIPath(input: unknown): input is string {
-  if (typeof input !== 'string' || !input.startsWith('/') || input.startsWith('//') || input.includes('\\')) {
+  if (typeof input !== 'string' || input.includes('#')) {
     return false
   }
+  const queryIndex = input.indexOf('?')
+  const rawPathname = queryIndex === -1 ? input : input.slice(0, queryIndex)
+  // Validate the wire pathname before URL normalization. A strict segment
+  // alphabet rejects dot segments and every raw, encoded, or repeatedly
+  // encoded separator without trying to out-decode the browser and server.
+  if (!applicationAPIPathPattern.test(rawPathname)) return false
   try {
     const url = new URL(input, APPLICATION_URL_BASE)
     return url.origin === APPLICATION_URL_BASE &&
       url.username === '' && url.password === '' && url.hash === '' &&
-      url.pathname.startsWith('/api/') &&
-      !encodedDotSegmentPattern.test(url.pathname) &&
-      !encodedPathSeparatorPattern.test(url.pathname)
+      url.pathname === rawPathname && url.pathname.startsWith('/api/')
   } catch {
     return false
   }

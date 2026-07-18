@@ -341,7 +341,13 @@ describe('in-memory authentication session', () => {
     'https://evil.test/api/projects',
     '/projects',
     '/api/../admin',
+    '/api/projects/../admin',
     '/api/%2e%2e/admin',
+    '/api/projects/%2e%2e/admin',
+    '/api/projects/%2E%2e/admin',
+    '/api/projects/%252e%252e/admin',
+    '/api/projects/%252fadmin',
+    '/api/projects/%255cadmin',
     '/api/%2E%2E%2Fadmin',
     '/api/a%2f..%2fadmin',
     '/api/a%5c..%5cadmin',
@@ -366,5 +372,14 @@ describe('in-memory authentication session', () => {
     expect(init?.method).toBe('PATCH')
     expect(new Headers(init?.headers).get('X-Trace-ID')).toBe('trace-1')
     expect(new Headers(init?.headers).get('X-CSRF-Token')).toBe('csrf-secret')
+  })
+
+  it('allows encoded opaque values only in the query string', async () => {
+    const fetcher = vi.fn().mockResolvedValue(jsonResponse({ ok: true }))
+    const source = createAuthSessionSource({ fetcher })
+    const path = '/api/builder/templates?cursor=opaque%2Fvalue%252e'
+
+    await source.request(path)
+    expect(fetcher).toHaveBeenCalledWith(path, expect.anything())
   })
 })
