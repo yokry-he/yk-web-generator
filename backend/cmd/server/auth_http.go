@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net"
 	"net/http"
@@ -44,6 +45,8 @@ type AuthHTTPConfig struct {
 	LegacyExchangeDeadline time.Time
 	LegacyAuthenticate     func(string) (string, bool)
 	LegacyRevoke           func(string) bool
+	LegacyCleanupTimeout   time.Duration
+	SecurityEvent          func(string)
 }
 
 type AuthHTTP struct {
@@ -81,7 +84,7 @@ func (h *AuthHTTP) AuthorizeApplicationRequest(ctx context.Context, token, csrf 
 }
 
 func (h *AuthHTTP) applicationSessionConfig() applicationSessionConfig {
-	return applicationSessionConfig{Authorizer: h, CookieName: h.config.CookieName, SameOrigin: h.strictSameOrigin}
+	return applicationSessionConfig{Authorizer: h, CookieName: h.config.CookieName, SameOrigin: h.strictSameOrigin, PublicOrigin: strings.TrimSpace(h.config.PublicOrigin)}
 }
 
 func NewAuthHTTP(service authService, config AuthHTTPConfig) (*AuthHTTP, error) {
@@ -122,6 +125,15 @@ func NewAuthHTTP(service authService, config AuthHTTPConfig) (*AuthHTTP, error) 
 	if config.LegacyExchangeEnabled && (config.LegacyExchangeDeadline.IsZero() || config.LegacyAuthenticate == nil || config.LegacyRevoke == nil) {
 		return nil, errors.New("legacy exchange requires a deadline and legacy session callbacks")
 	}
+	if config.LegacyCleanupTimeout <= 0 {
+		config.LegacyCleanupTimeout = 3 * time.Second
+	}
+	if config.LegacyCleanupTimeout < 100*time.Millisecond || config.LegacyCleanupTimeout > 10*time.Second {
+		return nil, errors.New("legacy exchange cleanup timeout must be between 100ms and 10s")
+	}
+	if config.SecurityEvent == nil {
+		config.SecurityEvent = func(event string) { slog.Error("authentication security event", "event", event) }
+	}
 	return &AuthHTTP{service: service, config: config, publicOrigin: publicOrigin, ipLimiter: newHTTPAttemptLimiter(config.LoginIPCapacity, config.LoginIPWindow, config.Now), trustedProxies: trustedProxies}, nil
 }
 
@@ -146,6 +158,10 @@ type legacySessionExchanger interface {
 	ExchangeLegacySession(context.Context, string) (authn.IssuedSession, error)
 }
 
+type issuedSessionRevoker interface {
+	RevokeIssuedSession(context.Context, string, string) error
+}
+
 func (h *AuthHTTP) Exchange(w http.ResponseWriter, r *http.Request) {
 	if !h.strictSameOrigin(r) {
 		writeError(w, http.StatusForbidden, "csrf_rejected", "Request authenticity could not be verified.")
@@ -155,7 +171,8 @@ func (h *AuthHTTP) Exchange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusGone, "legacy_exchange_disabled", "The legacy session exchange window is closed.")
 		return
 	}
-	if len(r.CookiesNamed(h.config.CookieName)) != 0 || len(r.Header.Values("Authorization")) != 1 {
+	_, cookieCount, _ := exactSessionCookie(r, h.config.CookieName)
+	if cookieCount != 0 || len(r.Header.Values("Authorization")) != 1 {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "A valid legacy session is required.")
 		return
 	}
@@ -186,9 +203,19 @@ func (h *AuthHTTP) Exchange(w http.ResponseWriter, r *http.Request) {
 	// Revocation happens only after the persistent transaction succeeds. The
 	// legacy service owns atomic one-time validation; a second exchange fails.
 	if !h.config.LegacyRevoke(legacyToken) {
-		// Cross-store exchange cannot be one database transaction. Compensate the
-		// just-created Cookie session when the legacy owner cannot revoke its token.
-		_ = h.service.Logout(r.Context(), issued.SessionToken, issued.Session.CSRFToken)
+		// Cross-store exchange cannot be one database transaction. Use a bounded,
+		// request-independent cleanup context so client cancellation cannot leave
+		// the just-created Cookie session active.
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), h.config.LegacyCleanupTimeout)
+		revoker, ok := h.service.(issuedSessionRevoker)
+		cleanupErr := errors.New("issued session cleanup is not configured")
+		if ok {
+			cleanupErr = revoker.RevokeIssuedSession(cleanupCtx, issued.SessionToken, "legacy_exchange_compensation")
+		}
+		cancel()
+		if cleanupErr != nil {
+			h.config.SecurityEvent("legacy_exchange_cleanup_failed")
+		}
 		writeError(w, http.StatusInternalServerError, "authentication_failed", "Authentication could not be completed.")
 		return
 	}
@@ -265,12 +292,12 @@ func (h *AuthHTTP) Password(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHTTP) Session(w http.ResponseWriter, r *http.Request) {
-	cookie, err := r.Cookie(h.config.CookieName)
-	if err != nil || cookie.Value == "" {
+	sessionToken, _, ok := exactSessionCookie(r, h.config.CookieName)
+	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication is required.")
 		return
 	}
-	issued, err := h.service.Authenticate(r.Context(), cookie.Value)
+	issued, err := h.service.Authenticate(r.Context(), sessionToken)
 	if errors.Is(err, authn.ErrUnauthorized) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication is required.")
 		return
@@ -290,12 +317,12 @@ func (h *AuthHTTP) Logout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "csrf_rejected", "Request authenticity could not be verified.")
 		return
 	}
-	cookie, err := r.Cookie(h.config.CookieName)
-	if err != nil || cookie.Value == "" {
+	sessionToken, _, ok := exactSessionCookie(r, h.config.CookieName)
+	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication is required.")
 		return
 	}
-	if err := h.service.Logout(r.Context(), cookie.Value, r.Header.Get("X-CSRF-Token")); err != nil {
+	if err := h.service.Logout(r.Context(), sessionToken, r.Header.Get("X-CSRF-Token")); err != nil {
 		if errors.Is(err, authn.ErrCSRFRejected) {
 			writeError(w, http.StatusForbidden, "csrf_rejected", "Request authenticity could not be verified.")
 			return
@@ -309,6 +336,19 @@ func (h *AuthHTTP) Logout(w http.ResponseWriter, r *http.Request) {
 	}
 	h.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "signed_out"})
+}
+
+// exactSessionCookie rejects ambiguous or empty Cookie credentials. count is
+// returned separately so the exchange endpoint can require exactly zero.
+func exactSessionCookie(r *http.Request, name string) (value string, count int, ok bool) {
+	if r == nil || strings.TrimSpace(name) == "" {
+		return "", 0, false
+	}
+	cookies := r.CookiesNamed(name)
+	if len(cookies) != 1 || strings.TrimSpace(cookies[0].Value) == "" {
+		return "", len(cookies), false
+	}
+	return cookies[0].Value, 1, true
 }
 
 func decodePasswordLoginJSON(w http.ResponseWriter, r *http.Request, target *passwordLoginRequest) (returnErr error) {

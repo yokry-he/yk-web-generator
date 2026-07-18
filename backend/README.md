@@ -81,7 +81,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`：MySQL 连接配置。
 - `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有最新 005 已应用且 `verify --to 005` 成功后才可设为 `true`。
 - `AUTH_ALLOW_INSECURE_LOOPBACK`：默认不启用，认证 Cookie 始终设置 `Secure`；仅本机 HTTP 开发且请求主机明确为 `localhost` 或 loopback IP 时可设为 `true`。生产环境禁止启用。
-- `AUTH_PUBLIC_ORIGIN`：反向代理部署时显式配置浏览器可见的绝对 `http/https` origin（不得含路径、查询、用户信息）；直连部署可留空并使用实际 TLS 与 Host。
+- `AUTH_PUBLIC_ORIGIN`：反向代理或独立前端开发服务部署时显式配置浏览器可见的唯一绝对 `http/https` origin（不得含路径、查询、用户信息）。该值同时用于严格 CSRF 与 credentialed CORS；响应不会使用 `*`。直连同源部署可留空并使用实际 TLS 与 Host。
 - `AUTH_TRUSTED_PROXY_CIDRS`：以逗号分隔、允许提供 `X-Forwarded-For` 的反向代理网段（例如 `10.20.0.0/16,2001:db8:1234::/48`）。仅当直连对端位于受信网段时才解析转发链，并从右向左选择首个不受信地址；直连部署留空，生产环境不得配置全网段。
 - `AUTH_LEGACY_EXCHANGE_ENABLED`：默认 `false`。仅在旧 Bearer 会话迁移窗口中临时设为 `true`；可立即改回 `false` 紧急关闭交换入口。
 - `AUTH_LEGACY_EXCHANGE_DEADLINE`：交换开启时必填的 RFC3339 截止时间。超过该时间后 `POST /api/auth/exchange` 返回 410；完成迁移后应同时清空截止时间并关闭开关。
@@ -93,7 +93,8 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 
 - 健康检查：`GET /api/health`
 - 平台登录：持久化 Cookie 会话使用 `GET /api/auth/config`、`POST /api/auth/password`（兼容别名为 `/api/login`）、`GET /api/auth/session` 和 `POST /api/auth/logout`。旧 `/api/auth/login`、`/api/auth/me` 不再签发或接受 Bearer；迁移窗口内只允许旧 Bearer 调用一次性 `POST /api/auth/exchange` 换取 HttpOnly Cookie。Cookie 状态变更必须携带 `X-CSRF-Token`，并通过 `AUTH_PUBLIC_ORIGIN` 或当前 Host 的同源校验。
-- 默认鉴权：当前只公开健康检查、已实现的认证 bootstrap、精确的 Google/GitHub OAuth callback 以及公开品牌 hash 资产；尚未实现的 OTP、密码重置和 OAuth start 仍按私有路由处理。所有其他 API 和未知路径均先验证 Cookie。Bearer 出现在任何非 exchange 路由都会被拒绝；业务 handler 只从 typed request context 读取 actor。
+- 默认鉴权：当前只公开健康检查、已实现的认证 bootstrap，以及为 Task 9/10 预留的精确 Google/GitHub OAuth callback 和公开品牌 hash 资产路径；预留形状在对应 handler 注册前返回 404。尚未实现的 OTP、密码重置和 OAuth start 仍按私有路由处理。所有其他 API 和未知路径均先验证 Cookie。Bearer 出现在任何非 exchange 路由都会被拒绝；业务 handler 只从 typed request context 读取 actor。
+- 持久化关闭：业务请求无 Cookie 返回 401；携带 Cookie 但认证 resolver 不可用返回 503。当前前端仍保留旧 Bearer 调用的部分在 Task 5 完成前与此后端不兼容，会得到 401；不得为过渡恢复 Bearer 业务入口。
 - 平台治理：`GET /api/users`、`GET /api/roles`、`GET /api/audit-events`
 - 模板目录：`GET /api/template-families`、`GET /api/templates`、`GET /api/templates/{id}/versions`
 - 私有化资产：`GET /api/private-deployment/schema`、`POST /api/private-deployment/migrate`

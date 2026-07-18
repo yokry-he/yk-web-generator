@@ -159,6 +159,20 @@ func TestApplicationSessionMiddlewareEnforcesOriginAndCSRFFirstOnMutations(t *te
 	}
 }
 
+func TestApplicationSessionMiddlewareRejectsDuplicateSessionCookiesBeforeAuthorization(t *testing.T) {
+	stub := &middlewareAuthorizerStub{}
+	nextCalled := false
+	handler := requireApplicationSession(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { nextCalled = true }), applicationSessionConfig{Authorizer: stub, CookieName: authSessionCookieName, SameOrigin: func(*http.Request) bool { return true }})
+	request := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
+	request.AddCookie(&http.Cookie{Name: authSessionCookieName, Value: "one"})
+	request.AddCookie(&http.Cookie{Name: authSessionCookieName, Value: "two"})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized || stub.calls != 0 || nextCalled {
+		t.Fatalf("status=%d authorizer=%d next=%v", response.Code, stub.calls, nextCalled)
+	}
+}
+
 func TestApplicationSessionMiddlewarePublicRoutesNeverSelectAuthorizationIdentity(t *testing.T) {
 	stub := &middlewareAuthorizerStub{}
 	handler := requireApplicationSession(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), applicationSessionConfig{Authorizer: stub, CookieName: authSessionCookieName, SameOrigin: func(*http.Request) bool { return true }})
@@ -177,5 +191,25 @@ func TestApplicationSessionMiddlewarePublicRoutesNeverSelectAuthorizationIdentit
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusNoContent || stub.calls != 0 {
 		t.Fatalf("code=%d authorizer calls=%d", response.Code, stub.calls)
+	}
+}
+
+func TestPublicHTTPHeadersCannotInjectAnApplicationActor(t *testing.T) {
+	stub := &middlewareAuthorizerStub{}
+	nextCalled := false
+	handler := requireApplicationSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nextCalled = true
+		if _, ok := authn.ApplicationActorFromContext(r.Context()); ok {
+			t.Fatal("HTTP headers injected an application actor")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}), applicationSessionConfig{Authorizer: stub, CookieName: authSessionCookieName, SameOrigin: func(*http.Request) bool { return true }})
+	request := httptest.NewRequest(http.MethodGet, "/api/auth/config", nil)
+	request.Header.Set("X-Application-Actor", "admin")
+	request.Header.Set("X-Application-Session", "session")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent || !nextCalled || stub.calls != 0 {
+		t.Fatalf("status=%d next=%v authorizer=%d", response.Code, nextCalled, stub.calls)
 	}
 }

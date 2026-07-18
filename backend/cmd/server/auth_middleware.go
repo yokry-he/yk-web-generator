@@ -15,9 +15,10 @@ type applicationRequestAuthorizer interface {
 }
 
 type applicationSessionConfig struct {
-	Authorizer applicationRequestAuthorizer
-	CookieName string
-	SameOrigin func(*http.Request) bool
+	Authorizer   applicationRequestAuthorizer
+	CookieName   string
+	SameOrigin   func(*http.Request) bool
+	PublicOrigin string
 }
 
 // isPublicEndpoint is deliberately an allowlist of exact method/path shapes.
@@ -83,8 +84,8 @@ func requireApplicationSession(next http.Handler, config applicationSessionConfi
 			writeError(w, http.StatusUnauthorized, "unauthorized", "Cookie authentication is required.")
 			return
 		}
-		cookies := r.CookiesNamed(config.CookieName)
-		if len(cookies) != 1 || strings.TrimSpace(cookies[0].Value) == "" {
+		sessionToken, _, cookieOK := exactSessionCookie(r, config.CookieName)
+		if !cookieOK {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication is required.")
 			return
 		}
@@ -97,7 +98,7 @@ func requireApplicationSession(next http.Handler, config applicationSessionConfi
 			writeError(w, http.StatusForbidden, "csrf_rejected", "Request authenticity could not be verified.")
 			return
 		}
-		authorized, err := config.Authorizer.AuthorizeApplicationRequest(r.Context(), cookies[0].Value, r.Header.Get("X-CSRF-Token"), mutation)
+		authorized, err := config.Authorizer.AuthorizeApplicationRequest(r.Context(), sessionToken, r.Header.Get("X-CSRF-Token"), mutation)
 		if err != nil {
 			switch {
 			case errors.Is(err, authn.ErrUnauthorized):

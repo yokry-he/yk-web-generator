@@ -170,7 +170,7 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := runServer(ctx, logger, os.Getenv, defaultServerDependencies()); err != nil {
+	if err := runServer(ctx, logger, os.Getenv, defaultServerDependencies(logger)); err != nil {
 		logger.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
@@ -194,11 +194,13 @@ type serverDependencies struct {
 	shutdown    func(context.Context, *http.Server) error
 }
 
-func defaultServerDependencies() serverDependencies {
+func defaultServerDependencies(logger *slog.Logger) serverDependencies {
 	return serverDependencies{
-		openBuilder: openBuilderPersistence,
-		listen:      func(server *http.Server) error { return server.ListenAndServe() },
-		shutdown:    func(ctx context.Context, server *http.Server) error { return server.Shutdown(ctx) },
+		openBuilder: func(ctx context.Context, config storage.MySQLConfig) (builderRuntime, error) {
+			return openBuilderPersistence(ctx, config, logger)
+		},
+		listen:   func(server *http.Server) error { return server.ListenAndServe() },
+		shutdown: func(ctx context.Context, server *http.Server) error { return server.Shutdown(ctx) },
 	}
 }
 
@@ -302,7 +304,11 @@ func safeBuilderStartupError(err error) error {
 	}
 }
 
-func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig) (builderRuntime, error) {
+func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig, loggers ...*slog.Logger) (builderRuntime, error) {
+	securityLogger := slog.Default()
+	if len(loggers) != 0 && loggers[0] != nil {
+		securityLogger = loggers[0]
+	}
 	db, err := storage.OpenMySQL(ctx, mysqlConfig)
 	if err != nil {
 		return builderRuntime{}, err
@@ -354,7 +360,8 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 			}
 			return session.User.ID, true
 		},
-		LegacyRevoke: func(token string) bool { return currentPlatformService().Logout(token) },
+		LegacyRevoke:  func(token string) bool { return currentPlatformService().Logout(token) },
+		SecurityEvent: func(event string) { securityLogger.Error("authentication security event", "event", event) },
 	})
 	if err != nil {
 		return closeOnError(err)
@@ -491,7 +498,7 @@ func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, pers
 	mux.HandleFunc("POST /api/projects/write", handleWriteProject)
 
 	protected := requireApplicationSession(mux, authConfig)
-	return requestLog(logger, cors(protected))
+	return requestLog(logger, cors(protected, corsPolicy{AllowedOrigin: authConfig.PublicOrigin}))
 }
 
 func authenticationUnavailable(w http.ResponseWriter, _ *http.Request) {
@@ -1278,22 +1285,6 @@ func fileContent(file generator.FilePlan) string {
 		return file.Content
 	}
 	return "# " + file.Path + "\n\nGenerated placeholder for " + file.Purpose + "\n"
-}
-
-func cors(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "http://localhost:5173")
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Authorization,If-Match,Idempotency-Key")
-		w.Header().Set("Access-Control-Expose-Headers", "ETag,X-Request-ID")
-
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
 }
 
 func requestLog(logger *slog.Logger, next http.Handler) http.Handler {

@@ -2,6 +2,7 @@ package authn
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -81,6 +82,63 @@ func TestAuthorizeApplicationRequestCannotPassAConcurrentLogout(t *testing.T) {
 	}
 	if err := <-authorizeResult; !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("authorization raced past logout: %v", err)
+	}
+}
+
+func TestAuthorizeApplicationRequestRechecksClockAfterWaitingForLocks(t *testing.T) {
+	start := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name    string
+		session Session
+		advance time.Duration
+	}{
+		{
+			name:    "idle expires while waiting",
+			session: Session{ID: "session-idle", UserID: "user-1", TokenHash: DigestSecret("session-secret"), CSRFHash: DigestSecret("csrf"), CreatedAt: start.Add(-time.Minute), LastActivityAt: start.Add(-29 * time.Minute), ExpiresAt: start.Add(time.Minute), AbsoluteExpiresAt: start.Add(time.Hour)},
+			advance: 2 * time.Minute,
+		},
+		{
+			name:    "absolute expires while waiting",
+			session: Session{ID: "session-absolute", UserID: "user-1", TokenHash: DigestSecret("session-secret"), CSRFHash: DigestSecret("csrf"), CreatedAt: start.Add(-time.Minute), LastActivityAt: start.Add(-time.Minute), ExpiresAt: start.Add(20 * time.Minute), AbsoluteExpiresAt: start.Add(time.Minute)},
+			advance: 2 * time.Minute,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clock := &mutableServiceClock{now: start}
+			store := &authorizeTestStore{session: test.session, user: User{ID: "user-1", Status: UserStatusActive}, role: RoleSnapshot{ID: "role", Name: "creator"}, lockEntered: make(chan struct{}), releaseLock: make(chan struct{})}
+			repo := &authorizeTestRepository{store: store}
+			service, err := NewService(repo, serviceTestHasher{}, clock, &serviceTestIDs{}, &serviceTestSecrets{values: []string{"unused", "unused"}}, SessionPolicy{IdleTTL: 30 * time.Minute, AbsoluteTTL: 24 * time.Hour, RotationAfter: time.Hour, SessionSecretBytes: 32, CSRFSecretBytes: 32})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan error, 1)
+			go func() {
+				_, authorizeErr := service.AuthorizeApplicationRequest(context.Background(), "session-secret", "", false)
+				result <- authorizeErr
+			}()
+			<-store.lockEntered
+			clock.Advance(test.advance)
+			close(store.releaseLock)
+			if err := <-result; !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("authorization survived expiry while blocked: %v", err)
+			}
+			if len(store.updated) != 0 {
+				t.Fatalf("expired session was updated: %+v", store.updated)
+			}
+		})
+	}
+}
+
+func TestApplicationActorAndAuthorizationEnvelopeDoNotSerialize(t *testing.T) {
+	actor := NewApplicationActor("user-secret", "session-secret", RoleSnapshot{ID: "role-secret", Name: "admin"}, []PermissionSnapshot{{Code: "settings.manage"}})
+	for _, value := range []any{actor, AuthorizedApplicationRequest{Actor: actor, ExpiresAt: time.Now().Add(time.Hour)}} {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(encoded) != `{}` {
+			t.Fatalf("internal authorization value serialized: %T %s", value, encoded)
+		}
 	}
 }
 
@@ -187,6 +245,22 @@ func TestExchangeLegacySessionRejectsMissingAndDisabledDatabaseUsers(t *testing.
 				t.Fatalf("created sessions=%+v", store.created)
 			}
 		})
+	}
+}
+
+func TestRevokeIssuedSessionUsesItsOwnLockedCredentialWithoutCSRF(t *testing.T) {
+	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+	store := &authorizeTestStore{session: Session{ID: "issued-session", UserID: "user-1", TokenHash: DigestSecret("issued-token"), CSRFHash: DigestSecret("unavailable-to-cleanup"), CreatedAt: now, LastActivityAt: now, ExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(24 * time.Hour)}}
+	service := serviceForTest(t, &serviceTestRepository{store: &serviceTestStore{}}, serviceTestHasher{}, now, "unused", "unused")
+	service.repository = &authorizeTestRepository{store: store}
+	if err := service.RevokeIssuedSession(t.Context(), "issued-token", "legacy_exchange_compensation"); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.updated) != 1 || store.updated[0].RevokedAt == nil || store.updated[0].RevocationReason != "legacy_exchange_compensation" || store.updated[0].CSRFHash != DigestSecret("unavailable-to-cleanup") {
+		t.Fatalf("issued session was not safely revoked: %+v", store.updated)
+	}
+	if err := service.RevokeIssuedSession(t.Context(), "wrong-token", "legacy_exchange_compensation"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("wrong token err=%v", err)
 	}
 }
 

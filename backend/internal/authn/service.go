@@ -251,7 +251,6 @@ func (s *Service) AuthorizeApplicationRequest(ctx context.Context, sessionToken,
 	if sessionToken == "" {
 		return AuthorizedApplicationRequest{}, ErrUnauthorized
 	}
-	now := s.clock.Now()
 	tokenHash := DigestSecret(sessionToken)
 	snapshot, err := s.repository.FindSessionByTokenHash(ctx, tokenHash)
 	if err != nil {
@@ -284,7 +283,8 @@ func (s *Service) AuthorizeApplicationRequest(ctx context.Context, sessionToken,
 			}
 			return err
 		}
-		if locked.UserID != user.ID || !s.sessionActive(locked, now) || subtle.ConstantTimeCompare([]byte(tokenHash), []byte(locked.TokenHash)) != 1 {
+		lockedNow := s.clock.Now()
+		if locked.UserID != user.ID || !s.sessionActive(locked, lockedNow) || subtle.ConstantTimeCompare([]byte(tokenHash), []byte(locked.TokenHash)) != 1 {
 			return ErrUnauthorized
 		}
 		if mutation {
@@ -300,8 +300,8 @@ func (s *Service) AuthorizeApplicationRequest(ctx context.Context, sessionToken,
 			}
 			return err
 		}
-		locked.LastActivityAt = now
-		locked.ExpiresAt = minTime(now.Add(s.policy.IdleTTL), locked.AbsoluteExpiresAt)
+		locked.LastActivityAt = lockedNow
+		locked.ExpiresAt = minTime(lockedNow.Add(s.policy.IdleTTL), locked.AbsoluteExpiresAt)
 		if err := store.UpdateSession(ctx, locked); err != nil {
 			return err
 		}
@@ -366,6 +366,42 @@ func (s *Service) ExchangeLegacySession(ctx context.Context, userID string) (Iss
 	}
 	issued.Session.User, issued.Session.Role, issued.Session.Permissions = user, role, permissions
 	return issued, nil
+}
+
+// RevokeIssuedSession is the compensation boundary for a session that was
+// committed but could not complete an external credential exchange. It uses
+// only the newly issued session credential, never a browser CSRF value.
+func (s *Service) RevokeIssuedSession(ctx context.Context, sessionToken, reason string) error {
+	if sessionToken == "" || reason == "" || len(reason) > 64 {
+		return ErrUnauthorized
+	}
+	tokenHash := DigestSecret(sessionToken)
+	err := s.repository.WithinTransaction(ctx, func(store RepositoryStore) error {
+		session, err := store.FindSessionForUpdate(ctx, tokenHash)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnauthorized) {
+				return ErrUnauthorized
+			}
+			return err
+		}
+		if session.ID == "" || subtle.ConstantTimeCompare([]byte(tokenHash), []byte(session.TokenHash)) != 1 {
+			return ErrUnauthorized
+		}
+		if session.RevokedAt != nil {
+			return nil
+		}
+		now := s.clock.Now()
+		session.RevokedAt = &now
+		session.RevocationReason = reason
+		return store.UpdateSession(ctx, session)
+	})
+	if err != nil {
+		if errors.Is(err, ErrUnauthorized) {
+			return ErrUnauthorized
+		}
+		return fmt.Errorf("revoke issued session: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) Logout(ctx context.Context, sessionToken, csrfToken string) error {

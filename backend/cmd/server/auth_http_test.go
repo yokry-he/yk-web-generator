@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,15 +16,55 @@ import (
 )
 
 type authHTTPServiceStub struct {
-	issued        authn.IssuedSession
-	err           error
-	logoutErr     error
-	logoutCalls   int
-	passwordCalls int
-	exchangeErr   error
+	issued             authn.IssuedSession
+	err                error
+	logoutErr          error
+	logoutCalls        int
+	passwordCalls      int
+	authenticateCalls  int
+	exchangeErr        error
+	exchangeCalls      int
+	exchangeUser       string
+	exchangeHook       func()
+	revokeIssuedErr    error
+	revokeIssuedCalls  int
+	revokeIssuedReason string
+	revokeIssuedCtxErr error
+}
+
+type concurrentExchangeService struct {
+	mu            sync.Mutex
 	exchangeCalls int
-	exchangeUser  string
-	exchangeHook  func()
+	cleanupCalls  int
+	allCreated    chan struct{}
+	active        map[string]bool
+}
+
+func (s *concurrentExchangeService) PasswordLogin(context.Context, authn.NormalizedContact, []byte) (authn.IssuedSession, error) {
+	return authn.IssuedSession{}, authn.ErrInvalidCredentials
+}
+func (s *concurrentExchangeService) Authenticate(context.Context, string) (authn.IssuedSession, error) {
+	return authn.IssuedSession{}, authn.ErrUnauthorized
+}
+func (s *concurrentExchangeService) Logout(context.Context, string, string) error { return nil }
+func (s *concurrentExchangeService) ExchangeLegacySession(_ context.Context, _ string) (authn.IssuedSession, error) {
+	s.mu.Lock()
+	s.exchangeCalls++
+	token := fmt.Sprintf("cookie-%d", s.exchangeCalls)
+	s.active[token] = true
+	if s.exchangeCalls == 2 {
+		close(s.allCreated)
+	}
+	s.mu.Unlock()
+	<-s.allCreated
+	return authn.IssuedSession{SessionToken: token, Session: authn.PublicSession{CSRFToken: "csrf", ExpiresAt: time.Now().Add(time.Hour)}}, nil
+}
+func (s *concurrentExchangeService) RevokeIssuedSession(_ context.Context, token, _ string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cleanupCalls++
+	s.active[token] = false
+	return nil
 }
 
 func (s *authHTTPServiceStub) PasswordLogin(context.Context, authn.NormalizedContact, []byte) (authn.IssuedSession, error) {
@@ -76,7 +118,9 @@ func TestAuthHTTPTrustedProxyClientIPSelectionAndPruning(t *testing.T) {
 		t.Fatalf("spoofed XFF bypass status=%d", response.Code)
 	}
 }
-func (s authHTTPServiceStub) Authenticate(context.Context, string) (authn.IssuedSession, error) {
+
+func (s *authHTTPServiceStub) Authenticate(context.Context, string) (authn.IssuedSession, error) {
+	s.authenticateCalls++
 	return s.issued, s.err
 }
 func (s *authHTTPServiceStub) Logout(context.Context, string, string) error {
@@ -91,6 +135,13 @@ func (s *authHTTPServiceStub) ExchangeLegacySession(_ context.Context, userID st
 		s.exchangeHook()
 	}
 	return s.issued, s.exchangeErr
+}
+
+func (s *authHTTPServiceStub) RevokeIssuedSession(ctx context.Context, _ string, reason string) error {
+	s.revokeIssuedCalls++
+	s.revokeIssuedReason = reason
+	s.revokeIssuedCtxErr = ctx.Err()
+	return s.revokeIssuedErr
 }
 
 func TestAuthHTTPLegacyExchangeIsOriginCheckedOneTimeAndCookieOnly(t *testing.T) {
@@ -206,8 +257,106 @@ func TestAuthHTTPLegacyExchangeCompensatesWhenLegacyRevokeLosesRace(t *testing.T
 	request.Header.Set("Authorization", "Bearer legacy-token")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusInternalServerError || service.logoutCalls != 1 || len(response.Result().Cookies()) != 0 {
-		t.Fatalf("status=%d logout=%d cookies=%+v body=%s", response.Code, service.logoutCalls, response.Result().Cookies(), response.Body.String())
+	if response.Code != http.StatusInternalServerError || service.revokeIssuedCalls != 1 || service.revokeIssuedReason != "legacy_exchange_compensation" || len(response.Result().Cookies()) != 0 {
+		t.Fatalf("status=%d cleanup=%d reason=%q cookies=%+v body=%s", response.Code, service.revokeIssuedCalls, service.revokeIssuedReason, response.Result().Cookies(), response.Body.String())
+	}
+}
+
+func TestAuthHTTPLegacyExchangeCleanupUsesBackgroundTimeoutAndReportsFailure(t *testing.T) {
+	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+	cleanupFailure := errors.New("cleanup unavailable")
+	service := &authHTTPServiceStub{issued: authn.IssuedSession{SessionToken: "new-cookie", Session: authn.PublicSession{CSRFToken: "csrf", ExpiresAt: now.Add(time.Hour)}}, revokeIssuedErr: cleanupFailure}
+	events := []string{}
+	handler, err := NewAuthHTTP(service, AuthHTTPConfig{
+		LegacyExchangeEnabled:  true,
+		LegacyExchangeDeadline: now.Add(time.Hour),
+		LegacyCleanupTimeout:   250 * time.Millisecond,
+		Now:                    func() time.Time { return now },
+		LegacyAuthenticate:     func(string) (string, bool) { return "legacy-user", true },
+		LegacyRevoke:           func(string) bool { return false },
+		SecurityEvent:          func(event string) { events = append(events, event) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	request := httptest.NewRequest(http.MethodPost, "https://app.example/api/auth/exchange", nil).WithContext(canceled)
+	request.Header.Set("Origin", "https://app.example")
+	request.Header.Set("Authorization", "Bearer legacy")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusInternalServerError || service.revokeIssuedCalls != 1 || service.revokeIssuedCtxErr != nil || len(events) != 1 || !strings.Contains(events[0], "legacy_exchange_cleanup_failed") || len(response.Result().Cookies()) != 0 {
+		t.Fatalf("status=%d cleanup=%d ctxErr=%v events=%v cookies=%+v", response.Code, service.revokeIssuedCalls, service.revokeIssuedCtxErr, events, response.Result().Cookies())
+	}
+}
+
+func TestAuthHTTPLegacyExchangeConcurrentUseLeavesOnlyOneCookieSession(t *testing.T) {
+	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+	service := &concurrentExchangeService{allCreated: make(chan struct{}), active: map[string]bool{}}
+	legacyMu := sync.Mutex{}
+	legacyActive := true
+	handler, err := NewAuthHTTP(service, AuthHTTPConfig{
+		LegacyExchangeEnabled:  true,
+		LegacyExchangeDeadline: now.Add(time.Hour),
+		Now:                    func() time.Time { return now },
+		LegacyAuthenticate: func(string) (string, bool) {
+			legacyMu.Lock()
+			defer legacyMu.Unlock()
+			return "legacy-user", legacyActive
+		},
+		LegacyRevoke: func(string) bool {
+			legacyMu.Lock()
+			defer legacyMu.Unlock()
+			if !legacyActive {
+				return false
+			}
+			legacyActive = false
+			return true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() {
+			request := httptest.NewRequest(http.MethodPost, "https://app.example/api/auth/exchange", nil)
+			request.Header.Set("Origin", "https://app.example")
+			request.Header.Set("Authorization", "Bearer legacy")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			responses <- response
+		}()
+	}
+	successes, failures := 0, 0
+	for range 2 {
+		response := <-responses
+		switch response.Code {
+		case http.StatusOK:
+			successes++
+			if len(response.Result().Cookies()) != 1 {
+				t.Fatalf("successful exchange missing cookie: %+v", response.Result().Cookies())
+			}
+		case http.StatusInternalServerError:
+			failures++
+			if len(response.Result().Cookies()) != 0 {
+				t.Fatalf("failed exchange set cookie: %+v", response.Result().Cookies())
+			}
+		default:
+			t.Fatalf("unexpected exchange status=%d body=%s", response.Code, response.Body.String())
+		}
+	}
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	active := 0
+	for _, value := range service.active {
+		if value {
+			active++
+		}
+	}
+	if successes != 1 || failures != 1 || service.cleanupCalls != 1 || active != 1 {
+		t.Fatalf("success=%d failure=%d cleanup=%d active=%d", successes, failures, service.cleanupCalls, active)
 	}
 }
 
@@ -233,6 +382,14 @@ func TestLegacyExchangeConfigIsExplicitAndTimeBound(t *testing.T) {
 				t.Fatalf("enabled=%v deadline=%v err=%v", enabled, deadline, err)
 			}
 		})
+	}
+}
+
+func TestAuthHTTPLegacyCleanupTimeoutIsBounded(t *testing.T) {
+	for _, timeout := range []time.Duration{50 * time.Millisecond, 11 * time.Second} {
+		if _, err := NewAuthHTTP(&authHTTPServiceStub{}, AuthHTTPConfig{LegacyCleanupTimeout: timeout}); err == nil {
+			t.Fatalf("accepted unsafe cleanup timeout %s", timeout)
+		}
 	}
 }
 
@@ -333,6 +490,41 @@ func TestAuthHTTPConfigAndSessionStableJSON(t *testing.T) {
 		}
 	}
 	_ = errors.Is
+}
+
+func TestAuthHTTPSessionCookiesAreUnambiguousAcrossSessionLogoutAndExchange(t *testing.T) {
+	for _, test := range []struct {
+		name, path, method string
+		cookies            []*http.Cookie
+	}{
+		{name: "session empty", path: "/api/auth/session", method: http.MethodGet, cookies: []*http.Cookie{{Name: authSessionCookieName, Value: ""}}},
+		{name: "session duplicate", path: "/api/auth/session", method: http.MethodGet, cookies: []*http.Cookie{{Name: authSessionCookieName, Value: "one"}, {Name: authSessionCookieName, Value: "two"}}},
+		{name: "logout empty", path: "/api/auth/logout", method: http.MethodPost, cookies: []*http.Cookie{{Name: authSessionCookieName, Value: ""}}},
+		{name: "logout duplicate", path: "/api/auth/logout", method: http.MethodPost, cookies: []*http.Cookie{{Name: authSessionCookieName, Value: "one"}, {Name: authSessionCookieName, Value: "two"}}},
+		{name: "exchange empty", path: "/api/auth/exchange", method: http.MethodPost, cookies: []*http.Cookie{{Name: authSessionCookieName, Value: ""}}},
+		{name: "exchange duplicate", path: "/api/auth/exchange", method: http.MethodPost, cookies: []*http.Cookie{{Name: authSessionCookieName, Value: "one"}, {Name: authSessionCookieName, Value: "two"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+			service := &authHTTPServiceStub{}
+			legacyCalls := 0
+			handler, err := NewAuthHTTP(service, AuthHTTPConfig{LegacyExchangeEnabled: true, LegacyExchangeDeadline: now.Add(time.Hour), Now: func() time.Time { return now }, LegacyAuthenticate: func(string) (string, bool) { legacyCalls++; return "user", true }, LegacyRevoke: func(string) bool { return true }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(test.method, "https://example.com"+test.path, nil)
+			request.Header.Set("Origin", "https://example.com")
+			request.Header.Set("Authorization", "Bearer legacy")
+			for _, cookie := range test.cookies {
+				request.AddCookie(cookie)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusUnauthorized || service.authenticateCalls != 0 || service.logoutCalls != 0 || service.exchangeCalls != 0 || legacyCalls != 0 {
+				t.Fatalf("status=%d authenticate=%d logout=%d exchange=%d legacy=%d", response.Code, service.authenticateCalls, service.logoutCalls, service.exchangeCalls, legacyCalls)
+			}
+		})
+	}
 }
 
 func TestAuthHTTPLogoutRequiresSameOriginBeforeService(t *testing.T) {
@@ -459,6 +651,16 @@ func TestAuthHTTPPublicOriginSupportsTrustedReverseProxy(t *testing.T) {
 	}
 	if _, err := NewAuthHTTP(&authHTTPServiceStub{}, AuthHTTPConfig{PublicOrigin: "https://public.example/path"}); err == nil {
 		t.Fatal("accepted PublicOrigin path")
+	}
+}
+
+func TestAuthHTTPApplicationSessionConfigKeepsRawPublicOriginForCORS(t *testing.T) {
+	handler, err := NewAuthHTTP(&authHTTPServiceStub{}, AuthHTTPConfig{PublicOrigin: "https://app.example:8443"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := handler.applicationSessionConfig().PublicOrigin; got != "https://app.example:8443" {
+		t.Fatalf("public origin was replaced by internal canonical form: %q", got)
 	}
 }
 

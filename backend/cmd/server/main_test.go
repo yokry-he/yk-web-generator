@@ -26,8 +26,9 @@ import (
 )
 
 type serverTestAuthHandler struct {
-	actor authn.ApplicationActor
-	calls int
+	actor        authn.ApplicationActor
+	calls        int
+	publicOrigin string
 }
 
 func (handler *serverTestAuthHandler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
@@ -40,7 +41,7 @@ func (handler *serverTestAuthHandler) AuthorizeApplicationRequest(context.Contex
 }
 
 func (handler *serverTestAuthHandler) applicationSessionConfig() applicationSessionConfig {
-	return applicationSessionConfig{Authorizer: handler, CookieName: authSessionCookieName, SameOrigin: func(*http.Request) bool { return true }}
+	return applicationSessionConfig{Authorizer: handler, CookieName: authSessionCookieName, SameOrigin: func(*http.Request) bool { return true }, PublicOrigin: handler.publicOrigin}
 }
 
 func permissionSnapshots(codes ...string) []authn.PermissionSnapshot {
@@ -219,10 +220,12 @@ func TestBuilderCORSAllowsConditionalHeadersAndExposesResponseMetadata(t *testin
 		w.Header().Set("X-Request-ID", "req-cors")
 		w.WriteHeader(http.StatusOK)
 	})
-	handler := newServerHTTPHandler(testLogger(), builderHandler)
+	authHandler := &serverTestAuthHandler{actor: authn.NewApplicationActor("cors-user", "cors-session", authn.RoleSnapshot{ID: "cors-role", Name: "creator"}, nil), publicOrigin: "http://localhost:5173"}
+	handler := newServerHTTPHandler(testLogger(), builderHandler, authHandler)
 
 	preflight := httptest.NewRequest(http.MethodOptions, "/api/builder/documents/bdoc_api/commands", nil)
 	preflight.Header.Set("Origin", "http://localhost:5173")
+	preflight.Header.Set("Access-Control-Request-Method", http.MethodPost)
 	preflight.Header.Set("Access-Control-Request-Headers", "authorization,content-type,if-match,idempotency-key")
 	preflightResponse := httptest.NewRecorder()
 	handler.ServeHTTP(preflightResponse, preflight)
@@ -237,7 +240,10 @@ func TestBuilderCORSAllowsConditionalHeadersAndExposesResponseMetadata(t *testin
 	}
 
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/builder/documents/bdoc_api", nil))
+	request := httptest.NewRequest(http.MethodGet, "/api/builder/documents/bdoc_api", nil)
+	request.Header.Set("Origin", "http://localhost:5173")
+	request.AddCookie(&http.Cookie{Name: authSessionCookieName, Value: "cookie"})
+	handler.ServeHTTP(response, request)
 	exposed := strings.ToLower(response.Header().Get("Access-Control-Expose-Headers"))
 	for _, header := range []string{"etag", "x-request-id"} {
 		if !strings.Contains(exposed, header) {
