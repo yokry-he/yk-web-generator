@@ -22,8 +22,8 @@ var (
 	ErrInvalidBrandConfig  = errors.New("invalid brand config")
 )
 
-// ProviderID is a stable authentication-provider identifier shared by
-// challenges, identities, adapters, and audit events.
+// ProviderID identifies an authentication transport or interactive provider.
+// SMS is intentionally distinct from the persisted phone identity provider.
 type ProviderID string
 
 const (
@@ -40,6 +40,48 @@ func (provider ProviderID) Valid() bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// IdentityProvider matches the exact provider values persisted by migration
+// 005. It is separate from ProviderID so adapters cannot silently persist the
+// SMS transport value where the schema requires phone.
+type IdentityProvider string
+
+const (
+	IdentityProviderPassword IdentityProvider = "password"
+	IdentityProviderEmail    IdentityProvider = "email"
+	IdentityProviderPhone    IdentityProvider = "phone"
+	IdentityProviderGoogle   IdentityProvider = "google"
+	IdentityProviderGitHub   IdentityProvider = "github"
+)
+
+func (provider IdentityProvider) Valid() bool {
+	switch provider {
+	case IdentityProviderPassword, IdentityProviderEmail, IdentityProviderPhone, IdentityProviderGoogle, IdentityProviderGitHub:
+		return true
+	default:
+		return false
+	}
+}
+
+// IdentityProviderForTransport is the only domain mapping from an auth
+// transport to its persistence identity context. In particular, SMS maps
+// explicitly to phone rather than relying on an adapter-specific translation.
+func IdentityProviderForTransport(provider ProviderID) (IdentityProvider, bool) {
+	switch provider {
+	case ProviderPassword:
+		return IdentityProviderPassword, true
+	case ProviderEmail:
+		return IdentityProviderEmail, true
+	case ProviderSMS:
+		return IdentityProviderPhone, true
+	case ProviderGoogle:
+		return IdentityProviderGoogle, true
+	case ProviderGitHub:
+		return IdentityProviderGitHub, true
+	default:
+		return "", false
 	}
 }
 
@@ -111,17 +153,17 @@ type User struct {
 // normalized contacts are explicit so future linking logic never relies on a
 // mutable provider username or an unverified profile claim.
 type Identity struct {
-	ID                string
-	UserID            string
-	Provider          ProviderID
-	ProviderSubject   string
-	NormalizedEmail   string
-	EmailVerifiedAt   *time.Time
-	NormalizedPhone   string
-	PhoneVerifiedAt   *time.Time
-	ProviderProfileID string
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	ID                string           `json:"-"`
+	UserID            string           `json:"-"`
+	Provider          IdentityProvider `json:"-"`
+	ProviderSubject   string           `json:"-"`
+	NormalizedEmail   string           `json:"-"`
+	EmailVerifiedAt   *time.Time       `json:"-"`
+	NormalizedPhone   string           `json:"-"`
+	PhoneVerifiedAt   *time.Time       `json:"-"`
+	ProviderProfileID string           `json:"-"`
+	CreatedAt         time.Time        `json:"-"`
+	UpdatedAt         time.Time        `json:"-"`
 }
 
 type PermissionSnapshot struct {
@@ -147,6 +189,7 @@ type Session struct {
 	ExpiresAt         time.Time  `json:"expiresAt"`
 	AbsoluteExpiresAt time.Time  `json:"absoluteExpiresAt"`
 	RotatedFromID     string     `json:"-"`
+	RotatedAt         *time.Time `json:"-"`
 	RevokedAt         *time.Time `json:"revokedAt,omitempty"`
 	RevocationReason  string     `json:"revocationReason,omitempty"`
 	ClientIPHash      string     `json:"-"`
@@ -183,13 +226,14 @@ type Challenge struct {
 	CreatedAt        time.Time        `json:"createdAt"`
 }
 
-// OAuthIdentityResult is the verified, secret-free identity returned by an
-// OAuth adapter after authorization-code exchange and provider validation.
+// OAuthIdentityResult is the internal verified identity returned by an OAuth
+// adapter. It contains provider identifiers and PII, so no field is available
+// to generic JSON encoding; HTTP boundaries must construct a dedicated DTO.
 type OAuthIdentityResult struct {
-	Provider        ProviderID
-	Subject         string
-	NormalizedEmail string
-	EmailVerified   bool
-	DisplayName     string
-	AvatarURL       string
+	Provider        ProviderID `json:"-"`
+	Subject         string     `json:"-"`
+	NormalizedEmail string     `json:"-"`
+	EmailVerified   bool       `json:"-"`
+	DisplayName     string     `json:"-"`
+	AvatarURL       string     `json:"-"`
 }

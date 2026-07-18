@@ -14,6 +14,8 @@ func TestSafeRedirectAcceptsNormalizedInternalReferences(t *testing.T) {
 		"/search?q=100%25",
 		"/docs/%25",
 		"/docs/%25zz",
+		"/search?next=%252Fbuilder",
+		"/search#next=%252Fbuilder",
 		"/login-not-a-loop",
 	}
 	for _, target := range tests {
@@ -49,10 +51,13 @@ func TestSafeRedirectRejectsOriginChangesAndParserTricks(t *testing.T) {
 		{name: "encoded backslash", raw: "/%5cevil.example/path"},
 		{name: "double encoded backslash", raw: "/%255cevil.example/path"},
 		{name: "recursive percent encoding", raw: "/docs/%252Fprivate"},
+		{name: "recursive dot segment", raw: "/builder/%252e%252e/login"},
+		{name: "recursive login loop", raw: "/l%256fgin"},
 		{name: "literal carriage return", raw: "/safe\rmalicious"},
 		{name: "encoded newline", raw: "/safe?next=%0aSet-Cookie"},
 		{name: "C0 control", raw: "/safe\x1fpath"},
 		{name: "malformed percent", raw: "/safe/%zz"},
+		{name: "malformed query percent", raw: "/search?next=%zz"},
 		{name: "invalid UTF-8", raw: string([]byte{'/', 0xff})},
 		{name: "literal dot segment", raw: "/builder/../login"},
 		{name: "encoded dot segment", raw: "/builder/%2e%2e/login"},

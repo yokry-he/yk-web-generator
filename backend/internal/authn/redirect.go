@@ -29,14 +29,16 @@ func validRedirectTarget(raw string) bool {
 		return false
 	}
 
-	// Validate percent escapes exactly once. A decoded literal '%' is legal, but
-	// a remaining %XX escape would let a second proxy/router decode reinterpret
-	// separators, dot segments, controls, backslashes, or authentication routes.
+	// Validate percent escapes across the full target exactly once so malformed
+	// query/fragment escapes and encoded controls/backslashes cannot cross the
+	// boundary. Only the path is router-sensitive: recursive %XX data in query or
+	// fragment remains opaque, while a residual path escape is rejected.
 	decoded, err := url.PathUnescape(raw)
 	if err != nil || !utf8.ValidString(decoded) || containsRedirectForbiddenRune(decoded) {
 		return false
 	}
-	return !containsPercentEscape(decoded)
+	parsed, err := url.Parse(raw)
+	return err == nil && !containsPercentEscape(parsed.Path)
 }
 
 func validRedirectLayer(candidate string) bool {

@@ -23,6 +23,34 @@ func TestStableProviderAndChallengeValues(t *testing.T) {
 	if got := joinContactValues(contacts); got != "email,phone" {
 		t.Fatalf("contact kind values = %q", got)
 	}
+	identityProviders := []IdentityProvider{IdentityProviderPassword, IdentityProviderEmail, IdentityProviderPhone, IdentityProviderGoogle, IdentityProviderGitHub}
+	if got := joinIdentityProviderValues(identityProviders); got != "password,email,phone,google,github" {
+		t.Fatalf("identity provider values = %q", got)
+	}
+}
+
+func TestIdentityProviderForTransportMakesSMSPhoneMappingExplicit(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		transport ProviderID
+		want      IdentityProvider
+	}{
+		{transport: ProviderPassword, want: IdentityProviderPassword},
+		{transport: ProviderEmail, want: IdentityProviderEmail},
+		{transport: ProviderSMS, want: IdentityProviderPhone},
+		{transport: ProviderGoogle, want: IdentityProviderGoogle},
+		{transport: ProviderGitHub, want: IdentityProviderGitHub},
+	}
+	for _, test := range tests {
+		got, ok := IdentityProviderForTransport(test.transport)
+		if !ok || got != test.want {
+			t.Fatalf("IdentityProviderForTransport(%q) = (%q, %v), want (%q, true)", test.transport, got, ok, test.want)
+		}
+	}
+	if got, ok := IdentityProviderForTransport(ProviderID("unknown")); ok || got != "" {
+		t.Fatalf("unknown transport mapped to (%q, %v)", got, ok)
+	}
 }
 
 func TestStableAuthenticationErrorsAreDistinct(t *testing.T) {
@@ -63,11 +91,13 @@ func TestPersistenceModelsDoNotSerializeInternalSecretHashes(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 7, 18, 8, 0, 0, 0, time.UTC)
+	rotatedAt := now.Add(30 * time.Minute)
 	sessionJSON, err := json.Marshal(Session{
 		ID:        "session_1",
 		UserID:    "user_1",
 		TokenHash: "raw-internal-token-hash",
 		CSRFHash:  "raw-internal-csrf-hash",
+		RotatedAt: &rotatedAt,
 		ExpiresAt: now.Add(time.Hour),
 		CreatedAt: now,
 	})
@@ -89,7 +119,7 @@ func TestPersistenceModelsDoNotSerializeInternalSecretHashes(t *testing.T) {
 	}
 	for _, encoded := range [][]byte{sessionJSON, challengeJSON} {
 		text := string(encoded)
-		for _, forbidden := range []string{"raw-internal", "raw-code", "raw-state", "raw-verifier", "tokenHash", "csrfHash", "secretHash", "stateHash", "pkceVerifierHash"} {
+		for _, forbidden := range []string{"raw-internal", "raw-code", "raw-state", "raw-verifier", "tokenHash", "csrfHash", "rotatedAt", "secretHash", "stateHash", "pkceVerifierHash"} {
 			if strings.Contains(text, forbidden) {
 				t.Fatalf("serialized persistence model leaked %q: %s", forbidden, text)
 			}
@@ -122,6 +152,44 @@ func TestPublicSessionContainsOnlyResponseBoundaryCSRFCredential(t *testing.T) {
 	}
 }
 
+func TestInternalIdentityModelsDoNotSerializePII(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 7, 18, 8, 0, 0, 0, time.UTC)
+	values := []any{
+		Identity{
+			ID:                "identity-secret-id",
+			UserID:            "user-secret-id",
+			Provider:          IdentityProviderGoogle,
+			ProviderSubject:   "provider-secret-subject",
+			NormalizedEmail:   "private@example.test",
+			EmailVerifiedAt:   &now,
+			NormalizedPhone:   "+8613800000000",
+			PhoneVerifiedAt:   &now,
+			ProviderProfileID: "profile-secret-id",
+			CreatedAt:         now,
+			UpdatedAt:         now,
+		},
+		OAuthIdentityResult{
+			Provider:        ProviderGoogle,
+			Subject:         "oauth-secret-subject",
+			NormalizedEmail: "oauth-private@example.test",
+			EmailVerified:   true,
+			DisplayName:     "Private Person",
+			AvatarURL:       "https://private.example/avatar.png",
+		},
+	}
+	for _, value := range values {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("marshal %T: %v", value, err)
+		}
+		if string(encoded) != "{}" {
+			t.Fatalf("internal %T exposed fields to JSON: %s", value, encoded)
+		}
+	}
+}
+
 func joinProviderValues(values []ProviderID) string {
 	parts := make([]string, len(values))
 	for index, value := range values {
@@ -139,6 +207,14 @@ func joinPurposeValues(values []ChallengePurpose) string {
 }
 
 func joinContactValues(values []ContactKind) string {
+	parts := make([]string, len(values))
+	for index, value := range values {
+		parts[index] = string(value)
+	}
+	return strings.Join(parts, ",")
+}
+
+func joinIdentityProviderValues(values []IdentityProvider) string {
 	parts := make([]string, len(values))
 	for index, value := range values {
 		parts[index] = string(value)

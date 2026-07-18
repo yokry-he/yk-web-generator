@@ -114,6 +114,7 @@ func TestValidateBrandConfigRejectsInvalidTextAndColors(t *testing.T) {
 		{name: "CSS URL", mutate: func(config *BrandConfig) { config.Overlay.Color = "url(https://evil.example)" }},
 		{name: "CSS injection", mutate: func(config *BrandConfig) { config.Theme.AccentColor = "#fff;position:fixed" }},
 		{name: "arbitrary CSS variable", mutate: func(config *BrandConfig) { config.Theme.FocusColor = "var(--attacker-value)" }},
+		{name: "unknown semantic token", mutate: func(config *BrandConfig) { config.Theme.FocusColor = "token:not-in-catalog" }},
 		{name: "named CSS color", mutate: func(config *BrandConfig) { config.Theme.TextColor = "red" }},
 	}
 	for _, test := range tests {
@@ -124,6 +125,48 @@ func TestValidateBrandConfigRejectsInvalidTextAndColors(t *testing.T) {
 			test.mutate(&config)
 			if err := ValidateBrandConfig(config, assets); err == nil {
 				t.Fatal("ValidateBrandConfig accepted invalid text or color")
+			}
+		})
+	}
+}
+
+func TestValidateBrandConfigAcceptsClosedSemanticTokenTheme(t *testing.T) {
+	t.Parallel()
+
+	config, assets := validBrandFixture()
+	config.Theme = BrandTheme{
+		SurfaceMode:  BrandSurfaceModeLight,
+		AccentColor:  "token:accent-primary",
+		FocusColor:   "token:focus-ring",
+		SurfaceColor: "token:surface-light",
+		TextColor:    "token:text-primary",
+	}
+	if err := ValidateBrandConfig(config, assets); err != nil {
+		t.Fatalf("closed semantic-token theme rejected: %v", err)
+	}
+}
+
+func TestValidateBrandConfigRejectsInsufficientThemeContrast(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		mutate func(*BrandConfig)
+	}{
+		{name: "text below 4.5", mutate: func(config *BrandConfig) { config.Theme.TextColor = "#777777" }},
+		{name: "focus below 3", mutate: func(config *BrandConfig) { config.Theme.FocusColor = "#aaaaaa" }},
+		{name: "accent below 3", mutate: func(config *BrandConfig) { config.Theme.AccentColor = "#aaaaaa" }},
+		{name: "invisible text", mutate: func(config *BrandConfig) { config.Theme.TextColor = config.Theme.SurfaceColor }},
+		{name: "translucent surface", mutate: func(config *BrandConfig) { config.Theme.SurfaceColor = "#ffffff80" }},
+	}
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			config, assets := validBrandFixture()
+			test.mutate(&config)
+			if err := ValidateBrandConfig(config, assets); err == nil {
+				t.Fatal("ValidateBrandConfig accepted an inaccessible theme")
 			}
 		})
 	}

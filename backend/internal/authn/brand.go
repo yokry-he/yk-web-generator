@@ -216,20 +216,24 @@ func validateBrandConfigStructure(config BrandConfig) error {
 		return invalidBrand("overlay blur must be between 0 and 24 pixels")
 	}
 
-	colors := []struct {
-		name  string
-		value string
-	}{
-		{name: "overlay.color", value: config.Overlay.Color},
-		{name: "theme.accentColor", value: config.Theme.AccentColor},
-		{name: "theme.focusColor", value: config.Theme.FocusColor},
-		{name: "theme.surfaceColor", value: config.Theme.SurfaceColor},
-		{name: "theme.textColor", value: config.Theme.TextColor},
+	if !validBrandOverlayColor(config.Overlay.Color) {
+		return invalidBrand("overlay.color must be a hexadecimal color or known semantic token")
 	}
-	for _, color := range colors {
-		if !validBrandColor(color.value) {
-			return invalidBrand(color.name + " must be a hexadecimal color or semantic token")
-		}
+	accent, accentOK := resolveBrandThemeColor(config.Theme.AccentColor)
+	focus, focusOK := resolveBrandThemeColor(config.Theme.FocusColor)
+	surface, surfaceOK := resolveBrandThemeColor(config.Theme.SurfaceColor)
+	text, textOK := resolveBrandThemeColor(config.Theme.TextColor)
+	if !accentOK || !focusOK || !surfaceOK || !textOK {
+		return invalidBrand("theme colors must be opaque hexadecimal colors or known semantic tokens")
+	}
+	if contrastRatio(text, surface) < 4.5 {
+		return invalidBrand("theme text and surface contrast must be at least 4.5")
+	}
+	if contrastRatio(focus, surface) < 3 {
+		return invalidBrand("theme focus and surface contrast must be at least 3")
+	}
+	if contrastRatio(accent, surface) < 3 {
+		return invalidBrand("theme accent and surface contrast must be at least 3")
 	}
 
 	for slot, assetID := range config.Assets {
@@ -347,34 +351,123 @@ func inFiniteRange(value, minimum, maximum float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= minimum && value <= maximum
 }
 
-func validBrandColor(value string) bool {
-	if strings.HasPrefix(value, "#") {
-		digits := value[1:]
-		if len(digits) != 3 && len(digits) != 4 && len(digits) != 6 && len(digits) != 8 {
-			return false
-		}
-		for _, current := range digits {
-			if !((current >= '0' && current <= '9') || (current >= 'a' && current <= 'f') || (current >= 'A' && current <= 'F')) {
-				return false
-			}
-		}
-		return true
-	}
+type brandRGB struct {
+	red   float64
+	green float64
+	blue  float64
+}
 
-	const tokenPrefix = "token:"
-	if !strings.HasPrefix(value, tokenPrefix) {
+func validBrandOverlayColor(value string) bool {
+	if strings.HasPrefix(value, "token:") {
+		_, ok := brandSemanticTokenHex(value)
+		return ok
+	}
+	return validHexColor(value, true)
+}
+
+func resolveBrandThemeColor(value string) (brandRGB, bool) {
+	if strings.HasPrefix(value, "token:") {
+		resolved, ok := brandSemanticTokenHex(value)
+		if !ok {
+			return brandRGB{}, false
+		}
+		value = resolved
+	}
+	if !validHexColor(value, false) {
+		return brandRGB{}, false
+	}
+	digits := value[1:]
+	if len(digits) == 3 {
+		return brandRGB{
+			red:   float64(hexNibble(digits[0]) * 17),
+			green: float64(hexNibble(digits[1]) * 17),
+			blue:  float64(hexNibble(digits[2]) * 17),
+		}, true
+	}
+	return brandRGB{
+		red:   float64(hexNibble(digits[0])*16 + hexNibble(digits[1])),
+		green: float64(hexNibble(digits[2])*16 + hexNibble(digits[3])),
+		blue:  float64(hexNibble(digits[4])*16 + hexNibble(digits[5])),
+	}, true
+}
+
+func brandSemanticTokenHex(value string) (string, bool) {
+	switch value {
+	case "token:accent-primary":
+		return "#2563eb", true
+	case "token:focus-ring":
+		return "#1d4ed8", true
+	case "token:surface-light":
+		return "#ffffff", true
+	case "token:text-primary":
+		return "#172033", true
+	case "token:surface-dark":
+		return "#111827", true
+	case "token:text-inverse":
+		return "#f9fafb", true
+	case "token:accent-light":
+		return "#60a5fa", true
+	case "token:focus-light":
+		return "#93c5fd", true
+	default:
+		return "", false
+	}
+}
+
+func validHexColor(value string, allowAlpha bool) bool {
+	if !strings.HasPrefix(value, "#") {
 		return false
 	}
-	token := strings.TrimPrefix(value, tokenPrefix)
-	if len(token) == 0 || len(token) > 32 || token[0] < 'a' || token[0] > 'z' {
+	digits := value[1:]
+	validLength := len(digits) == 3 || len(digits) == 6
+	if allowAlpha {
+		validLength = validLength || len(digits) == 4 || len(digits) == 8
+	}
+	if !validLength {
 		return false
 	}
-	for _, current := range token[1:] {
-		if !((current >= 'a' && current <= 'z') || (current >= '0' && current <= '9') || current == '-') {
+	for index := range digits {
+		if !isHexColorDigit(digits[index]) {
 			return false
 		}
 	}
 	return true
+}
+
+func isHexColorDigit(value byte) bool {
+	return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f') || (value >= 'A' && value <= 'F')
+}
+
+func hexNibble(value byte) byte {
+	switch {
+	case value >= '0' && value <= '9':
+		return value - '0'
+	case value >= 'a' && value <= 'f':
+		return value - 'a' + 10
+	default:
+		return value - 'A' + 10
+	}
+}
+
+func contrastRatio(first, second brandRGB) float64 {
+	firstLuminance := relativeLuminance(first)
+	secondLuminance := relativeLuminance(second)
+	if firstLuminance < secondLuminance {
+		firstLuminance, secondLuminance = secondLuminance, firstLuminance
+	}
+	return (firstLuminance + 0.05) / (secondLuminance + 0.05)
+}
+
+func relativeLuminance(color brandRGB) float64 {
+	return 0.2126*linearSRGB(color.red) + 0.7152*linearSRGB(color.green) + 0.0722*linearSRGB(color.blue)
+}
+
+func linearSRGB(channel float64) float64 {
+	channel /= 255
+	if channel <= 0.04045 {
+		return channel / 12.92
+	}
+	return math.Pow((channel+0.055)/1.055, 2.4)
 }
 
 func validBrandAssetID(value string) bool {

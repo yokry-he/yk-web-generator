@@ -20,10 +20,13 @@ type RepositoryReader interface {
 	FindUserByID(context.Context, string) (User, error)
 	FindUserByNormalizedContact(context.Context, NormalizedContact) (User, error)
 	FindPasswordCredentialByNormalizedContact(context.Context, NormalizedContact) (PasswordCredential, error)
-	FindIdentity(context.Context, ProviderID, string) (Identity, error)
+	FindIdentity(context.Context, IdentityProvider, string) (Identity, error)
 	FindSessionByTokenHash(context.Context, string) (Session, error)
 	RoleForUser(context.Context, string) (RoleSnapshot, []PermissionSnapshot, error)
-	PublishedBrand(context.Context) (*BrandConfig, map[string]BrandAsset, error)
+	// PublishedBrand returns one independently owned aggregate. When Assets is
+	// non-empty, AssetCatalog must contain the exact validated descriptors so the
+	// fixed-arity resolver can fail closed without a parallel catalog tuple.
+	PublishedBrand(context.Context) (*BrandConfig, error)
 }
 
 // RepositoryStore contains mutations and lock-requiring reads used by password,
@@ -34,7 +37,13 @@ type RepositoryStore interface {
 	RepositoryReader
 	CreateUser(context.Context, User) error
 	CreateIdentity(context.Context, Identity) error
-	UpdatePasswordHash(context.Context, string, string) error
+	// CompareAndSwapPasswordHash is the login-time rehash path. The adapter must
+	// atomically replace expectedHash and changedAt only when the persisted hash
+	// still matches, returning swapped=false after a concurrent reset/change.
+	CompareAndSwapPasswordHash(ctx context.Context, userID, expectedHash, replacementHash string, changedAt time.Time) (swapped bool, err error)
+	// ReplacePasswordHash is the explicit password-reset path. It unconditionally
+	// replaces the current hash inside the reset/revocation transaction.
+	ReplacePasswordHash(ctx context.Context, userID, replacementHash string, changedAt time.Time) error
 	CreateSession(context.Context, Session) error
 	FindSessionForUpdate(ctx context.Context, tokenHash string) (Session, error)
 	UpdateSession(context.Context, Session) error

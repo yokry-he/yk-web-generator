@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 type passwordCredentialLookupContract interface {
@@ -13,11 +14,30 @@ type passwordCredentialLookupContract interface {
 
 var _ passwordCredentialLookupContract = (RepositoryReader)(nil)
 
+type identityLookupContract interface {
+	FindIdentity(context.Context, IdentityProvider, string) (Identity, error)
+}
+
+var _ identityLookupContract = (RepositoryReader)(nil)
+
 type sessionForUpdateLookupContract interface {
 	FindSessionForUpdate(context.Context, string) (Session, error)
 }
 
 var _ sessionForUpdateLookupContract = (RepositoryStore)(nil)
+
+type passwordHashMutationContract interface {
+	CompareAndSwapPasswordHash(context.Context, string, string, string, time.Time) (bool, error)
+	ReplacePasswordHash(context.Context, string, string, time.Time) error
+}
+
+var _ passwordHashMutationContract = (RepositoryStore)(nil)
+
+type publishedBrandLookupContract interface {
+	PublishedBrand(context.Context) (*BrandConfig, error)
+}
+
+var _ publishedBrandLookupContract = (RepositoryReader)(nil)
 
 func TestPasswordCredentialDoesNotSerializePersistentHash(t *testing.T) {
 	t.Parallel()
