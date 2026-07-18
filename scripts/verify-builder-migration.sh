@@ -112,13 +112,15 @@ writer_connections() {
   mysql_root_query "/* phase=${phase} */ SELECT COUNT(*) FROM information_schema.processlist WHERE DB=DATABASE() AND ID <> CONNECTION_ID();"
 }
 
-# A failed multi-statement DownSQL may have committed some DROP statements
-# while leaving a 004, 003, or 002 ledger row in place. Recovery therefore inspects each
-# still-present table independently; querying all nine unconditionally would
-# itself fail as soon as one table had already been dropped.
+# A failed multi-statement DownSQL may have committed some DROP/ALTER statements
+# while leaving a 005, 004, 003, or 002 ledger row in place. Recovery therefore
+# inspects each still-present authentication and Builder table independently;
+# querying every table unconditionally would fail after an earlier DROP committed.
 recovery_foreign_row_count() {
-  local table exists count total=0
+  local table exists count predicate total=0
   local tables=(
+    yk_auth_brand_asset_references yk_auth_brand_configs
+    yk_auth_challenges yk_auth_identities
     yk_builder_creation_receipts
     yk_builder_documents yk_builder_pages yk_builder_command_receipts yk_builder_versions
     yk_builder_templates yk_builder_template_versions yk_media_assets yk_builder_asset_references
@@ -127,7 +129,21 @@ recovery_foreign_row_count() {
     exists="$(mysql_query "/* phase=recovery_table_exists_${table} */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='${table}';")" || return 1
     [[ "${exists}" =~ ^[0-9]+$ ]] || { echo "recovery table inspection returned an invalid count for ${table}" >&2; return 1; }
     if [[ "${exists}" == "1" ]]; then
-      count="$(mysql_query "/* phase=foreign_rows_recovery table=${table} */ SELECT COUNT(*) FROM ${table} WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}';")" || return 1
+      case "${table}" in
+        yk_auth_identities)
+          predicate="LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}' OR LEFT(BINARY user_id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}'"
+          ;;
+        yk_auth_brand_configs)
+          predicate="LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}' OR LEFT(BINARY created_by,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}'"
+          ;;
+        yk_auth_brand_asset_references)
+          predicate="LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}' OR LEFT(BINARY config_id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}' OR LEFT(BINARY asset_id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}'"
+          ;;
+        *)
+          predicate="LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}'"
+          ;;
+      esac
+      count="$(mysql_query "/* phase=foreign_rows_recovery table=${table} */ SELECT COUNT(*) FROM ${table} WHERE ${predicate};")" || return 1
       [[ "${count}" =~ ^[0-9]+$ ]] || { echo "recovery row inspection returned an invalid count for ${table}" >&2; return 1; }
       total=$((total + count))
     elif [[ "${exists}" != "0" ]]; then
@@ -141,19 +157,56 @@ recovery_foreign_row_count() {
   printf '%s\n' "${total}"
 }
 
+# 005 also owns nullable columns on three pre-existing tables. During recovery,
+# inspect each still-present column independently because an interrupted ALTER
+# may already have removed an earlier column while leaving later metadata intact.
+recovery_auth_metadata_count() {
+  local spec table column exists count total=0
+  local columns=(
+    yk_users:normalized_email yk_users:normalized_phone
+    yk_users:password_hash_algorithm yk_users:password_hash_parameters_json
+    yk_users:password_changed_at yk_users:email_verified_at yk_users:phone_verified_at
+    yk_sessions:csrf_hash yk_sessions:absolute_expires_at
+    yk_sessions:rotated_from_session_id yk_sessions:rotated_at
+    yk_sessions:revoked_at yk_sessions:revocation_reason
+    yk_sessions:client_ip_hash yk_sessions:user_agent_summary yk_sessions:device_id_hash
+    yk_media_assets:purpose yk_media_assets:visibility
+    yk_media_assets:derivative_of_asset_id yk_media_assets:derivative_variant
+    yk_media_assets:derivative_metadata_json yk_media_assets:safety_scan_status
+    yk_media_assets:metadata_sanitized_at
+  )
+  for spec in "${columns[@]}"; do
+    table="${spec%%:*}"
+    column="${spec#*:}"
+    exists="$(mysql_query "/* phase=recovery_column_exists_${table}_${column} */ SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='${table}' AND column_name='${column}';")" || return 1
+    [[ "${exists}" =~ ^[0-9]+$ ]] || { echo "recovery column inspection returned an invalid count for ${table}.${column}" >&2; return 1; }
+    if [[ "${exists}" == "1" ]]; then
+      count="$(mysql_query "/* phase=auth_metadata_rows_recovery table=${table} column=${column} */ SELECT COUNT(*) FROM ${table} WHERE ${column} IS NOT NULL;")" || return 1
+      [[ "${count}" =~ ^[0-9]+$ ]] || { echo "recovery metadata inspection returned an invalid count for ${table}.${column}" >&2; return 1; }
+      total=$((total + count))
+    elif [[ "${exists}" != "0" ]]; then
+      echo "recovery found duplicate column metadata for ${table}.${column}" >&2
+      return 1
+    fi
+  done
+  printf '%s\n' "${total}"
+}
+
 complete_latest_recovery() {
-  local connections foreign_rows ledger_rows
+  local connections foreign_rows auth_metadata_rows ledger_rows
   connections="$(writer_connections writer_connections_recovery)" || return 1
   [[ "${connections}" =~ ^[0-9]+$ && "${connections}" == "0" ]] || { echo "recovery requires zero other target-database connections" >&2; return 1; }
   foreign_rows="$(recovery_foreign_row_count)" || return 1
-  [[ "${foreign_rows}" =~ ^[0-9]+$ && "${foreign_rows}" == "0" ]] || { echo "recovery found non-synthetic rows in remaining Builder tables" >&2; return 1; }
+  [[ "${foreign_rows}" =~ ^[0-9]+$ && "${foreign_rows}" == "0" ]] || { echo "recovery found non-synthetic authentication or Builder rows/references" >&2; return 1; }
+  auth_metadata_rows="$(recovery_auth_metadata_count)" || return 1
+  [[ "${auth_metadata_rows}" =~ ^[0-9]+$ && "${auth_metadata_rows}" == "0" ]] || { echo "recovery found authentication metadata in remaining 005-owned columns" >&2; return 1; }
 
-  echo "Completing migrations 004, 003, and 002 down in version order before recovery..." >&2
-  CONFIRM_DESTRUCTIVE_MIGRATION=004 migrate down --to 001 || return 1
-  ledger_rows="$(mysql_query "/* phase=recovery_ledger */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version IN ('002','003','004');")" || return 1
-  [[ "${ledger_rows}" == "0" ]] || { echo "recovery could not confirm deletion of migration 002/003/004 ledger rows" >&2; return 1; }
-  migrate up --to 004 || return 1
-  migrate verify --to 004 || return 1
+  echo "Completing migrations 005, 004, 003, and 002 down in version order before recovery..." >&2
+  CONFIRM_DESTRUCTIVE_MIGRATION=005 migrate down --to 001 || return 1
+  ledger_rows="$(mysql_query "/* phase=recovery_ledger */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version IN ('002','003','004','005');")" || return 1
+  [[ "${ledger_rows}" == "0" ]] || { echo "recovery could not confirm deletion of migration 002/003/004/005 ledger rows" >&2; return 1; }
+  migrate up --to 005 || return 1
+  migrate verify --to 005 || return 1
   migrate status || return 1
 }
 
@@ -161,13 +214,13 @@ recover_after_down() {
   local status=$?
   trap - EXIT
   if [[ "${MIGRATION_DOWN}" -eq 1 ]]; then
-    echo "Verification exited after migration down; attempting final migration up to 004." >&2
+    echo "Verification exited after migration down; attempting final migration up to 005." >&2
     set +e
     complete_latest_recovery
     local up_status=$?
     set -e
     if [[ "${up_status}" -eq 0 ]]; then
-      echo "Automatic recovery restored and verified migration 004." >&2
+      echo "Automatic recovery restored and verified migration 005." >&2
     else
       echo "Automatic recovery failed." >&2
     fi
@@ -199,9 +252,9 @@ if [[ "${CONFIRM_BUILDER_MIGRATION_ROLLBACK:-}" != "1" ]]; then
 fi
 
 if [[ "${MODE}" == "recover" ]]; then
-  echo "Completing interrupted rollback and restoring latest migration 004..."
+  echo "Completing interrupted rollback and restoring latest migration 005..."
   complete_latest_recovery || fail "latest migration recovery did not complete"
-  echo "Latest migration 004 recovery completed successfully."
+  echo "Latest migration 005 recovery completed successfully."
   exit 0
 fi
 
@@ -209,15 +262,27 @@ initial_writer_connections="$(writer_connections writer_connections)"
 [[ "${initial_writer_connections}" =~ ^[0-9]+$ ]] || fail "root processlist gate returned an invalid count"
 [[ "${initial_writer_connections}" == "0" ]] || fail "target database has other active connections; stop all external writers"
 
-echo "Applying and verifying latest migration 004 before inspection..."
-migrate up --to 004
-migrate verify --to 004
+echo "Applying and verifying latest migration 005 before inspection..."
+migrate up --to 005
+migrate verify --to 005
 migrate status
 
 builder_tables="'yk_builder_documents','yk_builder_pages','yk_builder_command_receipts','yk_builder_versions','yk_builder_templates','yk_builder_template_versions','yk_media_assets','yk_builder_asset_references','yk_builder_creation_receipts'"
 before_schema_sql="/* phase=before_schema */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (${builder_tables});"
 before_schema_count="$(mysql_query "${before_schema_sql}")"
 [[ "${before_schema_count}" == "9" ]] || fail "expected all 9 Builder tables before rollback, found ${before_schema_count}"
+
+auth_tables="'yk_auth_identities','yk_auth_challenges','yk_auth_brand_configs','yk_auth_brand_asset_references'"
+before_auth_schema_sql="/* phase=before_auth_schema */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (${auth_tables});"
+before_auth_schema_count="$(mysql_query "${before_auth_schema_sql}")"
+[[ "${before_auth_schema_count}" == "4" ]] || fail "expected all 4 authentication tables before rollback, found ${before_auth_schema_count}"
+
+auth_columns_predicate="
+  (table_name='yk_users' AND column_name IN ('normalized_email','normalized_phone','password_hash_algorithm','password_hash_parameters_json','password_changed_at','email_verified_at','phone_verified_at')) OR
+  (table_name='yk_sessions' AND column_name IN ('csrf_hash','absolute_expires_at','rotated_from_session_id','rotated_at','revoked_at','revocation_reason','client_ip_hash','user_agent_summary','device_id_hash')) OR
+  (table_name='yk_media_assets' AND column_name IN ('purpose','visibility','derivative_of_asset_id','derivative_variant','derivative_metadata_json','safety_scan_status','metadata_sanitized_at'))"
+before_auth_column_count="$(mysql_query "/* phase=before_auth_columns */ SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND (${auth_columns_predicate});")"
+[[ "${before_auth_column_count}" == "23" ]] || fail "expected all 23 authentication columns before rollback, found ${before_auth_column_count}"
 
 echo "Builder row counts before rollback:"
 mysql_query "/* phase=builder_row_counts_before */
@@ -230,6 +295,13 @@ SELECT 'yk_builder_template_versions', COUNT(*) FROM yk_builder_template_version
 SELECT 'yk_media_assets', COUNT(*) FROM yk_media_assets UNION ALL
 SELECT 'yk_builder_asset_references', COUNT(*) FROM yk_builder_asset_references UNION ALL
 SELECT 'yk_builder_creation_receipts', COUNT(*) FROM yk_builder_creation_receipts;"
+
+echo "Authentication row counts before rollback:"
+mysql_query "/* phase=auth_row_counts_before */
+SELECT 'yk_auth_identities', COUNT(*) FROM yk_auth_identities UNION ALL
+SELECT 'yk_auth_challenges', COUNT(*) FROM yk_auth_challenges UNION ALL
+SELECT 'yk_auth_brand_configs', COUNT(*) FROM yk_auth_brand_configs UNION ALL
+SELECT 'yk_auth_brand_asset_references', COUNT(*) FROM yk_auth_brand_asset_references;"
 
 foreign_row_count() {
   local phase="$1"
@@ -244,14 +316,25 @@ SELECT
   (SELECT COUNT(*) FROM yk_media_assets WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
   (SELECT COUNT(*) FROM yk_builder_asset_references WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
   (SELECT COUNT(*) FROM yk_builder_creation_receipts WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
+  (SELECT COUNT(*) FROM yk_auth_identities WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}' OR LEFT(BINARY user_id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
+  (SELECT COUNT(*) FROM yk_auth_challenges WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
+  (SELECT COUNT(*) FROM yk_auth_brand_configs WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}' OR LEFT(BINARY created_by,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
+  (SELECT COUNT(*) FROM yk_auth_brand_asset_references WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}' OR LEFT(BINARY config_id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}' OR LEFT(BINARY asset_id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) <> BINARY '${SYNTHETIC_PREFIX}') +
   (SELECT COUNT(*) FROM yk_projects WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}' AND BINARY id <> BINARY 'phase2_verify_project');"
 }
 
 foreign_rows="$(foreign_row_count foreign_rows)"
 [[ "${foreign_rows}" =~ ^[0-9]+$ ]] || fail "non-synthetic row preflight returned an invalid count"
 if [[ "${foreign_rows}" -ne 0 ]]; then
-  fail "found ${foreign_rows} non-synthetic Builder rows; rollback would destroy business data"
+  fail "found ${foreign_rows} non-synthetic authentication or Builder rows/references; rollback would destroy business data"
 fi
+
+auth_metadata_rows="$(mysql_query "/* phase=auth_metadata_rows */ SELECT
+  (SELECT COUNT(*) FROM yk_users WHERE normalized_email IS NOT NULL OR normalized_phone IS NOT NULL OR password_hash_algorithm IS NOT NULL OR password_hash_parameters_json IS NOT NULL OR password_changed_at IS NOT NULL OR email_verified_at IS NOT NULL OR phone_verified_at IS NOT NULL) +
+  (SELECT COUNT(*) FROM yk_sessions WHERE csrf_hash IS NOT NULL OR absolute_expires_at IS NOT NULL OR rotated_from_session_id IS NOT NULL OR rotated_at IS NOT NULL OR revoked_at IS NOT NULL OR revocation_reason IS NOT NULL OR client_ip_hash IS NOT NULL OR user_agent_summary IS NOT NULL OR device_id_hash IS NOT NULL) +
+  (SELECT COUNT(*) FROM yk_media_assets WHERE purpose IS NOT NULL OR visibility IS NOT NULL OR derivative_of_asset_id IS NOT NULL OR derivative_variant IS NOT NULL OR derivative_metadata_json IS NOT NULL OR safety_scan_status IS NOT NULL OR metadata_sanitized_at IS NOT NULL);")"
+[[ "${auth_metadata_rows}" =~ ^[0-9]+$ ]] || fail "authentication metadata preflight returned an invalid count"
+[[ "${auth_metadata_rows}" == "0" ]] || fail "found ${auth_metadata_rows} rows with authentication metadata in 005-owned columns; rollback would destroy business data"
 
 baseline_query() {
   local phase="$1"
@@ -280,6 +363,10 @@ printf '%s\n' "${baseline_before}"
 
 echo "Removing stale synthetic verification rows only..."
 mysql_query "/* phase=synthetic_cleanup */
+DELETE FROM yk_auth_brand_asset_references WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_auth_brand_configs WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_auth_challenges WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_auth_identities WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
 DELETE FROM yk_builder_creation_receipts WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
 DELETE FROM yk_builder_asset_references WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
 DELETE FROM yk_media_assets WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
@@ -326,6 +413,10 @@ SELECT 'creation_receipts', COUNT(*) FROM yk_builder_creation_receipts WHERE LEF
 
 echo "Cleaning synthetic rows before destructive rollback..."
 mysql_query "/* phase=synthetic_cleanup */
+DELETE FROM yk_auth_brand_asset_references WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_auth_brand_configs WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_auth_challenges WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
+DELETE FROM yk_auth_identities WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
 DELETE FROM yk_builder_creation_receipts WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
 DELETE FROM yk_builder_asset_references WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
 DELETE FROM yk_media_assets WHERE LEFT(BINARY id,OCTET_LENGTH('${SYNTHETIC_PREFIX}')) = BINARY '${SYNTHETIC_PREFIX}';
@@ -342,30 +433,38 @@ remaining_rows="$(mysql_query "/* phase=remaining_rows */ SELECT
   (SELECT COUNT(*) FROM yk_builder_command_receipts) + (SELECT COUNT(*) FROM yk_builder_versions) +
   (SELECT COUNT(*) FROM yk_builder_templates) + (SELECT COUNT(*) FROM yk_builder_template_versions) +
   (SELECT COUNT(*) FROM yk_media_assets) + (SELECT COUNT(*) FROM yk_builder_asset_references) +
-  (SELECT COUNT(*) FROM yk_builder_creation_receipts);")"
-[[ "${remaining_rows}" == "0" ]] || fail "Builder tables are not empty after synthetic cleanup; refusing rollback"
+  (SELECT COUNT(*) FROM yk_builder_creation_receipts) + (SELECT COUNT(*) FROM yk_auth_identities) +
+  (SELECT COUNT(*) FROM yk_auth_challenges) + (SELECT COUNT(*) FROM yk_auth_brand_configs) +
+  (SELECT COUNT(*) FROM yk_auth_brand_asset_references);")"
+[[ "${remaining_rows}" == "0" ]] || fail "authentication or Builder tables are not empty after synthetic cleanup; refusing rollback"
 
 final_writer_connections="$(writer_connections writer_connections_final)"
 [[ "${final_writer_connections}" =~ ^[0-9]+$ ]] || fail "final root processlist gate returned an invalid count"
 [[ "${final_writer_connections}" == "0" ]] || fail "target database gained another connection before rollback"
 final_foreign_rows="$(foreign_row_count foreign_rows_final)"
-[[ "${final_foreign_rows}" == "0" ]] || fail "non-synthetic Builder rows appeared before rollback"
+[[ "${final_foreign_rows}" == "0" ]] || fail "non-synthetic authentication or Builder rows/references appeared before rollback"
 
-echo "Rolling migrations 004, 003, and 002 down to 001..."
+echo "Rolling migrations 005, 004, 003, and 002 down to 001..."
 MIGRATION_DOWN=1
-CONFIRM_DESTRUCTIVE_MIGRATION=004 migrate down --to 001
+CONFIRM_DESTRUCTIVE_MIGRATION=005 migrate down --to 001
 
 after_schema_count="$(mysql_query "/* phase=after_down_schema */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (${builder_tables});")"
 [[ "${after_schema_count}" == "0" ]] || fail "Builder tables remain after rollback: ${after_schema_count}"
 
+after_auth_schema_count="$(mysql_query "/* phase=after_down_auth_schema */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (${auth_tables});")"
+[[ "${after_auth_schema_count}" == "0" ]] || fail "authentication tables remain after rollback: ${after_auth_schema_count}"
+
+after_auth_column_count="$(mysql_query "/* phase=after_down_auth_columns */ SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND (${auth_columns_predicate});")"
+[[ "${after_auth_column_count}" == "0" ]] || fail "authentication columns remain after rollback: ${after_auth_column_count}"
+
 echo "Selected 001 row counts after rollback:"
 baseline_after="$(baseline_query 001_after)"
 printf '%s\n' "${baseline_after}"
-[[ "${baseline_after}" == "${baseline_before}" ]] || fail "selected 001 row counts changed across migration 004/003/002 rollback"
+[[ "${baseline_after}" == "${baseline_before}" ]] || fail "selected 001 row counts changed across migration 005/004/003/002 rollback"
 
-echo "Restoring and verifying latest migration 004..."
-migrate up --to 004
-migrate verify --to 004
+echo "Restoring and verifying latest migration 005..."
+migrate up --to 005
+migrate verify --to 005
 migrate status
 MIGRATION_DOWN=0
 

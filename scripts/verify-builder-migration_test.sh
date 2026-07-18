@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="${ROOT_DIR}/scripts/verify-builder-migration.sh"
+DOCKER_START_SCRIPT="${ROOT_DIR}/scripts/dev-backend-docker-mysql.sh"
+LOCAL_START_SCRIPT="${ROOT_DIR}/scripts/dev-backend-local-mysql.sh"
 TEMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TEMP_DIR}"' EXIT
 
@@ -36,6 +38,13 @@ assert_sequence() {
     last_line="${line}"
   done
 }
+
+for start_script in "${DOCKER_START_SCRIPT}" "${LOCAL_START_SCRIPT}"; do
+  assert_contains "${start_script}" "go run ./backend/cmd/migrate up --to 005"
+  assert_contains "${start_script}" "go run ./backend/cmd/migrate verify --to 005"
+  assert_contains "${start_script}" "latest migration 005"
+  assert_not_contains "${start_script}" "--to 004"
+done
 
 FAKE_BIN="${TEMP_DIR}/bin"
 mkdir -p "${FAKE_BIN}"
@@ -97,6 +106,26 @@ if [[ "${arguments}" == *"phase=foreign_rows"* ]]; then
   fi
   if [[ "${VERIFY_SCENARIO:-success}" == "foreign" || "${VERIFY_SCENARIO:-success}" == "case_variant" || "${VERIFY_SCENARIO:-success}" == "wildcard_variant" ]]; then
     printf '1\n'
+  elif [[ "${VERIFY_SCENARIO:-success}" == "auth_foreign" && "${arguments}" == *"yk_auth_"* ]]; then
+    printf '1\n'
+  elif [[ "${VERIFY_SCENARIO:-success}" == "recovery_auth_foreign" && "${arguments}" == *"table=yk_auth_identities"* ]]; then
+    printf '1\n'
+  else
+    printf '0\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=auth_metadata_rows_recovery"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_auth_metadata" ]]; then
+    printf '1\n'
+  else
+    printf '0\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=auth_metadata_rows"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "auth_metadata" ]]; then
+    printf '1\n'
   else
     printf '0\n'
   fi
@@ -136,6 +165,26 @@ if [[ "${arguments}" == *"phase=001_after"* ]]; then
 fi
 if [[ "${arguments}" == *"phase=before_schema"* ]]; then
   printf '9\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=before_auth_schema"* ]]; then
+  printf '4\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=before_auth_columns"* ]]; then
+  printf '23\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_table_exists_yk_auth_identities"* && "${VERIFY_SCENARIO:-success}" == "recovery_auth_foreign" ]]; then
+  printf '1\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_column_exists_yk_users_normalized_email"* && "${VERIFY_SCENARIO:-success}" == "recovery_auth_metadata" ]]; then
+  printf '1\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_column_exists_"* ]]; then
+  printf '0\n'
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_table_exists_yk_builder_documents"* ]]; then
@@ -200,7 +249,11 @@ assert_contains "${CASE_EVENTS}" "phase=target_database"
 assert_contains "${CASE_EVENTS}" "port mysql 3306"
 assert_contains "${CASE_EVENTS}" "ps -q api"
 assert_contains "${CASE_EVENTS}" "phase=builder_row_counts_before"
+assert_contains "${CASE_EVENTS}" "phase=auth_row_counts_before"
+assert_contains "${CASE_EVENTS}" "phase=before_auth_columns"
+assert_contains "${CASE_EVENTS}" "phase=after_down_auth_columns"
 assert_contains "${CASE_EVENTS}" "phase=foreign_rows"
+assert_contains "${CASE_EVENTS}" "phase=auth_metadata_rows"
 writer_event="$(grep 'phase=writer_connections' "${CASE_EVENTS}" | head -1)"
 [[ "${writer_event}" == *'-e MYSQL_PWD'* && "${writer_event}" == *'--user=root'* ]] || fail "processlist gate did not use root with environment-only password"
 [[ "${writer_event}" != *'--user=${MYSQL_USER}'* && "${writer_event}" != *'--user="${MYSQL_USER}"'* ]] || fail "processlist gate used ordinary MYSQL_USER"
@@ -218,23 +271,47 @@ done
 assert_contains "${CASE_EVENTS}" "phase=synthetic_cleanup"
 assert_contains "${CASE_EVENTS}" "phase2_verify_"
 assert_contains "${CASE_EVENTS}" "LEFT(BINARY id,OCTET_LENGTH('phase2_verify_'))"
-assert_contains "${CASE_EVENTS}" "go confirm=004 run ./backend/cmd/migrate down --to 001"
+auth_tables=(
+  yk_auth_identities yk_auth_challenges yk_auth_brand_configs
+  yk_auth_brand_asset_references
+)
+for table in "${auth_tables[@]}"; do
+  assert_contains "${CASE_EVENTS}" "${table}"
+done
+auth_columns=(
+  normalized_email normalized_phone password_hash_algorithm password_hash_parameters_json
+  password_changed_at email_verified_at phone_verified_at csrf_hash absolute_expires_at
+  rotated_from_session_id rotated_at revoked_at revocation_reason client_ip_hash
+  user_agent_summary device_id_hash purpose visibility derivative_of_asset_id
+  derivative_variant derivative_metadata_json safety_scan_status metadata_sanitized_at
+)
+for column in "${auth_columns[@]}"; do
+  assert_contains "${CASE_EVENTS}" "${column}"
+done
+for reference_column in user_id created_by config_id asset_id; do
+  assert_contains "${CASE_EVENTS}" "BINARY ${reference_column}"
+done
+assert_contains "${CASE_EVENTS}" "go confirm=005 run ./backend/cmd/migrate down --to 001"
 assert_sequence "${CASE_EVENTS}" \
-  "go confirm= run ./backend/cmd/migrate up --to 004" \
-  "go confirm= run ./backend/cmd/migrate verify --to 004" \
+  "go confirm= run ./backend/cmd/migrate up --to 005" \
+  "go confirm= run ./backend/cmd/migrate verify --to 005" \
   "go confirm= run ./backend/cmd/migrate status" \
   "phase=before_schema" \
+  "phase=before_auth_schema" \
+  "phase=before_auth_columns" \
   "phase=synthetic_integration" \
   "phase=writer_connections_final" \
   "phase=foreign_rows_final" \
-  "go confirm=004 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
   "phase=after_down_schema" \
-  "go confirm= run ./backend/cmd/migrate up --to 004" \
-  "go confirm= run ./backend/cmd/migrate verify --to 004" \
+  "phase=after_down_auth_schema" \
+  "phase=after_down_auth_columns" \
+  "go confirm= run ./backend/cmd/migrate up --to 005" \
+  "go confirm= run ./backend/cmd/migrate verify --to 005" \
   "go confirm= run ./backend/cmd/migrate status"
 
 cleanup_events="$(tr '\n' ' ' <"${CASE_EVENTS}")"
-for table in yk_builder_asset_references yk_media_assets yk_builder_template_versions yk_builder_templates yk_builder_versions yk_builder_command_receipts yk_builder_pages yk_builder_documents; do
+for table in yk_auth_brand_asset_references yk_auth_brand_configs yk_auth_challenges yk_auth_identities yk_builder_asset_references yk_media_assets yk_builder_template_versions yk_builder_templates yk_builder_versions yk_builder_command_receipts yk_builder_pages yk_builder_documents; do
   token="DELETE FROM ${table} WHERE LEFT(BINARY id,OCTET_LENGTH('phase2_verify_')) = BINARY 'phase2_verify_'"
   [[ "${cleanup_events}" == *"${token}"* ]] || fail "cleanup is missing exact binary prefix delete for ${table}"
   cleanup_events="${cleanup_events#*"${token}"}"
@@ -249,13 +326,29 @@ assert_not_contains "${CASE_EVENTS}" "down --to 001"
 
 run_case foreign 1
 [[ "${CASE_STATUS}" -ne 0 ]] || fail "foreign row scenario unexpectedly succeeded"
-assert_contains "${CASE_OUTPUT}" "non-synthetic Builder rows"
+assert_contains "${CASE_OUTPUT}" "non-synthetic authentication or Builder rows"
+assert_not_contains "${CASE_EVENTS}" "phase=synthetic_integration"
+assert_not_contains "${CASE_EVENTS}" "down --to 001"
+
+run_case auth_foreign 1
+[[ "${CASE_STATUS}" -ne 0 ]] || fail "auth foreign row scenario unexpectedly succeeded"
+assert_contains "${CASE_OUTPUT}" "non-synthetic authentication or Builder rows"
+for table in "${auth_tables[@]}"; do
+  assert_contains "${CASE_EVENTS}" "${table}"
+done
+assert_not_contains "${CASE_EVENTS}" "phase=synthetic_integration"
+assert_not_contains "${CASE_EVENTS}" "down --to 001"
+
+run_case auth_metadata 1
+[[ "${CASE_STATUS}" -ne 0 ]] || fail "authentication metadata scenario unexpectedly succeeded"
+assert_contains "${CASE_OUTPUT}" "authentication metadata"
+assert_contains "${CASE_EVENTS}" "phase=auth_metadata_rows"
 assert_not_contains "${CASE_EVENTS}" "phase=synthetic_integration"
 assert_not_contains "${CASE_EVENTS}" "down --to 001"
 
 run_case same_prefix_project 1
 [[ "${CASE_STATUS}" -ne 0 ]] || fail "same-prefix project scenario unexpectedly succeeded"
-assert_contains "${CASE_OUTPUT}" "non-synthetic Builder rows"
+assert_contains "${CASE_OUTPUT}" "non-synthetic authentication or Builder rows"
 assert_contains "${CASE_EVENTS}" "yk_projects"
 assert_contains "${CASE_EVENTS}" "phase2_verify_project"
 assert_not_contains "${CASE_EVENTS}" "phase=synthetic_cleanup"
@@ -263,32 +356,32 @@ assert_not_contains "${CASE_EVENTS}" "down --to 001"
 
 run_case case_variant 1
 [[ "${CASE_STATUS}" -ne 0 ]] || fail "case-variant business row scenario unexpectedly succeeded"
-assert_contains "${CASE_OUTPUT}" "non-synthetic Builder rows"
+assert_contains "${CASE_OUTPUT}" "non-synthetic authentication or Builder rows"
 assert_not_contains "${CASE_EVENTS}" "phase=synthetic_integration"
 assert_not_contains "${CASE_EVENTS}" "down --to 001"
 
 run_case wildcard_variant 1
 [[ "${CASE_STATUS}" -ne 0 ]] || fail "underscore-wildcard business row scenario unexpectedly succeeded"
-assert_contains "${CASE_OUTPUT}" "non-synthetic Builder rows"
+assert_contains "${CASE_OUTPUT}" "non-synthetic authentication or Builder rows"
 assert_not_contains "${CASE_EVENTS}" "phase=synthetic_integration"
 assert_not_contains "${CASE_EVENTS}" "down --to 001"
 
 run_case trap 1
 [[ "${CASE_STATUS}" -eq 42 ]] || fail "trap scenario status=${CASE_STATUS}, want original inspection status 42"
-assert_contains "${CASE_OUTPUT}" "attempting final migration up to 004"
+assert_contains "${CASE_OUTPUT}" "attempting final migration up to 005"
 assert_contains "${CASE_OUTPUT}" "Manual recovery"
 assert_contains "${CASE_OUTPUT}" "--recover-latest"
 assert_contains "${CASE_OUTPUT}" "BUILDER_MIGRATION_ENV_FILE="
 assert_contains "${CASE_OUTPUT}" "host=127.0.0.1:3307 database=contract_builder"
 assert_not_contains "${CASE_OUTPUT}" "contract-secret"
 assert_sequence "${CASE_EVENTS}" \
-  "go confirm=004 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
   "phase=after_down_schema" \
   "phase=writer_connections_recovery" \
   "phase=foreign_rows_recovery" \
-  "go confirm=004 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
   "phase=recovery_ledger" \
-  "go confirm= run ./backend/cmd/migrate up --to 004"
+  "go confirm= run ./backend/cmd/migrate up --to 005"
 
 run_case api_running 1
 [[ "${CASE_STATUS}" -ne 0 ]] || fail "api-running gate unexpectedly succeeded"
@@ -371,6 +464,43 @@ set +e
 PATH="${FAKE_BIN}:${PATH}" \
   BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
   CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery_auth_foreign" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-latest >"${RECOVERY_OUTPUT}" 2>&1
+RECOVERY_STATUS=$?
+set -e
+[[ "${RECOVERY_STATUS}" -ne 0 ]] || fail "recovery with authentication business rows unexpectedly succeeded"
+assert_contains "${RECOVERY_OUTPUT}" "non-synthetic authentication or Builder rows"
+assert_contains "${RECOVERY_EVENTS}" "phase=recovery_table_exists_yk_auth_identities"
+assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
+
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery_auth_metadata" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-latest >"${RECOVERY_OUTPUT}" 2>&1
+RECOVERY_STATUS=$?
+set -e
+[[ "${RECOVERY_STATUS}" -ne 0 ]] || fail "recovery with authentication metadata unexpectedly succeeded"
+assert_contains "${RECOVERY_OUTPUT}" "authentication metadata"
+assert_contains "${RECOVERY_EVENTS}" "phase=recovery_column_exists_yk_users_normalized_email"
+assert_contains "${RECOVERY_EVENTS}" "phase=auth_metadata_rows_recovery"
+assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
+
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
   VERIFY_SCENARIO="recovery" \
   VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
   VERIFY_STATE_FILE="${RECOVERY_STATE}" \
@@ -383,11 +513,16 @@ assert_not_contains "${RECOVERY_OUTPUT}" "contract-secret"
 assert_sequence "${RECOVERY_EVENTS}" \
   "phase=writer_connections_recovery" \
   "phase=foreign_rows_recovery" \
-  "go confirm=004 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
   "phase=recovery_ledger" \
-  "go confirm= run ./backend/cmd/migrate up --to 004" \
-  "go confirm= run ./backend/cmd/migrate verify --to 004" \
+  "go confirm= run ./backend/cmd/migrate up --to 005" \
+  "go confirm= run ./backend/cmd/migrate verify --to 005" \
   "go confirm= run ./backend/cmd/migrate status"
+for table in "${auth_tables[@]}"; do
+  assert_contains "${RECOVERY_EVENTS}" "phase=recovery_table_exists_${table}"
+done
+assert_contains "${RECOVERY_EVENTS}" "phase=recovery_column_exists_yk_users_normalized_email"
+assert_contains "${RECOVERY_EVENTS}" "version IN ('002','003','004','005')"
 assert_not_contains "${RECOVERY_EVENTS}" "phase=synthetic_integration"
 
 cp "${RECOVERY_EVENTS}" "${TEMP_DIR}/recover-002.events"

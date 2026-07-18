@@ -110,9 +110,9 @@ wait_for_docker_mysql() {
 start_docker_mysql
 wait_for_docker_mysql
 
-echo "应用并验证 Builder persistence latest migration 004..."
-go run ./backend/cmd/migrate up --to 004
-go run ./backend/cmd/migrate verify --to 004
+echo "应用并验证 Builder persistence latest migration 005..."
+go run ./backend/cmd/migrate up --to 005
+go run ./backend/cmd/migrate verify --to 005
 go run ./backend/cmd/migrate status
 export BUILDER_PERSISTENCE_ENABLED="true"
 
