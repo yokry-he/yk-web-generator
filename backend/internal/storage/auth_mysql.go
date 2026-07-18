@@ -1,0 +1,468 @@
+package storage
+
+import (
+	"context"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"yk-web-generator/backend/internal/authn"
+)
+
+var ErrAuthPersistence = errors.New("authentication persistence failed")
+
+type MySQLAuthRepository struct {
+	db      *sql.DB
+	beginTx func(context.Context) (authTransaction, error)
+}
+
+func NewMySQLAuthRepository(db *sql.DB) (*MySQLAuthRepository, error) {
+	if db == nil {
+		return nil, errors.New("authentication database is not configured")
+	}
+	return &MySQLAuthRepository{db: db, beginTx: func(ctx context.Context) (authTransaction, error) {
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			return nil, err
+		}
+		return mysqlAuthTransaction{Tx: tx}, nil
+	}}, nil
+}
+
+func (r *MySQLAuthRepository) reader() mysqlAuthReader {
+	return mysqlAuthReader{queryer: mysqlAuthDB{DB: r.db}}
+}
+
+func (r *MySQLAuthRepository) WithinTransaction(ctx context.Context, fn func(authn.RepositoryStore) error) error {
+	if fn == nil {
+		return errors.New("authentication transaction callback is nil")
+	}
+	tx, err := r.beginTx(ctx)
+	if err != nil {
+		return authStorageError("begin transaction", err)
+	}
+	store := &mysqlAuthStore{mysqlAuthReader: mysqlAuthReader{queryer: tx}}
+	if err := fn(store); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return authStorageError("commit transaction", err)
+	}
+	return nil
+}
+
+func (r *MySQLAuthRepository) FindUserByID(ctx context.Context, id string) (authn.User, error) {
+	return r.reader().FindUserByID(ctx, id)
+}
+func (r *MySQLAuthRepository) FindUserByNormalizedContact(ctx context.Context, contact authn.NormalizedContact) (authn.User, error) {
+	return r.reader().FindUserByNormalizedContact(ctx, contact)
+}
+func (r *MySQLAuthRepository) FindPasswordCredentialByNormalizedContact(ctx context.Context, contact authn.NormalizedContact) (authn.PasswordCredential, error) {
+	return r.reader().FindPasswordCredentialByNormalizedContact(ctx, contact)
+}
+func (r *MySQLAuthRepository) FindIdentity(ctx context.Context, provider authn.IdentityProvider, subject string) (authn.Identity, error) {
+	return r.reader().FindIdentity(ctx, provider, subject)
+}
+func (r *MySQLAuthRepository) FindSessionByTokenHash(ctx context.Context, hash string) (authn.Session, error) {
+	return r.reader().FindSessionByTokenHash(ctx, hash)
+}
+func (r *MySQLAuthRepository) RoleForUser(ctx context.Context, id string) (authn.RoleSnapshot, []authn.PermissionSnapshot, error) {
+	return r.reader().RoleForUser(ctx, id)
+}
+func (r *MySQLAuthRepository) PublishedBrand(ctx context.Context) (*authn.BrandConfig, error) {
+	return r.reader().PublishedBrand(ctx)
+}
+
+type authSQLQueryer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryContext(context.Context, string, ...any) (authRows, error)
+	QueryRowContext(context.Context, string, ...any) authRowScanner
+}
+
+type authRows interface {
+	Next() bool
+	Scan(...any) error
+	Err() error
+	Close() error
+}
+type authTransaction interface {
+	authSQLQueryer
+	Commit() error
+	Rollback() error
+}
+type mysqlAuthDB struct{ *sql.DB }
+
+func (q mysqlAuthDB) QueryContext(ctx context.Context, query string, args ...any) (authRows, error) {
+	return q.DB.QueryContext(ctx, query, args...)
+}
+func (q mysqlAuthDB) QueryRowContext(ctx context.Context, query string, args ...any) authRowScanner {
+	return q.DB.QueryRowContext(ctx, query, args...)
+}
+
+type mysqlAuthTransaction struct{ *sql.Tx }
+
+func (q mysqlAuthTransaction) QueryContext(ctx context.Context, query string, args ...any) (authRows, error) {
+	return q.Tx.QueryContext(ctx, query, args...)
+}
+func (q mysqlAuthTransaction) QueryRowContext(ctx context.Context, query string, args ...any) authRowScanner {
+	return q.Tx.QueryRowContext(ctx, query, args...)
+}
+
+type mysqlAuthReader struct{ queryer authSQLQueryer }
+
+var authQueries = map[string]string{
+	"find_user_id":        `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE id = ?`,
+	"find_user_email":     `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE normalized_email = ?`,
+	"find_user_phone":     `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE normalized_phone = ?`,
+	"find_password_email": `SELECT id, display_name, status, created_at, updated_at, password_hash FROM yk_users WHERE normalized_email = ?`,
+	"find_password_phone": `SELECT id, display_name, status, created_at, updated_at, password_hash FROM yk_users WHERE normalized_phone = ?`,
+	"find_identity":       `SELECT id, user_id, provider, provider_subject, normalized_email, normalized_phone, verified, verified_at, profile_summary_json, created_at, updated_at FROM yk_auth_identities WHERE provider = ? AND provider_subject = ?`,
+	"find_session":        `SELECT id, user_id, token_hash, csrf_hash, status, created_at, last_seen_at, expires_at, absolute_expires_at, rotated_from_session_id, rotated_at, revoked_at, revocation_reason, client_ip_hash, device_id_hash, user_agent_summary FROM yk_sessions WHERE token_hash = ?`,
+	"session_lock":        `SELECT id, user_id, token_hash, csrf_hash, status, created_at, last_seen_at, expires_at, absolute_expires_at, rotated_from_session_id, rotated_at, revoked_at, revocation_reason, client_ip_hash, device_id_hash, user_agent_summary FROM yk_sessions WHERE token_hash = ? FOR UPDATE`,
+	"role":                `SELECT r.id, r.name, r.permission_codes_json FROM yk_users u JOIN yk_roles r ON r.id = u.role_id WHERE u.id = ?`,
+	"password_gate":       `SELECT password_hash FROM yk_users WHERE id = ? FOR UPDATE`,
+	"create_session":      `INSERT INTO yk_sessions (id, user_id, token_hash, csrf_hash, status, expires_at, absolute_expires_at, last_seen_at, created_at, rotated_from_session_id, rotated_at, revoked_at, revocation_reason, client_ip_hash, device_id_hash, user_agent_summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	"challenge_lock":      `SELECT id, purpose, provider, target_digest, secret_hash, state_hash, pkce_verifier_hash, expected_redirect, max_attempts, attempts, expires_at, consumed_at, created_at FROM yk_auth_challenges WHERE id = ? FOR UPDATE`,
+}
+
+func authMySQLQueries() map[string]string {
+	copy := make(map[string]string, len(authQueries))
+	for key, query := range authQueries {
+		copy[key] = query
+	}
+	return copy
+}
+
+func (r mysqlAuthReader) FindUserByID(ctx context.Context, id string) (authn.User, error) {
+	return scanAuthUser(r.queryer.QueryRowContext(ctx, authQueries["find_user_id"], id))
+}
+
+func (r mysqlAuthReader) FindUserByNormalizedContact(ctx context.Context, contact authn.NormalizedContact) (authn.User, error) {
+	query, err := contactQuery(contact, authQueries["find_user_email"], authQueries["find_user_phone"])
+	if err != nil {
+		return authn.User{}, err
+	}
+	return scanAuthUser(r.queryer.QueryRowContext(ctx, query, contact.Value))
+}
+
+func (r mysqlAuthReader) FindPasswordCredentialByNormalizedContact(ctx context.Context, contact authn.NormalizedContact) (authn.PasswordCredential, error) {
+	query, err := contactQuery(contact, authQueries["find_password_email"], authQueries["find_password_phone"])
+	if err != nil {
+		return authn.PasswordCredential{}, authn.ErrInvalidCredentials
+	}
+	var user authn.User
+	var created, updated sql.NullTime
+	var hash sql.NullString
+	err = r.queryer.QueryRowContext(ctx, query, contact.Value).Scan(&user.ID, &user.DisplayName, &user.Status, &created, &updated, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return authn.PasswordCredential{}, authn.ErrInvalidCredentials
+	}
+	if err != nil {
+		return authn.PasswordCredential{}, authStorageError("find password credential", err)
+	}
+	user.CreatedAt, user.UpdatedAt = created.Time, updated.Time
+	return authn.PasswordCredential{User: user, PasswordHash: hash.String}, nil
+}
+
+func (r mysqlAuthReader) FindIdentity(ctx context.Context, provider authn.IdentityProvider, subject string) (authn.Identity, error) {
+	var identity authn.Identity
+	var email, phone, profile sql.NullString
+	var verified bool
+	var verifiedAt sql.NullTime
+	err := r.queryer.QueryRowContext(ctx, authQueries["find_identity"], provider, subject).Scan(&identity.ID, &identity.UserID, &identity.Provider, &identity.ProviderSubject, &email, &phone, &verified, &verifiedAt, &profile, &identity.CreatedAt, &identity.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return authn.Identity{}, authn.ErrInvalidCredentials
+	}
+	if err != nil {
+		return authn.Identity{}, authStorageError("find identity", err)
+	}
+	identity.NormalizedEmail, identity.NormalizedPhone, identity.ProviderProfileID = email.String, phone.String, profile.String
+	if verified && verifiedAt.Valid {
+		if email.Valid {
+			value := verifiedAt.Time
+			identity.EmailVerifiedAt = &value
+		}
+		if phone.Valid {
+			value := verifiedAt.Time
+			identity.PhoneVerifiedAt = &value
+		}
+	}
+	return identity, nil
+}
+
+func (r mysqlAuthReader) FindSessionByTokenHash(ctx context.Context, hash string) (authn.Session, error) {
+	return scanAuthSession(r.queryer.QueryRowContext(ctx, authQueries["find_session"], hash))
+}
+
+func (r mysqlAuthReader) RoleForUser(ctx context.Context, userID string) (authn.RoleSnapshot, []authn.PermissionSnapshot, error) {
+	var role authn.RoleSnapshot
+	var raw []byte
+	if err := r.queryer.QueryRowContext(ctx, authQueries["role"], userID).Scan(&role.ID, &role.Name, &raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return authn.RoleSnapshot{}, nil, authn.ErrUnauthorized
+		}
+		return authn.RoleSnapshot{}, nil, authStorageError("find user role", err)
+	}
+	var codes []string
+	if err := json.Unmarshal(raw, &codes); err != nil {
+		return authn.RoleSnapshot{}, nil, authStorageError("decode role permissions", err)
+	}
+	permissions := make([]authn.PermissionSnapshot, len(codes))
+	for i, code := range codes {
+		permissions[i] = authn.PermissionSnapshot{Code: code}
+	}
+	return role, permissions, nil
+}
+
+func (r mysqlAuthReader) PublishedBrand(ctx context.Context) (*authn.BrandConfig, error) {
+	var configID string
+	var raw []byte
+	err := r.queryer.QueryRowContext(ctx, `SELECT id, config_json FROM yk_auth_brand_configs WHERE status = 'published' ORDER BY version DESC LIMIT 1`).Scan(&configID, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, authStorageError("find published brand", err)
+	}
+	var config authn.BrandConfig
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return nil, authStorageError("decode published brand", err)
+	}
+	rows, err := r.queryer.QueryContext(ctx, `SELECT ref.purpose, asset.id, asset.visibility, asset.purpose, asset.safety_scan_status, asset.status FROM yk_auth_brand_asset_references ref JOIN yk_media_assets asset ON asset.id = ref.asset_id WHERE ref.config_id = ?`, configID)
+	if err != nil {
+		return nil, authStorageError("find published brand assets", err)
+	}
+	defer rows.Close()
+	config.AssetCatalog = make(map[string]authn.BrandAsset)
+	for rows.Next() {
+		var slot authn.BrandAssetSlot
+		var asset authn.BrandAsset
+		var purpose, safety, status sql.NullString
+		if err := rows.Scan(&slot, &asset.ID, &asset.Visibility, &purpose, &safety, &status); err != nil {
+			return nil, authStorageError("scan published brand asset", err)
+		}
+		asset.Source = authn.BrandAssetSourceUpload
+		asset.Purpose = authn.BrandAssetPurpose(purpose.String)
+		asset.Approved = safety.String == "approved"
+		asset.Safe = asset.Approved && status.String == "ready"
+		switch slot {
+		case authn.BrandAssetSlotLogo, authn.BrandAssetSlotLogoDark:
+			asset.Kind = authn.BrandAssetKindLogo
+		case authn.BrandAssetSlotFavicon:
+			asset.Kind = authn.BrandAssetKindFavicon
+		default:
+			asset.Kind = authn.BrandAssetKindBackground
+		}
+		config.AssetCatalog[asset.ID] = asset
+	}
+	if err := rows.Err(); err != nil {
+		return nil, authStorageError("iterate published brand assets", err)
+	}
+	return &config, nil
+}
+
+type mysqlAuthStore struct{ mysqlAuthReader }
+
+func (s *mysqlAuthStore) CreateUser(ctx context.Context, user authn.User) error {
+	_, err := s.queryer.ExecContext(ctx, `INSERT INTO yk_users (id, email, display_name, role_id, password_hash, status, created_at, updated_at) VALUES (?, '', ?, (SELECT id FROM yk_roles WHERE name = 'basic-creator' LIMIT 1), NULL, ?, ?, ?)`, user.ID, user.DisplayName, user.Status, user.CreatedAt, user.UpdatedAt)
+	return authExecError("create user", err)
+}
+func (s *mysqlAuthStore) CreateIdentity(ctx context.Context, identity authn.Identity) error {
+	verifiedAt := identity.EmailVerifiedAt
+	if verifiedAt == nil {
+		verifiedAt = identity.PhoneVerifiedAt
+	}
+	verified := verifiedAt != nil
+	_, err := s.queryer.ExecContext(ctx, `INSERT INTO yk_auth_identities (id,user_id,provider,provider_subject,normalized_email,normalized_phone,verified,verified_at,profile_summary_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, identity.ID, identity.UserID, identity.Provider, identity.ProviderSubject, nullString(identity.NormalizedEmail), nullString(identity.NormalizedPhone), verified, verifiedAt, nullString(identity.ProviderProfileID), identity.CreatedAt, identity.UpdatedAt)
+	return authExecError("create identity", err)
+}
+func (s *mysqlAuthStore) PasswordHashIsCurrentForUpdate(ctx context.Context, userID, expected string) (bool, error) {
+	var current sql.NullString
+	if err := s.queryer.QueryRowContext(ctx, authQueries["password_gate"], userID).Scan(&current); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, authStorageError("lock password credential", err)
+	}
+	return current.Valid && subtle.ConstantTimeCompare([]byte(current.String), []byte(expected)) == 1, nil
+}
+func (s *mysqlAuthStore) CompareAndSwapPasswordHash(ctx context.Context, userID, expected, replacement string, changedAt time.Time) (bool, error) {
+	result, err := s.queryer.ExecContext(ctx, `UPDATE yk_users SET password_hash=?, password_hash_algorithm='argon2id', password_hash_parameters_json=JSON_OBJECT('encoding','phc'), password_changed_at=?, updated_at=? WHERE id=? AND password_hash=?`, replacement, changedAt, changedAt, userID, expected)
+	if err != nil {
+		return false, authStorageError("replace current password hash", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, authStorageError("read password replacement result", err)
+	}
+	return affected == 1, nil
+}
+func (s *mysqlAuthStore) ReplacePasswordHash(ctx context.Context, userID, replacement string, changedAt time.Time) error {
+	result, err := s.queryer.ExecContext(ctx, `UPDATE yk_users SET password_hash=?, password_hash_algorithm='argon2id', password_hash_parameters_json=JSON_OBJECT('encoding','phc'), password_changed_at=?, updated_at=? WHERE id=?`, replacement, changedAt, changedAt, userID)
+	if err != nil {
+		return authStorageError("reset password hash", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return authStorageError("read password reset result", err)
+	}
+	if affected != 1 {
+		return authn.ErrInvalidCredentials
+	}
+	return nil
+}
+func (s *mysqlAuthStore) CreateSession(ctx context.Context, session authn.Session) error {
+	_, err := s.queryer.ExecContext(ctx, authQueries["create_session"], session.ID, session.UserID, session.TokenHash, session.CSRFHash, "active", session.ExpiresAt, session.AbsoluteExpiresAt, session.LastActivityAt, session.CreatedAt, nullString(session.RotatedFromID), session.RotatedAt, session.RevokedAt, nullString(session.RevocationReason), nullString(session.ClientIPHash), nullString(session.DeviceIDHash), nullString(session.UserAgentSummary))
+	return authExecError("create session", err)
+}
+func (s *mysqlAuthStore) FindSessionForUpdate(ctx context.Context, hash string) (authn.Session, error) {
+	return scanAuthSession(s.queryer.QueryRowContext(ctx, authQueries["session_lock"], hash))
+}
+func (s *mysqlAuthStore) UpdateSession(ctx context.Context, session authn.Session) error {
+	status := "active"
+	if session.RevokedAt != nil {
+		status = "revoked"
+	}
+	result, err := s.queryer.ExecContext(ctx, `UPDATE yk_sessions SET csrf_hash=?,status=?,expires_at=?,absolute_expires_at=?,last_seen_at=?,rotated_from_session_id=?,rotated_at=?,revoked_at=?,revocation_reason=?,client_ip_hash=?,device_id_hash=?,user_agent_summary=? WHERE id=? AND token_hash=?`, session.CSRFHash, status, session.ExpiresAt, session.AbsoluteExpiresAt, session.LastActivityAt, nullString(session.RotatedFromID), session.RotatedAt, session.RevokedAt, nullString(session.RevocationReason), nullString(session.ClientIPHash), nullString(session.DeviceIDHash), nullString(session.UserAgentSummary), session.ID, session.TokenHash)
+	if err != nil {
+		return authStorageError("update session", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return authStorageError("read session update result", err)
+	}
+	if affected != 1 {
+		return authn.ErrUnauthorized
+	}
+	return nil
+}
+func (s *mysqlAuthStore) RevokeUserSessions(ctx context.Context, userID, reason string, at time.Time) error {
+	_, err := s.queryer.ExecContext(ctx, `UPDATE yk_sessions SET status='revoked',revoked_at=?,revocation_reason=? WHERE user_id=? AND revoked_at IS NULL`, at, reason, userID)
+	return authExecError("revoke user sessions", err)
+}
+func (s *mysqlAuthStore) CreateChallenge(ctx context.Context, c authn.Challenge) error {
+	_, err := s.queryer.ExecContext(ctx, `INSERT INTO yk_auth_challenges (id,purpose,provider,target_digest,secret_hash,state_hash,pkce_verifier_hash,expected_redirect,max_attempts,attempts,expires_at,consumed_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, c.ID, c.Purpose, c.Provider, nullString(c.TargetDigest), nullString(c.SecretHash), nullString(c.StateHash), nullString(c.PKCEVerifierHash), nullString(c.RedirectTarget), c.MaxAttempts, c.Attempts, c.ExpiresAt, c.ConsumedAt, c.CreatedAt)
+	return authExecError("create challenge", err)
+}
+func (s *mysqlAuthStore) FindChallengeForUpdate(ctx context.Context, id string) (authn.Challenge, error) {
+	return scanAuthChallenge(s.queryer.QueryRowContext(ctx, authQueries["challenge_lock"], id))
+}
+func (s *mysqlAuthStore) UpdateChallenge(ctx context.Context, c authn.Challenge) error {
+	result, err := s.queryer.ExecContext(ctx, `UPDATE yk_auth_challenges SET attempts=?,consumed_at=? WHERE id=?`, c.Attempts, c.ConsumedAt, c.ID)
+	if err != nil {
+		return authStorageError("update challenge", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return authStorageError("read challenge update result", err)
+	}
+	if affected != 1 {
+		return authn.ErrChallengeInvalid
+	}
+	return nil
+}
+
+type authRowScanner interface{ Scan(...any) error }
+
+func scanAuthUser(row authRowScanner) (authn.User, error) {
+	var user authn.User
+	var created, updated sql.NullTime
+	err := row.Scan(&user.ID, &user.DisplayName, &user.Status, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return authn.User{}, authn.ErrUnauthorized
+	}
+	if err != nil {
+		return authn.User{}, authStorageError("find user", err)
+	}
+	user.CreatedAt = created.Time
+	user.UpdatedAt = updated.Time
+	return user, nil
+}
+func scanAuthSession(row authRowScanner) (authn.Session, error) {
+	var v authn.Session
+	var status string
+	var csrf, rotatedFrom, reason, ip, device, ua sql.NullString
+	var created, lastSeen, expires, absolute, rotatedAt, revokedAt sql.NullTime
+	err := row.Scan(&v.ID, &v.UserID, &v.TokenHash, &csrf, &status, &created, &lastSeen, &expires, &absolute, &rotatedFrom, &rotatedAt, &revokedAt, &reason, &ip, &device, &ua)
+	if errors.Is(err, sql.ErrNoRows) {
+		return authn.Session{}, authn.ErrUnauthorized
+	}
+	if err != nil {
+		return authn.Session{}, authStorageError("find session", err)
+	}
+	v.CSRFHash = csrf.String
+	v.CreatedAt = created.Time
+	v.LastActivityAt = lastSeen.Time
+	v.ExpiresAt = expires.Time
+	v.AbsoluteExpiresAt = absolute.Time
+	v.RotatedFromID = rotatedFrom.String
+	v.RevocationReason = reason.String
+	v.ClientIPHash = ip.String
+	v.DeviceIDHash = device.String
+	v.UserAgentSummary = ua.String
+	if rotatedAt.Valid {
+		v.RotatedAt = &rotatedAt.Time
+	}
+	if revokedAt.Valid {
+		v.RevokedAt = &revokedAt.Time
+	} else if status != "active" {
+		// Legacy rows may carry only the baseline status marker. Fail closed even
+		// when their 005 revoked_at backfill is absent.
+		legacyRevoked := time.Unix(0, 0).UTC()
+		v.RevokedAt = &legacyRevoked
+	}
+	return v, nil
+}
+func scanAuthChallenge(row authRowScanner) (authn.Challenge, error) {
+	var c authn.Challenge
+	var target, secret, state, pkce, redirect sql.NullString
+	var consumed sql.NullTime
+	err := row.Scan(&c.ID, &c.Purpose, &c.Provider, &target, &secret, &state, &pkce, &redirect, &c.MaxAttempts, &c.Attempts, &c.ExpiresAt, &consumed, &c.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return authn.Challenge{}, authn.ErrChallengeInvalid
+	}
+	if err != nil {
+		return authn.Challenge{}, authStorageError("find challenge", err)
+	}
+	c.TargetDigest = target.String
+	c.SecretHash = secret.String
+	c.StateHash = state.String
+	c.PKCEVerifierHash = pkce.String
+	c.RedirectTarget = redirect.String
+	if consumed.Valid {
+		c.ConsumedAt = &consumed.Time
+	}
+	return c, nil
+}
+func contactQuery(contact authn.NormalizedContact, email, phone string) (string, error) {
+	switch contact.Kind {
+	case authn.ContactEmail:
+		return email, nil
+	case authn.ContactPhone:
+		return phone, nil
+	default:
+		return "", authn.ErrInvalidCredentials
+	}
+}
+func nullString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+func authExecError(operation string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return authStorageError(operation, err)
+}
+func authStorageError(operation string, err error) error {
+	return fmt.Errorf("%s: %w", operation, errors.Join(ErrAuthPersistence, err))
+}
+
+var _ authn.Repository = (*MySQLAuthRepository)(nil)
+var _ authn.RepositoryStore = (*mysqlAuthStore)(nil)

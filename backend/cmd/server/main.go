@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"yk-web-generator/backend/internal/authn"
 	"yk-web-generator/backend/internal/builder"
 	"yk-web-generator/backend/internal/builderapi"
 	"yk-web-generator/backend/internal/builderapp"
@@ -182,8 +183,9 @@ type serverConfig struct {
 }
 
 type builderRuntime struct {
-	handler http.Handler
-	close   func() error
+	handler     http.Handler
+	authHandler http.Handler
+	close       func() error
 }
 
 type serverDependencies struct {
@@ -250,7 +252,7 @@ func runServer(ctx context.Context, logger *slog.Logger, getenv func(string) str
 		}
 	}
 
-	handler := newServerHTTPHandler(logger, runtime.handler)
+	handler := newServerHTTPHandler(logger, runtime.handler, runtime.authHandler)
 	server := &http.Server{Addr: ":" + config.port, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	logger.Info("api server listening", "addr", server.Addr)
 	listenResult := make(chan error, 1)
@@ -317,7 +319,23 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 	if err != nil {
 		return closeOnError(err)
 	}
-	return builderRuntime{handler: handler, close: db.Close}, nil
+	authRepository, err := storage.NewMySQLAuthRepository(db)
+	if err != nil {
+		return closeOnError(err)
+	}
+	passwordHasher, err := authn.NewArgon2idHasher(authn.DefaultArgon2Params())
+	if err != nil {
+		return closeOnError(err)
+	}
+	authService, err := authn.NewService(authRepository, passwordHasher, systemClock{}, authCryptoIDGenerator{}, authCryptoSecretGenerator{}, authn.DefaultSessionPolicy())
+	if err != nil {
+		return closeOnError(err)
+	}
+	authHandler, err := NewAuthHTTP(authService, AuthHTTPConfig{AllowInsecureLoopback: strings.EqualFold(strings.TrimSpace(os.Getenv("AUTH_ALLOW_INSECURE_LOOPBACK")), "true")})
+	if err != nil {
+		return closeOnError(err)
+	}
+	return builderRuntime{handler: handler, authHandler: authHandler, close: db.Close}, nil
 }
 
 func newBuilderHTTPHandler(service builderapi.Service, authenticate builderapi.Authenticator) (http.Handler, error) {
@@ -383,16 +401,20 @@ func disabledBuilderHandler() http.Handler {
 	})
 }
 
-func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler) http.Handler {
+func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, persistentAuth ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/api/builder/", builderHandler)
 
-	// 平台身份接口：当前使用 Bearer token 内存会话，目标方案会演进为 HttpOnly Cookie
-	// 和 MySQL 持久化 session，但路由语义保持不变。
 	mux.HandleFunc("GET /api/health", handleHealth)
-	mux.HandleFunc("POST /api/auth/login", handleAuthLogin)
-	mux.HandleFunc("GET /api/auth/me", handleAuthMe)
-	mux.HandleFunc("POST /api/auth/logout", handleAuthLogout)
+	if len(persistentAuth) > 0 && persistentAuth[0] != nil {
+		mux.Handle("/api/auth/", persistentAuth[0])
+		mux.Handle("/api/login", persistentAuth[0])
+	} else {
+		// 未启用 MySQL 时保留现有内存认证，便于迁移期间本地开发。
+		mux.HandleFunc("POST /api/auth/login", handleAuthLogin)
+		mux.HandleFunc("GET /api/auth/me", handleAuthMe)
+		mux.HandleFunc("POST /api/auth/logout", handleAuthLogout)
+	}
 	mux.HandleFunc("GET /api/users", handleUsers)
 	mux.HandleFunc("GET /api/roles", handleRoles)
 	mux.HandleFunc("GET /api/audit-events", handleAuditEvents)

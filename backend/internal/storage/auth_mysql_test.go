@@ -1,0 +1,179 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"yk-web-generator/backend/internal/authn"
+)
+
+func TestAuthMySQLQueriesUseDigestsAndRequiredRowLocks(t *testing.T) {
+	queries := authMySQLQueries()
+	for name, fragment := range map[string]string{
+		"password_gate":  "SELECT password_hash FROM yk_users",
+		"session_lock":   "FROM yk_sessions",
+		"challenge_lock": "FROM yk_auth_challenges",
+	} {
+		query := queries[name]
+		if !strings.Contains(query, fragment) || !strings.Contains(query, "FOR UPDATE") {
+			t.Errorf("%s lacks row lock: %s", name, query)
+		}
+	}
+	if strings.Contains(queries["create_session"], "session_token") || !strings.Contains(queries["create_session"], "token_hash") || !strings.Contains(queries["create_session"], "csrf_hash") {
+		t.Fatalf("unsafe session insert: %s", queries["create_session"])
+	}
+}
+
+type authTestResult int64
+
+func (r authTestResult) LastInsertId() (int64, error) { return 0, nil }
+func (r authTestResult) RowsAffected() (int64, error) { return int64(r), nil }
+
+type authTestRow struct {
+	values []any
+	err    error
+}
+
+func (r authTestRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	if len(dest) != len(r.values) {
+		return errors.New("scan arity mismatch")
+	}
+	for i, value := range r.values {
+		switch pointer := dest[i].(type) {
+		case *sql.NullString:
+			if value != nil {
+				pointer.String = value.(string)
+				pointer.Valid = true
+			}
+		case *sql.NullTime:
+			if value != nil {
+				pointer.Time = value.(time.Time)
+				pointer.Valid = true
+			}
+		default:
+			target := reflect.ValueOf(dest[i]).Elem()
+			if value == nil {
+				target.SetZero()
+				continue
+			}
+			source := reflect.ValueOf(value)
+			if source.Type().ConvertibleTo(target.Type()) {
+				target.Set(source.Convert(target.Type()))
+			} else {
+				return errors.New("scan type mismatch")
+			}
+		}
+	}
+	return nil
+}
+
+type authTestTx struct {
+	rows                  map[string]authTestRow
+	calls                 []string
+	args                  [][]any
+	affected              int64
+	committed, rolledBack bool
+}
+
+func (t *authTestTx) QueryRowContext(_ context.Context, query string, args ...any) authRowScanner {
+	t.calls = append(t.calls, query)
+	t.args = append(t.args, args)
+	for fragment, row := range t.rows {
+		if strings.Contains(query, fragment) {
+			return row
+		}
+	}
+	return authTestRow{err: sql.ErrNoRows}
+}
+func (t *authTestTx) QueryContext(context.Context, string, ...any) (authRows, error) {
+	return nil, errors.New("unexpected rows query")
+}
+func (t *authTestTx) ExecContext(_ context.Context, query string, args ...any) (sql.Result, error) {
+	t.calls = append(t.calls, query)
+	t.args = append(t.args, args)
+	return authTestResult(t.affected), nil
+}
+func (t *authTestTx) Commit() error   { t.committed = true; return nil }
+func (t *authTestTx) Rollback() error { t.rolledBack = true; return nil }
+
+func TestAuthMySQLScansPasswordAndSessionWithoutExposingSecrets(t *testing.T) {
+	now := time.Now().UTC()
+	q := &authTestTx{rows: map[string]authTestRow{
+		"normalized_email": {values: []any{"u", "YK", "active", now, now, "$argon2id$encoded"}},
+		"token_hash":       {values: []any{"s", "u", strings.Repeat("a", 64), strings.Repeat("b", 64), "active", now, now, now.Add(time.Hour), now.Add(2 * time.Hour), nil, nil, nil, nil, nil, nil, nil}},
+	}}
+	reader := mysqlAuthReader{queryer: q}
+	credential, err := reader.FindPasswordCredentialByNormalizedContact(t.Context(), authn.NormalizedContact{Kind: authn.ContactEmail, Value: "user@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if credential.User.ID != "u" || credential.PasswordHash != "$argon2id$encoded" {
+		t.Fatalf("credential=%+v", credential)
+	}
+	session, err := reader.FindSessionByTokenHash(t.Context(), strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.ID != "s" || len(session.TokenHash) != 64 || len(session.CSRFHash) != 64 {
+		t.Fatalf("session=%+v", session)
+	}
+}
+
+func TestAuthMySQLTransactionRollsBackAndPasswordGateUsesRowLock(t *testing.T) {
+	tx := &authTestTx{rows: map[string]authTestRow{"SELECT password_hash": {values: []any{"expected"}}}}
+	repository := &MySQLAuthRepository{beginTx: func(context.Context) (authTransaction, error) { return tx, nil }}
+	sentinel := errors.New("stop")
+	err := repository.WithinTransaction(t.Context(), func(store authn.RepositoryStore) error {
+		current, err := store.PasswordHashIsCurrentForUpdate(t.Context(), "u", "expected")
+		if err != nil || !current {
+			t.Fatalf("current=%v err=%v", current, err)
+		}
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) || !tx.rolledBack || tx.committed {
+		t.Fatalf("err=%v commit=%v rollback=%v", err, tx.committed, tx.rolledBack)
+	}
+	if len(tx.calls) != 1 || !strings.Contains(tx.calls[0], "FOR UPDATE") {
+		t.Fatalf("calls=%v", tx.calls)
+	}
+}
+
+func TestAuthMySQLCASAndSessionInsertAreDigestOnly(t *testing.T) {
+	tx := &authTestTx{affected: 1}
+	store := &mysqlAuthStore{mysqlAuthReader: mysqlAuthReader{queryer: tx}}
+	swapped, err := store.CompareAndSwapPasswordHash(t.Context(), "u", "old", "new", time.Now().UTC())
+	if err != nil || !swapped {
+		t.Fatalf("swapped=%v err=%v", swapped, err)
+	}
+	session := authn.Session{ID: "s", UserID: "u", TokenHash: authn.DigestSecret("raw-token"), CSRFHash: authn.DigestSecret("raw-csrf"), CreatedAt: time.Now().UTC(), LastActivityAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour), AbsoluteExpiresAt: time.Now().Add(2 * time.Hour)}
+	if err := store.CreateSession(t.Context(), session); err != nil {
+		t.Fatal(err)
+	}
+	last := tx.args[len(tx.args)-1]
+	for _, arg := range last {
+		if arg == "raw-token" || arg == "raw-csrf" {
+			t.Fatalf("raw secret persisted in args: %v", last)
+		}
+	}
+	if last[2] != session.TokenHash || last[3] != session.CSRFHash {
+		t.Fatalf("digest args=%v", last)
+	}
+}
+
+func TestAuthMySQLMapsMissingCredentialAndSessionToStableErrors(t *testing.T) {
+	reader := mysqlAuthReader{queryer: &authTestTx{rows: map[string]authTestRow{}}}
+	if _, err := reader.FindPasswordCredentialByNormalizedContact(t.Context(), authn.NormalizedContact{Kind: authn.ContactEmail, Value: "missing@example.com"}); !errors.Is(err, authn.ErrInvalidCredentials) {
+		t.Fatalf("credential err=%v", err)
+	}
+	if _, err := reader.FindSessionByTokenHash(t.Context(), strings.Repeat("a", 64)); !errors.Is(err, authn.ErrUnauthorized) {
+		t.Fatalf("session err=%v", err)
+	}
+}

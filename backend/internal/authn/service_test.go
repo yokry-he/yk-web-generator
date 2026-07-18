@@ -1,0 +1,201 @@
+package authn
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+type serviceTestClock struct{ now time.Time }
+
+func (c serviceTestClock) Now() time.Time { return c.now }
+
+type serviceTestIDs struct{ next int }
+
+func (g *serviceTestIDs) NewID(context.Context, string) (string, error) {
+	g.next++
+	return "session-id-" + string(rune('0'+g.next)), nil
+}
+
+type serviceTestSecrets struct{ values []string }
+
+func (g *serviceTestSecrets) NewSecret(context.Context, int) (string, error) {
+	value := g.values[0]
+	g.values = g.values[1:]
+	return value, nil
+}
+
+type serviceTestHasher struct {
+	verification PasswordVerification
+	replacement  string
+}
+
+func (h serviceTestHasher) Hash(context.Context, []byte) (string, error) { return h.replacement, nil }
+func (h serviceTestHasher) Verify(context.Context, []byte, string) (PasswordVerification, error) {
+	return h.verification, nil
+}
+
+type serviceTestRepository struct {
+	Repository
+	credential  PasswordCredential
+	session     Session
+	role        RoleSnapshot
+	permissions []PermissionSnapshot
+	store       *serviceTestStore
+}
+
+func (r *serviceTestRepository) FindPasswordCredentialByNormalizedContact(context.Context, NormalizedContact) (PasswordCredential, error) {
+	return r.credential, nil
+}
+func (r *serviceTestRepository) FindSessionByTokenHash(context.Context, string) (Session, error) {
+	return r.session, nil
+}
+func (r *serviceTestRepository) FindUserByID(context.Context, string) (User, error) {
+	return r.credential.User, nil
+}
+func (r *serviceTestRepository) RoleForUser(context.Context, string) (RoleSnapshot, []PermissionSnapshot, error) {
+	return r.role, r.permissions, nil
+}
+func (r *serviceTestRepository) WithinTransaction(ctx context.Context, fn func(RepositoryStore) error) error {
+	return fn(r.store)
+}
+
+type serviceTestStore struct {
+	RepositoryStore
+	current bool
+	cas     bool
+	created []Session
+	updated []Session
+	locked  Session
+}
+
+func (s *serviceTestStore) PasswordHashIsCurrentForUpdate(context.Context, string, string) (bool, error) {
+	return s.current, nil
+}
+func (s *serviceTestStore) CompareAndSwapPasswordHash(context.Context, string, string, string, time.Time) (bool, error) {
+	return s.cas, nil
+}
+func (s *serviceTestStore) CreateSession(_ context.Context, session Session) error {
+	s.created = append(s.created, session)
+	return nil
+}
+func (s *serviceTestStore) FindSessionForUpdate(context.Context, string) (Session, error) {
+	return s.locked, nil
+}
+func (s *serviceTestStore) UpdateSession(_ context.Context, session Session) error {
+	s.updated = append(s.updated, session)
+	return nil
+}
+func (s *serviceTestStore) FindUserByID(context.Context, string) (User, error) {
+	return User{ID: "user-1", DisplayName: "YK", Status: UserStatusActive}, nil
+}
+func (s *serviceTestStore) RoleForUser(context.Context, string) (RoleSnapshot, []PermissionSnapshot, error) {
+	return RoleSnapshot{ID: "role-1", Name: "basic-creator"}, []PermissionSnapshot{{Code: "projects.create"}}, nil
+}
+
+func serviceForTest(t *testing.T, repo *serviceTestRepository, hasher PasswordHasher, now time.Time, secrets ...string) *Service {
+	t.Helper()
+	service, err := NewService(repo, hasher, serviceTestClock{now}, &serviceTestIDs{}, &serviceTestSecrets{values: secrets}, SessionPolicy{IdleTTL: 30 * time.Minute, AbsoluteTTL: 24 * time.Hour, RotationAfter: time.Hour, SessionSecretBytes: 32, CSRFSecretBytes: 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
+func TestPasswordLoginPersistsOnlyDigestsAfterLockedPasswordGate(t *testing.T) {
+	now := time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC)
+	store := &serviceTestStore{current: true}
+	repo := &serviceTestRepository{credential: PasswordCredential{User: User{ID: "user-1", DisplayName: "YK", Status: UserStatusActive}, PasswordHash: "encoded"}, store: store}
+	service := serviceForTest(t, repo, serviceTestHasher{verification: PasswordVerification{Match: true}}, now, "raw-session-secret", "raw-csrf-secret")
+	issued, err := service.PasswordLogin(t.Context(), NormalizedContact{Kind: ContactEmail, Value: "user@example.com"}, []byte("password"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issued.SessionToken != "raw-session-secret" || issued.Session.CSRFToken != "raw-csrf-secret" {
+		t.Fatalf("unexpected issued secrets: %+v", issued)
+	}
+	if len(store.created) != 1 {
+		t.Fatalf("created=%d", len(store.created))
+	}
+	persisted := store.created[0]
+	if strings.Contains(persisted.TokenHash, "raw-") || strings.Contains(persisted.CSRFHash, "raw-") || len(persisted.TokenHash) != 64 || len(persisted.CSRFHash) != 64 {
+		t.Fatalf("raw or invalid digest persisted: %+v", persisted)
+	}
+	encoded, _ := json.Marshal(persisted)
+	if strings.Contains(string(encoded), "Hash") || strings.Contains(string(encoded), "raw-") {
+		t.Fatalf("session JSON leaked secret material: %s", encoded)
+	}
+}
+
+func TestPasswordLoginUsesGenericErrorAndRehashCASGate(t *testing.T) {
+	now := time.Now().UTC()
+	for _, test := range []struct {
+		name         string
+		user         User
+		verification PasswordVerification
+		current, cas bool
+	}{
+		{name: "wrong password", user: User{ID: "u", Status: UserStatusActive}, verification: PasswordVerification{}, current: true},
+		{name: "disabled", user: User{ID: "u", Status: UserStatusDisabled}, verification: PasswordVerification{Match: true}, current: true},
+		{name: "concurrent password change", user: User{ID: "u", Status: UserStatusActive}, verification: PasswordVerification{Match: true}, current: false},
+		{name: "rehash CAS lost", user: User{ID: "u", Status: UserStatusActive}, verification: PasswordVerification{Match: true, NeedsRehash: true}, current: true, cas: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := &serviceTestStore{current: test.current, cas: test.cas}
+			repo := &serviceTestRepository{credential: PasswordCredential{User: test.user, PasswordHash: "old"}, store: store}
+			service := serviceForTest(t, repo, serviceTestHasher{verification: test.verification, replacement: "new"}, now, "session", "csrf")
+			_, err := service.PasswordLogin(t.Context(), NormalizedContact{Kind: ContactEmail, Value: "a@b.co"}, []byte("password"))
+			if !errors.Is(err, ErrInvalidCredentials) {
+				t.Fatalf("err=%v", err)
+			}
+			if len(store.created) != 0 {
+				t.Fatal("session created after credential gate failure")
+			}
+		})
+	}
+}
+
+func TestAuthenticateEnforcesIdleAbsoluteAndRotatesTransactionally(t *testing.T) {
+	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+	valid := Session{ID: "old", UserID: "user-1", TokenHash: DigestSecret("old-token"), CSRFHash: DigestSecret("old-csrf"), CreatedAt: now.Add(-2 * time.Hour), LastActivityAt: now.Add(-5 * time.Minute), ExpiresAt: now.Add(25 * time.Minute), AbsoluteExpiresAt: now.Add(10 * time.Hour)}
+	store := &serviceTestStore{locked: valid}
+	repo := &serviceTestRepository{session: valid, credential: PasswordCredential{User: User{ID: "user-1", DisplayName: "YK", Status: UserStatusActive}}, role: RoleSnapshot{ID: "role-1", Name: "basic-creator"}, permissions: []PermissionSnapshot{{Code: "projects.create"}}, store: store}
+	service := serviceForTest(t, repo, serviceTestHasher{}, now, "new-token", "new-csrf")
+	issued, err := service.Authenticate(t.Context(), "old-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !issued.Rotated || issued.SessionToken != "new-token" || len(store.created) != 1 || len(store.updated) != 1 || store.updated[0].RotatedAt == nil || store.updated[0].RevokedAt == nil {
+		t.Fatalf("rotation failed: issued=%+v created=%+v updated=%+v", issued, store.created, store.updated)
+	}
+
+	for _, expired := range []Session{
+		{LastActivityAt: now.Add(-31 * time.Minute), ExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(time.Hour)},
+		{LastActivityAt: now, ExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(-time.Second)},
+	} {
+		repo.session = expired
+		if _, err := service.Authenticate(t.Context(), "old-token"); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("expired err=%v", err)
+		}
+	}
+}
+
+func TestLogoutRequiresCSRFAndRevokesLockedSession(t *testing.T) {
+	now := time.Now().UTC()
+	session := Session{ID: "s", UserID: "u", TokenHash: DigestSecret("token"), CSRFHash: DigestSecret("csrf"), CreatedAt: now, LastActivityAt: now, ExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(time.Hour)}
+	store := &serviceTestStore{locked: session}
+	repo := &serviceTestRepository{store: store}
+	service := serviceForTest(t, repo, serviceTestHasher{}, now)
+	if err := service.Logout(t.Context(), "token", "wrong"); !errors.Is(err, ErrCSRFRejected) {
+		t.Fatalf("err=%v", err)
+	}
+	if err := service.Logout(t.Context(), "token", "csrf"); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.updated) != 1 || store.updated[0].RevokedAt == nil {
+		t.Fatalf("updated=%+v", store.updated)
+	}
+}

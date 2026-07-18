@@ -80,6 +80,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - `PLATFORM_ADMIN_PASSWORD`：平台初始管理员密码。生产或演示环境必须显式设置。
 - `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`：MySQL 连接配置。
 - `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有最新 005 已应用且 `verify --to 005` 成功后才可设为 `true`。
+- `AUTH_ALLOW_INSECURE_LOOPBACK`：默认不启用，认证 Cookie 始终设置 `Secure`；仅本机 HTTP 开发且请求主机明确为 `localhost` 或 loopback IP 时可设为 `true`。生产环境禁止启用。
 - `ALLOW_PRIVATE_DB_MIGRATION`：只有设置为 `true` 时，`POST /api/private-deployment/migrate` 才会执行数据库迁移。
 - `PREVIEW_WORKSPACE_DIR`、`PREVIEW_BASE_URL`、`PREVIEW_TTL_MINUTES`、`PREVIEW_BIND_HOST`、`PREVIEW_PYTHON_PATH`：预览 worker 配置。
 - `DEPLOYMENT_WORKSPACE_DIR`、`DEPLOYMENT_BIND_HOST`、`DEPLOYMENT_PYTHON_PATH`：部署 worker 配置。
@@ -87,7 +88,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 ## 关键 API 分组
 
 - 健康检查：`GET /api/health`
-- 平台登录：`POST /api/auth/login`、`GET /api/auth/me`、`POST /api/auth/logout`
+- 平台登录：持久化开启时使用 `GET /api/auth/config`、`POST /api/auth/password`（兼容 `/api/auth/login` 与 `/api/login`）、`GET /api/auth/session`（兼容 `/api/auth/me`）和 `POST /api/auth/logout`；会话令牌只通过 HttpOnly Cookie 传输，登出需 `X-CSRF-Token`。
 - 平台治理：`GET /api/users`、`GET /api/roles`、`GET /api/audit-events`
 - 模板目录：`GET /api/template-families`、`GET /api/templates`、`GET /api/templates/{id}/versions`
 - 私有化资产：`GET /api/private-deployment/schema`、`POST /api/private-deployment/migrate`
@@ -192,6 +193,14 @@ Builder MySQL 集成测试默认跳过。文档化的统一配置只允许连接
 BUILDER_MYSQL_TEST_DSN='user:password@tcp(127.0.0.1:3306)/yk_test_builder_example?parseTime=true&charset=utf8mb4&multiStatements=true' \
 BUILDER_MYSQL_TEST_ALLOW_DESTRUCTIVE=builder-repository \
 go test -count=1 ./backend/internal/storage -v
+```
+
+认证 adapter 的非破坏性 005 集成合同使用独立的 `YK_AUTH_TEST_MYSQL_DSN`；数据库名称必须明确包含
+`test`，且预先应用 005。未提供该变量时测试会跳过，并且绝不会回退连接开发数据库：
+
+```bash
+YK_AUTH_TEST_MYSQL_DSN='user:password@tcp(127.0.0.1:3306)/yk_test_auth_example?parseTime=true&charset=utf8mb4' \
+go test -count=1 ./backend/internal/storage -run TestAuthMySQLMigration005RoundTrip -v
 ```
 
 该单一命令会在同一隔离库上运行 Builder repository/service 并发测试，以及迁移测试自身的
