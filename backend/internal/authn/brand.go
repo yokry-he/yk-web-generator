@@ -151,6 +151,7 @@ type BrandConfig struct {
 	Copyright                 string                    `json:"copyright"`
 	LogoAlt                   string                    `json:"logoAlt"`
 	Assets                    map[BrandAssetSlot]string `json:"assets"`
+	AssetCatalog              map[string]BrandAsset     `json:"-"`
 	FormSide                  BrandFormSide             `json:"formSide"`
 	DesktopVisualWidthPercent float64                   `json:"desktopVisualWidthPercent"`
 	FormMaxWidthPX            uint16                    `json:"formMaxWidthPx"`
@@ -272,17 +273,18 @@ func validateBrandAssetCatalog(config BrandConfig, assets map[string]BrandAsset)
 }
 
 // ResolveEffectiveBrand returns the first whole valid candidate in published,
-// environment, built-in order. Callers must first use ValidateBrandConfig with
-// the correct asset catalog; this resolver repeats catalog-independent checks
-// defensively and every return value owns its assets map.
+// environment, built-in order. Loaders must attach the exact runtime asset
+// catalog used by ValidateBrandConfig before passing an asset-bearing candidate
+// here. Missing or unsafe runtime descriptors invalidate the whole candidate;
+// every return value owns both its references and runtime catalog.
 func ResolveEffectiveBrand(published *BrandConfig, env, builtIn BrandConfig) BrandConfig {
-	if published != nil && validateBrandConfigStructure(*published) == nil {
+	if published != nil && ValidateBrandConfig(*published, published.AssetCatalog) == nil {
 		return cloneBrandConfig(*published)
 	}
-	if validateBrandConfigStructure(env) == nil {
+	if ValidateBrandConfig(env, env.AssetCatalog) == nil {
 		return cloneBrandConfig(env)
 	}
-	if validateBrandConfigStructure(builtIn) == nil {
+	if ValidateBrandConfig(builtIn, builtIn.AssetCatalog) == nil {
 		return cloneBrandConfig(builtIn)
 	}
 	return safeDefaultBrandConfig()
@@ -294,6 +296,10 @@ func cloneBrandConfig(config BrandConfig) BrandConfig {
 	for slot, assetID := range config.Assets {
 		clone.Assets[slot] = assetID
 	}
+	clone.AssetCatalog = make(map[string]BrandAsset, len(config.AssetCatalog))
+	for assetID, asset := range config.AssetCatalog {
+		clone.AssetCatalog[assetID] = asset
+	}
 	return clone
 }
 
@@ -304,6 +310,7 @@ func safeDefaultBrandConfig() BrandConfig {
 		Subtitle:                  "Sign in to continue.",
 		Copyright:                 "© YK Web Generator",
 		Assets:                    make(map[BrandAssetSlot]string),
+		AssetCatalog:              make(map[string]BrandAsset),
 		FormSide:                  BrandFormSideRight,
 		DesktopVisualWidthPercent: 56,
 		FormMaxWidthPX:            440,

@@ -1,6 +1,7 @@
 package authn
 
 import (
+	"encoding/json"
 	"math"
 	"reflect"
 	"strings"
@@ -24,6 +25,38 @@ func TestValidateBrandConfigAcceptsSafeCompleteConfig(t *testing.T) {
 	}
 	if !reflect.DeepEqual(assets, beforeAssets) {
 		t.Fatal("ValidateBrandConfig mutated asset catalog input")
+	}
+}
+
+func TestValidateBrandConfigUsesExplicitAssetCatalog(t *testing.T) {
+	t.Parallel()
+
+	config, assets := validBrandFixture()
+	config.AssetCatalog = map[string]BrandAsset{}
+	if err := ValidateBrandConfig(config, assets); err != nil {
+		t.Fatalf("explicit valid catalog must remain authoritative: %v", err)
+	}
+
+	unsafeAssets := cloneAssetFixture(assets)
+	background := unsafeAssets["brand-bg-upload"]
+	background.Safe = false
+	unsafeAssets[background.ID] = background
+	if err := ValidateBrandConfig(config, unsafeAssets); err == nil {
+		t.Fatal("explicit unsafe catalog must not be replaced by runtime catalog")
+	}
+}
+
+func TestBrandConfigDoesNotSerializeRuntimeAssetCatalog(t *testing.T) {
+	t.Parallel()
+
+	config, _ := validBrandFixture()
+	config.AssetCatalog["runtime-only-descriptor"] = BrandAsset{ID: "runtime-only-descriptor"}
+	encoded, err := json.Marshal(config)
+	if err != nil {
+		t.Fatalf("marshal BrandConfig: %v", err)
+	}
+	if strings.Contains(string(encoded), "runtime-only-descriptor") || strings.Contains(string(encoded), "assetCatalog") {
+		t.Fatalf("BrandConfig serialized runtime asset catalog: %s", encoded)
 	}
 }
 
@@ -218,6 +251,75 @@ func TestResolveEffectiveBrandUsesWholeValidCandidatePrecedence(t *testing.T) {
 	}
 }
 
+func TestResolveEffectiveBrandRejectsInvalidPublishedAssetCandidate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		mutate func(*BrandConfig)
+	}{
+		{name: "unknown", mutate: func(config *BrandConfig) { config.Assets[BrandAssetSlotBackground] = "missing" }},
+		{name: "private", mutate: func(config *BrandConfig) {
+			asset := config.AssetCatalog["brand-bg-upload"]
+			asset.Visibility = BrandAssetVisibilityPrivate
+			config.AssetCatalog[asset.ID] = asset
+		}},
+		{name: "wrong kind", mutate: func(config *BrandConfig) {
+			asset := config.AssetCatalog["brand-bg-upload"]
+			asset.Kind = BrandAssetKindLogo
+			config.AssetCatalog[asset.ID] = asset
+		}},
+		{name: "unapproved", mutate: func(config *BrandConfig) {
+			asset := config.AssetCatalog["brand-bg-upload"]
+			asset.Approved = false
+			config.AssetCatalog[asset.ID] = asset
+		}},
+		{name: "unsafe", mutate: func(config *BrandConfig) {
+			asset := config.AssetCatalog["brand-bg-upload"]
+			asset.Safe = false
+			config.AssetCatalog[asset.ID] = asset
+		}},
+		{name: "missing catalog", mutate: func(config *BrandConfig) { config.AssetCatalog = nil }},
+	}
+
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			published, _ := validBrandFixture()
+			published.Title = "Published"
+			test.mutate(&published)
+			env, _ := validBrandFixture()
+			env.Title = "Environment"
+			env.ProductName = "Environment Product"
+			builtIn, _ := validBrandFixture()
+			builtIn.Title = "Built in"
+
+			got := ResolveEffectiveBrand(&published, env, builtIn)
+			if !reflect.DeepEqual(got, env) {
+				t.Fatalf("invalid published asset candidate resolved to %#v, want whole environment candidate %#v", got, env)
+			}
+		})
+	}
+}
+
+func TestResolveEffectiveBrandRejectsInvalidEnvironmentAssetCandidate(t *testing.T) {
+	t.Parallel()
+
+	invalidPublished := BrandConfig{}
+	env, _ := validBrandFixture()
+	env.Title = "Environment"
+	asset := env.AssetCatalog["brand-bg-upload"]
+	asset.Safe = false
+	env.AssetCatalog[asset.ID] = asset
+	builtIn, _ := validBrandFixture()
+	builtIn.Title = "Built in"
+
+	if got := ResolveEffectiveBrand(&invalidPublished, env, builtIn); !reflect.DeepEqual(got, builtIn) {
+		t.Fatalf("invalid environment asset candidate did not fall back as a whole: %#v", got)
+	}
+}
+
 func TestResolveEffectiveBrandFallsBackToOwnedSafeDefault(t *testing.T) {
 	t.Parallel()
 
@@ -231,9 +333,13 @@ func TestResolveEffectiveBrandFallsBackToOwnedSafeDefault(t *testing.T) {
 	}
 
 	got.Assets[BrandAssetSlotLogo] = "caller-mutation"
+	got.AssetCatalog["caller-mutation"] = BrandAsset{ID: "caller-mutation"}
 	again := ResolveEffectiveBrand(&invalid, invalid, invalid)
 	if _, exists := again.Assets[BrandAssetSlotLogo]; exists {
 		t.Fatal("safe default map escaped package ownership")
+	}
+	if _, exists := again.AssetCatalog["caller-mutation"]; exists {
+		t.Fatal("safe default runtime catalog escaped package ownership")
 	}
 }
 
@@ -249,12 +355,18 @@ func TestResolveEffectiveBrandDoesNotMutateOrAliasInputs(t *testing.T) {
 
 	got := ResolveEffectiveBrand(&published, env, builtIn)
 	got.Assets[BrandAssetSlotLogo] = "caller-mutation"
+	asset := got.AssetCatalog["login-logo"]
+	asset.Safe = false
+	got.AssetCatalog[asset.ID] = asset
 
 	if !reflect.DeepEqual(published, beforePublished) || !reflect.DeepEqual(env, beforeEnv) || !reflect.DeepEqual(builtIn, beforeBuiltIn) {
 		t.Fatal("ResolveEffectiveBrand mutated an input candidate")
 	}
 	if published.Assets[BrandAssetSlotLogo] == "caller-mutation" {
 		t.Fatal("ResolveEffectiveBrand returned an aliased assets map")
+	}
+	if !published.AssetCatalog["login-logo"].Safe {
+		t.Fatal("ResolveEffectiveBrand returned an aliased runtime asset catalog")
 	}
 }
 
@@ -285,6 +397,7 @@ func validBrandFixture() (BrandConfig, map[string]BrandAsset) {
 		Copyright:                 "© 2026 YK Web Generator",
 		LogoAlt:                   "YK Web Generator",
 		Assets:                    map[BrandAssetSlot]string{BrandAssetSlotLogo: "login-logo", BrandAssetSlotBackground: "brand-bg-upload"},
+		AssetCatalog:              cloneAssetFixture(assets),
 		FormSide:                  BrandFormSideRight,
 		DesktopVisualWidthPercent: 56,
 		FormMaxWidthPX:            440,
@@ -307,6 +420,7 @@ func cloneBrandFixture(config BrandConfig) BrandConfig {
 	for slot, assetID := range config.Assets {
 		clone.Assets[slot] = assetID
 	}
+	clone.AssetCatalog = cloneAssetFixture(config.AssetCatalog)
 	return clone
 }
 
