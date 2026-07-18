@@ -56,7 +56,13 @@ func (s *Service) PasswordLogin(ctx context.Context, contact NormalizedContact, 
 		return IssuedSession{}, ErrInvalidCredentials
 	}
 	credential, err := s.repository.FindPasswordCredentialByNormalizedContact(ctx, contact)
-	if err != nil || credential.User.Status != UserStatusActive || credential.PasswordHash == "" {
+	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidCredentials) {
+			return IssuedSession{}, ErrInvalidCredentials
+		}
+		return IssuedSession{}, fmt.Errorf("look up password credential: %w", err)
+	}
+	if credential.User.Status != UserStatusActive || credential.PasswordHash == "" {
 		return IssuedSession{}, ErrInvalidCredentials
 	}
 	verification, err := s.hasher.Verify(ctx, password, credential.PasswordHash)
@@ -78,11 +84,11 @@ func (s *Service) PasswordLogin(ctx context.Context, contact NormalizedContact, 
 	var role RoleSnapshot
 	var permissions []PermissionSnapshot
 	err = s.repository.WithinTransaction(ctx, func(store RepositoryStore) error {
-		current, err := store.PasswordHashIsCurrentForUpdate(ctx, credential.User.ID, credential.PasswordHash)
+		current, active, err := store.PasswordCredentialIsCurrentForUpdate(ctx, credential.User.ID, credential.PasswordHash)
 		if err != nil {
 			return err
 		}
-		if !current {
+		if !current || !active {
 			return ErrInvalidCredentials
 		}
 		if verification.NeedsRehash {
@@ -118,7 +124,13 @@ func (s *Service) Authenticate(ctx context.Context, sessionToken string) (Issued
 	tokenHash := DigestSecret(sessionToken)
 	snapshot, err := s.repository.FindSessionByTokenHash(ctx, tokenHash)
 	now := s.clock.Now()
-	if err != nil || !s.sessionActive(snapshot, now) {
+	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnauthorized) {
+			return IssuedSession{}, ErrUnauthorized
+		}
+		return IssuedSession{}, fmt.Errorf("look up authenticated session: %w", err)
+	}
+	if !s.sessionActive(snapshot, now) {
 		return IssuedSession{}, ErrUnauthorized
 	}
 	rotate := now.Sub(snapshot.CreatedAt) >= s.policy.RotationAfter
@@ -136,11 +148,23 @@ func (s *Service) Authenticate(ctx context.Context, sessionToken string) (Issued
 	var issued IssuedSession
 	err = s.repository.WithinTransaction(ctx, func(store RepositoryStore) error {
 		locked, err := store.FindSessionForUpdate(ctx, tokenHash)
-		if err != nil || !s.sessionActive(locked, now) {
+		if err != nil {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnauthorized) {
+				return ErrUnauthorized
+			}
+			return err
+		}
+		if !s.sessionActive(locked, now) {
 			return ErrUnauthorized
 		}
 		user, err := store.FindUserByID(ctx, locked.UserID)
-		if err != nil || user.Status != UserStatusActive {
+		if err != nil {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnauthorized) {
+				return ErrUnauthorized
+			}
+			return err
+		}
+		if user.Status != UserStatusActive {
 			return ErrUnauthorized
 		}
 		role, permissions, err := store.RoleForUser(ctx, locked.UserID)
@@ -192,7 +216,13 @@ func (s *Service) Logout(ctx context.Context, sessionToken, csrfToken string) er
 	tokenHash := DigestSecret(sessionToken)
 	return s.repository.WithinTransaction(ctx, func(store RepositoryStore) error {
 		session, err := store.FindSessionForUpdate(ctx, tokenHash)
-		if err != nil || !s.sessionActive(session, s.clock.Now()) {
+		if err != nil {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnauthorized) {
+				return ErrUnauthorized
+			}
+			return err
+		}
+		if !s.sessionActive(session, s.clock.Now()) {
 			return ErrUnauthorized
 		}
 		candidate := DigestSecret(csrfToken)

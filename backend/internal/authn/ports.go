@@ -37,15 +37,17 @@ type RepositoryStore interface {
 	RepositoryReader
 	CreateUser(context.Context, User) error
 	CreateIdentity(context.Context, Identity) error
-	// PasswordHashIsCurrentForUpdate is the mandatory gate for both ordinary
+	// PasswordCredentialIsCurrentForUpdate is the mandatory gate for both ordinary
 	// and rehashing password logins. The adapter must lock the credential row
 	// with SELECT ... FOR UPDATE (or an equivalent lock) in the current
 	// RepositoryStore transaction and compare expectedHash without writing it.
-	// The caller may CreateSession only when current is true. When verification
+	// The caller may CreateSession only when current and active are both true. When verification
 	// requires rehashing, it must also replace the hash in this same locked
 	// transaction. This read must not update password_changed_at or infer the
 	// result from database affected-row semantics.
-	PasswordHashIsCurrentForUpdate(ctx context.Context, userID, expectedHash string) (current bool, err error)
+	// active is read from the same locked user row so disabling an account races
+	// safely with login and always wins before a session can be created.
+	PasswordCredentialIsCurrentForUpdate(ctx context.Context, userID, expectedHash string) (current bool, active bool, err error)
 	// CompareAndSwapPasswordHash is the login-time rehash path. The adapter must
 	// atomically replace expectedHash and changedAt only after the current-hash
 	// gate succeeds in the same transaction and only when NeedsRehash provides a

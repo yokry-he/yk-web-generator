@@ -40,18 +40,20 @@ func (h serviceTestHasher) Verify(context.Context, []byte, string) (PasswordVeri
 
 type serviceTestRepository struct {
 	Repository
-	credential  PasswordCredential
-	session     Session
-	role        RoleSnapshot
-	permissions []PermissionSnapshot
-	store       *serviceTestStore
+	credential    PasswordCredential
+	credentialErr error
+	session       Session
+	sessionErr    error
+	role          RoleSnapshot
+	permissions   []PermissionSnapshot
+	store         *serviceTestStore
 }
 
 func (r *serviceTestRepository) FindPasswordCredentialByNormalizedContact(context.Context, NormalizedContact) (PasswordCredential, error) {
-	return r.credential, nil
+	return r.credential, r.credentialErr
 }
 func (r *serviceTestRepository) FindSessionByTokenHash(context.Context, string) (Session, error) {
-	return r.session, nil
+	return r.session, r.sessionErr
 }
 func (r *serviceTestRepository) FindUserByID(context.Context, string) (User, error) {
 	return r.credential.User, nil
@@ -66,14 +68,16 @@ func (r *serviceTestRepository) WithinTransaction(ctx context.Context, fn func(R
 type serviceTestStore struct {
 	RepositoryStore
 	current bool
+	active  bool
+	gateErr error
 	cas     bool
 	created []Session
 	updated []Session
 	locked  Session
 }
 
-func (s *serviceTestStore) PasswordHashIsCurrentForUpdate(context.Context, string, string) (bool, error) {
-	return s.current, nil
+func (s *serviceTestStore) PasswordCredentialIsCurrentForUpdate(context.Context, string, string) (bool, bool, error) {
+	return s.current, s.active, s.gateErr
 }
 func (s *serviceTestStore) CompareAndSwapPasswordHash(context.Context, string, string, string, time.Time) (bool, error) {
 	return s.cas, nil
@@ -107,7 +111,7 @@ func serviceForTest(t *testing.T, repo *serviceTestRepository, hasher PasswordHa
 
 func TestPasswordLoginPersistsOnlyDigestsAfterLockedPasswordGate(t *testing.T) {
 	now := time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC)
-	store := &serviceTestStore{current: true}
+	store := &serviceTestStore{current: true, active: true}
 	repo := &serviceTestRepository{credential: PasswordCredential{User: User{ID: "user-1", DisplayName: "YK", Status: UserStatusActive}, PasswordHash: "encoded"}, store: store}
 	service := serviceForTest(t, repo, serviceTestHasher{verification: PasswordVerification{Match: true}}, now, "raw-session-secret", "raw-csrf-secret")
 	issued, err := service.PasswordLogin(t.Context(), NormalizedContact{Kind: ContactEmail, Value: "user@example.com"}, []byte("password"))
@@ -144,7 +148,7 @@ func TestPasswordLoginUsesGenericErrorAndRehashCASGate(t *testing.T) {
 		{name: "rehash CAS lost", user: User{ID: "u", Status: UserStatusActive}, verification: PasswordVerification{Match: true, NeedsRehash: true}, current: true, cas: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := &serviceTestStore{current: test.current, cas: test.cas}
+			store := &serviceTestStore{current: test.current, active: true, cas: test.cas}
 			repo := &serviceTestRepository{credential: PasswordCredential{User: test.user, PasswordHash: "old"}, store: store}
 			service := serviceForTest(t, repo, serviceTestHasher{verification: test.verification, replacement: "new"}, now, "session", "csrf")
 			_, err := service.PasswordLogin(t.Context(), NormalizedContact{Kind: ContactEmail, Value: "a@b.co"}, []byte("password"))
@@ -155,6 +159,42 @@ func TestPasswordLoginUsesGenericErrorAndRehashCASGate(t *testing.T) {
 				t.Fatal("session created after credential gate failure")
 			}
 		})
+	}
+}
+
+func TestPasswordLoginPreservesPersistenceErrorsAndChecksActiveUnderLock(t *testing.T) {
+	now := time.Now().UTC()
+	persistenceErr := errors.Join(ErrPersistence, errors.New("database unavailable"))
+	lookupRepo := &serviceTestRepository{credentialErr: persistenceErr, store: &serviceTestStore{}}
+	service := serviceForTest(t, lookupRepo, serviceTestHasher{}, now, "session", "csrf")
+	if _, err := service.PasswordLogin(t.Context(), NormalizedContact{Kind: ContactEmail, Value: "a@b.co"}, []byte("password")); !errors.Is(err, ErrPersistence) {
+		t.Fatalf("lookup persistence error was collapsed: %v", err)
+	}
+
+	store := &serviceTestStore{current: true, active: false}
+	repo := &serviceTestRepository{credential: PasswordCredential{User: User{ID: "u", Status: UserStatusActive}, PasswordHash: "old"}, store: store}
+	service = serviceForTest(t, repo, serviceTestHasher{verification: PasswordVerification{Match: true}}, now, "session", "csrf")
+	if _, err := service.PasswordLogin(t.Context(), NormalizedContact{Kind: ContactEmail, Value: "a@b.co"}, []byte("password")); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("disabled-under-lock err=%v", err)
+	}
+	if len(store.created) != 0 {
+		t.Fatal("session created after user was disabled concurrently")
+	}
+
+	store = &serviceTestStore{gateErr: persistenceErr}
+	repo = &serviceTestRepository{credential: PasswordCredential{User: User{ID: "u", Status: UserStatusActive}, PasswordHash: "old"}, store: store}
+	service = serviceForTest(t, repo, serviceTestHasher{verification: PasswordVerification{Match: true}}, now, "session", "csrf")
+	if _, err := service.PasswordLogin(t.Context(), NormalizedContact{Kind: ContactEmail, Value: "a@b.co"}, []byte("password")); !errors.Is(err, ErrPersistence) {
+		t.Fatalf("locked persistence error was collapsed: %v", err)
+	}
+}
+
+func TestAuthenticatePreservesSessionLookupPersistenceError(t *testing.T) {
+	persistenceErr := errors.Join(ErrPersistence, errors.New("database unavailable"))
+	repo := &serviceTestRepository{sessionErr: persistenceErr, store: &serviceTestStore{}}
+	service := serviceForTest(t, repo, serviceTestHasher{}, time.Now().UTC())
+	if _, err := service.Authenticate(t.Context(), "session"); !errors.Is(err, ErrPersistence) {
+		t.Fatalf("session persistence error was collapsed: %v", err)
 	}
 }
 

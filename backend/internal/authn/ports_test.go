@@ -27,7 +27,7 @@ type sessionForUpdateLookupContract interface {
 var _ sessionForUpdateLookupContract = (RepositoryStore)(nil)
 
 type passwordHashCurrentForUpdateContract interface {
-	PasswordHashIsCurrentForUpdate(context.Context, string, string) (bool, error)
+	PasswordCredentialIsCurrentForUpdate(context.Context, string, string) (bool, bool, error)
 }
 
 var _ passwordHashCurrentForUpdateContract = (RepositoryStore)(nil)

@@ -2,8 +2,10 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,15 +118,15 @@ type mysqlAuthReader struct{ queryer authSQLQueryer }
 
 var authQueries = map[string]string{
 	"find_user_id":        `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE id = ?`,
-	"find_user_email":     `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE normalized_email = ?`,
+	"find_user_email":     `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE normalized_email = ? OR (normalized_email IS NULL AND LOWER(email) COLLATE utf8mb4_0900_ai_ci = LOWER(?) COLLATE utf8mb4_0900_ai_ci) ORDER BY (normalized_email IS NULL) ASC LIMIT 1`,
 	"find_user_phone":     `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE normalized_phone = ?`,
-	"find_password_email": `SELECT id, display_name, status, created_at, updated_at, password_hash FROM yk_users WHERE normalized_email = ?`,
+	"find_password_email": `SELECT id, display_name, status, created_at, updated_at, password_hash FROM yk_users WHERE normalized_email = ? OR (normalized_email IS NULL AND LOWER(email) COLLATE utf8mb4_0900_ai_ci = LOWER(?) COLLATE utf8mb4_0900_ai_ci) ORDER BY (normalized_email IS NULL) ASC LIMIT 1`,
 	"find_password_phone": `SELECT id, display_name, status, created_at, updated_at, password_hash FROM yk_users WHERE normalized_phone = ?`,
 	"find_identity":       `SELECT id, user_id, provider, provider_subject, normalized_email, normalized_phone, verified, verified_at, profile_summary_json, created_at, updated_at FROM yk_auth_identities WHERE provider = ? AND provider_subject = ?`,
 	"find_session":        `SELECT id, user_id, token_hash, csrf_hash, status, created_at, last_seen_at, expires_at, absolute_expires_at, rotated_from_session_id, rotated_at, revoked_at, revocation_reason, client_ip_hash, device_id_hash, user_agent_summary FROM yk_sessions WHERE token_hash = ?`,
 	"session_lock":        `SELECT id, user_id, token_hash, csrf_hash, status, created_at, last_seen_at, expires_at, absolute_expires_at, rotated_from_session_id, rotated_at, revoked_at, revocation_reason, client_ip_hash, device_id_hash, user_agent_summary FROM yk_sessions WHERE token_hash = ? FOR UPDATE`,
 	"role":                `SELECT r.id, r.name, r.permission_codes_json FROM yk_users u JOIN yk_roles r ON r.id = u.role_id WHERE u.id = ?`,
-	"password_gate":       `SELECT password_hash FROM yk_users WHERE id = ? FOR UPDATE`,
+	"password_gate":       `SELECT password_hash, status FROM yk_users WHERE id = ? FOR UPDATE`,
 	"create_session":      `INSERT INTO yk_sessions (id, user_id, token_hash, csrf_hash, status, expires_at, absolute_expires_at, last_seen_at, created_at, rotated_from_session_id, rotated_at, revoked_at, revocation_reason, client_ip_hash, device_id_hash, user_agent_summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	"challenge_lock":      `SELECT id, purpose, provider, target_digest, secret_hash, state_hash, pkce_verifier_hash, expected_redirect, max_attempts, attempts, expires_at, consumed_at, created_at FROM yk_auth_challenges WHERE id = ? FOR UPDATE`,
 }
@@ -142,24 +144,24 @@ func (r mysqlAuthReader) FindUserByID(ctx context.Context, id string) (authn.Use
 }
 
 func (r mysqlAuthReader) FindUserByNormalizedContact(ctx context.Context, contact authn.NormalizedContact) (authn.User, error) {
-	query, err := contactQuery(contact, authQueries["find_user_email"], authQueries["find_user_phone"])
+	query, args, err := contactQuery(contact, authQueries["find_user_email"], authQueries["find_user_phone"])
 	if err != nil {
 		return authn.User{}, err
 	}
-	return scanAuthUser(r.queryer.QueryRowContext(ctx, query, contact.Value))
+	return scanAuthUser(r.queryer.QueryRowContext(ctx, query, args...))
 }
 
 func (r mysqlAuthReader) FindPasswordCredentialByNormalizedContact(ctx context.Context, contact authn.NormalizedContact) (authn.PasswordCredential, error) {
-	query, err := contactQuery(contact, authQueries["find_password_email"], authQueries["find_password_phone"])
+	query, args, err := contactQuery(contact, authQueries["find_password_email"], authQueries["find_password_phone"])
 	if err != nil {
 		return authn.PasswordCredential{}, authn.ErrInvalidCredentials
 	}
 	var user authn.User
 	var created, updated sql.NullTime
 	var hash sql.NullString
-	err = r.queryer.QueryRowContext(ctx, query, contact.Value).Scan(&user.ID, &user.DisplayName, &user.Status, &created, &updated, &hash)
+	err = r.queryer.QueryRowContext(ctx, query, args...).Scan(&user.ID, &user.DisplayName, &user.Status, &created, &updated, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return authn.PasswordCredential{}, authn.ErrInvalidCredentials
+		return authn.PasswordCredential{}, authn.ErrNotFound
 	}
 	if err != nil {
 		return authn.PasswordCredential{}, authStorageError("find password credential", err)
@@ -267,8 +269,14 @@ func (r mysqlAuthReader) PublishedBrand(ctx context.Context) (*authn.BrandConfig
 
 type mysqlAuthStore struct{ mysqlAuthReader }
 
+const disabledPasswordHash = "!disabled-password-login-v1!"
+
 func (s *mysqlAuthStore) CreateUser(ctx context.Context, user authn.User) error {
-	_, err := s.queryer.ExecContext(ctx, `INSERT INTO yk_users (id, email, display_name, role_id, password_hash, status, created_at, updated_at) VALUES (?, '', ?, (SELECT id FROM yk_roles WHERE name = 'basic-creator' LIMIT 1), NULL, ?, ?, ?)`, user.ID, user.DisplayName, user.Status, user.CreatedAt, user.UpdatedAt)
+	placeholderDigest := sha256.Sum256([]byte(user.ID))
+	// The reserved .invalid TLD cannot receive mail. The full digest keeps the
+	// NOT NULL/UNIQUE legacy column deterministic without exposing the user ID.
+	legacyPlaceholder := "unbound+" + hex.EncodeToString(placeholderDigest[:]) + "@auth.invalid"
+	_, err := s.queryer.ExecContext(ctx, `INSERT INTO yk_users (id, email, password_hash, role_id, display_name, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, user.ID, legacyPlaceholder, disabledPasswordHash, "basic-creator", user.DisplayName, user.Status, user.CreatedAt, user.UpdatedAt)
 	return authExecError("create user", err)
 }
 func (s *mysqlAuthStore) CreateIdentity(ctx context.Context, identity authn.Identity) error {
@@ -280,15 +288,16 @@ func (s *mysqlAuthStore) CreateIdentity(ctx context.Context, identity authn.Iden
 	_, err := s.queryer.ExecContext(ctx, `INSERT INTO yk_auth_identities (id,user_id,provider,provider_subject,normalized_email,normalized_phone,verified,verified_at,profile_summary_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, identity.ID, identity.UserID, identity.Provider, identity.ProviderSubject, nullString(identity.NormalizedEmail), nullString(identity.NormalizedPhone), verified, verifiedAt, nullString(identity.ProviderProfileID), identity.CreatedAt, identity.UpdatedAt)
 	return authExecError("create identity", err)
 }
-func (s *mysqlAuthStore) PasswordHashIsCurrentForUpdate(ctx context.Context, userID, expected string) (bool, error) {
+func (s *mysqlAuthStore) PasswordCredentialIsCurrentForUpdate(ctx context.Context, userID, expected string) (bool, bool, error) {
 	var current sql.NullString
-	if err := s.queryer.QueryRowContext(ctx, authQueries["password_gate"], userID).Scan(&current); err != nil {
+	var status authn.UserStatus
+	if err := s.queryer.QueryRowContext(ctx, authQueries["password_gate"], userID).Scan(&current, &status); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
+			return false, false, nil
 		}
-		return false, authStorageError("lock password credential", err)
+		return false, false, authStorageError("lock password credential", err)
 	}
-	return current.Valid && subtle.ConstantTimeCompare([]byte(current.String), []byte(expected)) == 1, nil
+	return current.Valid && subtle.ConstantTimeCompare([]byte(current.String), []byte(expected)) == 1, status == authn.UserStatusActive, nil
 }
 func (s *mysqlAuthStore) CompareAndSwapPasswordHash(ctx context.Context, userID, expected, replacement string, changedAt time.Time) (bool, error) {
 	result, err := s.queryer.ExecContext(ctx, `UPDATE yk_users SET password_hash=?, password_hash_algorithm='argon2id', password_hash_parameters_json=JSON_OBJECT('encoding','phc'), password_changed_at=?, updated_at=? WHERE id=? AND password_hash=?`, replacement, changedAt, changedAt, userID, expected)
@@ -373,7 +382,7 @@ func scanAuthUser(row authRowScanner) (authn.User, error) {
 	var created, updated sql.NullTime
 	err := row.Scan(&user.ID, &user.DisplayName, &user.Status, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
-		return authn.User{}, authn.ErrUnauthorized
+		return authn.User{}, authn.ErrNotFound
 	}
 	if err != nil {
 		return authn.User{}, authStorageError("find user", err)
@@ -389,7 +398,7 @@ func scanAuthSession(row authRowScanner) (authn.Session, error) {
 	var created, lastSeen, expires, absolute, rotatedAt, revokedAt sql.NullTime
 	err := row.Scan(&v.ID, &v.UserID, &v.TokenHash, &csrf, &status, &created, &lastSeen, &expires, &absolute, &rotatedFrom, &rotatedAt, &revokedAt, &reason, &ip, &device, &ua)
 	if errors.Is(err, sql.ErrNoRows) {
-		return authn.Session{}, authn.ErrUnauthorized
+		return authn.Session{}, authn.ErrNotFound
 	}
 	if err != nil {
 		return authn.Session{}, authStorageError("find session", err)
@@ -438,14 +447,14 @@ func scanAuthChallenge(row authRowScanner) (authn.Challenge, error) {
 	}
 	return c, nil
 }
-func contactQuery(contact authn.NormalizedContact, email, phone string) (string, error) {
+func contactQuery(contact authn.NormalizedContact, email, phone string) (string, []any, error) {
 	switch contact.Kind {
 	case authn.ContactEmail:
-		return email, nil
+		return email, []any{contact.Value, contact.Value}, nil
 	case authn.ContactPhone:
-		return phone, nil
+		return phone, []any{contact.Value}, nil
 	default:
-		return "", authn.ErrInvalidCredentials
+		return "", nil, authn.ErrInvalidCredentials
 	}
 }
 func nullString(value string) any {
@@ -461,7 +470,7 @@ func authExecError(operation string, err error) error {
 	return authStorageError(operation, err)
 }
 func authStorageError(operation string, err error) error {
-	return fmt.Errorf("%s: %w", operation, errors.Join(ErrAuthPersistence, err))
+	return fmt.Errorf("%s: %w", operation, errors.Join(authn.ErrPersistence, ErrAuthPersistence, err))
 }
 
 var _ authn.Repository = (*MySQLAuthRepository)(nil)

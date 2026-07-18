@@ -88,7 +88,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 ## 关键 API 分组
 
 - 健康检查：`GET /api/health`
-- 平台登录：持久化开启时使用 `GET /api/auth/config`、`POST /api/auth/password`（兼容 `/api/auth/login` 与 `/api/login`）、`GET /api/auth/session`（兼容 `/api/auth/me`）和 `POST /api/auth/logout`；会话令牌只通过 HttpOnly Cookie 传输，登出需 `X-CSRF-Token`。
+- 平台登录：持久化开启时使用 `GET /api/auth/config`、`POST /api/auth/password`（兼容 `/api/auth/login` 与 `/api/login`）、`GET /api/auth/session`（兼容 `/api/auth/me`）和 `POST /api/auth/logout`；会话令牌只通过 HttpOnly Cookie 传输，登出需 `X-CSRF-Token`，并要求同源 `Origin`（优先）或 `Referer`。
 - 平台治理：`GET /api/users`、`GET /api/roles`、`GET /api/audit-events`
 - 模板目录：`GET /api/template-families`、`GET /api/templates`、`GET /api/templates/{id}/versions`
 - 私有化资产：`GET /api/private-deployment/schema`、`POST /api/private-deployment/migrate`

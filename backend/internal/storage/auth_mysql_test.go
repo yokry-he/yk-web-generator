@@ -15,7 +15,7 @@ import (
 func TestAuthMySQLQueriesUseDigestsAndRequiredRowLocks(t *testing.T) {
 	queries := authMySQLQueries()
 	for name, fragment := range map[string]string{
-		"password_gate":  "SELECT password_hash FROM yk_users",
+		"password_gate":  "SELECT password_hash, status FROM yk_users",
 		"session_lock":   "FROM yk_sessions",
 		"challenge_lock": "FROM yk_auth_challenges",
 	} {
@@ -26,6 +26,9 @@ func TestAuthMySQLQueriesUseDigestsAndRequiredRowLocks(t *testing.T) {
 	}
 	if strings.Contains(queries["create_session"], "session_token") || !strings.Contains(queries["create_session"], "token_hash") || !strings.Contains(queries["create_session"], "csrf_hash") {
 		t.Fatalf("unsafe session insert: %s", queries["create_session"])
+	}
+	if query := queries["find_password_email"]; !strings.Contains(query, "normalized_email IS NULL") || !strings.Contains(query, "LOWER(email)") || !strings.Contains(query, "COLLATE utf8mb4_0900_ai_ci") || !strings.Contains(query, "ORDER BY") {
+		t.Fatalf("email lookup does not prioritize normalized contact with legacy fallback: %s", query)
 	}
 }
 
@@ -128,13 +131,13 @@ func TestAuthMySQLScansPasswordAndSessionWithoutExposingSecrets(t *testing.T) {
 }
 
 func TestAuthMySQLTransactionRollsBackAndPasswordGateUsesRowLock(t *testing.T) {
-	tx := &authTestTx{rows: map[string]authTestRow{"SELECT password_hash": {values: []any{"expected"}}}}
+	tx := &authTestTx{rows: map[string]authTestRow{"SELECT password_hash": {values: []any{"expected", "active"}}}}
 	repository := &MySQLAuthRepository{beginTx: func(context.Context) (authTransaction, error) { return tx, nil }}
 	sentinel := errors.New("stop")
 	err := repository.WithinTransaction(t.Context(), func(store authn.RepositoryStore) error {
-		current, err := store.PasswordHashIsCurrentForUpdate(t.Context(), "u", "expected")
-		if err != nil || !current {
-			t.Fatalf("current=%v err=%v", current, err)
+		current, active, err := store.PasswordCredentialIsCurrentForUpdate(t.Context(), "u", "expected")
+		if err != nil || !current || !active {
+			t.Fatalf("current=%v active=%v err=%v", current, active, err)
 		}
 		return sentinel
 	})
@@ -143,6 +146,55 @@ func TestAuthMySQLTransactionRollsBackAndPasswordGateUsesRowLock(t *testing.T) {
 	}
 	if len(tx.calls) != 1 || !strings.Contains(tx.calls[0], "FOR UPDATE") {
 		t.Fatalf("calls=%v", tx.calls)
+	}
+}
+
+func TestAuthMySQLCreateUserUsesUniqueLegacyPlaceholderDisabledHashAndStableRoleID(t *testing.T) {
+	tx := &authTestTx{affected: 1}
+	store := &mysqlAuthStore{mysqlAuthReader: mysqlAuthReader{queryer: tx}}
+	now := time.Now().UTC()
+	if err := store.CreateUser(t.Context(), authn.User{ID: "user-123", DisplayName: "YK", Status: authn.UserStatusActive, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if len(tx.calls) != 1 || !strings.Contains(tx.calls[0], "role_id") || !strings.Contains(tx.calls[0], "password_hash") {
+		t.Fatalf("create user query=%v", tx.calls)
+	}
+	args := tx.args[0]
+	if len(args) < 5 {
+		t.Fatalf("create user args=%v", args)
+	}
+	email, ok := args[1].(string)
+	if !ok || !strings.HasSuffix(email, "@auth.invalid") || !strings.HasPrefix(email, "unbound+") || len(email) != len("unbound+")+64+len("@auth.invalid") {
+		t.Fatalf("legacy placeholder email=%v", args[1])
+	}
+	if args[2] != disabledPasswordHash || args[3] != "basic-creator" {
+		t.Fatalf("disabled hash/role args=%v", args)
+	}
+	hasher, _ := authn.NewArgon2idHasher(authn.Argon2Params{Memory: 64, Time: 1, Threads: 1, KeyLength: 32, SaltLength: 16})
+	if _, err := hasher.Verify(t.Context(), []byte("anything"), args[2].(string)); !errors.Is(err, authn.ErrInvalidPasswordHash) {
+		t.Fatalf("disabled sentinel unexpectedly accepted by Argon2 parser: %v", err)
+	}
+}
+
+func TestAuthMySQLEmailLookupUsesLegacyFallbackArguments(t *testing.T) {
+	now := time.Now().UTC()
+	tx := &authTestTx{rows: map[string]authTestRow{"normalized_email IS NULL": {values: []any{"legacy", "Legacy", "active", now, now, "$argon2id$encoded"}}}}
+	reader := mysqlAuthReader{queryer: tx}
+	credential, err := reader.FindPasswordCredentialByNormalizedContact(t.Context(), authn.NormalizedContact{Kind: authn.ContactEmail, Value: "legacy@example.com"})
+	if err != nil || credential.User.ID != "legacy" {
+		t.Fatalf("credential=%+v err=%v", credential, err)
+	}
+	if got := tx.args[0]; len(got) != 2 || got[0] != "legacy@example.com" || got[1] != "legacy@example.com" {
+		t.Fatalf("lookup args=%v", got)
+	}
+}
+
+func TestAuthMySQLPersistenceErrorsJoinDomainClassification(t *testing.T) {
+	cause := errors.New("database unavailable")
+	reader := mysqlAuthReader{queryer: &authTestTx{rows: map[string]authTestRow{"normalized_email": {err: cause}}}}
+	_, err := reader.FindPasswordCredentialByNormalizedContact(t.Context(), authn.NormalizedContact{Kind: authn.ContactEmail, Value: "user@example.com"})
+	if !errors.Is(err, authn.ErrPersistence) || !errors.Is(err, ErrAuthPersistence) || !errors.Is(err, cause) {
+		t.Fatalf("err=%v", err)
 	}
 }
 
@@ -170,10 +222,10 @@ func TestAuthMySQLCASAndSessionInsertAreDigestOnly(t *testing.T) {
 
 func TestAuthMySQLMapsMissingCredentialAndSessionToStableErrors(t *testing.T) {
 	reader := mysqlAuthReader{queryer: &authTestTx{rows: map[string]authTestRow{}}}
-	if _, err := reader.FindPasswordCredentialByNormalizedContact(t.Context(), authn.NormalizedContact{Kind: authn.ContactEmail, Value: "missing@example.com"}); !errors.Is(err, authn.ErrInvalidCredentials) {
+	if _, err := reader.FindPasswordCredentialByNormalizedContact(t.Context(), authn.NormalizedContact{Kind: authn.ContactEmail, Value: "missing@example.com"}); !errors.Is(err, authn.ErrNotFound) {
 		t.Fatalf("credential err=%v", err)
 	}
-	if _, err := reader.FindSessionByTokenHash(t.Context(), strings.Repeat("a", 64)); !errors.Is(err, authn.ErrUnauthorized) {
+	if _, err := reader.FindSessionByTokenHash(t.Context(), strings.Repeat("a", 64)); !errors.Is(err, authn.ErrNotFound) {
 		t.Fatalf("session err=%v", err)
 	}
 }

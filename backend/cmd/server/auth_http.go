@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -126,6 +127,10 @@ func (h *AuthHTTP) Session(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHTTP) Logout(w http.ResponseWriter, r *http.Request) {
+	if !sameOriginAuthRequest(r) {
+		writeError(w, http.StatusForbidden, "csrf_rejected", "Request authenticity could not be verified.")
+		return
+	}
 	cookie, err := r.Cookie(h.config.CookieName)
 	if err != nil || cookie.Value == "" {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication is required.")
@@ -170,11 +175,80 @@ func (h *AuthHTTP) secureCookie(r *http.Request) bool {
 	if !h.config.AllowInsecureLoopback {
 		return true
 	}
-	host := r.URL.Hostname()
-	if host == "" {
-		host = strings.Split(r.Host, ":")[0]
+	host, ok := requestHostname(r)
+	if !ok {
+		return true
 	}
 	return !(strings.EqualFold(host, "localhost") || (net.ParseIP(host) != nil && net.ParseIP(host).IsLoopback()))
+}
+
+func sameOriginAuthRequest(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	originHeader := len(origins) > 0
+	var source string
+	if originHeader {
+		if len(origins) != 1 {
+			return false
+		}
+		source = strings.TrimSpace(origins[0])
+	} else {
+		referers := r.Header.Values("Referer")
+		if len(referers) != 1 {
+			return false
+		}
+		source = strings.TrimSpace(referers[0])
+	}
+	if source == "" || strings.EqualFold(source, "null") {
+		return false
+	}
+	sourceOrigin, ok := canonicalAuthOrigin(source, !originHeader)
+	if !ok {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(r.URL.Scheme))
+	if scheme == "" {
+		if r.TLS != nil {
+			scheme = "https"
+		} else {
+			scheme = "http"
+		}
+	}
+	authority := r.Host
+	if authority == "" {
+		authority = r.URL.Host
+	}
+	requestOrigin, ok := canonicalAuthOrigin(scheme+"://"+authority, false)
+	return ok && sourceOrigin == requestOrigin
+}
+
+func canonicalAuthOrigin(raw string, allowPath bool) (string, bool) {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", false
+	}
+	if !allowPath && parsed.Path != "" && parsed.Path != "/" {
+		return "", false
+	}
+	port := parsed.Port()
+	if port == "" {
+		if parsed.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return strings.ToLower(parsed.Scheme) + "|" + strings.ToLower(parsed.Hostname()) + "|" + port, true
+}
+
+func requestHostname(r *http.Request) (string, bool) {
+	if host := r.URL.Hostname(); host != "" {
+		return host, true
+	}
+	parsed, err := url.Parse("//" + r.Host)
+	if err != nil || parsed.Hostname() == "" {
+		return "", false
+	}
+	return parsed.Hostname(), true
 }
 
 type authCryptoIDGenerator struct{}

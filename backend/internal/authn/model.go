@@ -20,6 +20,8 @@ var (
 	ErrIdentityConflict    = errors.New("identity conflict")
 	ErrInvalidRedirect     = errors.New("invalid redirect")
 	ErrInvalidBrandConfig  = errors.New("invalid brand config")
+	ErrNotFound            = errors.New("not found")
+	ErrPersistence         = errors.New("persistence unavailable")
 )
 
 // ProviderID identifies an authentication transport or interactive provider.
