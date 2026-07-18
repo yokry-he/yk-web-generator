@@ -72,8 +72,8 @@ func TestVerifyMigrationSchemaRejectsRequiredObjectMismatch(t *testing.T) {
 func TestVerifyMigrationSchemaAllowsCustomerExtensionsAndScopesQueries(t *testing.T) {
 	tables := assetSchemaTables()
 	steps := schemaVerificationSteps(tables)
-	steps[1].rows = append(steps[1].rows, []driver.Value{"customer_table", "InnoDB", "utf8mb4_0900_ai_ci"})
-	steps[2].rows = append(steps[2].rows, []driver.Value{tables[0].Name, "customer_column", "varchar(32)", "YES", nil, "", "", "latin1", "latin1_swedish_ci"})
+	steps[1].rows = append(steps[1].rows, []driver.Value{"customer_table", "InnoDB", "utf8mb4_0900_ai_ci", "BASE TABLE", "Customer extension."})
+	steps[2].rows = append(steps[2].rows, []driver.Value{tables[0].Name, "customer_column", "varchar(32)", "YES", nil, "", "", "latin1", "latin1_swedish_ci", int64(999), "Customer extension."})
 	steps[3].rows = append(steps[3].rows, []driver.Value{tables[0].Name, "customer_index", int64(1), int64(1), "customer_column", nil, nil, "A", "BTREE", "YES"})
 	fake := &scriptedDB{steps: steps}
 	if err := verifyMigrationSchema(context.Background(), fake, "001", tables); err != nil {
@@ -275,7 +275,7 @@ func TestVerifyMigrationSchemaValidatesRequiredColumnCharsetAndCollation(t *test
 			setColumnMetadata(*rows, table, "created_at", "utf8mb4", "utf8mb4_0900_ai_ci")
 		}},
 		{name: "extra_column_is_ignored", mutate: func(rows *[][]driver.Value, table string) {
-			*rows = append(*rows, []driver.Value{table, "customer_text", "varchar(20)", "YES", nil, "", "", "latin1", "latin1_swedish_ci"})
+			*rows = append(*rows, []driver.Value{table, "customer_text", "varchar(20)", "YES", nil, "", "", "latin1", "latin1_swedish_ci", int64(999), "Customer extension."})
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -364,8 +364,8 @@ func schemaVerificationSteps(tables []generator.SchemaTable) []dbStep {
 	tableRows, columnRows, indexRows := [][]driver.Value{}, [][]driver.Value{}, [][]driver.Value{}
 	fkRows, checkRows := [][]driver.Value{}, [][]driver.Value{}
 	for _, table := range tables {
-		tableRows = append(tableRows, []driver.Value{table.Name, "InnoDB", "utf8mb4_0900_ai_ci"})
-		for _, column := range table.Columns {
+		tableRows = append(tableRows, []driver.Value{table.Name, "InnoDB", "utf8mb4_0900_ai_ci", "BASE TABLE", table.TableComment})
+		for columnIndex, column := range table.Columns {
 			var defaultValue driver.Value
 			if column.DefaultSQL != "" {
 				defaultValue = column.DefaultSQL
@@ -384,7 +384,7 @@ func schemaVerificationSteps(tables []generator.SchemaTable) []dbStep {
 					collation = generator.DefaultSchemaCollation
 				}
 			}
-			columnRows = append(columnRows, []driver.Value{table.Name, column.Name, strings.ToLower(column.SQLType), yesNo(column.Nullable), defaultValue, extra, column.GeneratedSQL, characterSet, collation})
+			columnRows = append(columnRows, []driver.Value{table.Name, column.Name, strings.ToLower(column.SQLType), yesNo(column.Nullable), defaultValue, extra, column.GeneratedSQL, characterSet, collation, int64(columnIndex + 1), column.Comment})
 		}
 		indexRows = append(indexRows, []driver.Value{table.Name, "PRIMARY", int64(0), int64(1), "id", nil, nil, "A", "BTREE", "YES"})
 		for _, index := range table.Indexes {

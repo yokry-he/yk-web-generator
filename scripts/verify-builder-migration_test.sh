@@ -5,6 +5,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="${ROOT_DIR}/scripts/verify-builder-migration.sh"
 DOCKER_START_SCRIPT="${ROOT_DIR}/scripts/dev-backend-docker-mysql.sh"
 LOCAL_START_SCRIPT="${ROOT_DIR}/scripts/dev-backend-local-mysql.sh"
+ROOT_README="${ROOT_DIR}/README.md"
+BACKEND_README="${ROOT_DIR}/backend/README.md"
+MIGRATION_RUNBOOK="${ROOT_DIR}/docs/builder-persistence-runbook.md"
 TEMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TEMP_DIR}"' EXIT
 
@@ -39,12 +42,30 @@ assert_sequence() {
   done
 }
 
+assert_no_recovery_mutation() {
+  local file="$1"
+  assert_not_contains "${file}" 'DROP TABLE `yk_auth_'
+  assert_not_contains "${file}" 'ALTER TABLE `yk_'
+  assert_not_contains "${file}" "DELETE FROM yk_schema_migrations WHERE version = '005'"
+  assert_not_contains "${file}" "DELETE FROM yk_schema_migrations WHERE version = '004'"
+}
+
 for start_script in "${DOCKER_START_SCRIPT}" "${LOCAL_START_SCRIPT}"; do
   assert_contains "${start_script}" "go run ./backend/cmd/migrate up --to 005"
   assert_contains "${start_script}" "go run ./backend/cmd/migrate verify --to 005"
   assert_contains "${start_script}" "latest migration 005"
   assert_not_contains "${start_script}" "--to 004"
 done
+
+for current_doc in "${ROOT_README}" "${BACKEND_README}" "${MIGRATION_RUNBOOK}"; do
+  assert_contains "${current_doc}" "migrate up --to 005"
+  assert_contains "${current_doc}" "migrate verify --to 005"
+  assert_contains "${current_doc}" "yk_auth_identities"
+done
+assert_contains "${MIGRATION_RUNBOOK}" "migrate recovery-plan"
+assert_contains "${MIGRATION_RUNBOOK}" "23 个认证列"
+assert_contains "${MIGRATION_RUNBOOK}" "部分完成的 005/004"
+assert_contains "${MIGRATION_RUNBOOK}" "MySQL 8.4"
 
 FAKE_BIN="${TEMP_DIR}/bin"
 mkdir -p "${FAKE_BIN}"
@@ -60,6 +81,49 @@ set -euo pipefail
 printf 'go confirm=%s ' "${CONFIRM_DESTRUCTIVE_MIGRATION:-}" >>"${VERIFY_EVENT_LOG}"
 printf '%s ' "$@" >>"${VERIFY_EVENT_LOG}"
 printf '\n' >>"${VERIFY_EVENT_LOG}"
+if [[ " $* " == *" recovery-plan "* ]]; then
+  case "${VERIFY_SCENARIO:-success}" in
+    recovery_unowned_005|recovery_last_unowned_005|recovery_unowned_004|recovery_last_unowned_004)
+      echo "migration_schema_mismatch: foreign recovery object" >&2
+      exit 46
+      ;;
+  esac
+  printf 'RECOVERY_PLAN_V1\tVERSION\tKIND\tTABLE\tNAME\tSTATE\n'
+  records=(
+    '005|table|yk_auth_identities|yk_auth_identities' '005|table|yk_auth_challenges|yk_auth_challenges'
+    '005|table|yk_auth_brand_configs|yk_auth_brand_configs' '005|table|yk_auth_brand_asset_references|yk_auth_brand_asset_references'
+    '005|column|yk_users|normalized_email' '005|column|yk_users|normalized_phone' '005|column|yk_users|password_hash_algorithm'
+    '005|column|yk_users|password_hash_parameters_json' '005|column|yk_users|password_changed_at' '005|column|yk_users|email_verified_at' '005|column|yk_users|phone_verified_at'
+    '005|index|yk_users|uq_users_normalized_email' '005|index|yk_users|uq_users_normalized_phone'
+    '005|column|yk_sessions|csrf_hash' '005|column|yk_sessions|absolute_expires_at' '005|column|yk_sessions|rotated_from_session_id'
+    '005|column|yk_sessions|rotated_at' '005|column|yk_sessions|revoked_at' '005|column|yk_sessions|revocation_reason'
+    '005|column|yk_sessions|client_ip_hash' '005|column|yk_sessions|user_agent_summary' '005|column|yk_sessions|device_id_hash'
+    '005|index|yk_sessions|idx_auth_sessions_absolute_expiry' '005|index|yk_sessions|idx_auth_sessions_user_revoked' '005|index|yk_sessions|idx_auth_sessions_rotated_from'
+    '005|check|yk_sessions|chk_auth_sessions_absolute_expiry'
+    '005|column|yk_media_assets|purpose' '005|column|yk_media_assets|visibility' '005|column|yk_media_assets|derivative_of_asset_id'
+    '005|column|yk_media_assets|derivative_variant' '005|column|yk_media_assets|derivative_metadata_json' '005|column|yk_media_assets|safety_scan_status'
+    '005|column|yk_media_assets|metadata_sanitized_at' '005|index|yk_media_assets|idx_media_assets_auth_delivery'
+    '005|index|yk_media_assets|idx_media_assets_derivative_parent' '005|check|yk_media_assets|chk_media_assets_auth_purpose'
+    '005|check|yk_media_assets|chk_media_assets_auth_visibility' '005|check|yk_media_assets|chk_media_assets_derivative_pair'
+    '005|check|yk_media_assets|chk_media_assets_safety_status' '005|check|yk_media_assets|chk_media_assets_auth_metadata'
+    '004|column|yk_builder_documents|template_package_version' '004|column|yk_builder_templates|template_package_version'
+    '004|column|yk_builder_template_versions|template_package_version'
+  )
+  for record in "${records[@]}"; do
+    state=owned
+    if [[ "${VERIFY_SCENARIO:-success}" == "recovery_at_003" || -s "${VERIFY_STATE_FILE}" ]]; then
+      state=missing
+    elif [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_005" && ( "${record}" == *'yk_media_assets|'* || "${record}" == *'yk_sessions|device_id_hash' || "${record}" == *'yk_users|phone_verified_at' ) ]]; then
+      state=missing
+    elif [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_004" && "${record}" == '004|column|yk_builder_template_versions|template_package_version' ]]; then
+      state=missing
+    elif [[ "${VERIFY_SCENARIO:-success}" == "recovery_at_003" || "${VERIFY_SCENARIO:-success}" == "recovery_partial_004" || "${VERIFY_SCENARIO:-success}" == "recovery_unowned_004" || "${VERIFY_SCENARIO:-success}" == "recovery_last_unowned_004" ]]; then
+      [[ "${record}" == 005\|* ]] && state=missing
+    fi
+    printf '%s\t%s\n' "${record//|/$'\t'}" "${state}"
+  done
+  exit 0
+fi
 if [[ " $* " == *" down --to 001 "* ]]; then
   if [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_005" ]] && ! grep -Fq -- "DELETE FROM yk_schema_migrations WHERE version = '005'" "${VERIFY_EVENT_LOG}"; then
     echo "canonical 005 down retried an already-missing object" >&2
@@ -125,6 +189,14 @@ if [[ "${arguments}" == *"phase=foreign_rows"* ]]; then
 fi
 if [[ "${arguments}" == *"phase=auth_metadata_rows_recovery"* ]]; then
   if [[ "${VERIFY_SCENARIO:-success}" == "recovery_auth_metadata" ]]; then
+    printf '1\n'
+  else
+    printf '0\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=auth_metadata_rows_final"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "auth_metadata_race" ]]; then
     printf '1\n'
   else
     printf '0\n'
@@ -212,7 +284,7 @@ if [[ "${arguments}" == *"phase=recovery_table_exists_"* ]]; then
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_005_ledger_before"* ]]; then
-  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_004" || "${VERIFY_SCENARIO:-success}" == "recovery_unowned_004" || "${VERIFY_SCENARIO:-success}" == "recovery_at_003" ]]; then
+  if [[ -s "${VERIFY_STATE_FILE}" || "${VERIFY_SCENARIO:-success}" == "recovery_partial_004" || "${VERIFY_SCENARIO:-success}" == "recovery_unowned_004" || "${VERIFY_SCENARIO:-success}" == "recovery_last_unowned_004" || "${VERIFY_SCENARIO:-success}" == "recovery_at_003" ]]; then
     printf '0\n'
   else
     printf '1\n'
@@ -230,7 +302,9 @@ if [[ "${arguments}" == *"phase=recovery_005_table_state_"* ]]; then
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_005_check_state_"* || "${arguments}" == *"phase=recovery_005_index_state_"* || "${arguments}" == *"phase=recovery_005_column_state_"* ]]; then
-  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_005" ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_last_unowned_005" && "${arguments}" == *"yk_users_normalized_email"* ]]; then
+    printf 'foreign\n'
+  elif [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_005" ]]; then
     if [[ "${arguments}" == *"yk_media_assets"* || "${arguments}" == *"yk_sessions_device_id_hash"* || "${arguments}" == *"yk_users_phone_verified_at"* ]]; then
       printf 'missing\n'
     else
@@ -260,7 +334,7 @@ if [[ "${arguments}" == *"phase=recovery_005_ledger_after"* ]]; then
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_004_ledger_before"* ]]; then
-  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_at_003" ]]; then
+  if [[ -s "${VERIFY_STATE_FILE}" || "${VERIFY_SCENARIO:-success}" == "recovery_at_003" ]]; then
     printf '0\n'
   else
     printf '1\n'
@@ -268,7 +342,9 @@ if [[ "${arguments}" == *"phase=recovery_004_ledger_before"* ]]; then
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_004_column_state_"* ]]; then
-  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_unowned_004" && "${arguments}" == *"yk_builder_template_versions"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_last_unowned_004" && "${arguments}" == *"yk_builder_documents"* ]]; then
+    printf 'foreign\n'
+  elif [[ "${VERIFY_SCENARIO:-success}" == "recovery_unowned_004" && "${arguments}" == *"yk_builder_template_versions"* ]]; then
     printf 'foreign\n'
   elif [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_004" && "${arguments}" == *"yk_builder_template_versions"* ]]; then
     printf 'missing\n'
@@ -588,6 +664,25 @@ set +e
 PATH="${FAKE_BIN}:${PATH}" \
   BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
   CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery_last_unowned_005" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-latest >"${RECOVERY_OUTPUT}" 2>&1
+RECOVERY_STATUS=$?
+set -e
+[[ "${RECOVERY_STATUS}" -ne 0 ]] || fail "recovery with the last 005 object foreign succeeded"
+assert_contains "${RECOVERY_OUTPUT}" "migration_schema_mismatch"
+assert_contains "${RECOVERY_EVENTS}" "migrate recovery-plan"
+assert_no_recovery_mutation "${RECOVERY_EVENTS}"
+assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
+
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
   VERIFY_SCENARIO="recovery_auth_metadata" \
   VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
   VERIFY_STATE_FILE="${RECOVERY_STATE}" \
@@ -598,6 +693,25 @@ set -e
 assert_contains "${RECOVERY_OUTPUT}" "authentication metadata"
 assert_contains "${RECOVERY_EVENTS}" "phase=recovery_column_exists_yk_users_normalized_email"
 assert_contains "${RECOVERY_EVENTS}" "phase=auth_metadata_rows_recovery"
+assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
+
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery_last_unowned_004" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-latest >"${RECOVERY_OUTPUT}" 2>&1
+RECOVERY_STATUS=$?
+set -e
+[[ "${RECOVERY_STATUS}" -ne 0 ]] || fail "recovery with the last 004 object foreign succeeded"
+assert_contains "${RECOVERY_OUTPUT}" "migration_schema_mismatch"
+assert_contains "${RECOVERY_EVENTS}" "migrate recovery-plan"
+assert_no_recovery_mutation "${RECOVERY_EVENTS}"
 assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
 
 : >"${RECOVERY_OUTPUT}"
@@ -619,6 +733,9 @@ assert_not_contains "${RECOVERY_OUTPUT}" "contract-secret"
 assert_sequence "${RECOVERY_EVENTS}" \
   "phase=writer_connections_recovery" \
   "phase=foreign_rows_recovery" \
+  "go confirm= run ./backend/cmd/migrate recovery-plan" \
+  "phase=recovery_005_ledger_before" \
+  "phase=recovery_004_ledger_before" \
   "go confirm=005 run ./backend/cmd/migrate down --to 001" \
   "phase=recovery_ledger" \
   "go confirm= run ./backend/cmd/migrate up --to 005" \
@@ -698,7 +815,7 @@ PATH="${FAKE_BIN}:${PATH}" \
 RECOVERY_STATUS=$?
 set -e
 [[ "${RECOVERY_STATUS}" -ne 0 ]] || fail "recovery with an unexpected 005 table signature succeeded"
-assert_contains "${RECOVERY_OUTPUT}" "refuses to drop unexpected table yk_auth_brand_asset_references"
+assert_contains "${RECOVERY_OUTPUT}" "migration_schema_mismatch"
 assert_not_contains "${RECOVERY_EVENTS}" 'DROP TABLE `yk_auth_brand_asset_references`'
 assert_not_contains "${RECOVERY_EVENTS}" "DELETE FROM yk_schema_migrations WHERE version = '005'"
 assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
@@ -723,15 +840,12 @@ assert_not_contains "${RECOVERY_EVENTS}" 'ALTER TABLE `yk_media_assets` DROP'
 assert_not_contains "${RECOVERY_EVENTS}" 'DROP COLUMN `device_id_hash`'
 assert_not_contains "${RECOVERY_EVENTS}" 'DROP COLUMN `phone_verified_at`'
 assert_sequence "${RECOVERY_EVENTS}" \
+  "go confirm= run ./backend/cmd/migrate recovery-plan" \
   "phase=recovery_005_ledger_before" \
-  "phase=recovery_005_table_state_yk_auth_brand_asset_references" \
-  "phase=recovery_005_check_state_yk_sessions_chk_auth_sessions_absolute_expiry" \
+  "phase=recovery_004_ledger_before" \
   'ALTER TABLE `yk_sessions` DROP CHECK `chk_auth_sessions_absolute_expiry`' \
-  "phase=recovery_005_index_state_yk_sessions_idx_auth_sessions_rotated_from" \
   'ALTER TABLE `yk_sessions` DROP INDEX `idx_auth_sessions_rotated_from`' \
-  "phase=recovery_005_column_state_yk_sessions_user_agent_summary" \
   'ALTER TABLE `yk_sessions` DROP COLUMN `user_agent_summary`' \
-  "phase=recovery_005_column_state_yk_users_email_verified_at" \
   'ALTER TABLE `yk_users` DROP COLUMN `email_verified_at`' \
   "phase=recovery_005_post_tables" \
   "phase=recovery_005_post_checks" \
@@ -744,6 +858,12 @@ assert_sequence "${RECOVERY_EVENTS}" \
   "go confirm=005 run ./backend/cmd/migrate down --to 001" \
   "go confirm= run ./backend/cmd/migrate up --to 005" \
   "go confirm= run ./backend/cmd/migrate verify --to 005"
+
+run_case auth_metadata_race 1
+[[ "${CASE_STATUS}" -ne 0 ]] || fail "authentication metadata race scenario unexpectedly succeeded"
+assert_contains "${CASE_OUTPUT}" "authentication metadata"
+assert_contains "${CASE_EVENTS}" "phase=auth_metadata_rows_final"
+assert_not_contains "${CASE_EVENTS}" "down --to 001"
 
 : >"${RECOVERY_OUTPUT}"
 : >"${RECOVERY_EVENTS}"
@@ -759,7 +879,7 @@ PATH="${FAKE_BIN}:${PATH}" \
 RECOVERY_STATUS=$?
 set -e
 [[ "${RECOVERY_STATUS}" -ne 0 ]] || fail "recovery with an unexpected 004 column signature succeeded"
-assert_contains "${RECOVERY_OUTPUT}" "refuses to drop unexpected column yk_builder_template_versions.template_package_version"
+assert_contains "${RECOVERY_OUTPUT}" "migration_schema_mismatch"
 assert_not_contains "${RECOVERY_EVENTS}" 'ALTER TABLE `yk_builder_template_versions` DROP COLUMN `template_package_version`'
 assert_not_contains "${RECOVERY_EVENTS}" "DELETE FROM yk_schema_migrations WHERE version = '004'"
 assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
@@ -777,6 +897,8 @@ PATH="${FAKE_BIN}:${PATH}" \
 assert_not_contains "${RECOVERY_EVENTS}" "phase=recovery_004_column_state_"
 assert_not_contains "${RECOVERY_EVENTS}" "DELETE FROM yk_schema_migrations WHERE version = '004'"
 assert_sequence "${RECOVERY_EVENTS}" \
+  "go confirm= run ./backend/cmd/migrate recovery-plan" \
+  "phase=recovery_005_ledger_before" \
   "phase=recovery_004_ledger_before" \
   "phase=recovery_003_boundary_tables" \
   "phase=recovery_003_boundary_columns" \
@@ -801,18 +923,15 @@ RECOVERY_STATUS=$?
 set -e
 [[ "${RECOVERY_STATUS}" -eq 0 ]] || fail "partially committed 004 recovery exited ${RECOVERY_STATUS}: $(cat "${RECOVERY_OUTPUT}")"
 assert_contains "${SCRIPT}" "complete_interrupted_004_down()"
-assert_contains "${SCRIPT}" "AND SUM(column_default IS NOT NULL) = 0"
-assert_contains "${SCRIPT}" "AND COALESCE(MIN(extra), '') = ''"
+assert_contains "${SCRIPT}" "load_recovery_plan()"
 assert_contains "${RECOVERY_OUTPUT}" "Completing interrupted migration 004 rollback"
 assert_not_contains "${RECOVERY_EVENTS}" 'ALTER TABLE `yk_builder_template_versions` DROP COLUMN `template_package_version`'
 assert_sequence "${RECOVERY_EVENTS}" \
+  "go confirm= run ./backend/cmd/migrate recovery-plan" \
   "phase=recovery_005_ledger_before" \
-  "phase=recovery_005_post_columns" \
   "phase=recovery_004_ledger_before" \
-  "phase=recovery_004_column_state_yk_builder_template_versions_template_package_version" \
-  "phase=recovery_004_column_state_yk_builder_templates_template_package_version" \
+  "phase=recovery_005_post_columns" \
   'ALTER TABLE `yk_builder_templates` DROP COLUMN `template_package_version`' \
-  "phase=recovery_004_column_state_yk_builder_documents_template_package_version" \
   'ALTER TABLE `yk_builder_documents` DROP COLUMN `template_package_version`' \
   "phase=recovery_004_post_columns" \
   "phase=recovery_003_boundary_tables" \

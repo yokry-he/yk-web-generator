@@ -320,8 +320,8 @@ func TestMigrationRunnerVerifies002AfterDDLBeforeLedger(t *testing.T) {
 	steps := commonUpSteps(nil, baselineColumnRows())
 	steps = append(steps, insertStep("001"), execStep(DefaultMigrations()[1].UpSQL))
 	verify := schemaVerificationSteps(DefaultMigrations()[1].schemaTables)
-	verify[1].rows = [][]driver.Value{{"yk_media_assets", "InnoDB", "utf8mb4_0900_ai_ci"}}
-	verify[2].rows = [][]driver.Value{{"yk_media_assets", "id", "varchar(64)", "NO", nil, "", "", "utf8mb4", "utf8mb4_0900_ai_ci"}}
+	verify[1].rows = [][]driver.Value{{"yk_media_assets", "InnoDB", "utf8mb4_0900_ai_ci", "BASE TABLE", "Media assets."}}
+	verify[2].rows = [][]driver.Value{{"yk_media_assets", "id", "varchar(64)", "NO", nil, "", "", "utf8mb4", "utf8mb4_0900_ai_ci", int64(1), "Stable asset identifier."}}
 	verify[3].rows = [][]driver.Value{{"yk_media_assets", "PRIMARY", int64(0), int64(1), "id", nil, nil, "A", "BTREE", "YES"}}
 	verify[4].rows, verify[5].rows = nil, nil
 	steps = append(steps, verify...)
@@ -586,7 +586,19 @@ func commonUpSteps(ledgerRows, columns [][]driver.Value) []dbStep {
 		if isCharacterColumnSQLType(row[2].(string)) {
 			characterSet, collation = generator.DefaultSchemaCharacterSet, generator.DefaultSchemaCollation
 		}
-		converted = append(converted, []driver.Value{row[0], row[1], row[2], row[3], nil, "", "", characterSet, collation})
+		ordinal, comment := int64(999), "Customer extension."
+		for _, table := range DefaultMigrations()[0].schemaTables {
+			if table.Name != row[0] {
+				continue
+			}
+			for columnIndex, column := range table.Columns {
+				if column.Name == row[1] {
+					ordinal, comment = int64(columnIndex+1), column.Comment
+					break
+				}
+			}
+		}
+		converted = append(converted, []driver.Value{row[0], row[1], row[2], row[3], nil, "", "", characterSet, collation, ordinal, comment})
 	}
 	verification[1].rows = removeRows(verification[1].rows, func(row []driver.Value) bool { return !present[row[0].(string)] })
 	verification[2].rows = converted

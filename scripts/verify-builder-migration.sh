@@ -192,96 +192,84 @@ recovery_auth_metadata_count() {
   printf '%s\n' "${total}"
 }
 
-# MySQL commits each DDL statement even when a later statement in migration 005
-# fails. Recovery therefore validates every still-present object against the
-# exact 005-owned name/signature before dropping it one object at a time. The
-# migration ledger is deleted only after postconditions prove the 004 boundary.
-recovery_005_table_state() {
-  local table="$1" expected_columns="$2" expected_count="$3"
-  mysql_query "/* phase=recovery_005_table_state_${table} */ SELECT CASE
-    WHEN (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='${table}') = 0 THEN 'missing'
-    WHEN (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='${table}' AND table_type='BASE TABLE') = 1
-      AND COUNT(*) = ${expected_count}
-      AND GROUP_CONCAT(column_name ORDER BY ordinal_position SEPARATOR ',') = '${expected_columns}' THEN 'owned'
-    ELSE 'foreign'
-  END
-  FROM information_schema.columns
-  WHERE table_schema=DATABASE() AND table_name='${table}';"
+# Recovery is deliberately two-phase. The Go verifier owns the canonical
+# MySQL 8.4 fingerprint contract; Bash accepts only its complete V1 plan before
+# any DROP/ALTER/ledger DELETE can run.
+RECOVERY_PLAN_KEYS=("")
+RECOVERY_PLAN_STATES=("")
+
+expected_recovery_plan_keys() {
+  printf '%s\n' \
+    '005|table|yk_auth_identities|yk_auth_identities' '005|table|yk_auth_challenges|yk_auth_challenges' \
+    '005|table|yk_auth_brand_configs|yk_auth_brand_configs' '005|table|yk_auth_brand_asset_references|yk_auth_brand_asset_references' \
+    '005|column|yk_users|normalized_email' '005|column|yk_users|normalized_phone' '005|column|yk_users|password_hash_algorithm' \
+    '005|column|yk_users|password_hash_parameters_json' '005|column|yk_users|password_changed_at' '005|column|yk_users|email_verified_at' '005|column|yk_users|phone_verified_at' \
+    '005|index|yk_users|uq_users_normalized_email' '005|index|yk_users|uq_users_normalized_phone' \
+    '005|column|yk_sessions|csrf_hash' '005|column|yk_sessions|absolute_expires_at' '005|column|yk_sessions|rotated_from_session_id' \
+    '005|column|yk_sessions|rotated_at' '005|column|yk_sessions|revoked_at' '005|column|yk_sessions|revocation_reason' \
+    '005|column|yk_sessions|client_ip_hash' '005|column|yk_sessions|user_agent_summary' '005|column|yk_sessions|device_id_hash' \
+    '005|index|yk_sessions|idx_auth_sessions_absolute_expiry' '005|index|yk_sessions|idx_auth_sessions_user_revoked' '005|index|yk_sessions|idx_auth_sessions_rotated_from' \
+    '005|check|yk_sessions|chk_auth_sessions_absolute_expiry' \
+    '005|column|yk_media_assets|purpose' '005|column|yk_media_assets|visibility' '005|column|yk_media_assets|derivative_of_asset_id' \
+    '005|column|yk_media_assets|derivative_variant' '005|column|yk_media_assets|derivative_metadata_json' '005|column|yk_media_assets|safety_scan_status' \
+    '005|column|yk_media_assets|metadata_sanitized_at' '005|index|yk_media_assets|idx_media_assets_auth_delivery' \
+    '005|index|yk_media_assets|idx_media_assets_derivative_parent' '005|check|yk_media_assets|chk_media_assets_auth_purpose' \
+    '005|check|yk_media_assets|chk_media_assets_auth_visibility' '005|check|yk_media_assets|chk_media_assets_derivative_pair' \
+    '005|check|yk_media_assets|chk_media_assets_safety_status' '005|check|yk_media_assets|chk_media_assets_auth_metadata' \
+    '004|column|yk_builder_documents|template_package_version' '004|column|yk_builder_templates|template_package_version' \
+    '004|column|yk_builder_template_versions|template_package_version'
 }
 
-recovery_005_check_state() {
-  local table="$1" constraint="$2"
-  mysql_query "/* phase=recovery_005_check_state_${table}_${constraint} */ SELECT CASE
-    WHEN COUNT(*) = 0 THEN 'missing'
-    WHEN COUNT(*) = 1 AND MIN(constraint_type) = 'CHECK' THEN 'owned'
-    ELSE 'foreign'
-  END
-  FROM information_schema.table_constraints
-  WHERE constraint_schema=DATABASE() AND table_name='${table}' AND constraint_name='${constraint}';"
+load_recovery_plan() {
+  local output line line_number=0 tab_count version kind table name state key expected existing
+  RECOVERY_PLAN_KEYS=("")
+  RECOVERY_PLAN_STATES=("")
+  output="$(migrate recovery-plan)" || return 1
+  while IFS= read -r line; do
+    line_number=$((line_number + 1))
+    if [[ "${line_number}" == "1" ]]; then
+      [[ "${line}" == $'RECOVERY_PLAN_V1\tVERSION\tKIND\tTABLE\tNAME\tSTATE' ]] || { echo "recovery plan has an unsupported header" >&2; return 1; }
+      continue
+    fi
+    tab_count="${line//[^$'\t']/}"
+    [[ "${#tab_count}" == "4" ]] || { echo "recovery plan row ${line_number} is not five-column TSV" >&2; return 1; }
+    IFS=$'\t' read -r version kind table name state <<<"${line}"
+    [[ "${version}" =~ ^00[45]$ && "${kind}" =~ ^(table|column|index|foreign_key|check)$ && "${table}" =~ ^[A-Za-z0-9_]+$ && "${name}" =~ ^[A-Za-z0-9_]+$ && "${state}" =~ ^(owned|missing)$ ]] || { echo "recovery plan row ${line_number} contains invalid fields" >&2; return 1; }
+    key="${version}|${kind}|${table}|${name}"
+    for existing in "${RECOVERY_PLAN_KEYS[@]}"; do
+      [[ "${existing}" != "${key}" ]] || { echo "recovery plan contains duplicate object ${key}" >&2; return 1; }
+    done
+    RECOVERY_PLAN_KEYS+=("${key}")
+    RECOVERY_PLAN_STATES+=("${state}")
+  done <<<"${output}"
+  [[ "${line_number}" -gt 1 ]] || { echo "recovery plan is empty" >&2; return 1; }
+  while IFS= read -r expected; do
+    recovery_plan_state "${expected}" >/dev/null || { echo "recovery plan is missing ${expected}" >&2; return 1; }
+  done < <(expected_recovery_plan_keys)
+  [[ "${#RECOVERY_PLAN_KEYS[@]}" == "44" ]] || { echo "recovery plan contains unexpected objects" >&2; return 1; }
 }
 
-recovery_005_index_state() {
-  local table="$1" index="$2" expected_signature="$3"
-  mysql_query "/* phase=recovery_005_index_state_${table}_${index} */ SELECT CASE
-    WHEN COUNT(*) = 0 THEN 'missing'
-    WHEN GROUP_CONCAT(CONCAT(column_name, ':', non_unique) ORDER BY seq_in_index SEPARATOR ',') = '${expected_signature}' THEN 'owned'
-    ELSE 'foreign'
-  END
-  FROM information_schema.statistics
-  WHERE table_schema=DATABASE() AND table_name='${table}' AND index_name='${index}';"
+recovery_plan_state() {
+  local key="$1" index
+  for ((index=1; index<${#RECOVERY_PLAN_KEYS[@]}; index++)); do
+    if [[ "${RECOVERY_PLAN_KEYS[index]}" == "${key}" ]]; then
+      printf '%s\n' "${RECOVERY_PLAN_STATES[index]}"
+      return 0
+    fi
+  done
+  return 1
 }
 
-recovery_005_column_state() {
-  local table="$1" column="$2" expected_type="$3"
-  mysql_query "/* phase=recovery_005_column_state_${table}_${column} */ SELECT CASE
-    WHEN COUNT(*) = 0 THEN 'missing'
-    WHEN COUNT(*) = 1
-      AND MIN(LOWER(column_type)) = '${expected_type}'
-      AND MIN(is_nullable) = 'YES'
-      AND COALESCE(MIN(generation_expression), '') = '' THEN 'owned'
-    ELSE 'foreign'
-  END
-  FROM information_schema.columns
-  WHERE table_schema=DATABASE() AND table_name='${table}' AND column_name='${column}';"
-}
-
-drop_005_table_if_owned() {
-  local table="$1" expected_columns="$2" expected_count="$3" state
-  state="$(recovery_005_table_state "${table}" "${expected_columns}" "${expected_count}")" || return 1
-  case "${state}" in
-    missing) return 0 ;;
-    owned) mysql_query "/* phase=recovery_005_drop_table_${table} */ DROP TABLE \`${table}\`;" >/dev/null || return 1 ;;
-    *) echo "recovery refuses to drop unexpected table ${table}" >&2; return 1 ;;
-  esac
-}
-
-drop_005_check_if_owned() {
-  local table="$1" constraint="$2" state
-  state="$(recovery_005_check_state "${table}" "${constraint}")" || return 1
-  case "${state}" in
-    missing) return 0 ;;
-    owned) mysql_query "/* phase=recovery_005_drop_check_${table}_${constraint} */ ALTER TABLE \`${table}\` DROP CHECK \`${constraint}\`;" >/dev/null || return 1 ;;
-    *) echo "recovery refuses to drop unexpected check ${table}.${constraint}" >&2; return 1 ;;
-  esac
-}
-
-drop_005_index_if_owned() {
-  local table="$1" index="$2" expected_signature="$3" state
-  state="$(recovery_005_index_state "${table}" "${index}" "${expected_signature}")" || return 1
-  case "${state}" in
-    missing) return 0 ;;
-    owned) mysql_query "/* phase=recovery_005_drop_index_${table}_${index} */ ALTER TABLE \`${table}\` DROP INDEX \`${index}\`;" >/dev/null || return 1 ;;
-    *) echo "recovery refuses to drop unexpected index ${table}.${index}" >&2; return 1 ;;
-  esac
-}
-
-drop_005_column_if_owned() {
-  local table="$1" column="$2" expected_type="$3" state
-  state="$(recovery_005_column_state "${table}" "${column}" "${expected_type}")" || return 1
-  case "${state}" in
-    missing) return 0 ;;
-    owned) mysql_query "/* phase=recovery_005_drop_column_${table}_${column} */ ALTER TABLE \`${table}\` DROP COLUMN \`${column}\`;" >/dev/null || return 1 ;;
-    *) echo "recovery refuses to drop unexpected column ${table}.${column}" >&2; return 1 ;;
+drop_recovery_object_if_owned() {
+  local version="$1" kind="$2" table="$3" name="$4" state
+  state="$(recovery_plan_state "${version}|${kind}|${table}|${name}")"
+  [[ "${state}" == "owned" ]] || return 0
+  case "${kind}" in
+    table) mysql_query "/* phase=recovery_${version}_drop_table_${table} */ DROP TABLE \`${table}\`;" >/dev/null ;;
+    check) mysql_query "/* phase=recovery_${version}_drop_check_${table}_${name} */ ALTER TABLE \`${table}\` DROP CHECK \`${name}\`;" >/dev/null ;;
+    index) mysql_query "/* phase=recovery_${version}_drop_index_${table}_${name} */ ALTER TABLE \`${table}\` DROP INDEX \`${name}\`;" >/dev/null ;;
+    column) mysql_query "/* phase=recovery_${version}_drop_column_${table}_${name} */ ALTER TABLE \`${table}\` DROP COLUMN \`${name}\`;" >/dev/null ;;
+    *) echo "recovery cannot drop unsupported object kind ${kind}" >&2; return 1 ;;
   esac
 }
 
@@ -303,20 +291,12 @@ verify_004_schema_boundary() {
 }
 
 complete_interrupted_005_down() {
-  local ledger_before ledger_after spec table object signature
-  ledger_before="$(mysql_query "/* phase=recovery_005_ledger_before */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version='005';")" || return 1
-  [[ "${ledger_before}" =~ ^[0-9]+$ ]] || { echo "recovery 005 ledger inspection returned an invalid count" >&2; return 1; }
-  if [[ "${ledger_before}" == "0" ]]; then
-    verify_005_objects_absent
-    return $?
-  fi
-  [[ "${ledger_before}" == "1" ]] || { echo "recovery found duplicate migration 005 ledger rows" >&2; return 1; }
-
+  local ledger_after spec table object
+  [[ "${RECOVERY_LEDGER_005}" == "1" ]] || return 0
   echo "Completing interrupted migration 005 rollback with guarded schema cleanup..." >&2
-  drop_005_table_if_owned yk_auth_brand_asset_references 'id,config_id,asset_id,purpose,created_at' 5 || return 1
-  drop_005_table_if_owned yk_auth_brand_configs 'id,version,status,published_slot,config_json,content_sha256,created_by,source_version,published_at,created_at' 10 || return 1
-  drop_005_table_if_owned yk_auth_challenges 'id,purpose,provider,target_digest,secret_hash,pkce_verifier_hash,state_hash,expected_redirect,attempts,max_attempts,expires_at,consumed_at,request_ip_hash,user_agent_summary,created_at' 15 || return 1
-  drop_005_table_if_owned yk_auth_identities 'id,user_id,provider,provider_subject,normalized_email,normalized_phone,verified,verified_at,profile_summary_json,created_at,updated_at' 11 || return 1
+  for table in yk_auth_brand_asset_references yk_auth_brand_configs yk_auth_challenges yk_auth_identities; do
+    drop_recovery_object_if_owned 005 table "${table}" "${table}" || return 1
+  done
 
   local checks=(
     'yk_media_assets|chk_media_assets_auth_metadata'
@@ -328,51 +308,30 @@ complete_interrupted_005_down() {
   )
   for spec in "${checks[@]}"; do
     IFS='|' read -r table object <<<"${spec}"
-    drop_005_check_if_owned "${table}" "${object}" || return 1
+    drop_recovery_object_if_owned 005 check "${table}" "${object}" || return 1
   done
 
   local indexes=(
-    'yk_media_assets|idx_media_assets_derivative_parent|derivative_of_asset_id:1'
-    'yk_media_assets|idx_media_assets_auth_delivery|purpose:1,visibility:1,safety_scan_status:1,status:1'
-    'yk_sessions|idx_auth_sessions_rotated_from|rotated_from_session_id:1'
-    'yk_sessions|idx_auth_sessions_user_revoked|user_id:1,revoked_at:1'
-    'yk_sessions|idx_auth_sessions_absolute_expiry|absolute_expires_at:1'
-    'yk_users|uq_users_normalized_phone|normalized_phone:0'
-    'yk_users|uq_users_normalized_email|normalized_email:0'
+    'yk_media_assets|idx_media_assets_derivative_parent' 'yk_media_assets|idx_media_assets_auth_delivery'
+    'yk_sessions|idx_auth_sessions_rotated_from' 'yk_sessions|idx_auth_sessions_user_revoked'
+    'yk_sessions|idx_auth_sessions_absolute_expiry' 'yk_users|uq_users_normalized_phone' 'yk_users|uq_users_normalized_email'
   )
   for spec in "${indexes[@]}"; do
-    IFS='|' read -r table object signature <<<"${spec}"
-    drop_005_index_if_owned "${table}" "${object}" "${signature}" || return 1
+    IFS='|' read -r table object <<<"${spec}"
+    drop_recovery_object_if_owned 005 index "${table}" "${object}" || return 1
   done
 
   local columns=(
-    'yk_media_assets|metadata_sanitized_at|datetime(6)'
-    'yk_media_assets|safety_scan_status|varchar(32)'
-    'yk_media_assets|derivative_metadata_json|json'
-    'yk_media_assets|derivative_variant|varchar(64)'
-    'yk_media_assets|derivative_of_asset_id|varchar(64)'
-    'yk_media_assets|visibility|varchar(32)'
-    'yk_media_assets|purpose|varchar(32)'
-    'yk_sessions|device_id_hash|char(64)'
-    'yk_sessions|user_agent_summary|varchar(512)'
-    'yk_sessions|client_ip_hash|char(64)'
-    'yk_sessions|revocation_reason|varchar(190)'
-    'yk_sessions|revoked_at|datetime(6)'
-    'yk_sessions|rotated_at|datetime(6)'
-    'yk_sessions|rotated_from_session_id|varchar(64)'
-    'yk_sessions|absolute_expires_at|datetime(6)'
-    'yk_sessions|csrf_hash|char(64)'
-    'yk_users|phone_verified_at|datetime(6)'
-    'yk_users|email_verified_at|datetime(6)'
-    'yk_users|password_changed_at|datetime(6)'
-    'yk_users|password_hash_parameters_json|json'
-    'yk_users|password_hash_algorithm|varchar(32)'
-    'yk_users|normalized_phone|varchar(32)'
-    'yk_users|normalized_email|varchar(254)'
+    'yk_media_assets|metadata_sanitized_at' 'yk_media_assets|safety_scan_status' 'yk_media_assets|derivative_metadata_json'
+    'yk_media_assets|derivative_variant' 'yk_media_assets|derivative_of_asset_id' 'yk_media_assets|visibility' 'yk_media_assets|purpose'
+    'yk_sessions|device_id_hash' 'yk_sessions|user_agent_summary' 'yk_sessions|client_ip_hash' 'yk_sessions|revocation_reason'
+    'yk_sessions|revoked_at' 'yk_sessions|rotated_at' 'yk_sessions|rotated_from_session_id' 'yk_sessions|absolute_expires_at' 'yk_sessions|csrf_hash'
+    'yk_users|phone_verified_at' 'yk_users|email_verified_at' 'yk_users|password_changed_at' 'yk_users|password_hash_parameters_json'
+    'yk_users|password_hash_algorithm' 'yk_users|normalized_phone' 'yk_users|normalized_email'
   )
   for spec in "${columns[@]}"; do
-    IFS='|' read -r table object signature <<<"${spec}"
-    drop_005_column_if_owned "${table}" "${object}" "${signature}" || return 1
+    IFS='|' read -r table object <<<"${spec}"
+    drop_recovery_object_if_owned 005 column "${table}" "${object}" || return 1
   done
 
   verify_005_objects_absent || return 1
@@ -380,32 +339,6 @@ complete_interrupted_005_down() {
   mysql_query "/* phase=recovery_005_ledger_delete */ DELETE FROM yk_schema_migrations WHERE version = '005';" >/dev/null || return 1
   ledger_after="$(mysql_query "/* phase=recovery_005_ledger_after */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version='005';")" || return 1
   [[ "${ledger_after}" == "0" ]] || { echo "recovery could not confirm deletion of migration 005 ledger row" >&2; return 1; }
-}
-
-recovery_004_column_state() {
-  local table="$1"
-  mysql_query "/* phase=recovery_004_column_state_${table}_template_package_version */ SELECT CASE
-    WHEN COUNT(*) = 0 THEN 'missing'
-    WHEN COUNT(*) = 1
-      AND MIN(LOWER(column_type)) = 'varchar(64)'
-      AND MIN(is_nullable) = 'YES'
-      AND SUM(column_default IS NOT NULL) = 0
-      AND COALESCE(MIN(extra), '') = ''
-      AND COALESCE(MIN(generation_expression), '') = '' THEN 'owned'
-    ELSE 'foreign'
-  END
-  FROM information_schema.columns
-  WHERE table_schema=DATABASE() AND table_name='${table}' AND column_name='template_package_version';"
-}
-
-drop_004_column_if_owned() {
-  local table="$1" state
-  state="$(recovery_004_column_state "${table}")" || return 1
-  case "${state}" in
-    missing) return 0 ;;
-    owned) mysql_query "/* phase=recovery_004_drop_column_${table}_template_package_version */ ALTER TABLE \`${table}\` DROP COLUMN \`template_package_version\`;" >/dev/null || return 1 ;;
-    *) echo "recovery refuses to drop unexpected column ${table}.template_package_version" >&2; return 1 ;;
-  esac
 }
 
 verify_003_schema_boundary() {
@@ -417,22 +350,54 @@ verify_003_schema_boundary() {
   [[ "${tables}" == "25" && "${columns}" == "0" && "${ledger_present}" == "2" && "${ledger_higher}" == "${expected_higher}" ]] || { echo "recovery could not prove the migration 003 schema boundary" >&2; return 1; }
 }
 
+verify_recovery_base_boundary() {
+  local tables ledger_present
+  tables="$(mysql_query "/* phase=recovery_003_boundary_tables */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' AND table_name IN ('yk_users','yk_roles','yk_permissions','yk_sessions','yk_template_families','yk_templates','yk_template_versions','yk_industry_packs','yk_presets','yk_themes','yk_projects','yk_generation_runs','yk_preview_sessions','yk_deploy_targets','yk_deployment_runs','yk_audit_events','yk_builder_documents','yk_builder_pages','yk_builder_command_receipts','yk_builder_versions','yk_builder_templates','yk_builder_template_versions','yk_media_assets','yk_builder_asset_references','yk_builder_creation_receipts');")" || return 1
+  ledger_present="$(mysql_query "/* phase=recovery_003_boundary_ledger_present */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version IN ('002','003');")" || return 1
+  [[ "${tables}" == "25" && "${ledger_present}" == "2" ]] || { echo "recovery could not prove the migration 003 source boundary" >&2; return 1; }
+}
+
+RECOVERY_LEDGER_005=""
+RECOVERY_LEDGER_004=""
+
+validate_recovery_phase_a() {
+  local key state
+  load_recovery_plan || return 1
+  RECOVERY_LEDGER_005="$(mysql_query "/* phase=recovery_005_ledger_before */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version='005';")" || return 1
+  RECOVERY_LEDGER_004="$(mysql_query "/* phase=recovery_004_ledger_before */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version='004';")" || return 1
+  [[ "${RECOVERY_LEDGER_005}" =~ ^[01]$ && "${RECOVERY_LEDGER_004}" =~ ^[01]$ ]] || { echo "recovery ledger preflight returned an invalid count" >&2; return 1; }
+  if [[ "${RECOVERY_LEDGER_005}" == "1" ]]; then
+    [[ "${RECOVERY_LEDGER_004}" == "1" ]] || { echo "recovery found migration 005 without migration 004" >&2; return 1; }
+    verify_004_schema_boundary || return 1
+  else
+    while IFS= read -r key; do
+      [[ "${key}" == 005\|* ]] || continue
+      state="$(recovery_plan_state "${key}")"
+      [[ "${state}" == "missing" ]] || { echo "recovery found 005 object without its ledger row: ${key}" >&2; return 1; }
+    done < <(expected_recovery_plan_keys)
+    verify_005_objects_absent || return 1
+  fi
+  if [[ "${RECOVERY_LEDGER_004}" == "1" ]]; then
+    verify_recovery_base_boundary || return 1
+  else
+    while IFS= read -r key; do
+      [[ "${key}" == 004\|* ]] || continue
+      state="$(recovery_plan_state "${key}")"
+      [[ "${state}" == "missing" ]] || { echo "recovery found 004 object without its ledger row: ${key}" >&2; return 1; }
+    done < <(expected_recovery_plan_keys)
+    verify_003_schema_boundary higher_ledger_after 0 || return 1
+  fi
+}
+
 # Migration 004 uses three independent ALTER statements, so its DownSQL can
 # stop after any one column drop. Converge that exact allowlist before asking
 # the runner to execute only the idempotent 003/002 table drops.
 complete_interrupted_004_down() {
-  local ledger_before ledger_after table columns_after
-  ledger_before="$(mysql_query "/* phase=recovery_004_ledger_before */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version='004';")" || return 1
-  [[ "${ledger_before}" =~ ^[0-9]+$ ]] || { echo "recovery 004 ledger inspection returned an invalid count" >&2; return 1; }
-  if [[ "${ledger_before}" == "0" ]]; then
-    verify_003_schema_boundary higher_ledger_after 0
-    return $?
-  fi
-  [[ "${ledger_before}" == "1" ]] || { echo "recovery found duplicate migration 004 ledger rows" >&2; return 1; }
-
+  local ledger_after table columns_after
+  [[ "${RECOVERY_LEDGER_004}" == "1" ]] || return 0
   echo "Completing interrupted migration 004 rollback with guarded schema cleanup..." >&2
   for table in yk_builder_template_versions yk_builder_templates yk_builder_documents; do
-    drop_004_column_if_owned "${table}" || return 1
+    drop_recovery_object_if_owned 004 column "${table}" template_package_version || return 1
   done
   columns_after="$(mysql_query "/* phase=recovery_004_post_columns */ SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND column_name='template_package_version' AND table_name IN ('yk_builder_documents','yk_builder_templates','yk_builder_template_versions');")" || return 1
   [[ "${columns_after}" == "0" ]] || { echo "recovery could not prove all 004-owned columns were removed" >&2; return 1; }
@@ -452,6 +417,7 @@ complete_latest_recovery() {
   auth_metadata_rows="$(recovery_auth_metadata_count)" || return 1
   [[ "${auth_metadata_rows}" =~ ^[0-9]+$ && "${auth_metadata_rows}" == "0" ]] || { echo "recovery found authentication metadata in remaining 005-owned columns" >&2; return 1; }
 
+  validate_recovery_phase_a || return 1
   complete_interrupted_005_down || return 1
   complete_interrupted_004_down || return 1
   echo "Completing migrations 003 and 002 down in version order before recovery..." >&2
@@ -582,10 +548,15 @@ if [[ "${foreign_rows}" -ne 0 ]]; then
   fail "found ${foreign_rows} non-synthetic authentication or Builder rows/references; rollback would destroy business data"
 fi
 
-auth_metadata_rows="$(mysql_query "/* phase=auth_metadata_rows */ SELECT
+auth_metadata_row_count() {
+  local phase="$1"
+  mysql_query "/* phase=${phase} */ SELECT
   (SELECT COUNT(*) FROM yk_users WHERE normalized_email IS NOT NULL OR normalized_phone IS NOT NULL OR password_hash_algorithm IS NOT NULL OR password_hash_parameters_json IS NOT NULL OR password_changed_at IS NOT NULL OR email_verified_at IS NOT NULL OR phone_verified_at IS NOT NULL) +
   (SELECT COUNT(*) FROM yk_sessions WHERE csrf_hash IS NOT NULL OR absolute_expires_at IS NOT NULL OR rotated_from_session_id IS NOT NULL OR rotated_at IS NOT NULL OR revoked_at IS NOT NULL OR revocation_reason IS NOT NULL OR client_ip_hash IS NOT NULL OR user_agent_summary IS NOT NULL OR device_id_hash IS NOT NULL) +
-  (SELECT COUNT(*) FROM yk_media_assets WHERE purpose IS NOT NULL OR visibility IS NOT NULL OR derivative_of_asset_id IS NOT NULL OR derivative_variant IS NOT NULL OR derivative_metadata_json IS NOT NULL OR safety_scan_status IS NOT NULL OR metadata_sanitized_at IS NOT NULL);")"
+  (SELECT COUNT(*) FROM yk_media_assets WHERE purpose IS NOT NULL OR visibility IS NOT NULL OR derivative_of_asset_id IS NOT NULL OR derivative_variant IS NOT NULL OR derivative_metadata_json IS NOT NULL OR safety_scan_status IS NOT NULL OR metadata_sanitized_at IS NOT NULL);"
+}
+
+auth_metadata_rows="$(auth_metadata_row_count auth_metadata_rows)"
 [[ "${auth_metadata_rows}" =~ ^[0-9]+$ ]] || fail "authentication metadata preflight returned an invalid count"
 [[ "${auth_metadata_rows}" == "0" ]] || fail "found ${auth_metadata_rows} rows with authentication metadata in 005-owned columns; rollback would destroy business data"
 
@@ -696,6 +667,9 @@ final_writer_connections="$(writer_connections writer_connections_final)"
 [[ "${final_writer_connections}" == "0" ]] || fail "target database gained another connection before rollback"
 final_foreign_rows="$(foreign_row_count foreign_rows_final)"
 [[ "${final_foreign_rows}" == "0" ]] || fail "non-synthetic authentication or Builder rows/references appeared before rollback"
+final_auth_metadata_rows="$(auth_metadata_row_count auth_metadata_rows_final)"
+[[ "${final_auth_metadata_rows}" =~ ^[0-9]+$ ]] || fail "final authentication metadata preflight returned an invalid count"
+[[ "${final_auth_metadata_rows}" == "0" ]] || fail "authentication metadata appeared before rollback"
 
 echo "Rolling migrations 005, 004, 003, and 002 down to 001..."
 MIGRATION_DOWN=1

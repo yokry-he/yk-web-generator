@@ -15,6 +15,8 @@ var ErrMigrationSchemaMismatch = errors.New("migration_schema_mismatch")
 type inspectedColumn struct {
 	sqlType, nullable, defaultSQL, extra, generatedSQL string
 	characterSet, collation                            string
+	comment                                            string
+	ordinal                                            int64
 	defaultValid, characterSetValid, collationValid    bool
 }
 type inspectedIndexPart struct {
@@ -39,11 +41,12 @@ type inspectedForeignKey struct {
 }
 type inspectedCheck struct{ expression, enforced string }
 type inspectedTable struct {
-	database, engine, collation string
-	columns                     map[string]inspectedColumn
-	indexes                     map[string]inspectedIndex
-	foreignKeys                 map[string]inspectedForeignKey
-	checks                      map[string]inspectedCheck
+	database, tableType, engine, collation, comment string
+	columnOrder                                     []string
+	columns                                         map[string]inspectedColumn
+	indexes                                         map[string]inspectedIndex
+	foreignKeys                                     map[string]inspectedForeignKey
+	checks                                          map[string]inspectedCheck
 }
 
 // verifyMigrationSchema 使用与 DDL 同源的 generator.SchemaTable contract 验收真实 MySQL 结构。
@@ -151,37 +154,40 @@ func inspectMigrationSchema(ctx context.Context, conn migrationConnection, requi
 	}
 	args, placeholders := requiredTableArgs(database, required)
 	actual := map[string]*inspectedTable{}
-	rows, err := conn.QueryContext(ctx, "SELECT table_name, engine, table_collation FROM information_schema.tables WHERE table_schema = ? AND table_name IN ("+placeholders+") ORDER BY table_name", args...)
+	rows, err := conn.QueryContext(ctx, "SELECT table_name, engine, table_collation, table_type, table_comment FROM information_schema.tables WHERE table_schema = ? AND table_name IN ("+placeholders+") ORDER BY table_name", args...)
 	if err != nil {
 		return nil, fmt.Errorf("inspect migration tables: %w", err)
 	}
 	for rows.Next() {
-		var name, engine, collation string
-		if err := rows.Scan(&name, &engine, &collation); err != nil {
+		var name, engine, collation, tableType, comment string
+		if err := rows.Scan(&name, &engine, &collation, &tableType, &comment); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		actual[name] = &inspectedTable{database: database, engine: engine, collation: collation, columns: map[string]inspectedColumn{}, indexes: map[string]inspectedIndex{}, foreignKeys: map[string]inspectedForeignKey{}, checks: map[string]inspectedCheck{}}
+		actual[name] = &inspectedTable{database: database, tableType: tableType, engine: engine, collation: collation, comment: comment, columns: map[string]inspectedColumn{}, indexes: map[string]inspectedIndex{}, foreignKeys: map[string]inspectedForeignKey{}, checks: map[string]inspectedCheck{}}
 	}
 	if err := closeRows(rows); err != nil {
 		return nil, err
 	}
 
-	rows, err = conn.QueryContext(ctx, "SELECT table_name, column_name, column_type, is_nullable, column_default, extra, generation_expression, character_set_name, collation_name FROM information_schema.columns WHERE table_schema = ? AND table_name IN ("+placeholders+") ORDER BY table_name, ordinal_position", args...)
+	rows, err = conn.QueryContext(ctx, "SELECT table_name, column_name, column_type, is_nullable, column_default, extra, generation_expression, character_set_name, collation_name, ordinal_position, column_comment FROM information_schema.columns WHERE table_schema = ? AND table_name IN ("+placeholders+") ORDER BY table_name, ordinal_position", args...)
 	if err != nil {
 		return nil, fmt.Errorf("inspect migration columns: %w", err)
 	}
 	for rows.Next() {
-		var table, name, typ, nullable, extra, generated string
+		var table, name, typ, nullable, extra, generated, comment string
+		var ordinal int64
 		var def, characterSet, collation sql.NullString
-		if err := rows.Scan(&table, &name, &typ, &nullable, &def, &extra, &generated, &characterSet, &collation); err != nil {
+		if err := rows.Scan(&table, &name, &typ, &nullable, &def, &extra, &generated, &characterSet, &collation, &ordinal, &comment); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if target := actual[table]; target != nil {
+			target.columnOrder = append(target.columnOrder, name)
 			target.columns[name] = inspectedColumn{
 				sqlType: typ, nullable: nullable, defaultSQL: def.String, extra: extra, generatedSQL: generated,
 				characterSet: characterSet.String, collation: collation.String,
+				comment: comment, ordinal: ordinal,
 				defaultValid: def.Valid, characterSetValid: characterSet.Valid, collationValid: collation.Valid,
 			}
 		}

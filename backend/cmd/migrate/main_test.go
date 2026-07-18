@@ -87,13 +87,17 @@ func TestRunCLIStatusVerifyUpAndDownCallRunner(t *testing.T) {
 		wantOutput string
 	}{
 		{"status", []string{"status"}, "", "status", "001\tprivate_asset_model\tapplied"},
+		{"recovery-plan", []string{"recovery-plan"}, "", "recovery-plan", "RECOVERY_PLAN_V1\tVERSION\tKIND\tTABLE\tNAME\tSTATE\n005\tcolumn\tyk_users\tnormalized_email\towned"},
 		{"verify", []string{"verify", "--to", "005"}, "", "verify:005", "verified migration target 005"},
 		{"up", []string{"up", "--to", "005"}, "", "up:005", "up migration target 005 completed"},
 		{"down", []string{"down", "--to", "001"}, "005", "down:001", "down migration target 001 completed"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			db := openNoopDB(t)
-			fake := &fakeMigrationCommands{statuses: []storage.MigrationStatus{{Version: "001", Name: "private_asset_model", Checksum: strings.Repeat("a", 64), Applied: true, ChecksumMatch: true}}}
+			fake := &fakeMigrationCommands{
+				statuses:     []storage.MigrationStatus{{Version: "001", Name: "private_asset_model", Checksum: strings.Repeat("a", 64), Applied: true, ChecksumMatch: true}},
+				recoveryPlan: []storage.MigrationRecoveryObject{{Version: "005", Kind: "column", Table: "yk_users", Name: "normalized_email", State: storage.MigrationRecoveryObjectOwned}},
+			}
 			var stdout, stderr bytes.Buffer
 			code := runCLIWithRunner(context.Background(), test.args, func(key string) string {
 				if key == "CONFIRM_DESTRUCTIVE_MIGRATION" {
@@ -115,6 +119,17 @@ func TestRunCLIStatusVerifyUpAndDownCallRunner(t *testing.T) {
 	}
 }
 
+func TestRunCLIRecoveryPlanRejectsAmbiguousTSVFields(t *testing.T) {
+	db := openNoopDB(t)
+	fake := &fakeMigrationCommands{recoveryPlan: []storage.MigrationRecoveryObject{{Version: "005\n004", Kind: "column", Table: "yk_users", Name: "normalized_email", State: storage.MigrationRecoveryObjectOwned}}}
+	var stdout, stderr bytes.Buffer
+	code := runCLIWithRunner(context.Background(), []string{"recovery-plan"}, func(string) string { return "" }, &stdout, &stderr,
+		func(context.Context, storage.MySQLConfig) (*sql.DB, error) { return db, nil }, func(*sql.DB) migrationCommands { return fake })
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "invalid recovery plan field") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
 func TestRunCLIDoesNotPrintDSNOrPasswordOnFailure(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := runCLIWithRunner(context.Background(), []string{"status"}, func(key string) string {
@@ -132,14 +147,19 @@ func TestRunCLIDoesNotPrintDSNOrPasswordOnFailure(t *testing.T) {
 }
 
 type fakeMigrationCommands struct {
-	statuses []storage.MigrationStatus
-	err      error
-	call     string
+	statuses     []storage.MigrationStatus
+	recoveryPlan []storage.MigrationRecoveryObject
+	err          error
+	call         string
 }
 
 func (f *fakeMigrationCommands) Status(context.Context) ([]storage.MigrationStatus, error) {
 	f.call = "status"
 	return f.statuses, f.err
+}
+func (f *fakeMigrationCommands) RecoveryPlan(context.Context) ([]storage.MigrationRecoveryObject, error) {
+	f.call = "recovery-plan"
+	return f.recoveryPlan, f.err
 }
 func (f *fakeMigrationCommands) Verify(_ context.Context, target string) error {
 	f.call = "verify:" + target

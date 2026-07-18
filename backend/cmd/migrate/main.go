@@ -19,6 +19,7 @@ type openDatabase func(context.Context, storage.MySQLConfig) (*sql.DB, error)
 
 type migrationCommands interface {
 	Status(context.Context) ([]storage.MigrationStatus, error)
+	RecoveryPlan(context.Context) ([]storage.MigrationRecoveryObject, error)
 	Verify(context.Context, string) error
 	Up(context.Context, string) error
 	Down(context.Context, string) error
@@ -44,8 +45,8 @@ func runCLIWithRunner(ctx context.Context, args []string, getenv func(string) st
 	command := args[0]
 	target := ""
 	switch command {
-	case "status":
-		fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	case "status", "recovery-plan":
+		fs := flag.NewFlagSet(command, flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 			writeUsage(stderr)
@@ -95,6 +96,29 @@ func runCLIWithRunner(ctx context.Context, args []string, getenv func(string) st
 		return 1
 	}
 	switch command {
+	case "recovery-plan":
+		plan, planErr := runner.RecoveryPlan(ctx)
+		if planErr != nil {
+			return printMigrationError(stderr, planErr)
+		}
+		for _, object := range plan {
+			fields := []string{object.Version, object.Kind, object.Table, object.Name, string(object.State)}
+			for _, field := range fields {
+				if strings.TrimSpace(field) == "" || strings.ContainsAny(field, "\t\r\n") {
+					fmt.Fprintln(stderr, "migration_failed: invalid recovery plan field")
+					return 1
+				}
+			}
+			if object.State != storage.MigrationRecoveryObjectOwned && object.State != storage.MigrationRecoveryObjectMissing {
+				fmt.Fprintln(stderr, "migration_failed: invalid recovery plan state")
+				return 1
+			}
+		}
+		fmt.Fprintln(stdout, "RECOVERY_PLAN_V1\tVERSION\tKIND\tTABLE\tNAME\tSTATE")
+		for _, object := range plan {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", object.Version, object.Kind, object.Table, object.Name, object.State)
+		}
+		return 0
 	case "status":
 		statuses, statusErr := runner.Status(ctx)
 		if statusErr != nil {
@@ -152,6 +176,7 @@ func printMigrationError(stderr io.Writer, err error) int {
 func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  migrate status")
+	fmt.Fprintln(w, "  migrate recovery-plan")
 	fmt.Fprintln(w, "  migrate verify --to 005")
 	fmt.Fprintln(w, "  migrate up --to 005")
 	fmt.Fprintln(w, "  CONFIRM_DESTRUCTIVE_MIGRATION=005 migrate down --to 001")
