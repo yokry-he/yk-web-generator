@@ -6,7 +6,7 @@ import type { Component, ShallowRef } from 'vue'
 import type { BuilderRecoveryPayload } from '../session/recovery'
 
 export interface BuilderEditorRuntime {
-  createApiClient: (tokenProvider: () => string) => RuntimeBuilderApiClient
+  createApiClient: () => RuntimeBuilderApiClient
   packageProvider: RuntimeTemplatePackageProvider
   storage?: RecoveryStorage
   featureEnabled?: boolean
@@ -110,7 +110,7 @@ const inspectorTrigger = ref<HTMLElement | null>(null)
 let loadGeneration = 0
 let dragProviderGeneration = 0
 
-const token = computed(() => workspace.platformToken.value.trim())
+const sessionAvailable = computed(() => workspace.platformSession.value !== null)
 const actorId = computed(() => workspace.platformSession.value?.user.id?.trim() ?? '')
 const featureEnabled = computed(() =>
   props.runtime?.featureEnabled ?? import.meta.env.VITE_BUILDER_EDITOR_ENABLED !== 'false',
@@ -223,14 +223,14 @@ async function loadDocument(): Promise<void> {
     stateMessage.value = builderT('builder.editor.invalidDocument')
     return
   }
-  if (token.value === '' || actorId.value === '') {
+  if (!sessionAvailable.value || actorId.value === '') {
     viewState.value = 'read-only'
     stateMessage.value = builderT('builder.editor.authUnavailable')
     return
   }
   viewState.value = 'loading'
   const runtime = activeRuntime.value
-  const client = runtime.createApiClient(() => workspace.platformToken.value)
+  const client = runtime.createApiClient()
   try {
     const envelope = await client.getDocument(props.documentId)
     if (generation !== loadGeneration) return
@@ -288,7 +288,7 @@ async function loadDocument(): Promise<void> {
   }
 }
 
-const authAvailable = computed(() => token.value !== '' && actorId.value !== '')
+const authAvailable = computed(() => sessionAvailable.value && actorId.value !== '')
 
 watch(() => sessionState.value?.conflict, (conflict) => {
   if (conflict !== null && conflict !== undefined && viewState.value === 'ready') {

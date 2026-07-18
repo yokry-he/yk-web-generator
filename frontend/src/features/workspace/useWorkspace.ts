@@ -15,6 +15,7 @@ import TableActionGroup, {
   type TableActionItem,
 } from "../../components/TableActionGroup.vue";
 import { useApi } from "../../composables/useApi";
+import { useAuthSession } from '../auth/session'
 import { formatMessage, languages, messages, setI18nLanguage } from "../../i18n";
 import {
   appRouteMeta,
@@ -46,7 +47,6 @@ import type {
   DeployTarget,
   GenerationRecord,
   PlatformRole,
-  PlatformSession,
   PlatformUser,
   PreviewSession,
   ProjectArtifactsResponse,
@@ -64,13 +64,14 @@ export function useWorkspace() {
   const themePreviewSnapshotStorageKey = "yk-theme-preview-snapshot";
 
   const api = useApi();
+  const authentication = useAuthSession()
   const route = useRoute();
   const router = useRouter();
 
   const catalog = ref<StackCatalog | null>(null);
   const assetSchema = ref<AssetSchema | null>(null);
   const blueprint = ref<Blueprint | null>(null);
-  const platformSession = ref<PlatformSession | null>(null);
+  const platformSession = computed(() => authentication.state.value.session);
   const platformUsers = ref<PlatformUser[]>([]);
   const platformRoles = ref<PlatformRole[]>([]);
   const auditEvents = ref<AuditEvent[]>([]);
@@ -108,7 +109,6 @@ export function useWorkspace() {
   const savedRequestStorageKey = "yk-generator-requests";
   const savedRequestLimit = 3;
   const savedRequests = ref<ProjectRequest[]>(readSavedRequests());
-  const platformToken = useLocalStorage("yk-platform-token", "");
   const activeTheme = useLocalStorage<ThemeId>("yk-generator-theme", "mist");
   const activeLanguage = useLocalStorage<LanguageId>(
     "yk-generator-language",
@@ -552,11 +552,6 @@ export function useWorkspace() {
   const isColorThemeDialogOpen = ref(false);
   const editingColorThemeId = ref<string | null>(null);
   const colorThemeDrawerMode = ref<"create" | "edit" | "view">("create");
-
-  const authForm = reactive({
-    email: "admin@example.local",
-    password: "",
-  });
 
   const selectedFeatureText = computed(() => {
     if (!form.features.length) return t("noneSelected");
@@ -1189,7 +1184,7 @@ export function useWorkspace() {
         refreshGenerationRecords(),
         refreshProjects(),
         refreshDeploymentConsole(),
-        restorePlatformSession(),
+        refreshPlatformConsole(),
       ]);
     } catch (err) {
       error.value = err instanceof Error ? err.message : t("loadStacksError");
@@ -1772,42 +1767,14 @@ export function useWorkspace() {
     }
   }
 
-  async function restorePlatformSession() {
-    if (!platformToken.value) return;
-    await refreshPlatformConsole();
-  }
-
-  async function loginPlatform() {
-    isAuthLoading.value = true;
-    authMessage.value = "";
-    try {
-      const session = await api.login({
-        email: authForm.email,
-        password: authForm.password,
-      });
-      platformToken.value = session.token;
-      platformSession.value = session;
-      authForm.password = "";
-      await refreshPlatformConsole();
-      authMessage.value = t("signInSuccess");
-      liveMessage.value = authMessage.value;
-    } catch (err) {
-      authMessage.value = err instanceof Error ? err.message : t("loginFailed");
-    } finally {
-      isAuthLoading.value = false;
-    }
-  }
-
   async function logoutPlatform() {
     isAuthLoading.value = true;
     try {
-      if (platformToken.value) {
-        await api.logout(platformToken.value);
-      }
+      await authentication.logout();
     } catch {
-      // Local session state is still cleared if the server-side token is already gone.
+      // The in-memory session is still cleared if the server-side session is gone.
     } finally {
-      clearPlatformSession();
+      clearPlatformConsole();
       authMessage.value = t("signedOut");
       liveMessage.value = authMessage.value;
       isAuthLoading.value = false;
@@ -1815,21 +1782,26 @@ export function useWorkspace() {
   }
 
   async function refreshPlatformConsole() {
-    if (!platformToken.value) return;
+    if (!platformSession.value) return;
+    const permissionCodes = new Set(platformSession.value.permissions.map((permission) => permission.code));
+    const canReadUsers = permissionCodes.has('users.manage');
+    const canReadRoles = permissionCodes.has('roles.manage');
+    const canReadAudit = permissionCodes.has('audit.read');
+    if (!canReadUsers && !canReadRoles && !canReadAudit) {
+      clearPlatformConsole();
+      return;
+    }
     isAuthLoading.value = true;
     try {
-      const [session, users, roles, events] = await Promise.all([
-        api.getCurrentUser(platformToken.value),
-        api.getUsers(platformToken.value),
-        api.getRoles(platformToken.value),
-        api.getAuditEvents(platformToken.value),
+      const [users, roles, events] = await Promise.all([
+        canReadUsers ? api.getUsers() : Promise.resolve([]),
+        canReadRoles ? api.getRoles() : Promise.resolve([]),
+        canReadAudit ? api.getAuditEvents() : Promise.resolve([]),
       ]);
-      platformSession.value = session;
       platformUsers.value = users;
       platformRoles.value = roles;
       auditEvents.value = events;
     } catch (err) {
-      clearPlatformSession();
       authMessage.value =
         err instanceof Error ? err.message : t("sessionExpired");
     } finally {
@@ -1837,9 +1809,7 @@ export function useWorkspace() {
     }
   }
 
-  function clearPlatformSession() {
-    platformToken.value = "";
-    platformSession.value = null;
+  function clearPlatformConsole() {
     platformUsers.value = [];
     platformRoles.value = [];
     auditEvents.value = [];
@@ -2182,7 +2152,6 @@ export function useWorkspace() {
     applyTemplate,
     assetSchema,
     auditEvents,
-    authForm,
     authMessage,
     availableThemes,
     blueprint,
@@ -2191,7 +2160,7 @@ export function useWorkspace() {
     catalog,
     catalogThemes,
     clearComponentThemeVariableOverrides,
-    clearPlatformSession,
+    clearPlatformConsole,
     closeColorThemeDialog,
     closePopover,
     closePopoverAfterFocusLeaves,
@@ -2262,7 +2231,6 @@ export function useWorkspace() {
     localizeExact,
     localizedModuleName,
     localizedSummary,
-    loginPlatform,
     logoutPlatform,
     macroLabel,
     migrationMessage,
@@ -2280,7 +2248,6 @@ export function useWorkspace() {
     platformRoles,
     platformSession,
     platformStats,
-    platformToken,
     platformUsers,
     previewLogs,
     previewSession,
@@ -2296,7 +2263,6 @@ export function useWorkspace() {
     removeCustomTheme,
     removeEditingColorTheme,
     resetColorThemeForm,
-    restorePlatformSession,
     riskLabel,
     route,
     routePathForView,

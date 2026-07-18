@@ -141,19 +141,23 @@ function runtime(api: BuilderApiClient, featureEnabled = true, storage: Recovery
   }
 }
 
-function workspace(token = 'platform-token', actor = 'actor-1') {
+function workspace(sessionVersion = '2026-07-18T12:00:00Z', actor = 'actor-1') {
   return {
-    platformToken: ref(token),
-    platformSession: ref(actor === '' ? null : { user: { id: actor } }),
+    platformSession: ref({
+      user: { id: actor, displayName: 'Actor', status: 'active' },
+      role: { id: 'role-1', name: 'basic-creator' },
+      permissions: [{ code: 'builder.read' }, { code: 'builder.edit' }],
+      expiresAt: sessionVersion,
+    }),
     router: { push: vi.fn(async () => undefined), replace: vi.fn(async () => undefined) },
-  } as unknown as WorkspaceContext
+  }
 }
 
-function mountView(options: { width?: number; documentId?: string; runtime?: BuilderEditorRuntime; workspace?: WorkspaceContext } = {}) {
+function mountView(options: { width?: number; documentId?: string; runtime?: BuilderEditorRuntime; workspace?: ReturnType<typeof workspace> | WorkspaceContext } = {}) {
   installMatchMedia(options.width ?? 1440)
   return mount(BuilderEditorView, {
     props: { documentId: options.documentId ?? 'bdoc_view_test', runtime: options.runtime },
-    global: { provide: { [workspaceContextKey as symbol]: options.workspace ?? workspace() } },
+    global: { provide: { [workspaceContextKey as symbol]: (options.workspace ?? workspace()) as WorkspaceContext } },
   })
 }
 
@@ -244,20 +248,23 @@ describe('responsive builder workspace', () => {
     }
   })
 
-  it('keeps one session and its recovery queue across a nonempty token rotation', async () => {
+  it('keeps one Builder session and its recovery queue across a Cookie session refresh', async () => {
     const initial = envelope()
     const api = apiClient(initial)
     let resolveApply!: (value: BuilderDocumentEnvelope) => void
     vi.mocked(api.applyCommands).mockReturnValueOnce(new Promise((resolve) => { resolveApply = resolve }))
     const storage = memoryRecoveryStorage()
-    const context = workspace('token-a', 'actor-1')
+    const context = workspace('2026-07-18T12:00:00Z', 'actor-1')
     const selectedRuntime = runtime(api, true, storage)
     const wrapper = mountView({ runtime: selectedRuntime, workspace: context })
     await flushPromises()
     wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', { type: 'UpdatePage', pageId: 'home-page', patch: { title: 'A' } })
     wrapper.findComponent(BuilderTopbar).vm.$emit('save')
     await nextTick()
-    context.platformToken.value = 'token-b'
+    context.platformSession.value = {
+      ...context.platformSession.value,
+      expiresAt: '2026-07-18T13:00:00Z',
+    }
     await nextTick()
     wrapper.findComponent(BuilderResourcePanel).vm.$emit('dispatch', { type: 'UpdatePage', pageId: 'home-page', patch: { title: 'B' } })
     const acknowledgement = envelope()
@@ -271,8 +278,7 @@ describe('responsive builder workspace', () => {
     expect(selectedRuntime.createApiClient).toHaveBeenCalledTimes(1)
     expect(api.getDocument).toHaveBeenCalledTimes(1)
     expect([...storage.entries.values()].join('')).toContain('B')
-    const tokenProvider = vi.mocked(selectedRuntime.createApiClient).mock.calls[0]![0]
-    expect(tokenProvider()).toBe('token-b')
+    expect(selectedRuntime.createApiClient).toHaveBeenCalledWith()
     wrapper.unmount()
   })
 
@@ -284,17 +290,16 @@ describe('responsive builder workspace', () => {
     expect(wrapper.get('[data-builder-state="unavailable"]').text()).toContain('未发起网络请求')
   })
 
-  it('passes the current workspace token to the API client and requires an actor', async () => {
+  it('creates the Cookie-backed API client and requires an authenticated actor', async () => {
     const api = apiClient()
-    const context = workspace('live-token', 'actor-9')
+    const context = workspace('2026-07-18T12:00:00Z', 'actor-9')
     const selectedRuntime = runtime(api)
     mountView({ runtime: selectedRuntime, workspace: context })
     await flushPromises()
-    const tokenProvider = vi.mocked(selectedRuntime.createApiClient).mock.calls[0]![0]
-    expect(tokenProvider()).toBe('live-token')
+    expect(selectedRuntime.createApiClient).toHaveBeenCalledWith()
 
     const missingActorApi = apiClient()
-    const unavailable = mountView({ runtime: runtime(missingActorApi), workspace: workspace('live-token', '') })
+    const unavailable = mountView({ runtime: runtime(missingActorApi), workspace: workspace('2026-07-18T12:00:00Z', '') })
     await flushPromises()
     expect(unavailable.get('[data-builder-state="read-only"]').text()).toContain('重新登录')
     expect(missingActorApi.getDocument).not.toHaveBeenCalled()
@@ -1000,7 +1005,7 @@ describe('responsive builder workspace', () => {
   it('maps a post-load version permission error to a sanitized reloadable state', async () => {
     const api = apiClient()
     vi.mocked(api.createVersion).mockRejectedValueOnce(new BuilderApiError(403, 'permission_denied', 'server secret', 'request-version-403'))
-    const context = workspace('token-a')
+    const context = workspace('2026-07-18T12:00:00Z')
     const selectedRuntime = runtime(api)
     const wrapper = mountView({ runtime: selectedRuntime, workspace: context })
     await flushPromises()
@@ -1013,11 +1018,14 @@ describe('responsive builder workspace', () => {
     expect(state.text()).toContain('没有编辑权限')
     expect(state.text()).toContain('request-version-403')
     expect(state.text()).not.toContain('server secret')
-    context.platformToken.value = 'token-b'
+    context.platformSession.value = {
+      ...context.platformSession.value,
+      expiresAt: '2026-07-18T13:00:00Z',
+    }
     await state.get('button').trigger('click')
     await flushPromises()
     expect(api.getDocument).toHaveBeenCalledTimes(2)
-    expect(vi.mocked(selectedRuntime.createApiClient).mock.calls[1]![0]()).toBe('token-b')
+    expect(vi.mocked(selectedRuntime.createApiClient).mock.calls[1]).toEqual([])
   })
 
   it('opens conflicts automatically and creates a checkpoint from a fresh server envelope', async () => {

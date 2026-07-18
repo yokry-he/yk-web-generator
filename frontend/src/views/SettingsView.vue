@@ -15,7 +15,6 @@ const {
   applyTemplate,
   assetSchema,
   auditEvents,
-  authForm,
   authMessage,
   availableThemes,
   blueprint,
@@ -24,7 +23,6 @@ const {
   catalog,
   catalogThemes,
   clearComponentThemeVariableOverrides,
-  clearPlatformSession,
   closeColorThemeDialog,
   closePopover,
   closePopoverAfterFocusLeaves,
@@ -93,7 +91,6 @@ const {
   localizeExact,
   localizedModuleName,
   localizedSummary,
-  loginPlatform,
   logoutPlatform,
   macroLabel,
   migrationMessage,
@@ -110,7 +107,6 @@ const {
   platformRoles,
   platformSession,
   platformStats,
-  platformToken,
   platformUsers,
   previewLogs,
   previewSession,
@@ -126,7 +122,6 @@ const {
   removeCustomTheme,
   removeEditingColorTheme,
   resetColorThemeForm,
-  restorePlatformSession,
   riskLabel,
   route,
   routePathForView,
@@ -210,41 +205,7 @@ const {
         }}</span>
       </div>
 
-      <form
-        v-if="!platformSession"
-        class="platform-login"
-        @submit.prevent="loginPlatform"
-      >
-        <label class="field">
-          <span>{{ t("email") }}</span>
-          <input
-            v-model="authForm.email"
-            type="email"
-            name="email"
-            autocomplete="username"
-            required
-          />
-        </label>
-        <label class="field">
-          <span>{{ t("password") }}</span>
-          <input
-            v-model="authForm.password"
-            type="password"
-            name="password"
-            autocomplete="current-password"
-            required
-          />
-        </label>
-        <button
-          class="primary-action"
-          type="submit"
-          :disabled="isAuthLoading"
-        >
-          {{ isAuthLoading ? t("generating") : t("login") }}
-        </button>
-      </form>
-
-      <div v-else class="platform-stack">
+      <div v-if="platformSession" class="platform-stack">
         <div class="stats-grid">
           <article>
             <span>{{ t("users") }}</span>
@@ -268,7 +229,7 @@ const {
           <span>{{ t("currentRole") }}</span>
           <strong
             >{{ platformSession.user.displayName }} ·
-            {{ platformSession.role.label }}</strong
+            {{ platformSession.role.name }}</strong
           >
           <small
             >{{ t("expiresAt") }}:

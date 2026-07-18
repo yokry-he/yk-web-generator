@@ -38,7 +38,6 @@ const {
   listPreview,
   macroLabel,
   platformSession,
-  platformToken,
   riskLabel,
   route,
   router,
@@ -91,10 +90,16 @@ let builderLoadGeneration = 0;
 const BUILDER_CATALOG_MAX_PAGES = 20;
 const BUILDER_CATALOG_MAX_ITEMS = 400;
 
-const builderApi = createBuilderApiClient(() => platformToken.value);
+const builderApi = createBuilderApiClient();
 const builderActorId = computed(
   () => platformSession.value?.user.id?.trim() ?? ""
 );
+const builderSessionScope = computed(() => {
+  const current = platformSession.value;
+  return current === null
+    ? ""
+    : `${current.user.id}|${current.role.id}|${current.expiresAt}`;
+});
 const builderPermissionCodes = computed(
   () => new Set((platformSession.value?.permissions ?? []).map((permission) => permission.code))
 );
@@ -150,12 +155,12 @@ function builderScopeCurrent(
   generation: number,
   tab: BuilderCatalogTab,
   actorId: string,
-  token: string
+  sessionScope: string
 ) {
   return generation === builderLoadGeneration &&
     tab === builderTab.value &&
     actorId === builderActorId.value &&
-    token === platformToken.value;
+    sessionScope === builderSessionScope.value;
 }
 
 function builderPageFailure(message: string, requestId: string, initial: boolean) {
@@ -172,7 +177,7 @@ async function requestBuilderPage(
   generation: number,
   tab: BuilderCatalogTab,
   actorId: string,
-  token: string,
+  sessionScope: string,
   cursor: string | undefined,
   initial: boolean
 ) {
@@ -184,7 +189,7 @@ async function requestBuilderPage(
         ? { kind: "official", status: "published", cursor }
         : { kind: "personal", cursor }
     );
-    if (!builderScopeCurrent(generation, tab, actorId, token)) return;
+    if (!builderScopeCurrent(generation, tab, actorId, sessionScope)) return;
     if (!page.templates.every((template) =>
       builderTemplateMatchesScope(template, tab, actorId)
     )) {
@@ -223,14 +228,14 @@ async function requestBuilderPage(
       builderSeenCursors.add(builderNextCursor.value);
     }
   } catch (error) {
-    if (!builderScopeCurrent(generation, tab, actorId, token)) return;
+    if (!builderScopeCurrent(generation, tab, actorId, sessionScope)) return;
     builderPageFailure(
       "模板暂时无法加载，请重试。",
       error instanceof BuilderApiError ? error.requestId : "",
       initial
     );
   } finally {
-    if (builderScopeCurrent(generation, tab, actorId, token)) {
+    if (builderScopeCurrent(generation, tab, actorId, sessionScope)) {
       builderLoadingMore.value = false;
     }
   }
@@ -244,7 +249,7 @@ async function loadBuilderTemplates() {
     builderCatalogMessage.value = "Builder 功能当前未启用。";
     return;
   }
-  if (platformToken.value.trim() === "" || builderActorId.value === "") {
+  if (builderSessionScope.value === "" || builderActorId.value === "") {
     builderCatalogState.value = "unavailable";
     builderCatalogMessage.value = "请先登录，再查看 Builder 模板。";
     return;
@@ -258,8 +263,8 @@ async function loadBuilderTemplates() {
   builderCatalogMessage.value = "";
   const tab = builderTab.value;
   const actorId = builderActorId.value;
-  const token = platformToken.value;
-  await requestBuilderPage(generation, tab, actorId, token, undefined, true);
+  const sessionScope = builderSessionScope.value;
+  await requestBuilderPage(generation, tab, actorId, sessionScope, undefined, true);
 }
 
 function loadMoreBuilderTemplates() {
@@ -269,7 +274,7 @@ function loadMoreBuilderTemplates() {
     builderLoadGeneration,
     builderTab.value,
     builderActorId.value,
-    platformToken.value,
+    builderSessionScope.value,
     cursor,
     false
   );
@@ -339,7 +344,7 @@ watch(
   [
     builderTab,
     builderRetryGeneration,
-    () => platformToken.value,
+    builderSessionScope,
     builderActorId,
     canReadBuilderTemplates,
   ],
@@ -348,7 +353,7 @@ watch(
 );
 
 const builderAuthAvailable = computed(() =>
-  platformToken.value.trim() !== "" && builderActorId.value !== ""
+  builderSessionScope.value !== "" && builderActorId.value !== ""
 );
 
 watch(

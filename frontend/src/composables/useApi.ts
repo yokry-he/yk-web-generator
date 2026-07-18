@@ -6,10 +6,8 @@ import type {
   DeployTarget,
   GenerationRecord,
   IndustryPack,
-  LoginRequest,
   MigrationRunResponse,
   PlatformRole,
-  PlatformSession,
   PlatformUser,
   PreviewSession,
   ProjectArtifactsResponse,
@@ -21,9 +19,14 @@ import type {
   TemplateOption,
   WriteProjectResponse,
 } from '../types'
+import { authSession } from '../features/auth/session'
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
+interface ApplicationRequestSource {
+  request(input: RequestInfo | URL, init?: RequestInit): Promise<Response>
+}
+
+async function request<T>(source: ApplicationRequestSource, url: string, init?: RequestInit): Promise<T> {
+  const response = await source.request(url, init === undefined ? undefined : {
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -39,8 +42,8 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>
 }
 
-async function requestText(url: string, init?: RequestInit): Promise<string> {
-  const response = await fetch(url, init)
+async function requestText(source: ApplicationRequestSource, url: string, init?: RequestInit): Promise<string> {
+  const response = await source.request(url, init)
   if (!response.ok) {
     const error = await response.json().catch(() => ({ message: 'Request failed.' }))
     throw new Error(error.message ?? 'Request failed.')
@@ -48,85 +51,56 @@ async function requestText(url: string, init?: RequestInit): Promise<string> {
   return response.text()
 }
 
-function authHeaders(token: string) {
+export function useApi(source: ApplicationRequestSource = authSession) {
   return {
-    Authorization: `Bearer ${token}`,
-  }
-}
-
-export function useApi() {
-  return {
-    login: (payload: LoginRequest) =>
-      request<PlatformSession>('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }),
-    getCurrentUser: (token: string) =>
-      request<PlatformSession>('/api/auth/me', {
-        headers: authHeaders(token),
-      }),
-    logout: (token: string) =>
-      request<{ status: string }>('/api/auth/logout', {
-        method: 'POST',
-        headers: authHeaders(token),
-      }),
-    getUsers: (token: string) =>
-      request<PlatformUser[]>('/api/users', {
-        headers: authHeaders(token),
-      }),
-    getRoles: (token: string) =>
-      request<PlatformRole[]>('/api/roles', {
-        headers: authHeaders(token),
-      }),
-    getAuditEvents: (token: string) =>
-      request<AuditEvent[]>('/api/audit-events', {
-        headers: authHeaders(token),
-      }),
-    getStacks: () => request<StackCatalog>('/api/stacks'),
-    getProjects: () => request<ProjectRecord[]>('/api/projects'),
-    getProjectBlueprint: (projectId: string) => request<Blueprint>(`/api/projects/${projectId}/blueprint`),
-    getProjectArtifacts: (projectId: string) => request<ProjectArtifactsResponse>(`/api/projects/${projectId}/artifacts`),
+    getUsers: () => request<PlatformUser[]>(source, '/api/users'),
+    getRoles: () => request<PlatformRole[]>(source, '/api/roles'),
+    getAuditEvents: () => request<AuditEvent[]>(source, '/api/audit-events'),
+    getStacks: () => request<StackCatalog>(source, '/api/stacks'),
+    getProjects: () => request<ProjectRecord[]>(source, '/api/projects'),
+    getProjectBlueprint: (projectId: string) => request<Blueprint>(source, `/api/projects/${projectId}/blueprint`),
+    getProjectArtifacts: (projectId: string) => request<ProjectArtifactsResponse>(source, `/api/projects/${projectId}/artifacts`),
     startProjectPreview: (projectId: string) =>
-      request<PreviewSession>(`/api/projects/${projectId}/preview`, {
+      request<PreviewSession>(source, `/api/projects/${projectId}/preview`, {
         method: 'POST',
       }),
     stopPreview: (sessionId: string) =>
-      request<PreviewSession>(`/api/preview-sessions/${sessionId}/stop`, {
+      request<PreviewSession>(source, `/api/preview-sessions/${sessionId}/stop`, {
         method: 'POST',
       }),
-    getDeployTargets: () => request<DeployTarget[]>('/api/deploy-targets'),
-    getDeploymentRuns: () => request<DeploymentRun[]>('/api/deployment-runs'),
+    getDeployTargets: () => request<DeployTarget[]>(source, '/api/deploy-targets'),
+    getDeploymentRuns: () => request<DeploymentRun[]>(source, '/api/deployment-runs'),
     deployProject: (projectId: string, targetId: string) =>
-      request<DeploymentRun>(`/api/projects/${projectId}/deployments`, {
+      request<DeploymentRun>(source, `/api/projects/${projectId}/deployments`, {
         method: 'POST',
         body: JSON.stringify({ targetId }),
       }),
     stopDeployment: (runId: string) =>
-      request<DeploymentRun>(`/api/deployment-runs/${runId}/stop`, {
+      request<DeploymentRun>(source, `/api/deployment-runs/${runId}/stop`, {
         method: 'POST',
       }),
-    getJobLogs: (jobId: string) => requestText(`/api/jobs/${jobId}/logs`),
-    getTemplateFamilies: () => request<TemplateFamily[]>('/api/template-families'),
-    getTemplates: () => request<TemplateOption[]>('/api/templates'),
-    getIndustryPacks: () => request<IndustryPack[]>('/api/industry-packs'),
-    getAssetSchema: () => request<AssetSchema>('/api/private-deployment/schema'),
+    getJobLogs: (jobId: string) => requestText(source, `/api/jobs/${jobId}/logs`),
+    getTemplateFamilies: () => request<TemplateFamily[]>(source, '/api/template-families'),
+    getTemplates: () => request<TemplateOption[]>(source, '/api/templates'),
+    getIndustryPacks: () => request<IndustryPack[]>(source, '/api/industry-packs'),
+    getAssetSchema: () => request<AssetSchema>(source, '/api/private-deployment/schema'),
     runPrivateMigration: () =>
-      request<MigrationRunResponse>('/api/private-deployment/migrate', {
+      request<MigrationRunResponse>(source, '/api/private-deployment/migrate', {
         method: 'POST',
       }),
-    getGenerationRecords: () => request<GenerationRecord[]>('/api/generations'),
+    getGenerationRecords: () => request<GenerationRecord[]>(source, '/api/generations'),
     scanTemplate: (content: string, templateId?: string) =>
-      request<TemplateScanResponse>('/api/templates/scan', {
+      request<TemplateScanResponse>(source, '/api/templates/scan', {
         method: 'POST',
         body: JSON.stringify({ content, templateId }),
       }),
     generateProject: (payload: ProjectRequest) =>
-      request<Blueprint>('/api/projects/generate', {
+      request<Blueprint>(source, '/api/projects/generate', {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
     packageProject: async (payload: ProjectRequest) => {
-      const response = await fetch('/api/projects/package', {
+      const response = await source.request('/api/projects/package', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -138,7 +112,7 @@ export function useApi() {
       return response.blob()
     },
     writeProject: (payload: ProjectRequest) =>
-      request<WriteProjectResponse>('/api/projects/write', {
+      request<WriteProjectResponse>(source, '/api/projects/write', {
         method: 'POST',
         body: JSON.stringify(payload),
       }),

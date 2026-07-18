@@ -131,8 +131,12 @@ function mountWorkspace(options: { width?: number; configure?: (document: Builde
     featureEnabled: true,
   }
   const workspace = {
-    platformToken: ref('platform-token'),
-    platformSession: ref({ user: { id: 'actor-accessibility' } }),
+    platformSession: ref({
+      user: { id: 'actor-accessibility', displayName: 'Actor', status: 'active' },
+      role: { id: 'role-1', name: 'basic-creator' },
+      permissions: [{ code: 'builder.read' }, { code: 'builder.edit' }],
+      expiresAt: '2026-07-18T12:00:00Z',
+    }),
     router: { push: vi.fn(async () => undefined), replace: vi.fn(async () => undefined) },
   } as unknown as WorkspaceContext
   return mount(BuilderEditorView, {

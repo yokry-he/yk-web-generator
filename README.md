@@ -40,7 +40,7 @@ It contains a draft `manifest.json`, a standalone Vue official-site frontend, a 
 - Runtime theme switcher: generated Vue and React apps import `generatedThemes`, render a theme selector, update the root `theme-*` class, and persist the selected theme in `localStorage`.
 - Generation quality checks: macro rendering, variable coverage, selected theme count, and generated file count are returned with every blueprint.
 - Delivery modes: download a generated zip or write the project into a workspace-relative local directory.
-- Platform access: private deployments include a bootstrap platform administrator, in-memory sessions, role/permission catalogs, and audit events.
+- Platform access: private deployments use persistent HttpOnly Cookie sessions, in-memory CSRF credentials, centralized route protection, role/permission catalogs, and audit events.
 - Project library: generated blueprints are saved in the platform workspace and can be reopened through project, blueprint, and artifact APIs.
 - Preview worker: saved projects can create temporary preview sessions with a source workspace, generated preview HTML, and job logs.
 - Audit trail: recent generation/export records are available from `/api/generations`; platform security and governance events are available from `/api/audit-events` after login.
@@ -205,6 +205,14 @@ Phase 3B 已接入完整 `personal-site` 包：3 个身份预设、6 个不可�
 官方模板不会随服务启动隐式写库。应用 005 后，显式运行 `go run ./backend/cmd/template-sync apply --package personal-site`；重复运行应报告 6 个 `unchanged` 且不产生新版本。启用、完整验证、浏览器 OPEN gate、回滚和排障见 [Personal Site Package 运行与验收手册](docs/personal-site-package-runbook.md)。
 
 ## Run
+
+### Frontend authentication boundary
+
+The Vue application keeps one authentication state source in `frontend/src/features/auth/session.ts`. Its state transitions through `unknown`, `restoring`, `anonymous`, and `authenticated`; the CSRF credential is held only in memory and is never written to `localStorage`. All application and Builder requests use `credentials: 'include'`. Mutations receive `X-CSRF-Token` from that state source, while caller-supplied Bearer and CSRF headers are discarded.
+
+The named-route whitelist is centralized in `frontend/src/features/auth/routes.ts` and currently contains only `login`. Every other route is protected by default. Initial navigation completes session restore before a protected component or `AppShell` can mount; anonymous visitors retain their complete internal path in a validated `redirect` query. A session restore outage remains `unknown` and redirects to the standalone login placeholder with `reason=session_unavailable`, ready for the Task 6 login page to present a retry state.
+
+During the time-limited migration window, startup reads the legacy `yk-platform-token` key once, removes it before network I/O, and may send it only to `POST /api/auth/exchange`. Failure or cancellation never restores the value. Settings no longer contains an embedded login form; it consumes the current Cookie session and loads users, roles, and audit records only when the corresponding `users.manage`, `roles.manage`, and `audit.read` permissions are present.
 
 ```bash
 # API

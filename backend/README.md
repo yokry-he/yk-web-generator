@@ -94,7 +94,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - 健康检查：`GET /api/health`
 - 平台登录：持久化 Cookie 会话使用 `GET /api/auth/config`、`POST /api/auth/password`（兼容别名为 `/api/login`）、`GET /api/auth/session` 和 `POST /api/auth/logout`。旧 `/api/auth/login`、`/api/auth/me` 不再签发或接受 Bearer；迁移窗口内只允许旧 Bearer 调用一次性 `POST /api/auth/exchange` 换取 HttpOnly Cookie。Cookie 状态变更必须携带 `X-CSRF-Token`，并通过 `AUTH_PUBLIC_ORIGIN` 或当前 Host 的同源校验。
 - 默认鉴权：当前只公开健康检查、已实现的认证 bootstrap，以及为 Task 9/10 预留的精确 Google/GitHub OAuth callback 和公开品牌 hash 资产路径；预留形状在对应 handler 注册前返回 404。尚未实现的 OTP、密码重置和 OAuth start 仍按私有路由处理。所有其他 API 和未知路径均先验证 Cookie。Bearer 出现在任何非 exchange 路由都会被拒绝；业务 handler 只从 typed request context 读取 actor。
-- 持久化关闭：业务请求无 Cookie 返回 401；携带 Cookie 但认证 resolver 不可用返回 503。当前前端仍保留旧 Bearer 调用的部分在 Task 5 完成前与此后端不兼容，会得到 401；不得为过渡恢复 Bearer 业务入口。
+- 持久化关闭：业务请求无 Cookie 返回 401；携带 Cookie 但认证 resolver 不可用返回 503。Vue 前端现已统一使用 Cookie/CSRF 请求源；旧 Bearer 只会在启动时读取并立即删除后用于一次性 exchange，不得为过渡恢复 Bearer 业务入口。
 - 平台治理：`GET /api/users`、`GET /api/roles`、`GET /api/audit-events`
 - 模板目录：`GET /api/template-families`、`GET /api/templates`、`GET /api/templates/{id}/versions`
 - 私有化资产：`GET /api/private-deployment/schema`、`POST /api/private-deployment/migrate`

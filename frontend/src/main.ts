@@ -3,6 +3,7 @@ import { createVuetify } from "vuetify";
 import App from "./App.vue";
 import { i18n } from "./i18n";
 import { router } from "./router";
+import { authSession } from './features/auth/session'
 import "./styles.css";
 import "./naive-ui-cus.css";
 
@@ -11,8 +12,6 @@ const vuetify = createVuetify();
 
 app.use(vuetify);
 app.use(i18n);
-app.use(router);
-
 if (import.meta.env.DEV) {
   app.config.performance = true;
 }
@@ -21,4 +20,16 @@ app.config.errorHandler = (error, _instance, info) => {
   console.error(`Vue error [${info}]`, error);
 };
 
-app.mount("#app");
+async function bootstrapApplication() {
+  try {
+    await authSession.migrateLegacySession(window.localStorage)
+  } catch {
+    // The compatibility credential is intentionally never restored. The
+    // route guard performs a normal Cookie session restore next.
+  }
+  app.use(router)
+  await router.isReady()
+  app.mount('#app')
+}
+
+void bootstrapApplication()

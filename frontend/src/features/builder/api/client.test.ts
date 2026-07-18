@@ -13,6 +13,9 @@ import type { BuilderDocument } from '../core/types'
 import { createBuilderFixture } from '../core/fixtures'
 
 const cloneIdempotencyKey = 'clone-test-key'
+const testRequestSource = {
+  request: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
+}
 
 function document(): BuilderDocument {
   return {
@@ -101,6 +104,27 @@ afterEach(() => {
 })
 
 describe('builder API client', () => {
+  it('uses the cookie-session request source while preserving Builder precondition headers', async () => {
+    const request = vi.fn().mockResolvedValue(jsonResponse(documentBody(1), {
+      headers: { ETag: '"builder-bdoc_api-r1"', 'X-Request-ID': 'req_cookie' },
+    }))
+    const client = createBuilderApiClient({ request })
+    const payload: CommandBatchPayload = {
+      baseRevision: 0,
+      pageId: 'home',
+      basePageRevision: 0,
+      clientSessionId: 'session_api',
+      commands: [{ type: 'ApplyTheme', themeId: 'theme-midnight' }],
+    }
+
+    await client.applyCommands('bdoc_api', payload, 'builder-bdoc_api-r0', 'command-key')
+
+    const init = request.mock.calls[0]?.[1] as RequestInit
+    expect(new Headers(init.headers).get('If-Match')).toBe('"builder-bdoc_api-r0"')
+    expect(new Headers(init.headers).get('Idempotency-Key')).toBe('command-key')
+    expect(new Headers(init.headers).has('Authorization')).toBe(false)
+  })
+
   it('saves a personal template with the exact current precondition', async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(storedTemplateBody(), {
       status: 201,
@@ -111,7 +135,7 @@ describe('builder API client', () => {
       name: '我的模板', slug: 'my-template', description: '个人模板', baseRevision: 0,
     }
 
-    await expect(createBuilderApiClient(() => 'token').savePersonalTemplate(
+    await expect(createBuilderApiClient(testRequestSource).savePersonalTemplate(
       'bdoc_api', payload, 'builder-bdoc_api-r0',
     )).resolves.toMatchObject({
       template: { kind: 'personal', ownerId: 'actor_api' },
@@ -131,7 +155,7 @@ describe('builder API client', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(storedTemplateBody({
       template: { ...storedTemplateBody().template, kind: 'official', ownerId: undefined },
     }), { status: 201 })))
-    await expect(createBuilderApiClient(() => 'token').savePersonalTemplate(
+    await expect(createBuilderApiClient(testRequestSource).savePersonalTemplate(
       'bdoc_api', { name: 'Mine', slug: 'mine', baseRevision: 0 }, 'builder-bdoc_api-r0',
     )).rejects.toMatchObject({ code: 'invalid_success_response' })
   })
@@ -144,7 +168,7 @@ describe('builder API client', () => {
   ])('rejects an invalid personal template request before fetch', async (payload, etag) => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
-    await expect(createBuilderApiClient(() => 'token').savePersonalTemplate(
+    await expect(createBuilderApiClient(testRequestSource).savePersonalTemplate(
       'bdoc_api', payload, etag,
     )).rejects.toBeInstanceOf(BuilderApiError)
     expect(fetchMock).not.toHaveBeenCalled()
@@ -163,7 +187,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+      createBuilderApiClient(testRequestSource).getDocument('bdoc_api'),
     ).resolves.toMatchObject({
       etag: 'builder-bdoc_api-r0',
       requestId: 'req_api',
@@ -187,7 +211,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+      createBuilderApiClient(testRequestSource).getDocument('bdoc_api'),
     ).rejects.toMatchObject({
       status: 409,
       code: 'document_revision_conflict',
@@ -217,7 +241,7 @@ describe('builder API client', () => {
     }
 
     await expect(
-      createBuilderApiClient(() => 'token').applyCommands(
+      createBuilderApiClient(testRequestSource).applyCommands(
         'bdoc_api',
         payload,
         'builder-bdoc_api-r0',
@@ -234,7 +258,6 @@ describe('builder API client', () => {
         method: 'POST',
         body: JSON.stringify(payload),
         headers: expect.objectContaining({
-          Authorization: 'Bearer token',
           'Content-Type': 'application/json',
           'If-Match': '"builder-bdoc_api-r0"',
           'Idempotency-Key': 'request-1',
@@ -269,7 +292,7 @@ describe('builder API client', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     await expect(
-      createBuilderApiClient(() => 'token').listTemplates({
+      createBuilderApiClient(testRequestSource).listTemplates({
         kind: 'official',
         status: 'published',
         templatePackageId: 'personal-site',
@@ -281,7 +304,7 @@ describe('builder API client', () => {
       '/api/builder/templates?kind=official&status=published&templatePackageId=personal-site&limit=20&cursor=cursor+value',
       expect.objectContaining({
         method: 'GET',
-        headers: expect.objectContaining({ Authorization: 'Bearer token' }),
+        headers: expect.not.objectContaining({ Authorization: expect.anything() }),
       }),
     )
   })
@@ -317,7 +340,7 @@ describe('builder API client', () => {
     }
 
     await expect(
-      createBuilderApiClient(() => 'token').cloneTemplate(
+      createBuilderApiClient(testRequestSource).cloneTemplate(
         'btpl_api',
         payload,
         'clone-request-1',
@@ -357,7 +380,7 @@ describe('builder API client', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     await expect(
-      createBuilderApiClient(() => 'token').cloneTemplate(
+      createBuilderApiClient(testRequestSource).cloneTemplate(
         'btpl_api',
         { versionNumber: 1, projectName: 'Clone' },
         key as string,
@@ -421,7 +444,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').cloneTemplate('btpl_api', {
+      createBuilderApiClient(testRequestSource).cloneTemplate('btpl_api', {
         versionNumber: 1,
         projectName: 'Clone',
       }, cloneIdempotencyKey),
@@ -478,7 +501,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+      createBuilderApiClient(testRequestSource).getDocument('bdoc_api'),
     ).resolves.toMatchObject({
       document: {
         pages: [
@@ -513,7 +536,7 @@ describe('builder API client', () => {
     }
 
     await expect(
-      createBuilderApiClient(() => 'token').createVersion(
+      createBuilderApiClient(testRequestSource).createVersion(
         'bdoc_api',
         payload,
         'builder-bdoc_api-r0',
@@ -541,7 +564,7 @@ describe('builder API client', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     await expect(
-      createBuilderApiClient(() => 'token').listVersions('bdoc_api', {
+      createBuilderApiClient(testRequestSource).listVersions('bdoc_api', {
         limit: 100,
         cursor: 'opaque/value',
       }),
@@ -568,7 +591,7 @@ describe('builder API client', () => {
     const payload: RestoreVersionPayload = { baseRevision: 1 }
 
     await expect(
-      createBuilderApiClient(() => 'token').restoreVersion(
+      createBuilderApiClient(testRequestSource).restoreVersion(
         'bdoc_api',
         'bver_api',
         payload,
@@ -617,7 +640,7 @@ describe('builder API client', () => {
         ),
       ),
     )
-    const client = createBuilderApiClient(() => 'token')
+    const client = createBuilderApiClient(testRequestSource)
     const call =
       operation === 'applyCommands'
         ? client.applyCommands(
@@ -665,7 +688,7 @@ describe('builder API client', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     await expect(
-      createBuilderApiClient(() => 'token').createVersion(
+      createBuilderApiClient(testRequestSource).createVersion(
         'bdoc_api',
         { baseRevision: 0 },
         etag,
@@ -694,7 +717,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+      createBuilderApiClient(testRequestSource).getDocument('bdoc_api'),
     ).rejects.toMatchObject({
       status: 200,
       code: 'invalid_success_response',
@@ -719,7 +742,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+      createBuilderApiClient(testRequestSource).getDocument('bdoc_api'),
     ).rejects.toMatchObject({
       code: 'invalid_success_response',
       requestId: 'req_partial_document',
@@ -738,7 +761,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').listTemplates(),
+      createBuilderApiClient(testRequestSource).listTemplates(),
     ).rejects.toMatchObject({
       code: 'invalid_success_response',
       requestId: 'req_partial_template',
@@ -762,7 +785,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').createVersion(
+      createBuilderApiClient(testRequestSource).createVersion(
         'bdoc_api',
         { baseRevision: 0 },
         'builder-bdoc_api-r0',
@@ -785,7 +808,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').listVersions('bdoc_api'),
+      createBuilderApiClient(testRequestSource).listVersions('bdoc_api'),
     ).rejects.toMatchObject({
       code: 'invalid_success_response',
       requestId: 'req_partial_versions',
@@ -799,7 +822,7 @@ describe('builder API client', () => {
     )))
 
     await expect(
-      createBuilderApiClient(() => 'token').listVersions('bdoc_api'),
+      createBuilderApiClient(testRequestSource).listVersions('bdoc_api'),
     ).rejects.toMatchObject({
       code: 'invalid_success_response',
       requestId: 'req_version_page_extra',
@@ -813,7 +836,7 @@ describe('builder API client', () => {
     )))
 
     await expect(
-      createBuilderApiClient(() => 'token').listVersions('bdoc_api'),
+      createBuilderApiClient(testRequestSource).listVersions('bdoc_api'),
     ).rejects.toMatchObject({
       code: 'invalid_success_response',
       requestId: 'req_version_summary_extra',
@@ -827,7 +850,7 @@ describe('builder API client', () => {
     )))
 
     await expect(
-      createBuilderApiClient(() => 'token').createVersion(
+      createBuilderApiClient(testRequestSource).createVersion(
         'bdoc_api', { baseRevision: 0 }, 'builder-bdoc_api-r0',
       ),
     ).rejects.toMatchObject({
@@ -847,7 +870,7 @@ describe('builder API client', () => {
     )))
 
     await expect(
-      createBuilderApiClient(() => 'token').createVersion(
+      createBuilderApiClient(testRequestSource).createVersion(
         'bdoc_api', { baseRevision: 0 }, 'builder-bdoc_api-r0',
       ),
     ).rejects.toMatchObject({
@@ -871,7 +894,7 @@ describe('builder API client', () => {
     )))
 
     await expect(
-      createBuilderApiClient(() => 'token').restoreVersion(
+      createBuilderApiClient(testRequestSource).restoreVersion(
         'bdoc_api', 'bver_api', { baseRevision: 0 }, 'builder-bdoc_api-r0',
       ),
     ).rejects.toMatchObject({
@@ -905,7 +928,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+      createBuilderApiClient(testRequestSource).getDocument('bdoc_api'),
     ).rejects.toMatchObject({
       code: 'invalid_success_response',
       requestId: 'req_nested_document',
@@ -924,7 +947,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+      createBuilderApiClient(testRequestSource).getDocument('bdoc_api'),
     ).rejects.toMatchObject({
       status: 502,
       code: 'invalid_error_response',
@@ -942,7 +965,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+      createBuilderApiClient(testRequestSource).getDocument('bdoc_api'),
     ).rejects.toMatchObject({
       status: 200,
       code: 'invalid_success_response',
@@ -974,7 +997,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').getDocument('bdoc_api'),
+      createBuilderApiClient(testRequestSource).getDocument('bdoc_api'),
     ).resolves.toMatchObject({ requestId: 'req_large_json' })
   })
 
@@ -992,7 +1015,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').getDocument('bdoc_other'),
+      createBuilderApiClient(testRequestSource).getDocument('bdoc_other'),
     ).rejects.toMatchObject({
       code: 'invalid_success_response',
       requestId: 'req_path_mismatch',
@@ -1013,7 +1036,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').applyCommands(
+      createBuilderApiClient(testRequestSource).applyCommands(
         'bdoc_api',
         {
           baseRevision: 0,
@@ -1045,7 +1068,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').restoreVersion(
+      createBuilderApiClient(testRequestSource).restoreVersion(
         'bdoc_api',
         'bver_api',
         { baseRevision: 0 },
@@ -1085,7 +1108,7 @@ describe('builder API client', () => {
     )
 
     await expect(
-      createBuilderApiClient(() => 'token').cloneTemplate('btpl_api', {
+      createBuilderApiClient(testRequestSource).cloneTemplate('btpl_api', {
         versionNumber: 1,
         projectName: 'Clone',
       }, cloneIdempotencyKey),
@@ -1096,7 +1119,7 @@ describe('builder API client', () => {
   })
 
   it('rejects created and listed versions for another path document', async () => {
-    const client = createBuilderApiClient(() => 'token')
+    const client = createBuilderApiClient(testRequestSource)
     const createFetch = vi.fn().mockResolvedValue(
       jsonResponse(
         {
@@ -1149,7 +1172,7 @@ describe('builder API client', () => {
   ])('rejects a mismatched %s request ETag before fetch', async (operation, etag) => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
-    const client = createBuilderApiClient(() => 'token')
+    const client = createBuilderApiClient(testRequestSource)
     const request =
       operation === 'applyCommands'
         ? client.applyCommands(
@@ -1185,7 +1208,7 @@ describe('builder API client', () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
 
-    const request = createBuilderApiClient(() => 'secret-token').applyCommands(
+    const request = createBuilderApiClient(testRequestSource).applyCommands(
       'bdoc_api',
       {
         baseRevision: 0,
@@ -1213,7 +1236,7 @@ describe('builder API client', () => {
   ])('preserves fetch rejection cause %#', async (cause) => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(cause))
 
-    const error = await createBuilderApiClient(() => 'token')
+    const error = await createBuilderApiClient(testRequestSource)
       .getDocument('bdoc_api')
       .catch((failure: unknown) => failure)
 

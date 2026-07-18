@@ -1,26 +1,17 @@
 <script setup lang="ts">
-import { computed, provide } from "vue";
-import { RouterView, useRoute } from "vue-router";
-import { useWorkspace } from "./features/workspace/useWorkspace";
-import { workspaceContextKey } from "./features/workspace/workspaceContext";
-import AppShell from "./layouts/AppShell.vue";
+import { computed } from 'vue'
+import { RouterView, useRoute } from 'vue-router'
 
-const workspace = useWorkspace();
-const route = useRoute();
-const isStandaloneRoute = computed(() => route.meta.standalone === true);
+import { isPublicRouteName } from './features/auth/routes'
+import AuthenticatedWorkspace from './layouts/AuthenticatedWorkspace.vue'
 
-provide(workspaceContextKey, workspace);
+const route = useRoute()
+const isPublicRoute = computed(() =>
+  isPublicRouteName(route.name)
+)
 </script>
 
 <template>
-  <main
-    v-if="isStandaloneRoute"
-    class="app-shell standalone-page"
-    :data-theme="workspace.activeTheme"
-  >
-    <RouterView />
-  </main>
-  <AppShell v-else>
-    <RouterView />
-  </AppShell>
+  <RouterView v-if="isPublicRoute" />
+  <AuthenticatedWorkspace v-else />
 </template>

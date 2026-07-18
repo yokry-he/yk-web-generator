@@ -328,19 +328,6 @@ export interface MigrationRunResponse {
   seedStatements: number
 }
 
-export interface LoginRequest {
-  email: string
-  password: string
-}
-
-export interface PlatformPermission {
-  id: string
-  code: string
-  label: string
-  description: string
-  scope: string
-}
-
 export interface PlatformRole {
   id: string
   name: string
@@ -357,14 +344,6 @@ export interface PlatformUser {
   status: string
   lastLoginAt?: string
   createdAt: string
-}
-
-export interface PlatformSession {
-  token: string
-  user: PlatformUser
-  role: PlatformRole
-  permissions: PlatformPermission[]
-  expiresAt: string
 }
 
 export interface AuditEvent {

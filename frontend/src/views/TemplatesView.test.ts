@@ -7,11 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, isNavigationFailure } from 'vue-router'
 
 import { createBuilderFixture } from '../features/builder/core/fixtures'
+import { authSession } from '../features/auth/session'
 import { workspaceContextKey, type WorkspaceContext } from '../features/workspace/workspaceContext'
 import TemplatesView from './TemplatesView.vue'
 
 function workspace(options: {
-  token?: string
+  sessionVersion?: string
   actorId?: string
   permissions?: readonly string[]
   builderTab?: string
@@ -29,17 +30,18 @@ function workspace(options: {
     statusLabel: vi.fn((value: string) => value),
     t: vi.fn((value: string) => value),
     templateFamilies: ref([]),
-    platformToken: ref(options.token ?? 'platform-token'),
     platformSession: ref(options.actorId === '' ? null : {
-      user: { id: options.actorId ?? 'actor-1' },
+      user: { id: options.actorId ?? 'actor-1', displayName: 'Actor', status: 'active' as const },
+      role: { id: 'role-1', name: 'basic-creator' },
       permissions: permissions.map((code) => ({ code })),
+      expiresAt: options.sessionVersion ?? '2026-07-18T12:00:00Z',
     }),
     router: {
       push: vi.fn(async () => undefined),
       replace: vi.fn(async () => undefined),
     },
     route: reactive({ query: options.builderTab === undefined ? {} : { builderTab: options.builderTab } }),
-  } as unknown as WorkspaceContext
+  }
 }
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
@@ -91,7 +93,7 @@ function mountView(context = workspace()) {
   return mount(TemplatesView, {
     attachTo: document.body,
     global: {
-      provide: { [workspaceContextKey as symbol]: context },
+      provide: { [workspaceContextKey as symbol]: context as unknown as WorkspaceContext },
       stubs: { teleport: true, NDataTable: true, 'n-data-table': true },
     },
   })
@@ -104,10 +106,18 @@ function button(wrapper: ReturnType<typeof mount>, label: string) {
 }
 
 beforeEach(() => {
+  authSession.accept({
+    user: { id: 'actor-1', displayName: 'Actor', status: 'active' },
+    role: { id: 'role-1', name: 'basic-creator' },
+    permissions: [{ code: 'builder.read' }, { code: 'builder.edit' }],
+    expiresAt: '2026-07-18T12:00:00Z',
+    csrfToken: 'csrf-test',
+  })
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
 })
 
 afterEach(() => {
+  authSession.clear()
   document.body.innerHTML = ''
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -539,11 +549,10 @@ describe('TemplatesView Builder catalog', () => {
     expect(wrapper.text()).toContain('暂无可用模板')
   })
 
-  it('clones with the dynamic token and replaces both real named routes', async () => {
+  it('clones through the Cookie session and replaces both real named routes', async () => {
     const context = workspace()
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(jsonResponse({ templates: [summary()] }))
       .mockResolvedValueOnce(jsonResponse({ templates: [summary()] }))
       .mockResolvedValueOnce(jsonResponse(cloneBody(), {
         status: 201,
@@ -552,15 +561,15 @@ describe('TemplatesView Builder catalog', () => {
     vi.stubGlobal('fetch', fetchMock)
     const wrapper = mountView(context)
     await flushPromises()
-    context.platformToken.value = 'rotated-token'
-    await flushPromises()
     await button(wrapper, '开始使用').trigger('click')
     await wrapper.get('.start-template-dialog input').setValue('我的站点')
     await button(wrapper, '创建并编辑').trigger('click')
     await flushPromises()
 
-    const cloneInit = fetchMock.mock.calls[2]![1] as RequestInit
-    expect(new Headers(cloneInit.headers).get('Authorization')).toBe('Bearer rotated-token')
+    const cloneInit = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')?.[1] as RequestInit
+    expect(new Headers(cloneInit.headers).has('Authorization')).toBe(false)
+    expect(new Headers(cloneInit.headers).get('X-CSRF-Token')).toBe('csrf-test')
+    expect(cloneInit.credentials).toBe('include')
     expect(new Headers(cloneInit.headers).get('Idempotency-Key')).toMatch(/^clone-[a-f0-9]{32}$/)
     expect(context.router.replace).toHaveBeenCalledWith({
       name: 'builder-editor',
@@ -589,8 +598,8 @@ describe('TemplatesView Builder catalog', () => {
     expect(context.router.replace).toHaveBeenCalledWith({ name: 'projects' })
   })
 
-  it('preserves a failed operation across non-empty token rotation and retries with the new token', async () => {
-    const context = workspace({ token: 'token-before' })
+  it('preserves a failed operation across a non-empty Cookie session refresh', async () => {
+    const context = workspace({ sessionVersion: '2026-07-18T12:00:00Z' })
     let cloneAttempts = 0
     const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === 'POST') {
@@ -610,7 +619,14 @@ describe('TemplatesView Builder catalog', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('Builder 服务暂时不可用')
 
-    context.platformToken.value = 'token-after'
+    context.platformSession.value = {
+      ...context.platformSession.value!,
+      expiresAt: '2026-07-18T13:00:00Z',
+    }
+    authSession.accept({
+      ...context.platformSession.value!,
+      csrfToken: 'csrf-after',
+    })
     await flushPromises()
     expect(wrapper.find('.start-template-dialog').exists()).toBe(true)
     await button(wrapper, '重试').trigger('click')
@@ -621,7 +637,8 @@ describe('TemplatesView Builder catalog', () => {
     expect(new Headers(cloneRequests[0]![1]?.headers).get('Idempotency-Key')).toBe(
       new Headers(cloneRequests[1]![1]?.headers).get('Idempotency-Key'),
     )
-    expect(new Headers(cloneRequests[1]![1]?.headers).get('Authorization')).toBe('Bearer token-after')
+    expect(new Headers(cloneRequests[1]![1]?.headers).has('Authorization')).toBe(false)
+    expect(new Headers(cloneRequests[1]![1]?.headers).get('X-CSRF-Token')).toBe('csrf-after')
   })
 
   it('reopens the same pending operation without issuing another clone request', async () => {

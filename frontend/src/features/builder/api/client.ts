@@ -18,6 +18,7 @@ import type {
 } from './types'
 import { BuilderApiError } from './types'
 import type { BuilderDocument } from '../core/types'
+import { authSession } from '../../auth/session'
 
 interface RequestOptions {
   method?: 'GET' | 'POST'
@@ -592,8 +593,12 @@ function documentEnvelope(
   return { ...body, etag: result.etag, requestId: result.requestId }
 }
 
+interface BuilderRequestSource {
+  request(input: RequestInfo | URL, init?: RequestInit): Promise<Response>
+}
+
 export function createBuilderApiClient(
-  tokenProvider: () => string,
+  source: BuilderRequestSource = authSession,
 ): BuilderApiClient {
   async function request<T>(
     path: string,
@@ -611,9 +616,7 @@ export function createBuilderApiClient(
         '',
       )
     }
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${tokenProvider()}`,
-    }
+    const headers: Record<string, string> = {}
     if (options.body !== undefined) headers['Content-Type'] = 'application/json'
     if (options.etag !== undefined)
       headers['If-Match'] = quoteEtag(
@@ -652,7 +655,7 @@ export function createBuilderApiClient(
 
     let response: Response
     try {
-      response = await fetch(path, {
+      response = await source.request(path, {
         method: options.method ?? 'GET',
         headers,
         body: serializedBody,
