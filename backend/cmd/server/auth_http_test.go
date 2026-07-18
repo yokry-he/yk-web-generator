@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -524,6 +526,108 @@ func TestAuthHTTPSessionCookiesAreUnambiguousAcrossSessionLogoutAndExchange(t *t
 				t.Fatalf("status=%d authenticate=%d logout=%d exchange=%d legacy=%d", response.Code, service.authenticateCalls, service.logoutCalls, service.exchangeCalls, legacyCalls)
 			}
 		})
+	}
+}
+
+func TestAuthHTTPSessionClearsRejectedCookieCredential(t *testing.T) {
+	tests := []struct {
+		name    string
+		cookies []*http.Cookie
+		err     error
+	}{
+		{name: "missing"},
+		{name: "empty", cookies: []*http.Cookie{{Name: authSessionCookieName, Value: ""}}},
+		{name: "duplicate", cookies: []*http.Cookie{{Name: authSessionCookieName, Value: "one"}, {Name: authSessionCookieName, Value: "two"}}},
+		{name: "unauthorized", cookies: []*http.Cookie{{Name: authSessionCookieName, Value: "stale"}}, err: authn.ErrUnauthorized},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			handler, err := NewAuthHTTP(&authHTTPServiceStub{err: test.err}, AuthHTTPConfig{CookieName: authSessionCookieName})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodGet, "https://example.com/api/auth/session", nil)
+			for _, cookie := range test.cookies {
+				request.AddCookie(cookie)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+
+			cookies := response.Result().Cookies()
+			if response.Code != http.StatusUnauthorized || len(cookies) != 1 {
+				t.Fatalf("status=%d cookies=%+v body=%s", response.Code, cookies, response.Body)
+			}
+			cookie := cookies[0]
+			if cookie.Name != authSessionCookieName || cookie.Value != "" || cookie.Path != "/" || cookie.MaxAge >= 0 || !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteLaxMode {
+				t.Fatalf("clear cookie attributes=%+v", cookie)
+			}
+		})
+	}
+}
+
+func TestAuthHTTPStaleCookieCleanupAllowsSequentialLegacyExchange(t *testing.T) {
+	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+	service := &authHTTPServiceStub{
+		err: authn.ErrUnauthorized,
+		issued: authn.IssuedSession{
+			SessionToken: "new-cookie-session",
+			Session:      authn.PublicSession{CSRFToken: "new-csrf", ExpiresAt: now.Add(time.Hour)},
+		},
+	}
+	handler, err := NewAuthHTTP(service, AuthHTTPConfig{
+		CookieName:             authSessionCookieName,
+		AllowInsecureLoopback:  true,
+		LegacyExchangeEnabled:  true,
+		LegacyExchangeDeadline: now.Add(time.Hour),
+		Now:                    func() time.Time { return now },
+		LegacyAuthenticate: func(token string) (string, bool) {
+			return "legacy-user", token == "legacy-token"
+		},
+		LegacyRevoke: func(token string) bool { return token == "legacy-token" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := server.Client()
+	client.Jar = jar
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar.SetCookies(serverURL, []*http.Cookie{{Name: authSessionCookieName, Value: "stale-cookie", Path: "/"}})
+
+	response, err := client.Get(server.URL + "/api/auth/session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized || len(jar.Cookies(serverURL)) != 0 {
+		t.Fatalf("session status=%d jar=%+v", response.StatusCode, jar.Cookies(serverURL))
+	}
+
+	request, err := http.NewRequest(http.MethodPost, server.URL+"/api/auth/exchange", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Origin", server.URL)
+	request.Header.Set("Authorization", "Bearer legacy-token")
+	response, err = client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || service.authenticateCalls != 1 || service.exchangeCalls != 1 {
+		t.Fatalf("exchange status=%d authenticate=%d exchange=%d", response.StatusCode, service.authenticateCalls, service.exchangeCalls)
+	}
+	cookies := jar.Cookies(serverURL)
+	if len(cookies) != 1 || cookies[0].Name != authSessionCookieName || cookies[0].Value != "new-cookie-session" {
+		t.Fatalf("exchange cookies=%+v", cookies)
 	}
 }
 

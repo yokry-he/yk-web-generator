@@ -54,12 +54,18 @@ function isPublicSession(value: unknown): value is AuthSessionResponse {
 
 async function decodeError(response: Response): Promise<AuthApiError> {
   const body = await response.json().catch(() => undefined)
-  const error = isRecord(body) && isRecord(body.error) ? body.error : undefined
-  const code = typeof error?.code === 'string' && error.code !== '' ? error.code : 'authentication_failed'
-  const message = typeof error?.message === 'string' && error.message !== ''
-    ? error.message
-    : 'Authentication request failed.'
-  return new AuthApiError(response.status, code, message)
+  let error: Record<string, unknown> | undefined
+  if (isRecord(body) && hasOnlyKeys(body, ['code', 'message'])) {
+    error = body
+  } else if (isRecord(body) && hasOnlyKeys(body, ['error']) && isRecord(body.error) &&
+    hasOnlyKeys(body.error, ['code', 'message'])) {
+    error = body.error
+  }
+  if (typeof error?.code !== 'string' || error.code === '' ||
+    typeof error.message !== 'string' || error.message === '') {
+    return new AuthApiError(response.status, 'invalid_error_response', 'Authentication request failed.')
+  }
+  return new AuthApiError(response.status, error.code, error.message)
 }
 
 async function decodeSession(response: Response): Promise<AuthSessionResponse> {
@@ -71,26 +77,29 @@ async function decodeSession(response: Response): Promise<AuthSessionResponse> {
   return body
 }
 
-export async function fetchPublicSession(fetcher: Fetcher = fetch): Promise<AuthSessionResponse> {
+export async function fetchPublicSession(fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<AuthSessionResponse> {
   return decodeSession(await fetcher('/api/auth/session', {
     method: 'GET',
     credentials: 'include',
+    signal,
   }))
 }
 
-export async function logoutSession(csrfToken: string, fetcher: Fetcher = fetch): Promise<void> {
+export async function logoutSession(csrfToken: string, fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<void> {
   const response = await fetcher('/api/auth/logout', {
     method: 'POST',
     credentials: 'include',
     headers: { 'X-CSRF-Token': csrfToken },
+    signal,
   })
   if (!response.ok) throw await decodeError(response)
 }
 
-export async function exchangeLegacySession(token: string, fetcher: Fetcher = fetch): Promise<AuthSessionResponse> {
+export async function exchangeLegacySession(token: string, fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<AuthSessionResponse> {
   return decodeSession(await fetcher('/api/auth/exchange', {
     method: 'POST',
     credentials: 'include',
     headers: { Authorization: `Bearer ${token}` },
+    signal,
   }))
 }

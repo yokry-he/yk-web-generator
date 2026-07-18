@@ -291,11 +291,13 @@ func (h *AuthHTTP) Password(w http.ResponseWriter, r *http.Request) {
 func (h *AuthHTTP) Session(w http.ResponseWriter, r *http.Request) {
 	sessionToken, _, ok := exactSessionCookie(r, h.config.CookieName)
 	if !ok {
+		h.clearSessionCookie(w, r)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication is required.")
 		return
 	}
 	issued, err := h.service.Authenticate(r.Context(), sessionToken)
 	if errors.Is(err, authn.ErrUnauthorized) {
+		h.clearSessionCookie(w, r)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication is required.")
 		return
 	}

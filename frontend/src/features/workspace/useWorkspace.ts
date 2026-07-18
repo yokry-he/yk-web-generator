@@ -1771,12 +1771,15 @@ export function useWorkspace() {
     isAuthLoading.value = true;
     try {
       await authentication.logout();
-    } catch {
-      // The in-memory session is still cleared if the server-side session is gone.
-    } finally {
-      clearPlatformConsole();
       authMessage.value = t("signedOut");
       liveMessage.value = authMessage.value;
+    } catch {
+      // Failed confirmation still clears local identity and the route guard exposes
+      // only the stable logout_unconfirmed reason on the public login route.
+      authMessage.value = "";
+      liveMessage.value = "";
+    } finally {
+      clearPlatformConsole();
       isAuthLoading.value = false;
     }
   }

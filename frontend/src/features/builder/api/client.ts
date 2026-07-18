@@ -19,6 +19,7 @@ import type {
 import { BuilderApiError } from './types'
 import type { BuilderDocument } from '../core/types'
 import { authSession } from '../../auth/session'
+import type { ApplicationRequestSource } from '../../auth/session'
 
 interface RequestOptions {
   method?: 'GET' | 'POST'
@@ -593,9 +594,7 @@ function documentEnvelope(
   return { ...body, etag: result.etag, requestId: result.requestId }
 }
 
-interface BuilderRequestSource {
-  request(input: RequestInfo | URL, init?: RequestInit): Promise<Response>
-}
+type BuilderRequestSource = ApplicationRequestSource
 
 export function createBuilderApiClient(
   source: BuilderRequestSource = authSession,

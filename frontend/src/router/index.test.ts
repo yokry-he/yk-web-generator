@@ -7,7 +7,7 @@ import { createAppRouter } from './index'
 describe('application router authentication boundary', () => {
   it('registers login as a standalone entry without a second metadata whitelist', () => {
     const source = {
-      state: { value: { status: 'anonymous' as const, session: null, csrfToken: '' } },
+      state: { value: { status: 'anonymous' as const, session: null, csrfToken: '', reason: null } },
       restore: vi.fn(),
     }
     const router = createAppRouter(createMemoryHistory(), source)

@@ -1,4 +1,5 @@
 export type AuthStatus = 'unknown' | 'restoring' | 'anonymous' | 'authenticated'
+export type AuthTransitionReason = 'logout_unconfirmed'
 
 export interface PublicAuthUser {
   id: string
@@ -32,6 +33,7 @@ export interface AuthSessionState {
   status: AuthStatus
   session: PublicSession | null
   csrfToken: string
+  reason: AuthTransitionReason | null
 }
 
 export interface LegacyAuthStorage {

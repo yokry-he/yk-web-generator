@@ -41,11 +41,11 @@ describe('default-protected authentication routes', () => {
 
   it('does not mount a protected component until restore completes', async () => {
     let complete!: () => void
-    const state = ref<AuthSessionState>({ status: 'unknown', session: null, csrfToken: '' })
+    const state = ref<AuthSessionState>({ status: 'unknown', session: null, csrfToken: '', reason: null })
     const restore = vi.fn(async () => {
-      state.value = { status: 'restoring', session: null, csrfToken: '' }
+      state.value = { status: 'restoring', session: null, csrfToken: '', reason: null }
       await new Promise<void>((resolve) => { complete = resolve })
-      state.value = { status: 'authenticated', session: authenticatedSession, csrfToken: 'csrf-secret' }
+      state.value = { status: 'authenticated', session: authenticatedSession, csrfToken: 'csrf-secret', reason: null }
       return authenticatedSession
     })
     const { router, protectedSetup } = testRouter({ state, restore })
@@ -62,28 +62,28 @@ describe('default-protected authentication routes', () => {
   })
 
   it('sends anonymous visitors to login with the complete internal path', async () => {
-    const state = ref<AuthSessionState>({ status: 'anonymous', session: null, csrfToken: '' })
+    const state = ref<AuthSessionState>({ status: 'anonymous', session: null, csrfToken: '', reason: null })
     const { router } = testRouter({ state, restore: vi.fn() })
     await router.push('/projects?tab=mine#latest')
     expect(router.currentRoute.value.fullPath).toBe('/login?redirect=/projects?tab=mine%23latest')
   })
 
   it('returns authenticated login visitors only to a safe internal path', async () => {
-    const state = ref<AuthSessionState>({ status: 'authenticated', session: authenticatedSession, csrfToken: 'csrf-secret' })
+    const state = ref<AuthSessionState>({ status: 'authenticated', session: authenticatedSession, csrfToken: 'csrf-secret', reason: null })
     const { router } = testRouter({ state, restore: vi.fn() })
     await router.push('/login?redirect=https://evil.example.test')
     expect(router.currentRoute.value.fullPath).toBe('/')
   })
 
   it('redirects one time when an authenticated business session becomes anonymous', async () => {
-    const state = ref<AuthSessionState>({ status: 'authenticated', session: authenticatedSession, csrfToken: 'csrf-secret' })
+    const state = ref<AuthSessionState>({ status: 'authenticated', session: authenticatedSession, csrfToken: 'csrf-secret', reason: null })
     const { router } = testRouter({ state, restore: vi.fn() })
     await router.push('/projects?tab=mine')
     const replace = vi.spyOn(router, 'replace')
     installAuthenticatedSessionLossRedirect(router, { state, restore: vi.fn() })
 
-    state.value = { status: 'anonymous', session: null, csrfToken: '' }
-    state.value = { status: 'anonymous', session: null, csrfToken: '' }
+    state.value = { status: 'anonymous', session: null, csrfToken: '', reason: null }
+    state.value = { status: 'anonymous', session: null, csrfToken: '', reason: null }
     await nextTick()
     await flushPromises()
 
@@ -91,8 +91,31 @@ describe('default-protected authentication routes', () => {
     expect(router.currentRoute.value.fullPath).toBe('/login?redirect=/projects?tab=mine')
   })
 
+  it('surfaces only the stable logout_unconfirmed reason after failed logout', async () => {
+    const state = ref<AuthSessionState>({ status: 'authenticated', session: authenticatedSession, csrfToken: 'csrf-secret', reason: null })
+    const { router } = testRouter({ state, restore: vi.fn() })
+    await router.push('/projects?tab=mine')
+    const replace = vi.spyOn(router, 'replace')
+    installAuthenticatedSessionLossRedirect(router, { state, restore: vi.fn() })
+
+    state.value = {
+      status: 'anonymous',
+      session: null,
+      csrfToken: '',
+      reason: 'logout_unconfirmed',
+    }
+    await nextTick()
+    await flushPromises()
+
+    expect(replace).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.query).toEqual({
+      reason: 'logout_unconfirmed',
+      redirect: '/projects?tab=mine',
+    })
+  })
+
   it('fails closed to a presentable login error without mounting protected content', async () => {
-    const state = ref<AuthSessionState>({ status: 'unknown', session: null, csrfToken: '' })
+    const state = ref<AuthSessionState>({ status: 'unknown', session: null, csrfToken: '', reason: null })
     const restore = vi.fn(async () => { throw new Error('backend unavailable') })
     const { router, protectedSetup } = testRouter({ state, restore })
 

@@ -40,7 +40,10 @@ export function installDefaultProtectedGuard(router: Router, source: RouteAuthSo
       return true
     }
     if (isPublic) return true
-    return { name: 'login', query: { redirect: to.fullPath }, replace: true }
+    const reason = source.state.value.reason === 'logout_unconfirmed'
+      ? { reason: 'logout_unconfirmed' }
+      : {}
+    return { name: 'login', query: { ...reason, redirect: to.fullPath }, replace: true }
   })
 }
 
@@ -57,9 +60,12 @@ export function installAuthenticatedSessionLossRedirect(
       const routeName = typeof current.name === 'string' ? current.name : ''
       if (isPublicRouteName(routeName)) return
       redirecting = true
+      const reason = source.state.value.reason === 'logout_unconfirmed'
+        ? { reason: 'logout_unconfirmed' }
+        : {}
       void router.replace({
         name: 'login',
-        query: { redirect: current.fullPath },
+        query: { ...reason, redirect: current.fullPath },
         replace: true,
       }).finally(() => { redirecting = false })
     },

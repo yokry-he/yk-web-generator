@@ -12,9 +12,35 @@ import type {
   AuthSessionState,
   LegacyAuthStorage,
   PublicSession,
+  AuthTransitionReason,
 } from './types'
 
 type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+export interface ApplicationRequestSource {
+  request(input: string, init?: RequestInit): Promise<Response>
+}
+const DEFAULT_AUTH_TIMEOUT_MS = 8_000
+const MIN_AUTH_TIMEOUT_MS = 100
+const MAX_AUTH_TIMEOUT_MS = 30_000
+const APPLICATION_URL_BASE = 'http://yk-application.invalid'
+const encodedDotSegmentPattern = /(?:^|\/)\%2e(?:\%2e)?(?:\/|\%2f|$)/i
+const encodedPathSeparatorPattern = /\%(?:2f|5c)/i
+
+function isApplicationAPIPath(input: unknown): input is string {
+  if (typeof input !== 'string' || !input.startsWith('/') || input.startsWith('//') || input.includes('\\')) {
+    return false
+  }
+  try {
+    const url = new URL(input, APPLICATION_URL_BASE)
+    return url.origin === APPLICATION_URL_BASE &&
+      url.username === '' && url.password === '' && url.hash === '' &&
+      url.pathname.startsWith('/api/') &&
+      !encodedDotSegmentPattern.test(url.pathname) &&
+      !encodedPathSeparatorPattern.test(url.pathname)
+  } catch {
+    return false
+  }
+}
 
 function publicSession(response: AuthSessionResponse): PublicSession {
   return {
@@ -25,41 +51,85 @@ function publicSession(response: AuthSessionResponse): PublicSession {
   }
 }
 
-export function createAuthSessionSource(options: { fetcher?: Fetcher } = {}) {
+export function createAuthSessionSource(options: { fetcher?: Fetcher; timeoutMs?: number } = {}) {
   const fetcher: Fetcher = options.fetcher ?? ((input, init) => fetch(input, init))
-  const mutableState = shallowRef<AuthSessionState>({ status: 'unknown', session: null, csrfToken: '' })
+  const timeoutMs = options.timeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS
+  if (!Number.isFinite(timeoutMs) || timeoutMs < MIN_AUTH_TIMEOUT_MS || timeoutMs > MAX_AUTH_TIMEOUT_MS) {
+    throw new RangeError(`Authentication timeout must be between ${MIN_AUTH_TIMEOUT_MS} and ${MAX_AUTH_TIMEOUT_MS} milliseconds.`)
+  }
+  const mutableState = shallowRef<AuthSessionState>({ status: 'unknown', session: null, csrfToken: '', reason: null })
   let restoreInFlight: Promise<PublicSession | null> | null = null
+  let sessionEpoch = 0
+
+  function bounded<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController()
+    const timeoutError = new AuthApiError(0, 'session_unavailable', 'Authentication session is temporarily unavailable.')
+    let timedOut = false
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    const timeoutResult = new Promise<never>((_resolve, reject) => {
+      timeout = setTimeout(() => {
+        timedOut = true
+        reject(timeoutError)
+        controller.abort()
+      }, timeoutMs)
+    })
+    let operationResult: Promise<T>
+    try {
+      operationResult = operation(controller.signal).catch((error: unknown) => {
+        if (timedOut && error instanceof DOMException && error.name === 'AbortError') throw timeoutError
+        throw error
+      })
+    } catch (error) {
+      operationResult = Promise.reject(error)
+    }
+    return Promise.race([operationResult, timeoutResult]).finally(() => {
+      if (timeout !== undefined) clearTimeout(timeout)
+    })
+  }
 
   function accept(response: AuthSessionResponse): PublicSession {
     const session = publicSession(response)
-    mutableState.value = { status: 'authenticated', session, csrfToken: response.csrfToken }
+    sessionEpoch += 1
+    mutableState.value = { status: 'authenticated', session, csrfToken: response.csrfToken, reason: null }
     return session
   }
 
-  function clear(): void {
-    mutableState.value = { status: 'anonymous', session: null, csrfToken: '' }
+  function clear(reason: AuthTransitionReason | null = null): void {
+    const state = mutableState.value
+    if (state.status === 'anonymous' && (state.reason ?? null) === reason) return
+    sessionEpoch += 1
+    mutableState.value = { status: 'anonymous', session: null, csrfToken: '', reason }
   }
 
   function restore(): Promise<PublicSession | null> {
     if (mutableState.value.status === 'authenticated') return Promise.resolve(mutableState.value.session)
     if (mutableState.value.status === 'anonymous') return Promise.resolve(null)
     if (restoreInFlight !== null) return restoreInFlight
-    mutableState.value = { status: 'restoring', session: null, csrfToken: '' }
-    restoreInFlight = fetchPublicSession(fetcher)
-      .then(accept)
+    mutableState.value = { status: 'restoring', session: null, csrfToken: '', reason: null }
+    const capturedEpoch = sessionEpoch
+    restoreInFlight = bounded((signal) => fetchPublicSession(fetcher, signal))
+      .then((response) => {
+        if (sessionEpoch !== capturedEpoch) return mutableState.value.session
+        return accept(response)
+      })
       .catch((error: unknown) => {
-        if (error instanceof AuthApiError && error.status === 401) {
+        if (sessionEpoch !== capturedEpoch) return mutableState.value.session
+        if (error instanceof AuthApiError && error.status === 401 && error.code === 'unauthorized') {
           clear()
           return null
         }
-        mutableState.value = { status: 'unknown', session: null, csrfToken: '' }
+        mutableState.value = { status: 'unknown', session: null, csrfToken: '', reason: null }
         throw error
       })
       .finally(() => { restoreInFlight = null })
     return restoreInFlight
   }
 
-  async function request(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  async function request(input: string, init: RequestInit = {}): Promise<Response> {
+    if (!isApplicationAPIPath(input)) {
+      throw new TypeError('Application requests require a same-origin /api/ path.')
+    }
+    const capturedEpoch = sessionEpoch
     const method = (init.method ?? 'GET').toUpperCase()
     const headers = new Headers(init.headers)
     headers.delete('Authorization')
@@ -68,16 +138,23 @@ export function createAuthSessionSource(options: { fetcher?: Fetcher } = {}) {
       headers.set('X-CSRF-Token', mutableState.value.csrfToken)
     }
     const response = await fetcher(input, { ...init, credentials: 'include', headers })
-    if (response.status === 401) clear()
+    if (response.status === 401 && sessionEpoch === capturedEpoch) clear()
     return response
   }
 
   async function logout(): Promise<void> {
     const csrfToken = mutableState.value.csrfToken
+    const capturedEpoch = sessionEpoch
     try {
-      if (csrfToken !== '') await logoutSession(csrfToken, fetcher)
-    } finally {
-      clear()
+      if (csrfToken !== '') await bounded((signal) => logoutSession(csrfToken, fetcher, signal))
+      if (sessionEpoch === capturedEpoch) clear()
+    } catch (error) {
+      if (sessionEpoch === capturedEpoch) clear('logout_unconfirmed')
+      throw new AuthApiError(
+        error instanceof AuthApiError ? error.status : 0,
+        'logout_unconfirmed',
+        'Sign out could not be confirmed. Please sign in again.',
+      )
     }
   }
 
@@ -90,7 +167,23 @@ export function createAuthSessionSource(options: { fetcher?: Fetcher } = {}) {
       return null
     }
     if (token === '') return null
-    return accept(await exchangeLegacySession(token, fetcher))
+    const capturedEpoch = sessionEpoch
+    try {
+      const cookieSession = await bounded((signal) => fetchPublicSession(fetcher, signal))
+      if (sessionEpoch !== capturedEpoch) return mutableState.value.session
+      return accept(cookieSession)
+    } catch (error) {
+      if (sessionEpoch !== capturedEpoch) return mutableState.value.session
+      if (!(error instanceof AuthApiError) || error.status !== 401 || error.code !== 'unauthorized') throw error
+    }
+    try {
+      const migratedSession = await bounded((signal) => exchangeLegacySession(token, fetcher, signal))
+      if (sessionEpoch !== capturedEpoch) return mutableState.value.session
+      return accept(migratedSession)
+    } catch (error) {
+      if (sessionEpoch !== capturedEpoch) return mutableState.value.session
+      throw error
+    }
   }
 
   return {

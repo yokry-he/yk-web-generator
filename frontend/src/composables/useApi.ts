@@ -20,10 +20,7 @@ import type {
   WriteProjectResponse,
 } from '../types'
 import { authSession } from '../features/auth/session'
-
-interface ApplicationRequestSource {
-  request(input: RequestInfo | URL, init?: RequestInit): Promise<Response>
-}
+import type { ApplicationRequestSource } from '../features/auth/session'
 
 async function request<T>(source: ApplicationRequestSource, url: string, init?: RequestInit): Promise<T> {
   const response = await source.request(url, init === undefined ? undefined : {

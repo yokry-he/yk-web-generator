@@ -60,4 +60,36 @@ describe('authentication API', () => {
       code: 'invalid_session_response',
     })
   })
+
+  it('preserves the stable code from the Go flat error envelope', async () => {
+    const fetcher = vi.fn().mockResolvedValue(jsonResponse({
+      code: 'unauthorized',
+      message: 'Authentication is required.',
+    }, { status: 401 }))
+
+    await expect(fetchPublicSession(fetcher)).rejects.toMatchObject({
+      status: 401,
+      code: 'unauthorized',
+      message: 'Authentication is required.',
+    })
+  })
+
+  it('accepts the known nested error envelope but rejects mixed or extra fields', async () => {
+    const nested = vi.fn().mockResolvedValue(jsonResponse({
+      error: { code: 'csrf_rejected', message: 'Request authenticity could not be verified.' },
+    }, { status: 403 }))
+    await expect(logoutSession('csrf', nested)).rejects.toMatchObject({ code: 'csrf_rejected' })
+
+    for (const body of [
+      { code: 'unauthorized', message: 'secret detail', requestId: 'extra' },
+      { code: 'unauthorized', message: 'secret detail', error: { code: 'other', message: 'other' } },
+      { error: { code: 'unauthorized', message: 'secret detail', stack: 'internal' } },
+    ]) {
+      const fetcher = vi.fn().mockResolvedValue(jsonResponse(body, { status: 401 }))
+      await expect(fetchPublicSession(fetcher)).rejects.toMatchObject({
+        code: 'invalid_error_response',
+        message: 'Authentication request failed.',
+      })
+    }
+  })
 })
