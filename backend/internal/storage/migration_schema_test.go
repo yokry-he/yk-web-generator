@@ -120,24 +120,87 @@ func TestVerifyMigrationSchemaNormalizesMySQLGeneratedExpressionRendering(t *tes
 	fake.assertDone(t)
 }
 
-func TestGeneratedExpressionTokenComparisonSafelyStripsOnlyRedundantOuterParentheses(t *testing.T) {
+func TestGeneratedExpressionTokenComparisonSafelyNormalizesMySQLRendering(t *testing.T) {
 	for _, test := range []struct {
-		metadata, mysql string
-		equal           bool
+		name, metadata, mysql string
+		equal                 bool
+		wantError             bool
 	}{
-		{"schema_version > 0", "(`schema_version` > 0)", true},
-		{"status in ('draft','archived')", "(`status` in (_utf8mb4'draft',_utf8mb4'archived'))", true},
-		{"coalesce(label, ')')", "((coalesce(`label`, _utf8mb4')')))", true},
-		{"(a)+(b)", "a+(b)", false},
-		{"coalesce(a, '(x)')", "coalesce(a, 'x')", false},
+		{name: "outer_parentheses", metadata: "schema_version > 0", mysql: "(`schema_version` > 0)", equal: true},
+		{name: "in_values", metadata: "status in ('draft','archived')", mysql: "(`status` in (_utf8mb4'draft',_utf8mb4'archived'))", equal: true},
+		{name: "string_right_parenthesis", metadata: "coalesce(label, ')')", mysql: "((coalesce(`label`, _utf8mb4')')))", equal: true},
+		{
+			name:     "mysql_case_when_condition_parentheses",
+			metadata: "CASE WHEN status = 'published' THEN 1 ELSE NULL END",
+			mysql:    "((case when (`status` = _utf8mb4'published') then 1 else NULL end))",
+			equal:    true,
+		},
+		{
+			name:     "multiple_when_conditions",
+			metadata: "CASE WHEN status = 'draft' THEN 1 WHEN status = 'published' THEN 2 ELSE 0 END",
+			mysql:    "case when (`status` = _utf8mb4'draft') then 1 when ((`status` = _utf8mb4'published')) then 2 else 0 end",
+			equal:    true,
+		},
+		{
+			name:     "deeply_nested_condition_parentheses",
+			metadata: "CASE WHEN score > 0 THEN 1 ELSE 0 END",
+			mysql:    "case when (((`score` > 0))) then 1 else 0 end",
+			equal:    true,
+		},
+		{
+			name:     "parenthesized_or_condition",
+			metadata: "CASE WHEN a OR b THEN 1 ELSE 0 END",
+			mysql:    "case when (`a` or `b`) then 1 else 0 end",
+			equal:    true,
+		},
+		{
+			name:     "and_or_grouping_differs",
+			metadata: "CASE WHEN a OR (b AND c) THEN 1 ELSE 0 END",
+			mysql:    "case when (`a` or `b`) and `c` then 1 else 0 end",
+			equal:    false,
+		},
+		{
+			name:     "string_parentheses_are_data",
+			metadata: "CASE WHEN label = '(draft)' THEN 1 ELSE 0 END",
+			mysql:    "case when (`label` = _utf8mb4'(draft)') then 1 else 0 end",
+			equal:    true,
+		},
+		{name: "non_case_parentheses_remain_significant", metadata: "(a)+(b)", mysql: "a+(b)", equal: false},
+		{name: "string_content_differs", metadata: "coalesce(a, '(x)')", mysql: "coalesce(a, 'x')", equal: false},
+		{
+			name:      "simple_case_is_unsupported",
+			metadata:  "CASE status WHEN 'published' THEN 1 ELSE 0 END",
+			mysql:     "CASE status WHEN 'published' THEN 1 ELSE 0 END",
+			wantError: true,
+		},
+		{
+			name:      "malformed_searched_case_fails_closed",
+			metadata:  "CASE WHEN status = 'published' 1 ELSE 0 END",
+			mysql:     "CASE WHEN status = 'published' 1 ELSE 0 END",
+			wantError: true,
+		},
+		{
+			name:      "comment_payload_is_rejected",
+			metadata:  "CASE WHEN status = 'published' THEN 1 ELSE 0 END /* injected */",
+			mysql:     "CASE WHEN status = 'published' THEN 1 ELSE 0 END /* injected */",
+			wantError: true,
+		},
 	} {
-		got, err := generatedExpressionsEqual(test.metadata, test.mysql)
-		if err != nil {
-			t.Fatalf("compare generated expressions: %v", err)
-		}
-		if got != test.equal {
-			t.Fatalf("metadata=%q mysql=%q equal=%v want=%v", test.metadata, test.mysql, got, test.equal)
-		}
+		t.Run(test.name, func(t *testing.T) {
+			got, err := generatedExpressionsEqual(test.metadata, test.mysql)
+			if test.wantError {
+				if err == nil {
+					t.Fatalf("metadata=%q mysql=%q unexpectedly accepted with equal=%v", test.metadata, test.mysql, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("compare generated expressions: %v", err)
+			}
+			if got != test.equal {
+				t.Fatalf("metadata=%q mysql=%q equal=%v want=%v", test.metadata, test.mysql, got, test.equal)
+			}
+		})
 	}
 }
 

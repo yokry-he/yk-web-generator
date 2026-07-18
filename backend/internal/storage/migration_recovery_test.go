@@ -76,7 +76,11 @@ func canonicalRecoveryLedgerRows() [][]driver.Value {
 
 func TestRecoverySchemaPlanReturnsEveryCanonical005And004Object(t *testing.T) {
 	tables := recoveryTestTables(t)
-	fake := &scriptedDB{steps: schemaVerificationSteps(tables)}
+	steps := schemaVerificationSteps(tables)
+	// MySQL 8.4 adds outer parentheses around the complete searched-CASE
+	// expression and its WHEN condition in information_schema.columns.
+	recoveryEditColumnRow(t, steps, "yk_auth_brand_configs", "published_slot")[6] = "((case when (`status` = _utf8mb4'published') then 1 else NULL end))"
+	fake := &scriptedDB{steps: steps}
 	states, err := recoverySchemaPlan(context.Background(), fake, DefaultMigrations())
 	if err != nil {
 		t.Fatalf("recovery schema plan: %v", err)
