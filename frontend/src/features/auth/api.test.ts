@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   LEGACY_AUTH_STORAGE_KEY,
   exchangeLegacySession,
+  fetchAuthConfig,
   fetchPublicSession,
   logoutSession,
+  passwordLogin,
 } from './api'
 
 const session = {
@@ -24,6 +26,60 @@ function jsonResponse(body: unknown, init: ResponseInit = {}) {
 }
 
 describe('authentication API', () => {
+  it('submits a password only to the public cookie-session login endpoint', async () => {
+    const fetcher = vi.fn().mockResolvedValue(jsonResponse(session))
+
+    await expect(passwordLogin({ contact: 'creator@example.com', password: 'secret-value' }, fetcher))
+      .resolves.toEqual(session)
+
+    expect(fetcher).toHaveBeenCalledWith('/api/login', expect.objectContaining({
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contact: 'creator@example.com', password: 'secret-value' }),
+    }))
+  })
+
+  it('serializes the password into the request body before returning its promise', async () => {
+    let wireBody = ''
+    let resolveFetch!: (response: Response) => void
+    const fetcher = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      wireBody = String(init?.body ?? '')
+      return new Promise<Response>((resolve) => { resolveFetch = resolve })
+    })
+    const input = { contact: 'creator@example.com', password: 'secret-value' }
+    const request = passwordLogin(input, fetcher)
+    input.password = ''
+
+    expect(wireBody).toBe(JSON.stringify({ contact: 'creator@example.com', password: 'secret-value' }))
+    expect(input.password).toBe('')
+    resolveFetch(jsonResponse(session))
+    await expect(request).resolves.toEqual(session)
+  })
+
+  it('strictly decodes the public provider configuration', async () => {
+    const config = {
+      providers: { password: true, email: false, sms: false, google: false, github: false },
+      session: { cookie: true, csrfHeader: 'X-CSRF-Token' },
+    }
+    const fetcher = vi.fn().mockResolvedValue(jsonResponse(config))
+
+    await expect(fetchAuthConfig(fetcher)).resolves.toEqual(config)
+    expect(fetcher).toHaveBeenCalledWith('/api/auth/config', expect.objectContaining({
+      method: 'GET',
+      credentials: 'include',
+    }))
+  })
+
+  it('rejects undeclared authentication configuration fields', async () => {
+    const fetcher = vi.fn().mockResolvedValue(jsonResponse({
+      providers: { password: true, email: false, sms: false, google: false, github: false, secret: 'no' },
+      session: { cookie: true, csrfHeader: 'X-CSRF-Token' },
+    }))
+
+    await expect(fetchAuthConfig(fetcher)).rejects.toMatchObject({ code: 'invalid_auth_config_response' })
+  })
+
   it('restores the public session with cookie credentials', async () => {
     const fetcher = vi.fn().mockResolvedValue(jsonResponse(session))
     await expect(fetchPublicSession(fetcher)).resolves.toEqual(session)

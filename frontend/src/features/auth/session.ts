@@ -19,9 +19,9 @@ type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Respons
 export interface ApplicationRequestSource {
   request(input: string, init?: RequestInit): Promise<Response>
 }
-const DEFAULT_AUTH_TIMEOUT_MS = 8_000
-const MIN_AUTH_TIMEOUT_MS = 100
-const MAX_AUTH_TIMEOUT_MS = 30_000
+export const DEFAULT_AUTH_TIMEOUT_MS = 8_000
+export const MIN_AUTH_TIMEOUT_MS = 100
+export const MAX_AUTH_TIMEOUT_MS = 30_000
 const APPLICATION_URL_BASE = 'http://yk-application.invalid'
 const applicationAPIPathPattern = /^\/api(?:\/[A-Za-z0-9_-]+)+$/
 const apiPathSegmentPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
@@ -32,6 +32,13 @@ export function apiPathSegment(value: string): string {
     throw new TypeError('Value must be a valid API path segment.')
   }
   return value
+}
+
+export function validateAuthTimeout(timeoutMs: number): number {
+  if (!Number.isFinite(timeoutMs) || timeoutMs < MIN_AUTH_TIMEOUT_MS || timeoutMs > MAX_AUTH_TIMEOUT_MS) {
+    throw new RangeError(`Authentication timeout must be between ${MIN_AUTH_TIMEOUT_MS} and ${MAX_AUTH_TIMEOUT_MS} milliseconds.`)
+  }
+  return timeoutMs
 }
 
 function isApplicationAPIPath(input: unknown): input is string {
@@ -65,10 +72,7 @@ function publicSession(response: AuthSessionResponse): PublicSession {
 
 export function createAuthSessionSource(options: { fetcher?: Fetcher; timeoutMs?: number } = {}) {
   const fetcher: Fetcher = options.fetcher ?? ((input, init) => fetch(input, init))
-  const timeoutMs = options.timeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS
-  if (!Number.isFinite(timeoutMs) || timeoutMs < MIN_AUTH_TIMEOUT_MS || timeoutMs > MAX_AUTH_TIMEOUT_MS) {
-    throw new RangeError(`Authentication timeout must be between ${MIN_AUTH_TIMEOUT_MS} and ${MAX_AUTH_TIMEOUT_MS} milliseconds.`)
-  }
+  const timeoutMs = validateAuthTimeout(options.timeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS)
   const mutableState = shallowRef<AuthSessionState>({ status: 'unknown', session: null, csrfToken: '', reason: null })
   let restoreInFlight: Promise<PublicSession | null> | null = null
   let sessionEpoch = 0

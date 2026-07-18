@@ -29,6 +29,25 @@ export interface AuthSessionResponse extends PublicSession {
   csrfToken: string
 }
 
+export interface PublicAuthConfig {
+  providers: {
+    password: boolean
+    email: boolean
+    sms: boolean
+    google: boolean
+    github: boolean
+  }
+  session: {
+    cookie: true
+    csrfHeader: 'X-CSRF-Token'
+  }
+}
+
+export interface PasswordLoginInput {
+  contact: string
+  password: string
+}
+
 export interface AuthSessionState {
   status: AuthStatus
   session: PublicSession | null

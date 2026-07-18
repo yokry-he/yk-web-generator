@@ -14,5 +14,7 @@ describe('application router authentication boundary', () => {
     const login = router.getRoutes().find((route) => route.name === 'login')
     expect(login).toMatchObject({ path: '/login', meta: { standalone: true } })
     expect(router.getRoutes().filter((route) => route.meta.public === true)).toEqual([])
+    expect(login?.components?.default).toBeDefined()
+    expect(String(login?.components?.default)).not.toContain('LoginPlaceholder')
   })
 })

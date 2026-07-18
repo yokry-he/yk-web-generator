@@ -1,0 +1,270 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { motion, useReducedMotion } from 'motion-v'
+import { NButton, NSelect } from 'naive-ui'
+import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
+
+import { AuthApiError, fetchAuthConfig, passwordLogin } from '../api'
+import OAuthButtons from '../components/OAuthButtons.vue'
+import PasswordLoginForm from '../components/PasswordLoginForm.vue'
+import LoginBrandVisual from '../components/LoginBrandVisual.vue'
+import { resolveSafeRedirect } from '../redirect'
+import { authSession, DEFAULT_AUTH_TIMEOUT_MS, validateAuthTimeout } from '../session'
+import type { PasswordLoginInput, PublicAuthConfig } from '../types'
+import { isLanguageId, languages, setI18nLanguage, type LanguageId } from '../../../i18n'
+import '../styles/login.css'
+
+type LoginMode = 'password' | 'otp'
+
+const props = withDefaults(defineProps<{ loginTimeoutMs?: number }>(), { loginTimeoutMs: DEFAULT_AUTH_TIMEOUT_MS })
+
+const { t, locale: i18nLocale } = useI18n()
+const route = useRoute()
+const router = useRouter()
+const reducedMotion = useReducedMotion()
+const loginMode = ref<LoginMode>('password')
+const busy = ref(false)
+const errorCode = ref('')
+const form = ref<InstanceType<typeof PasswordLoginForm> | null>(null)
+const authConfig = ref<PublicAuthConfig | null>(null)
+const configController = new AbortController()
+let loginController: AbortController | null = null
+let loginTimer: ReturnType<typeof setTimeout> | undefined
+let attempt = 0
+let mounted = true
+const languageOptions = languages.map((language) => ({ label: language.nativeName, value: language.id }))
+const activeLanguage = computed(() => i18nLocale.value as LanguageId)
+
+const errorMessage = computed(() => {
+  switch (errorCode.value) {
+    case 'invalid_credentials': return t('loginErrorInvalidCredentials')
+    case 'rate_limited': return t('loginErrorRateLimited')
+    case 'csrf_rejected': return t('loginErrorCsrf')
+    case 'authentication_failed':
+    case 'invalid_session_response':
+    case 'invalid_error_response':
+    case 'network_error': return t('loginErrorGeneric')
+    default: return errorCode.value === '' ? '' : t('loginErrorGeneric')
+  }
+})
+
+const routeNotice = computed(() => {
+  if (route.query.reason === 'session_unavailable') return t('loginSessionUnavailable')
+  if (route.query.reason === 'logout_unconfirmed') return t('loginLogoutUnconfirmed')
+  return ''
+})
+
+onMounted(async () => {
+  try {
+    authConfig.value = await fetchAuthConfig(undefined, configController.signal)
+  } catch {
+    authConfig.value = null
+  }
+})
+
+onBeforeUnmount(() => {
+  mounted = false
+  attempt += 1
+  configController.abort()
+  loginController?.abort()
+  if (loginTimer !== undefined) clearTimeout(loginTimer)
+})
+
+function selectMode(mode: LoginMode) {
+  if (busy.value || loginMode.value === mode) return
+  loginMode.value = mode
+  errorCode.value = ''
+  form.value?.clearSecret()
+}
+
+async function moveMode(event: KeyboardEvent, mode: LoginMode) {
+  if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return
+  event.preventDefault()
+  selectMode(mode)
+  await nextTick()
+  document.getElementById(`login-${mode}-tab`)?.focus()
+}
+
+async function submitPassword(input: PasswordLoginInput) {
+  if (busy.value) return
+  const capturedAuthState = authSession.state.value
+  if (capturedAuthState.status !== 'anonymous' && capturedAuthState.status !== 'unknown') return
+  const timeoutMs = validateAuthTimeout(props.loginTimeoutMs)
+  const thisAttempt = ++attempt
+  const controller = new AbortController()
+  loginController?.abort()
+  loginController = controller
+  busy.value = true
+  errorCode.value = ''
+  let request: Promise<Awaited<ReturnType<typeof passwordLogin>>>
+  try {
+    request = passwordLogin(input, undefined, controller.signal)
+  } catch (error) {
+    request = Promise.reject(error)
+  }
+  input.password = ''
+  form.value?.clearSecret()
+  const timeout = new Promise<never>((_resolve, reject) => {
+    loginTimer = setTimeout(() => {
+      controller.abort()
+      reject(new AuthApiError(0, 'network_error', 'Authentication request timed out.'))
+    }, timeoutMs)
+  })
+  try {
+    const response = await Promise.race([request, timeout])
+    if (!mounted || attempt !== thisAttempt || authSession.state.value !== capturedAuthState) return
+    authSession.accept(response)
+    await router.replace(resolveSafeRedirect(route.query.redirect))
+  } catch (error: unknown) {
+    if (!mounted || attempt !== thisAttempt) return
+    errorCode.value = error instanceof AuthApiError ? error.code : 'network_error'
+    await nextTick()
+  } finally {
+    if (loginTimer !== undefined) {
+      clearTimeout(loginTimer)
+      loginTimer = undefined
+    }
+    if (attempt === thisAttempt) {
+      loginController = null
+      if (mounted) busy.value = false
+    }
+  }
+}
+
+function selectLanguage(language: LanguageId) {
+  if (!isLanguageId(language)) return
+  i18nLocale.value = language
+  setI18nLanguage(language, { persist: true })
+}
+</script>
+
+<template>
+  <main
+    class="auth-login"
+    :class="{ 'auth-login--reduced-motion': reducedMotion }"
+    data-theme="light"
+  >
+    <div class="auth-login__layout" data-testid="login-layout">
+      <section class="auth-login__form-panel" data-testid="login-form-panel" aria-labelledby="login-heading">
+        <motion.div
+          class="auth-login__form-inner"
+          :initial="reducedMotion ? false : { opacity: 0, y: 18 }"
+          :animate="{ opacity: 1, y: 0 }"
+          :transition="reducedMotion ? { duration: 0 } : { duration: 0.48, ease: [0.16, 1, 0.3, 1] }"
+        >
+          <header class="auth-login__header">
+            <div class="auth-login__topline">
+              <div class="auth-login__brand" :aria-label="t('loginBrandAlt')">
+                <span class="auth-login__brand-mark" aria-hidden="true">YK</span>
+                <span class="auth-login__brand-name">{{ t('loginProductName') }}</span>
+              </div>
+              <NSelect
+                class="auth-login__language"
+                data-testid="login-language"
+                size="small"
+                :value="activeLanguage"
+                :options="languageOptions"
+                :aria-label="t('loginLanguageLabel')"
+                @update:value="selectLanguage"
+              />
+            </div>
+            <h1 id="login-heading" class="auth-login__title">{{ t('loginWelcome') }}</h1>
+            <p class="auth-login__subtitle">{{ t('loginSubtitle') }}</p>
+          </header>
+
+          <div
+            v-if="routeNotice"
+            class="auth-login__route-notice"
+            data-testid="login-route-notice"
+            role="status"
+          >
+            {{ routeNotice }}
+          </div>
+
+          <div class="auth-login__tabs" role="tablist" :aria-label="t('loginMethodLabel')">
+            <NButton
+              id="login-password-tab"
+              class="auth-login__tab"
+              :class="{ 'auth-login__tab--active': loginMode === 'password' }"
+              role="tab"
+              attr-type="button"
+              :bordered="false"
+              :aria-selected="loginMode === 'password'"
+              aria-controls="login-password-panel"
+              :tabindex="loginMode === 'password' ? 0 : -1"
+              @click="selectMode('password')"
+              @keydown="moveMode($event, 'otp')"
+            >
+              {{ t('loginPasswordTab') }}
+            </NButton>
+            <NButton
+              id="login-otp-tab"
+              class="auth-login__tab"
+              :class="{ 'auth-login__tab--active': loginMode === 'otp' }"
+              role="tab"
+              attr-type="button"
+              :bordered="false"
+              :aria-selected="loginMode === 'otp'"
+              aria-controls="login-otp-panel"
+              :tabindex="loginMode === 'otp' ? 0 : -1"
+              @click="selectMode('otp')"
+              @keydown="moveMode($event, 'password')"
+            >
+              {{ t('loginOtpTab') }}
+            </NButton>
+          </div>
+
+          <section
+            v-show="loginMode === 'password'"
+            id="login-password-panel"
+            class="auth-login__tab-panel"
+            role="tabpanel"
+            aria-labelledby="login-password-tab"
+          >
+            <PasswordLoginForm
+              ref="form"
+              :busy="busy"
+              :error-message="errorMessage"
+              @submit="submitPassword"
+            />
+          </section>
+
+          <section
+            v-show="loginMode === 'otp'"
+            id="login-otp-panel"
+            class="auth-login__otp-panel"
+            role="tabpanel"
+            aria-labelledby="login-otp-tab"
+          >
+            <div class="auth-login__provider-list">
+              <p
+                v-for="provider in ['email', 'sms'] as const"
+                :key="provider"
+                class="auth-login__provider-state"
+                :data-provider-state="provider"
+                role="status"
+                :aria-label="`${provider === 'email' ? t('loginEmailOtp') : t('loginSmsOtp')}: ${authConfig?.providers[provider] ? t('loginOtpProviderPending') : t('loginProviderNeedsAdmin')}`"
+              >
+                <strong class="auth-login__provider-name">{{ provider === 'email' ? t('loginEmailOtp') : t('loginSmsOtp') }}</strong>
+                <span class="auth-login__provider-copy">{{ authConfig?.providers[provider] ? t('loginOtpProviderPending') : t('loginProviderNeedsAdmin') }}</span>
+              </p>
+            </div>
+          </section>
+
+          <OAuthButtons
+            :google-configured="authConfig?.providers.google ?? false"
+            :github-configured="authConfig?.providers.github ?? false"
+          />
+
+          <footer class="auth-login__legal">
+            <p class="auth-login__legal-line">{{ t('loginFirstVerificationNotice') }}</p>
+            <p class="auth-login__legal-line">{{ t('loginLegalNotice') }}</p>
+          </footer>
+        </motion.div>
+      </section>
+
+      <LoginBrandVisual :reduced-motion="reducedMotion" />
+    </div>
+  </main>
+</template>

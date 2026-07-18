@@ -1,0 +1,238 @@
+{
+  "version": 1,
+  "generatedFormats": [
+    "image/webp",
+    "image/jpeg"
+  ],
+  "generation": {
+    "environment": "macOS maintainer tool; runtime and build verification are pure Node.js and cross-platform.",
+    "commands": [
+      "sips --resampleWidth <width> -s format jpeg -s formatOptions 84",
+      "jpegtran -copy none -optimize",
+      "cwebp -metadata none -q 82"
+    ],
+    "encoders": {
+      "sips": "sips-316",
+      "jpegtran": "libjpeg-turbo version 3.1.4.1 (build 20260327)",
+      "cwebp": "1.6.0"
+    }
+  },
+  "omittedFormats": [
+    {
+      "mime": "image/avif",
+      "reason": "The approved maintainer environment has no AVIF encoder; no production dependency was added solely for conversion."
+    }
+  ],
+  "assets": [
+    {
+      "id": "login-studio",
+      "source": {
+        "path": "assets/auth-brand/v1/sources/login-studio.png",
+        "sha256": "0c6f63f20fc521dfba83c00e993aad23daaa4013e1961da0de6d4ee529222826",
+        "mime": "image/png",
+        "width": 1536,
+        "height": 1024,
+        "bytes": 1476238,
+        "provenance": "Original artwork generated with OpenAI ImageGen in this project design session.",
+        "useRights": "Generated specifically for YK Web Generator and approved by the project owner for product use.",
+        "metadataPolicy": "The approved caBX C2PA provenance chunk is intentionally preserved in the versioned PNG source; textual and EXIF metadata chunks are rejected."
+      },
+      "metadataPolicy": "Responsive derivatives are fully re-encoded. JPEG APP1, APP2, APP13 and WebP EXIF, XMP, ICC metadata are rejected by verification.",
+      "focus": {
+        "x": 0.52,
+        "y": 0.46
+      },
+      "recommendedFormSide": "right",
+      "variants": [
+        {
+          "path": "/auth-brand/v1/login-studio-640.webp",
+          "sha256": "894a64b0b874e31f925aade2994f581478c0c4e08dd187b544ee047975528bdb",
+          "mime": "image/webp",
+          "width": 640,
+          "height": 426,
+          "bytes": 10332
+        },
+        {
+          "path": "/auth-brand/v1/login-studio-640.jpg",
+          "sha256": "920a5b4e7252f2f2b0ccb2c05a17ffff2055a4fba42eb87db0140b3efd8d0bb1",
+          "mime": "image/jpeg",
+          "width": 640,
+          "height": 426,
+          "bytes": 41288
+        },
+        {
+          "path": "/auth-brand/v1/login-studio-1024.webp",
+          "sha256": "8e187bcf4b9989a4d5aa7dc862e3143af924bd8a25eac9ad68e63a22d1bbfb7c",
+          "mime": "image/webp",
+          "width": 1024,
+          "height": 682,
+          "bytes": 19306
+        },
+        {
+          "path": "/auth-brand/v1/login-studio-1024.jpg",
+          "sha256": "d5340a0923b4f649ab3d6cbcb8b66e5ad4728c78db46a9b6593e248d5bbcd56b",
+          "mime": "image/jpeg",
+          "width": 1024,
+          "height": 682,
+          "bytes": 88610
+        },
+        {
+          "path": "/auth-brand/v1/login-studio-1536.webp",
+          "sha256": "146a61628125c1a5cd7e5063d0306e36fae337fa26cac4297b3e90273e47fce7",
+          "mime": "image/webp",
+          "width": 1536,
+          "height": 1024,
+          "bytes": 36462
+        },
+        {
+          "path": "/auth-brand/v1/login-studio-1536.jpg",
+          "sha256": "6f8c5aa226ada4725e185d69f50bf726d0532500d28d949e4156e2816540502f",
+          "mime": "image/jpeg",
+          "width": 1536,
+          "height": 1024,
+          "bytes": 180284
+        }
+      ]
+    },
+    {
+      "id": "login-canvas",
+      "source": {
+        "path": "assets/auth-brand/v1/sources/login-canvas.png",
+        "sha256": "e0cad81c1e732d9c10d4bf0305e8dd3ec41d590ac773ef48535636c046297b98",
+        "mime": "image/png",
+        "width": 1536,
+        "height": 1024,
+        "bytes": 1671276,
+        "provenance": "Original artwork generated with OpenAI ImageGen in this project design session.",
+        "useRights": "Generated specifically for YK Web Generator and approved by the project owner for product use.",
+        "metadataPolicy": "The approved caBX C2PA provenance chunk is intentionally preserved in the versioned PNG source; textual and EXIF metadata chunks are rejected."
+      },
+      "metadataPolicy": "Responsive derivatives are fully re-encoded. JPEG APP1, APP2, APP13 and WebP EXIF, XMP, ICC metadata are rejected by verification.",
+      "focus": {
+        "x": 0.48,
+        "y": 0.5
+      },
+      "recommendedFormSide": "right",
+      "variants": [
+        {
+          "path": "/auth-brand/v1/login-canvas-640.webp",
+          "sha256": "3cec45ae4ef38900108055f28e82ef6b09e54bd306e624a94b1a9afb15ff67d5",
+          "mime": "image/webp",
+          "width": 640,
+          "height": 426,
+          "bytes": 11080
+        },
+        {
+          "path": "/auth-brand/v1/login-canvas-640.jpg",
+          "sha256": "70101aad3daa51cea81b50705ffa309d6a794e080e74acea8079f9c062336282",
+          "mime": "image/jpeg",
+          "width": 640,
+          "height": 426,
+          "bytes": 44028
+        },
+        {
+          "path": "/auth-brand/v1/login-canvas-1024.webp",
+          "sha256": "4491637d249287c7f5e872d88ace172036a2109a0cf857d9719637031cc53bdd",
+          "mime": "image/webp",
+          "width": 1024,
+          "height": 682,
+          "bytes": 23402
+        },
+        {
+          "path": "/auth-brand/v1/login-canvas-1024.jpg",
+          "sha256": "f1a2a107c9708609a5e3d7dd7b82863e9016215b7c0e6e49dd58a63bb8bd17e2",
+          "mime": "image/jpeg",
+          "width": 1024,
+          "height": 682,
+          "bytes": 101797
+        },
+        {
+          "path": "/auth-brand/v1/login-canvas-1536.webp",
+          "sha256": "2e8a4a1ab28c7b91b9f344dd217bbba94370363de3171afb215d9af7bd75743d",
+          "mime": "image/webp",
+          "width": 1536,
+          "height": 1024,
+          "bytes": 54752
+        },
+        {
+          "path": "/auth-brand/v1/login-canvas-1536.jpg",
+          "sha256": "599c02882ae31bfcfe517c5dced976648aa9cef55bd6b1105ace6ae042a9e64f",
+          "mime": "image/jpeg",
+          "width": 1536,
+          "height": 1024,
+          "bytes": 227697
+        }
+      ]
+    },
+    {
+      "id": "login-botanical",
+      "source": {
+        "path": "assets/auth-brand/v1/sources/login-botanical.png",
+        "sha256": "0392853fc76aac07b3a02032a9f6c8832ab681a2a6a00179a631d512921f5f42",
+        "mime": "image/png",
+        "width": 1536,
+        "height": 1024,
+        "bytes": 1889933,
+        "provenance": "Original artwork generated with OpenAI ImageGen in this project design session.",
+        "useRights": "Generated specifically for YK Web Generator and approved by the project owner for product use.",
+        "metadataPolicy": "The approved caBX C2PA provenance chunk is intentionally preserved in the versioned PNG source; textual and EXIF metadata chunks are rejected."
+      },
+      "metadataPolicy": "Responsive derivatives are fully re-encoded. JPEG APP1, APP2, APP13 and WebP EXIF, XMP, ICC metadata are rejected by verification.",
+      "focus": {
+        "x": 0.58,
+        "y": 0.48
+      },
+      "recommendedFormSide": "left",
+      "variants": [
+        {
+          "path": "/auth-brand/v1/login-botanical-640.webp",
+          "sha256": "7c79cbed17bce4bdc80649c5307e0f04f6e665ed047c9e9d8a6cfb4fd9adbbd8",
+          "mime": "image/webp",
+          "width": 640,
+          "height": 426,
+          "bytes": 15328
+        },
+        {
+          "path": "/auth-brand/v1/login-botanical-640.jpg",
+          "sha256": "1b330539eeaab4ee1ca3dfa816955037d30fadc0b4ad2b5339a918291b34f588",
+          "mime": "image/jpeg",
+          "width": 640,
+          "height": 426,
+          "bytes": 52027
+        },
+        {
+          "path": "/auth-brand/v1/login-botanical-1024.webp",
+          "sha256": "323e64e371c7583148bad59a6f485fc711b3f23d7bd83762f084d2c8cec66f60",
+          "mime": "image/webp",
+          "width": 1024,
+          "height": 682,
+          "bytes": 32394
+        },
+        {
+          "path": "/auth-brand/v1/login-botanical-1024.jpg",
+          "sha256": "14422ac6ef82088912aa30f97aa4cb643199e9940f65f3260cc1ff8a4838fbc4",
+          "mime": "image/jpeg",
+          "width": 1024,
+          "height": 682,
+          "bytes": 119638
+        },
+        {
+          "path": "/auth-brand/v1/login-botanical-1536.webp",
+          "sha256": "c673ccedf85c056de4a2b00abadf5e5795806c702db6bff48706c2da5b2eb23c",
+          "mime": "image/webp",
+          "width": 1536,
+          "height": 1024,
+          "bytes": 74242
+        },
+        {
+          "path": "/auth-brand/v1/login-botanical-1536.jpg",
+          "sha256": "5916ff480fdb9aea7b235c99a4ebf27b88be98fa5a384d5e1c5669c1544bfa2f",
+          "mime": "image/jpeg",
+          "width": 1536,
+          "height": 1024,
+          "bytes": 272713
+        }
+      ]
+    }
+  ]
+}

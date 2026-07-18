@@ -5,9 +5,9 @@ import {
   type RouteLocationNormalized,
   type RouteRecordRaw,
 } from 'vue-router'
-import { defineComponent, h } from 'vue'
 import RoutedWorkspaceView from '../views/RoutedWorkspaceView.vue'
 import ThemeComponentPreviewView from '../views/ThemeComponentPreviewView.vue'
+import LoginView from '../features/auth/views/LoginView.vue'
 import { appRouteMeta, routePathForView } from './routes'
 import { authSession } from '../features/auth/session'
 import {
@@ -16,19 +16,11 @@ import {
   type RouteAuthSource,
 } from '../features/auth/routes'
 
-const LoginPlaceholder = defineComponent({
-  name: 'LoginPlaceholder',
-  setup: () => () => h('main', {
-    class: 'standalone-page auth-login-placeholder',
-    'aria-live': 'polite',
-  }, '登录页面正在加载…'),
-})
-
 const routes = [
   {
     path: '/login',
     name: 'login',
-    component: LoginPlaceholder,
+    component: LoginView,
     meta: { standalone: true },
   },
   {

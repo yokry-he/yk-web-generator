@@ -16,7 +16,7 @@ import TableActionGroup, {
 } from "../../components/TableActionGroup.vue";
 import { useApi } from "../../composables/useApi";
 import { useAuthSession } from '../auth/session'
-import { formatMessage, languages, messages, setI18nLanguage } from "../../i18n";
+import { formatMessage, isLanguageId, languages, messages, readLanguagePreference, setI18nLanguage } from "../../i18n";
 import {
   appRouteMeta,
   isViewId,
@@ -112,7 +112,7 @@ export function useWorkspace() {
   const activeTheme = useLocalStorage<ThemeId>("yk-generator-theme", "mist");
   const activeLanguage = useLocalStorage<LanguageId>(
     "yk-generator-language",
-    "zh-CN"
+    readLanguagePreference(typeof window === "undefined" ? undefined : window.localStorage)
   );
   const customThemes = useLocalStorage<ThemeOption[]>(
     "yk-generator-custom-themes",
@@ -1143,8 +1143,11 @@ export function useWorkspace() {
   });
 
   watchEffect(() => {
+    if (!isLanguageId(activeLanguage.value)) {
+      activeLanguage.value = "zh-CN";
+      return;
+    }
     setI18nLanguage(activeLanguage.value);
-    document.documentElement.lang = activeLanguageOption.value.htmlLang;
   });
 
   watchEffect(() => {

@@ -1,4 +1,4 @@
-import type { AuthSessionResponse } from './types'
+import type { AuthSessionResponse, PasswordLoginInput, PublicAuthConfig } from './types'
 
 export const LEGACY_AUTH_STORAGE_KEY = 'yk-platform-token'
 
@@ -52,6 +52,18 @@ function isPublicSession(value: unknown): value is AuthSessionResponse {
     typeof value.csrfToken === 'string' && value.csrfToken !== ''
 }
 
+function isPublicAuthConfig(value: unknown): value is PublicAuthConfig {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['providers', 'session']) ||
+    !isRecord(value.providers) || !isRecord(value.session)) return false
+  const providers = value.providers
+  const session = value.session
+  if (!hasOnlyKeys(providers, ['password', 'email', 'sms', 'google', 'github']) ||
+    !hasOnlyKeys(session, ['cookie', 'csrfHeader'])) return false
+  return ['password', 'email', 'sms', 'google', 'github'].every((provider) =>
+    typeof providers[provider] === 'boolean'
+  ) && session.cookie === true && session.csrfHeader === 'X-CSRF-Token'
+}
+
 async function decodeError(response: Response): Promise<AuthApiError> {
   const body = await response.json().catch(() => undefined)
   let error: Record<string, unknown> | undefined
@@ -75,6 +87,34 @@ async function decodeSession(response: Response): Promise<AuthSessionResponse> {
     throw new AuthApiError(response.status, 'invalid_session_response', 'Authentication returned an invalid session.')
   }
   return body
+}
+
+export async function fetchAuthConfig(fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<PublicAuthConfig> {
+  const response = await fetcher('/api/auth/config', {
+    method: 'GET',
+    credentials: 'include',
+    signal,
+  })
+  if (!response.ok) throw await decodeError(response)
+  const body = await response.json().catch(() => undefined)
+  if (!isPublicAuthConfig(body)) {
+    throw new AuthApiError(response.status, 'invalid_auth_config_response', 'Authentication configuration is invalid.')
+  }
+  return body
+}
+
+export async function passwordLogin(
+  input: PasswordLoginInput,
+  fetcher: Fetcher = fetch,
+  signal?: AbortSignal,
+): Promise<AuthSessionResponse> {
+  return decodeSession(await fetcher('/api/login', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ contact: input.contact, password: input.password }),
+    signal,
+  }))
 }
 
 export async function fetchPublicSession(fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<AuthSessionResponse> {

@@ -1,7 +1,7 @@
 import { createApp } from "vue";
 import { createVuetify } from "vuetify";
 import App from "./App.vue";
-import { i18n } from "./i18n";
+import { bootstrapI18nLanguage, i18n } from "./i18n";
 import { router } from "./router";
 import { authSession } from './features/auth/session'
 import "./styles.css";
@@ -9,6 +9,8 @@ import "./naive-ui-cus.css";
 
 const app = createApp(App);
 const vuetify = createVuetify();
+
+bootstrapI18nLanguage(window.localStorage, document);
 
 app.use(vuetify);
 app.use(i18n);
