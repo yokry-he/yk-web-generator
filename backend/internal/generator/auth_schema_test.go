@@ -113,6 +113,38 @@ func TestAuthenticationMigrationDefinesRequiredSchemaContracts(t *testing.T) {
 	}
 }
 
+func TestAuthenticationMigrationExistingTableColumnOrderMatchesDDL(t *testing.T) {
+	migration := AuthenticationMigration()
+	for tableName, want := range map[string][]string{
+		"yk_users": {
+			"id", "email", "normalized_email", "normalized_phone", "display_name", "role_id", "password_hash",
+			"password_hash_algorithm", "password_hash_parameters_json", "password_changed_at", "email_verified_at", "phone_verified_at",
+			"status", "last_login_at", "created_at", "updated_at",
+		},
+		"yk_sessions": {
+			"id", "user_id", "token_hash", "csrf_hash", "status", "expires_at", "absolute_expires_at", "rotated_from_session_id",
+			"rotated_at", "revoked_at", "revocation_reason", "client_ip_hash", "user_agent_summary", "device_id_hash", "last_seen_at", "created_at",
+		},
+		"yk_media_assets": {
+			"id", "owner_id", "purpose", "visibility", "kind", "mime_type", "byte_size", "storage_provider", "object_key", "sha256",
+			"derivative_of_asset_id", "derivative_variant", "derivative_metadata_json", "safety_scan_status", "metadata_sanitized_at",
+			"width", "height", "metadata_json", "status", "created_at", "updated_at",
+		},
+	} {
+		table := authenticationTestTable(t, migration.Tables, tableName)
+		got := make([]string, 0, len(table.Columns))
+		for _, column := range table.Columns {
+			got = append(got, column.Name)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("table %s column order=%v want=%v", tableName, got, want)
+		}
+	}
+	if migration.UpChecksum != "aa4b0945710813032448aab42fb4754c1d85a0f2d4ca3ca0d7be8336c02a36ac" {
+		t.Fatalf("005 UpSQL checksum changed while correcting schema metadata: %s", migration.UpChecksum)
+	}
+}
+
 func TestAuthenticationMigrationDownOwnsOnly005Structures(t *testing.T) {
 	downSQL := AuthenticationMigration().DownSQL
 	for _, fragment := range []string{

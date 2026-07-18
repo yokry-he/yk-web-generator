@@ -72,6 +72,13 @@ type SchemaTable struct {
 	Checks       []SchemaCheck      `json:"checks"`
 }
 
+// SchemaTablePrimaryIndex 返回 SchemaTable 渲染器与校验器共同采用的主键约定。
+// SchemaTable 尚未把主键作为可变元数据暴露：所有受管表必须定义 id，并统一渲染
+// PRIMARY(id)。其他包需要判断索引覆盖时必须读取本函数，不能另行硬编码该约定。
+func SchemaTablePrimaryIndex() SchemaIndex {
+	return SchemaIndex{Name: "PRIMARY", Columns: []string{"id"}, Unique: true}
+}
+
 // EffectiveSchemaTableTextDefaults 返回渲染与 information_schema 验收共同使用的表级
 // charset/collation。空字段仅为旧测试或调用方保留兼容默认；正式迁移 metadata 会显式填充。
 func EffectiveSchemaTableTextDefaults(table SchemaTable) (string, string) {
@@ -118,7 +125,8 @@ func RenderCreateTable(table SchemaTable) (string, error) {
 		definitions = append(definitions, definition)
 	}
 
-	definitions = append(definitions, "  PRIMARY KEY (id)")
+	primary := SchemaTablePrimaryIndex()
+	definitions = append(definitions, "  PRIMARY KEY ("+strings.Join(primary.Columns, ", ")+")")
 	for _, index := range table.Indexes {
 		prefix := "  KEY "
 		if index.Unique {
@@ -182,8 +190,11 @@ func validateSchemaTable(table SchemaTable) error {
 		}
 		columnDefinitions[column.Name] = column
 	}
-	if _, exists := columnDefinitions["id"]; !exists {
-		return fmt.Errorf("schema table %q must define the conventional id primary key", table.Name)
+	primary := SchemaTablePrimaryIndex()
+	for _, column := range primary.Columns {
+		if _, exists := columnDefinitions[column]; !exists {
+			return fmt.Errorf("schema table %q must define the conventional %s primary key", table.Name, strings.Join(primary.Columns, ", "))
+		}
 	}
 
 	indexNames := make(map[string]struct{}, len(table.Indexes))

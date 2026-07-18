@@ -63,45 +63,57 @@ func recoverySchemaPlan(ctx context.Context, conn migrationConnection, catalog [
 		if !ok {
 			return nil, fmt.Errorf("%w: recovery requires migration %s", ErrInvalidMigrationCatalog, version)
 		}
-		for _, table := range migration.schemaTables {
-			previous, existed := previousTableDefinition(catalog, version, table.Name)
-			if !existed {
-				state, stateErr := recoveryExactTableState(version, table, actual)
-				if stateErr != nil {
-					return nil, stateErr
-				}
-				states = append(states, MigrationRecoveryObject{Version: version, Kind: "table", Table: table.Name, Name: table.Name, State: state})
-				continue
+		versionStates, stateErr := migrationRecoveryObjectStates(catalog, migration, actual)
+		if stateErr != nil {
+			return nil, stateErr
+		}
+		states = append(states, versionStates...)
+	}
+	return states, nil
+}
+
+// migrationRecoveryObjectStates 对单个 migration 自上一版本新增的 owned
+// table/column/index/FK/CHECK 做同一套精确指纹判断。RecoveryPlan 与 Up 的
+// partial-adoption preflight 必须共享这里，避免两条恢复路径接受不同 schema。
+func migrationRecoveryObjectStates(catalog []Migration, migration Migration, actual map[string]*inspectedTable) ([]MigrationRecoveryObject, error) {
+	states := make([]MigrationRecoveryObject, 0)
+	for _, table := range migration.schemaTables {
+		previous, existed := previousTableDefinition(catalog, migration.Version, table.Name)
+		if !existed {
+			state, err := recoveryExactTableState(migration.Version, table, actual)
+			if err != nil {
+				return nil, err
 			}
-			addedColumns := addedSchemaColumns(previous.Columns, table.Columns)
-			for _, column := range addedColumns {
-				state, stateErr := recoveryColumnState(version, table, column, actual)
-				if stateErr != nil {
-					return nil, stateErr
-				}
-				states = append(states, MigrationRecoveryObject{Version: version, Kind: "column", Table: table.Name, Name: column.Name, State: state})
+			states = append(states, MigrationRecoveryObject{Version: migration.Version, Kind: "table", Table: table.Name, Name: table.Name, State: state})
+			continue
+		}
+		for _, column := range addedSchemaColumns(previous.Columns, table.Columns) {
+			state, err := recoveryColumnState(migration.Version, table, column, actual)
+			if err != nil {
+				return nil, err
 			}
-			for _, index := range addedSchemaIndexes(previous.Indexes, table.Indexes) {
-				state, stateErr := recoveryIndexState(version, table, index, actual)
-				if stateErr != nil {
-					return nil, stateErr
-				}
-				states = append(states, MigrationRecoveryObject{Version: version, Kind: "index", Table: table.Name, Name: index.Name, State: state})
+			states = append(states, MigrationRecoveryObject{Version: migration.Version, Kind: "column", Table: table.Name, Name: column.Name, State: state})
+		}
+		for _, index := range addedSchemaIndexes(previous.Indexes, table.Indexes) {
+			state, err := recoveryIndexState(migration.Version, table, index, actual)
+			if err != nil {
+				return nil, err
 			}
-			for _, foreignKey := range addedSchemaForeignKeys(previous.ForeignKeys, table.ForeignKeys) {
-				state, stateErr := recoveryForeignKeyState(version, table, foreignKey, actual)
-				if stateErr != nil {
-					return nil, stateErr
-				}
-				states = append(states, MigrationRecoveryObject{Version: version, Kind: "foreign_key", Table: table.Name, Name: foreignKey.Name, State: state})
+			states = append(states, MigrationRecoveryObject{Version: migration.Version, Kind: "index", Table: table.Name, Name: index.Name, State: state})
+		}
+		for _, foreignKey := range addedSchemaForeignKeys(previous.ForeignKeys, table.ForeignKeys) {
+			state, err := recoveryForeignKeyState(migration.Version, table, foreignKey, actual)
+			if err != nil {
+				return nil, err
 			}
-			for _, check := range addedSchemaChecks(previous.Checks, table.Checks) {
-				state, stateErr := recoveryCheckState(version, table, check, actual)
-				if stateErr != nil {
-					return nil, stateErr
-				}
-				states = append(states, MigrationRecoveryObject{Version: version, Kind: "check", Table: table.Name, Name: check.Name, State: state})
+			states = append(states, MigrationRecoveryObject{Version: migration.Version, Kind: "foreign_key", Table: table.Name, Name: foreignKey.Name, State: state})
+		}
+		for _, check := range addedSchemaChecks(previous.Checks, table.Checks) {
+			state, err := recoveryCheckState(migration.Version, table, check, actual)
+			if err != nil {
+				return nil, err
 			}
+			states = append(states, MigrationRecoveryObject{Version: migration.Version, Kind: "check", Table: table.Name, Name: check.Name, State: state})
 		}
 	}
 	return states, nil
@@ -179,10 +191,12 @@ func recoveryExactTableState(version string, required generator.SchemaTable, act
 			return "", schemaMismatch(version, required.Name, "column "+column.Name+" ordinal", "ordinal position differs")
 		}
 	}
-	if len(got.indexes) != len(required.Indexes)+1 || len(got.foreignKeys) != len(required.ForeignKeys) || len(got.checks) != len(required.Checks) {
+	requiredWithImplicitIndexes := required
+	requiredWithImplicitIndexes.Indexes = requiredIndexesIncludingImplicitForeignKeys(required)
+	if len(got.indexes) != len(requiredWithImplicitIndexes.Indexes)+1 || len(got.foreignKeys) != len(required.ForeignKeys) || len(got.checks) != len(required.Checks) {
 		return "", schemaMismatch(version, required.Name, "constraints", "exact index, foreign key, or CHECK set differs")
 	}
-	if err := compareMigrationSchema(version, []generator.SchemaTable{required}, actual); err != nil {
+	if err := compareMigrationSchema(version, []generator.SchemaTable{requiredWithImplicitIndexes}, actual); err != nil {
 		return "", err
 	}
 	for _, column := range required.Columns {

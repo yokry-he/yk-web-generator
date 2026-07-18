@@ -318,7 +318,9 @@ func TestMigrationRunnerRejects001ConstraintMismatchBeforeAdoption(t *testing.T)
 
 func TestMigrationRunnerVerifies002AfterDDLBeforeLedger(t *testing.T) {
 	steps := commonUpSteps(nil, baselineColumnRows())
-	steps = append(steps, insertStep("001"), execStep(DefaultMigrations()[1].UpSQL))
+	steps = append(steps, insertStep("001"))
+	steps = append(steps, missingMigrationSchemaSteps(DefaultMigrations()[1])...)
+	steps = append(steps, execStep(DefaultMigrations()[1].UpSQL))
 	verify := schemaVerificationSteps(DefaultMigrations()[1].schemaTables)
 	verify[1].rows = [][]driver.Value{{"yk_media_assets", "InnoDB", "utf8mb4_0900_ai_ci", "BASE TABLE", "Media assets."}}
 	verify[2].rows = [][]driver.Value{{"yk_media_assets", "id", "varchar(64)", "NO", nil, "", "", "utf8mb4", "utf8mb4_0900_ai_ci", int64(1), "Stable asset identifier."}}
@@ -611,9 +613,21 @@ func commonUpSteps(ledgerRows, columns [][]driver.Value) []dbStep {
 }
 
 func successfulMigrationSteps(migration Migration) []dbStep {
-	steps := []dbStep{execStep(migration.UpSQL)}
+	steps := make([]dbStep, 0)
+	if migration.Version != "001" {
+		steps = append(steps, missingMigrationSchemaSteps(migration)...)
+	}
+	steps = append(steps, execStep(migration.UpSQL))
 	steps = append(steps, schemaVerificationSteps(migration.schemaTables)...)
 	return append(steps, insertStep(migration.Version))
+}
+
+func missingMigrationSchemaSteps(migration Migration) []dbStep {
+	inspection := schemaVerificationSteps(migration.schemaTables)
+	for index := 1; index < len(inspection); index++ {
+		inspection[index].rows = nil
+	}
+	return inspection
 }
 
 func baselineColumnRows() [][]driver.Value {

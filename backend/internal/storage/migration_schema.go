@@ -62,6 +62,7 @@ func verifyMigrationSchema(ctx context.Context, conn migrationConnection, versio
 
 func compareMigrationSchema(version string, required []generator.SchemaTable, actual map[string]*inspectedTable) error {
 	for _, table := range required {
+		table.Indexes = requiredIndexesIncludingImplicitForeignKeys(table)
 		got, ok := actual[table.Name]
 		if !ok {
 			return schemaMismatch(version, table.Name, "table", "required table is missing")
@@ -127,6 +128,42 @@ func compareMigrationSchema(version string, required []generator.SchemaTable, ac
 		}
 	}
 	return nil
+}
+
+// requiredIndexesIncludingImplicitForeignKeys models MySQL's automatic child
+// index for a required FK whose columns are not already the leftmost prefix of
+// PRIMARY/required indexes. MySQL names this generated index after the named
+// constraint. Verification, adoption and exact recovery all consume this same
+// augmented contract and still validate columns, visibility and BTREE semantics.
+func requiredIndexesIncludingImplicitForeignKeys(table generator.SchemaTable) []generator.SchemaIndex {
+	indexes := append([]generator.SchemaIndex(nil), table.Indexes...)
+	for _, foreignKey := range table.ForeignKeys {
+		if schemaForeignKeyHasSupportingIndex(table, foreignKey) {
+			continue
+		}
+		indexes = append(indexes, generator.SchemaIndex{Name: foreignKey.Name, Columns: append([]string(nil), foreignKey.Columns...)})
+	}
+	return indexes
+}
+
+func schemaForeignKeyHasSupportingIndex(table generator.SchemaTable, foreignKey generator.SchemaForeignKey) bool {
+	indexes := append([]generator.SchemaIndex{generator.SchemaTablePrimaryIndex()}, table.Indexes...)
+	for _, index := range indexes {
+		if len(index.Columns) < len(foreignKey.Columns) {
+			continue
+		}
+		matches := true
+		for position, column := range foreignKey.Columns {
+			if index.Columns[position] != column {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			return true
+		}
+	}
+	return false
 }
 
 func assetSchemaTables() []generator.SchemaTable {
@@ -336,7 +373,7 @@ func isCharacterColumnSQLType(sqlType string) bool {
 }
 
 func compareIndexes(version string, table generator.SchemaTable, actual map[string]inspectedIndex) error {
-	required := append([]generator.SchemaIndex{{Name: "PRIMARY", Columns: []string{"id"}, Unique: true}}, table.Indexes...)
+	required := append([]generator.SchemaIndex{generator.SchemaTablePrimaryIndex()}, table.Indexes...)
 	for _, index := range required {
 		got, ok := actual[index.Name]
 		if !ok || got.unique != index.Unique || len(got.parts) != len(index.Columns) {

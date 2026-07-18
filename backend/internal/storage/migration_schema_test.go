@@ -120,6 +120,42 @@ func TestVerifyMigrationSchemaNormalizesMySQLGeneratedExpressionRendering(t *tes
 	fake.assertDone(t)
 }
 
+func TestVerifyMigrationSchemaUsesMySQLImplicitForeignKeyIndexContract(t *testing.T) {
+	tables := generator.AuthenticationMigration().Tables
+	steps := schemaVerificationSteps(tables)
+	found := false
+	for _, row := range steps[3].rows {
+		if row[0] == "yk_auth_brand_configs" && row[1] == "fk_auth_brand_configs_creator" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("real MySQL implicit FK index fixture missing")
+	}
+
+	t.Run("canonical_mysql_rendering", func(t *testing.T) {
+		fake := &scriptedDB{steps: schemaVerificationSteps(tables)}
+		if err := verifyMigrationSchema(context.Background(), fake, "005", tables); err != nil {
+			t.Fatalf("canonical MySQL implicit FK index rejected: %v", err)
+		}
+		fake.assertDone(t)
+	})
+
+	t.Run("missing_implicit_fk_index", func(t *testing.T) {
+		missing := schemaVerificationSteps(tables)
+		missing[3].rows = removeRows(missing[3].rows, func(row []driver.Value) bool {
+			return row[0] == "yk_auth_brand_configs" && row[1] == "fk_auth_brand_configs_creator"
+		})
+		fake := &scriptedDB{steps: missing}
+		err := verifyMigrationSchema(context.Background(), fake, "005", tables)
+		if !errors.Is(err, ErrMigrationSchemaMismatch) || !strings.Contains(err.Error(), "index fk_auth_brand_configs_creator") {
+			t.Fatalf("missing implicit FK index error=%v", err)
+		}
+		fake.assertDone(t)
+	})
+}
+
 func TestGeneratedExpressionTokenComparisonSafelyNormalizesMySQLRendering(t *testing.T) {
 	for _, test := range []struct {
 		name, metadata, mysql string
@@ -178,6 +214,24 @@ func TestGeneratedExpressionTokenComparisonSafelyNormalizesMySQLRendering(t *tes
 			metadata:  "CASE WHEN status = 'published' 1 ELSE 0 END",
 			mysql:     "CASE WHEN status = 'published' 1 ELSE 0 END",
 			wantError: true,
+		},
+		{
+			name:      "nested_control_keyword_fails_closed",
+			metadata:  "CASE WHEN (a THEN b) THEN 1 ELSE 0 END",
+			mysql:     "CASE WHEN (a THEN b) THEN 1 ELSE 0 END",
+			wantError: true,
+		},
+		{
+			name:     "quoted_control_identifier_is_data",
+			metadata: "CASE WHEN `then` = 1 THEN 1 ELSE 0 END",
+			mysql:    "case when (`then` = 1) then 1 else 0 end",
+			equal:    true,
+		},
+		{
+			name:     "control_keyword_string_is_data",
+			metadata: "CASE WHEN label = 'THEN' THEN 1 ELSE 0 END",
+			mysql:    "case when (`label` = _utf8mb4'THEN') then 1 else 0 end",
+			equal:    true,
 		},
 		{
 			name:      "comment_payload_is_rejected",
@@ -457,6 +511,14 @@ func schemaVerificationSteps(tables []generator.SchemaTable) []dbStep {
 			}
 			for i, column := range index.Columns {
 				indexRows = append(indexRows, []driver.Value{table.Name, index.Name, nonUnique, int64(i + 1), column, nil, nil, "A", "BTREE", "YES"})
+			}
+		}
+		for _, foreignKey := range table.ForeignKeys {
+			if schemaForeignKeyHasSupportingIndex(table, foreignKey) {
+				continue
+			}
+			for sequence, column := range foreignKey.Columns {
+				indexRows = append(indexRows, []driver.Value{table.Name, foreignKey.Name, int64(1), int64(sequence + 1), column, nil, nil, "A", "BTREE", "YES"})
 			}
 		}
 		for _, fk := range table.ForeignKeys {

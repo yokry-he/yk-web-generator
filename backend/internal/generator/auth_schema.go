@@ -36,9 +36,11 @@ func AuthenticationMigration() MigrationDefinition {
 // 已有表保留旧列、索引和检查约束，仅在 contract 中叠加 005 所有的增量对象。
 func authenticationSchemaTables() []SchemaTable {
 	users := authenticationBaselineTable("yk_users")
-	users.Columns = append(users.Columns,
+	users.Columns = insertSchemaColumnsAfter(users.Columns, "email",
 		SchemaColumn{Name: "normalized_email", SQLType: "VARCHAR(254)", Nullable: true, Comment: "规范化登录邮箱；由认证服务按稳定规则写入，NULL 表示旧账号尚未回填，禁止保存未经规范化的别名。"},
 		SchemaColumn{Name: "normalized_phone", SQLType: "VARCHAR(32)", Nullable: true, Comment: "E.164 规范化登录手机号；NULL 表示未绑定或旧账号尚未回填，不保存短信验证码明文。"},
+	)
+	users.Columns = insertSchemaColumnsAfter(users.Columns, "password_hash",
 		SchemaColumn{Name: "password_hash_algorithm", SQLType: "VARCHAR(32)", Nullable: true, Comment: "password_hash 使用的自适应哈希算法稳定编码；NULL 兼容 001 旧账号，认证成功后可渐进升级。"},
 		SchemaColumn{Name: "password_hash_parameters_json", SQLType: "JSON", Nullable: true, Comment: "密码哈希成本、版本和盐值编码策略的非敏感 JSON 元数据；不得保存密码、验证码或可逆密钥。"},
 		SchemaColumn{Name: "password_changed_at", SQLType: "DATETIME(6)", Nullable: true, Comment: "密码最近成功设置或升级的 UTC 时间；NULL 表示旧账号时间未知或账号没有密码身份。"},
@@ -51,8 +53,10 @@ func authenticationSchemaTables() []SchemaTable {
 	)
 
 	sessions := authenticationBaselineTable("yk_sessions")
-	sessions.Columns = append(sessions.Columns,
+	sessions.Columns = insertSchemaColumnsAfter(sessions.Columns, "token_hash",
 		SchemaColumn{Name: "csrf_hash", SQLType: "CHAR(64)", Nullable: true, Comment: "短时 CSRF secret 的 SHA-256 小写十六进制摘要；浏览器只接收原始 secret，数据库不保存明文。"},
+	)
+	sessions.Columns = insertSchemaColumnsAfter(sessions.Columns, "expires_at",
 		SchemaColumn{Name: "absolute_expires_at", SQLType: "DATETIME(6)", Nullable: true, Comment: "会话不可续期越过的绝对 UTC 过期时间；NULL 仅兼容 001 旧会话，新认证会话必须写入。"},
 		SchemaColumn{Name: "rotated_from_session_id", SQLType: "VARCHAR(64)", Nullable: true, Comment: "轮换来源会话 ID 的审计摘要引用；不建立自外键，以便过期清理后继续保留轮换诊断信息。"},
 		SchemaColumn{Name: "rotated_at", SQLType: "DATETIME(6)", Nullable: true, Comment: "当前会话完成令牌轮换的 UTC 时间；NULL 表示尚未轮换或属于旧会话。"},
@@ -75,9 +79,11 @@ func authenticationSchemaTables() []SchemaTable {
 	media := mediaAssetsTable()
 	media.CharacterSet = DefaultSchemaCharacterSet
 	media.Collation = DefaultSchemaCollation
-	media.Columns = append(media.Columns,
+	media.Columns = insertSchemaColumnsAfter(media.Columns, "owner_id",
 		SchemaColumn{Name: "purpose", SQLType: "VARCHAR(32)", Nullable: true, Comment: "005 引入的受控资产用途；auth_brand 表示登录品牌资产，NULL 明确保留 002 Builder 资产既有语义。"},
 		SchemaColumn{Name: "visibility", SQLType: "VARCHAR(32)", Nullable: true, Comment: "认证品牌交付可见性，仅允许 private 或 public；NULL 保留现有 Builder 资产访问语义且不得被公开处理器放行。"},
+	)
+	media.Columns = insertSchemaColumnsAfter(media.Columns, "sha256",
 		SchemaColumn{Name: "derivative_of_asset_id", SQLType: "VARCHAR(64)", Nullable: true, Comment: "响应式衍生图对应的原始媒体资产 ID；NULL 表示原始对象或旧 Builder 资产，删除安全由品牌引用检查协调。"},
 		SchemaColumn{Name: "derivative_variant", SQLType: "VARCHAR(64)", Nullable: true, Comment: "衍生图稳定规格编码，例如 desktop-1600-webp；仅 derivative_of_asset_id 非空时使用。"},
 		SchemaColumn{Name: "derivative_metadata_json", SQLType: "JSON", Nullable: true, Comment: "衍生图宽度、像素密度、编码器版本和裁切策略 JSON；不得保存对象存储凭据或临时签名 URL。"},
@@ -110,6 +116,23 @@ func authenticationSchemaTables() []SchemaTable {
 		tables[index].Collation = DefaultSchemaCollation
 	}
 	return tables
+}
+
+// insertSchemaColumnsAfter 让 final schema metadata 与不可变 ALTER ... AFTER
+// 契约保持同一列顺序。anchor 属于受版本控制的静态定义；缺失时立即 panic，避免把错误
+// ordinal 静默带入 information_schema 验收与恢复接管判断。
+func insertSchemaColumnsAfter(columns []SchemaColumn, anchor string, additions ...SchemaColumn) []SchemaColumn {
+	for index, column := range columns {
+		if column.Name != anchor {
+			continue
+		}
+		result := make([]SchemaColumn, 0, len(columns)+len(additions))
+		result = append(result, columns[:index+1]...)
+		result = append(result, additions...)
+		result = append(result, columns[index+1:]...)
+		return result
+	}
+	panic("authentication migration column anchor is missing: " + anchor)
 }
 
 func authenticationBaselineTable(name string) SchemaTable {

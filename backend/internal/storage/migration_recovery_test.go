@@ -138,6 +138,14 @@ func TestRecoverySchemaPlanRejectsEveryCanonicalMetadataClass(t *testing.T) {
 			row := recoveryEditIndexRow(t, steps, "yk_sessions", "idx_auth_sessions_user_revoked", 1)
 			row[4], row[5] = nil, "LOWER(user_id)"
 		}},
+		{"implicit_fk_index_missing", func(steps []dbStep) {
+			steps[3].rows = removeRows(steps[3].rows, func(row []driver.Value) bool {
+				return row[0] == "yk_auth_brand_configs" && row[1] == "fk_auth_brand_configs_creator"
+			})
+		}},
+		{"implicit_fk_index_visibility", func(steps []dbStep) {
+			recoveryEditIndexRow(t, steps, "yk_auth_brand_configs", "fk_auth_brand_configs_creator", 1)[9] = "NO"
+		}},
 		{"foreign_key_action", func(steps []dbStep) {
 			recoveryEditForeignKeyRow(t, steps, "yk_auth_identities", "fk_auth_identities_user")[7] = "SET NULL"
 		}},

@@ -30,12 +30,13 @@ var (
 // Migration 是 runner 使用的规范迁移内容。Checksum 必须等于 UpSQL 原始字节的 SHA-256；
 // DownSQL 的摘要在写入台账时单独计算，使升级和回滚都能检测发布后脚本漂移。
 type Migration struct {
-	Version      string
-	Name         string
-	Checksum     string
-	UpSQL        string
-	DownSQL      string
-	schemaTables []generator.SchemaTable
+	Version            string
+	Name               string
+	Checksum           string
+	UpSQL              string
+	DownSQL            string
+	schemaTables       []generator.SchemaTable
+	schemaAdoptionSafe bool
 }
 
 // MigrationStatus 是 status 命令与运维接口共享的稳定状态结构。
@@ -109,10 +110,10 @@ func DefaultMigrations() []Migration {
 	authentication := generator.AuthenticationMigration()
 	return []Migration{
 		{Version: baseline.Version, Name: "private_asset_model", Checksum: checksum(baseline.SQL), UpSQL: baseline.SQL, DownSQL: "", schemaTables: assetSchemaTables()},
-		{Version: builder.Version, Name: builder.Name, Checksum: builder.UpChecksum, UpSQL: builder.UpSQL, DownSQL: builder.DownSQL, schemaTables: builder.Tables},
-		{Version: creationReceipts.Version, Name: creationReceipts.Name, Checksum: creationReceipts.UpChecksum, UpSQL: creationReceipts.UpSQL, DownSQL: creationReceipts.DownSQL, schemaTables: creationReceipts.Tables},
+		{Version: builder.Version, Name: builder.Name, Checksum: builder.UpChecksum, UpSQL: builder.UpSQL, DownSQL: builder.DownSQL, schemaTables: builder.Tables, schemaAdoptionSafe: true},
+		{Version: creationReceipts.Version, Name: creationReceipts.Name, Checksum: creationReceipts.UpChecksum, UpSQL: creationReceipts.UpSQL, DownSQL: creationReceipts.DownSQL, schemaTables: creationReceipts.Tables, schemaAdoptionSafe: true},
 		{Version: packageVersions.Version, Name: packageVersions.Name, Checksum: packageVersions.UpChecksum, UpSQL: packageVersions.UpSQL, DownSQL: packageVersions.DownSQL, schemaTables: packageVersions.Tables},
-		{Version: authentication.Version, Name: authentication.Name, Checksum: authentication.UpChecksum, UpSQL: authentication.UpSQL, DownSQL: authentication.DownSQL, schemaTables: authentication.Tables},
+		{Version: authentication.Version, Name: authentication.Name, Checksum: authentication.UpChecksum, UpSQL: authentication.UpSQL, DownSQL: authentication.DownSQL, schemaTables: authentication.Tables, schemaAdoptionSafe: true},
 	}
 }
 
@@ -225,8 +226,22 @@ func (r *MigrationRunner) Up(ctx context.Context, target string) error {
 				}
 				continue
 			}
-			if err := executeUp(ctx, conn, r.clock(), migration); err != nil {
-				return err
+			presence, inspectErr := inspectPendingMigrationSchema(ctx, conn, catalog, migration)
+			if inspectErr != nil {
+				return inspectErr
+			}
+			switch presence {
+			case pendingMigrationSchemaMissing:
+				if err := executeUp(ctx, conn, r.clock(), migration); err != nil {
+					return err
+				}
+			case pendingMigrationSchemaOwned:
+				if !migration.schemaAdoptionSafe {
+					return fmt.Errorf("migration %s schema is complete but its data side effects cannot be proven; use the documented migration recovery procedure: %w", migration.Version, ErrMigrationSchemaMismatch)
+				}
+				if err := insertLedger(ctx, conn, r.clock(), migration, 0); err != nil {
+					return fmt.Errorf("adopt fully applied migration %s: %w", migration.Version, err)
+				}
 			}
 		}
 		return nil
@@ -291,6 +306,9 @@ func (r *MigrationRunner) validCatalog() ([]Migration, error) {
 		}
 		if migration.Checksum != checksum(migration.UpSQL) {
 			return nil, fmt.Errorf("%w: migration %s checksum does not match UpSQL", ErrInvalidMigrationCatalog, migration.Version)
+		}
+		if migration.schemaAdoptionSafe && (!schemaAdoptionVersionAllowed(migration.Version) || !schemaAdoptionSQLIsDDLOnly(migration.UpSQL) || len(migration.schemaTables) == 0) {
+			return nil, fmt.Errorf("%w: migration %s schema adoption is enabled for SQL with data side effects or no schema contract", ErrInvalidMigrationCatalog, migration.Version)
 		}
 		if i > 0 && catalog[i-1].Version >= migration.Version {
 			return nil, fmt.Errorf("%w: versions must be unique and strictly increasing near %s", ErrInvalidMigrationCatalog, migration.Version)
@@ -426,6 +444,51 @@ func inspectBaseline(ctx context.Context, conn migrationConnection, migration Mi
 		return false, fmt.Errorf("%w: %v", ErrBaselineSchemaIncomplete, err)
 	}
 	return true, nil
+}
+
+type pendingMigrationSchemaState uint8
+
+const (
+	pendingMigrationSchemaMissing pendingMigrationSchemaState = iota
+	pendingMigrationSchemaOwned
+)
+
+// inspectPendingMigrationSchema 在执行非 001 UpSQL 前只读检查该版本 owned
+// objects。全缺失才允许正常执行；全存在且逐项 canonical 才可能补 ledger；混合状态
+// 一律在 DDL/DML 前拒绝，避免重放非幂等 ALTER 进一步扩大部分提交。
+func inspectPendingMigrationSchema(ctx context.Context, conn migrationConnection, catalog []Migration, migration Migration) (pendingMigrationSchemaState, error) {
+	if len(migration.schemaTables) == 0 {
+		return pendingMigrationSchemaMissing, nil
+	}
+	actual, err := inspectMigrationSchema(ctx, conn, migration.schemaTables)
+	if err != nil {
+		return 0, fmt.Errorf("inspect pending migration %s schema: %w", migration.Version, err)
+	}
+	states, err := migrationRecoveryObjectStates(catalog, migration, actual)
+	if err != nil {
+		return 0, err
+	}
+	owned, missing := 0, 0
+	for _, state := range states {
+		switch state.State {
+		case MigrationRecoveryObjectOwned:
+			owned++
+		case MigrationRecoveryObjectMissing:
+			missing++
+		default:
+			return 0, fmt.Errorf("%w: migration %s returned an invalid schema object state", ErrMigrationSchemaMismatch, migration.Version)
+		}
+	}
+	if owned > 0 && missing > 0 {
+		return 0, fmt.Errorf("migration %s has mixed owned and missing schema objects; do not replay UpSQL, inspect recovery-plan and use the documented migration recovery procedure: %w", migration.Version, ErrMigrationSchemaMismatch)
+	}
+	if owned == 0 {
+		return pendingMigrationSchemaMissing, nil
+	}
+	if err := compareMigrationSchema(migration.Version, migration.schemaTables, actual); err != nil {
+		return 0, err
+	}
+	return pendingMigrationSchemaOwned, nil
 }
 
 func executeUp(ctx context.Context, conn migrationConnection, now func() time.Time, migration Migration) error {

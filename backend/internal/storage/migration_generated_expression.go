@@ -181,7 +181,7 @@ func findGeneratedCASEBoundary(tokens []migrationSQLToken, start int, keyword st
 			if depth == 0 && token.value == keyword {
 				return index, nil
 			}
-			if depth == 0 && generatedCASEControlKeyword(token.value) {
+			if generatedCASEControlKeyword(token.value) {
 				return 0, fmt.Errorf("expected %s before %s in searched CASE", keyword, token.value)
 			}
 		}
@@ -211,8 +211,8 @@ func findGeneratedCASEResultBoundary(tokens []migrationSQLToken, start int) (int
 			if depth == 0 && (token.value == "when" || token.value == "else" || token.value == "end") {
 				return index, nil
 			}
-			if depth == 0 && token.value == "then" {
-				return 0, fmt.Errorf("unexpected THEN in searched CASE result")
+			if generatedCASEControlKeyword(token.value) {
+				return 0, fmt.Errorf("unexpected %s in searched CASE result", token.value)
 			}
 		}
 	}

@@ -1217,6 +1217,27 @@ func TestRenderCreateTableRejectsInvalidDefinitions(t *testing.T) {
 	}
 }
 
+func TestSchemaTablePrimaryIndexMatchesRenderedAndValidatedConvention(t *testing.T) {
+	table := validExplicitSchemaTable()
+	primary := SchemaTablePrimaryIndex()
+	if primary.Name != "PRIMARY" || !primary.Unique || !reflect.DeepEqual(primary.Columns, []string{"id"}) {
+		t.Fatalf("primary index contract=%#v", primary)
+	}
+
+	sql, err := RenderCreateTable(table)
+	if err != nil {
+		t.Fatalf("render table: %v", err)
+	}
+	if !strings.Contains(sql, "PRIMARY KEY ("+strings.Join(primary.Columns, ", ")+")") {
+		t.Fatalf("rendered SQL does not use primary index contract %#v:\n%s", primary, sql)
+	}
+
+	table.Columns = table.Columns[1:]
+	if _, err := RenderCreateTable(table); err == nil || !strings.Contains(err.Error(), primary.Columns[0]+" primary key") {
+		t.Fatalf("missing conventional primary column error=%v", err)
+	}
+}
+
 func validExplicitSchemaTable() SchemaTable {
 	return SchemaTable{
 		Name:         "child",
