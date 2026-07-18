@@ -357,11 +357,24 @@ verify_recovery_base_boundary() {
   [[ "${tables}" == "25" && "${ledger_present}" == "2" ]] || { echo "recovery could not prove the migration 003 source boundary" >&2; return 1; }
 }
 
+verify_001_schema_boundary() {
+  local ledger tables columns indexes checks
+  migrate verify --to 001 || return 1
+  ledger="$(mysql_query "/* phase=recovery_001_ledger */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version IN ('002','003','004','005');")" || return 1
+  tables="$(mysql_query "/* phase=recovery_001_owned_tables */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('yk_builder_documents','yk_builder_pages','yk_builder_command_receipts','yk_builder_versions','yk_builder_templates','yk_builder_template_versions','yk_media_assets','yk_builder_asset_references','yk_builder_creation_receipts','yk_auth_identities','yk_auth_challenges','yk_auth_brand_configs','yk_auth_brand_asset_references');")" || return 1
+  columns="$(mysql_query "/* phase=recovery_001_owned_columns */ SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND ((table_name IN ('yk_builder_documents','yk_builder_templates','yk_builder_template_versions') AND column_name='template_package_version') OR (table_name='yk_users' AND column_name IN ('normalized_email','normalized_phone','password_hash_algorithm','password_hash_parameters_json','password_changed_at','email_verified_at','phone_verified_at')) OR (table_name='yk_sessions' AND column_name IN ('csrf_hash','absolute_expires_at','rotated_from_session_id','rotated_at','revoked_at','revocation_reason','client_ip_hash','user_agent_summary','device_id_hash')));")" || return 1
+  indexes="$(mysql_query "/* phase=recovery_001_owned_indexes */ SELECT COUNT(DISTINCT CONCAT(table_name, '/', index_name)) FROM information_schema.statistics WHERE table_schema=DATABASE() AND ((table_name='yk_sessions' AND index_name IN ('idx_auth_sessions_rotated_from','idx_auth_sessions_user_revoked','idx_auth_sessions_absolute_expiry')) OR (table_name='yk_users' AND index_name IN ('uq_users_normalized_phone','uq_users_normalized_email')));")" || return 1
+  checks="$(mysql_query "/* phase=recovery_001_owned_checks */ SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND table_name='yk_sessions' AND constraint_name='chk_auth_sessions_absolute_expiry';")" || return 1
+  [[ "${ledger}" == "0" && "${tables}" == "0" && "${columns}" == "0" && "${indexes}" == "0" && "${checks}" == "0" ]] || { echo "recovery could not prove the migration 001 schema boundary" >&2; return 1; }
+}
+
 RECOVERY_LEDGER_005=""
 RECOVERY_LEDGER_004=""
+RECOVERY_SOURCE_BOUNDARY=""
 
 validate_recovery_phase_a() {
-  local key state
+  local key state lower_ledger_count
+  RECOVERY_SOURCE_BOUNDARY=""
   load_recovery_plan || return 1
   RECOVERY_LEDGER_005="$(mysql_query "/* phase=recovery_005_ledger_before */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version='005';")" || return 1
   RECOVERY_LEDGER_004="$(mysql_query "/* phase=recovery_004_ledger_before */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version='004';")" || return 1
@@ -369,6 +382,7 @@ validate_recovery_phase_a() {
   if [[ "${RECOVERY_LEDGER_005}" == "1" ]]; then
     [[ "${RECOVERY_LEDGER_004}" == "1" ]] || { echo "recovery found migration 005 without migration 004" >&2; return 1; }
     verify_004_schema_boundary || return 1
+    RECOVERY_SOURCE_BOUNDARY="partial"
   else
     while IFS= read -r key; do
       [[ "${key}" == 005\|* ]] || continue
@@ -379,14 +393,32 @@ validate_recovery_phase_a() {
   fi
   if [[ "${RECOVERY_LEDGER_004}" == "1" ]]; then
     verify_recovery_base_boundary || return 1
+    RECOVERY_SOURCE_BOUNDARY="partial"
   else
     while IFS= read -r key; do
       [[ "${key}" == 004\|* ]] || continue
       state="$(recovery_plan_state "${key}")"
       [[ "${state}" == "missing" ]] || { echo "recovery found 004 object without its ledger row: ${key}" >&2; return 1; }
     done < <(expected_recovery_plan_keys)
-    verify_003_schema_boundary higher_ledger_after 0 || return 1
+    if [[ "${RECOVERY_LEDGER_005}" == "0" ]]; then
+      lower_ledger_count="$(mysql_query "/* phase=recovery_lower_ledger_count */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version IN ('002','003');")" || return 1
+      case "${lower_ledger_count}" in
+        0)
+          verify_001_schema_boundary || return 1
+          RECOVERY_SOURCE_BOUNDARY="001"
+          ;;
+        2)
+          verify_003_schema_boundary higher_ledger_after 0 || return 1
+          RECOVERY_SOURCE_BOUNDARY="003"
+          ;;
+        *)
+          echo "recovery found a mixed migration 001/003 boundary" >&2
+          return 1
+          ;;
+      esac
+    fi
   fi
+  [[ -n "${RECOVERY_SOURCE_BOUNDARY}" ]] || { echo "recovery could not classify the source boundary" >&2; return 1; }
 }
 
 # Migration 004 uses three independent ALTER statements, so its DownSQL can
@@ -418,6 +450,13 @@ complete_latest_recovery() {
   [[ "${auth_metadata_rows}" =~ ^[0-9]+$ && "${auth_metadata_rows}" == "0" ]] || { echo "recovery found authentication metadata in remaining 005-owned columns" >&2; return 1; }
 
   validate_recovery_phase_a || return 1
+  if [[ "${RECOVERY_SOURCE_BOUNDARY}" == "001" ]]; then
+    echo "Migration 001 boundary verified; restoring latest migration 005 directly..." >&2
+    migrate up --to 005 || return 1
+    migrate verify --to 005 || return 1
+    migrate status || return 1
+    return 0
+  fi
   complete_interrupted_005_down || return 1
   complete_interrupted_004_down || return 1
   echo "Completing migrations 003 and 002 down in version order before recovery..." >&2

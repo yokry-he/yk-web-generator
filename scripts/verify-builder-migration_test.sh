@@ -42,6 +42,12 @@ assert_sequence() {
   done
 }
 
+assert_occurrence_count() {
+  local file="$1" expected_count="$2" token="$3" actual_count
+  actual_count="$(grep -Fc -- "${token}" "${file}" || true)"
+  [[ "${actual_count}" == "${expected_count}" ]] || fail "${file} contains ${actual_count} occurrences of ${token}, want ${expected_count}"
+}
+
 assert_no_recovery_mutation() {
   local file="$1"
   assert_not_contains "${file}" 'DROP TABLE `yk_auth_'
@@ -120,7 +126,7 @@ if [[ " $* " == *" recovery-plan "* ]]; then
   )
   for record in "${records[@]}"; do
     state=owned
-    if [[ "${VERIFY_SCENARIO:-success}" == "recovery_at_003" || -s "${VERIFY_STATE_FILE}" ]]; then
+    if [[ "${VERIFY_SCENARIO:-success}" == "recovery_at_003" || "${VERIFY_SCENARIO:-success}" == "recovery_clean_001" || "${VERIFY_SCENARIO:-success}" == "recovery_mixed_boundary" || -s "${VERIFY_STATE_FILE}" ]]; then
       state=missing
     elif [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_005" && ( "${record}" == *'yk_media_assets|'* || "${record}" == *'yk_sessions|device_id_hash' || "${record}" == *'yk_users|phone_verified_at' ) ]]; then
       state=missing
@@ -142,7 +148,7 @@ if [[ " $* " == *" down --to 001 "* ]]; then
     echo "canonical 004 down retried an already-missing column" >&2
     exit 45
   fi
-  printf 'down\n' >"${VERIFY_STATE_FILE}"
+  printf '001\n' >"${VERIFY_STATE_FILE}"
 fi
 exit 0
 FAKE_GO
@@ -284,7 +290,7 @@ if [[ "${arguments}" == *"phase=recovery_column_exists_"* ]]; then
   printf '0\n'
   exit 0
 fi
-if [[ "${arguments}" == *"phase=recovery_table_exists_yk_builder_documents"* ]]; then
+if [[ "${arguments}" == *"phase=recovery_table_exists_yk_builder_documents"* && "$(cat "${VERIFY_STATE_FILE}" 2>/dev/null || true)" != "001" && "${VERIFY_SCENARIO:-success}" != "recovery_clean_001" && "${VERIFY_SCENARIO:-success}" != "recovery_mixed_boundary" ]]; then
   printf '1\n'
   exit 0
 fi
@@ -293,7 +299,7 @@ if [[ "${arguments}" == *"phase=recovery_table_exists_"* ]]; then
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_005_ledger_before"* ]]; then
-  if [[ -s "${VERIFY_STATE_FILE}" || "${VERIFY_SCENARIO:-success}" == "recovery_partial_004" || "${VERIFY_SCENARIO:-success}" == "recovery_unowned_004" || "${VERIFY_SCENARIO:-success}" == "recovery_last_unowned_004" || "${VERIFY_SCENARIO:-success}" == "recovery_at_003" ]]; then
+  if [[ -s "${VERIFY_STATE_FILE}" || "${VERIFY_SCENARIO:-success}" == "recovery_partial_004" || "${VERIFY_SCENARIO:-success}" == "recovery_unowned_004" || "${VERIFY_SCENARIO:-success}" == "recovery_last_unowned_004" || "${VERIFY_SCENARIO:-success}" == "recovery_at_003" || "${VERIFY_SCENARIO:-success}" == "recovery_clean_001" || "${VERIFY_SCENARIO:-success}" == "recovery_mixed_boundary" ]]; then
     printf '0\n'
   else
     printf '1\n'
@@ -343,7 +349,7 @@ if [[ "${arguments}" == *"phase=recovery_005_ledger_after"* ]]; then
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_004_ledger_before"* ]]; then
-  if [[ -s "${VERIFY_STATE_FILE}" || "${VERIFY_SCENARIO:-success}" == "recovery_at_003" ]]; then
+  if [[ -s "${VERIFY_STATE_FILE}" || "${VERIFY_SCENARIO:-success}" == "recovery_at_003" || "${VERIFY_SCENARIO:-success}" == "recovery_clean_001" || "${VERIFY_SCENARIO:-success}" == "recovery_mixed_boundary" ]]; then
     printf '0\n'
   else
     printf '1\n'
@@ -367,7 +373,11 @@ if [[ "${arguments}" == *"phase=recovery_004_post_columns"* ]]; then
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_003_boundary_tables"* ]]; then
-  printf '25\n'
+  if [[ "$(cat "${VERIFY_STATE_FILE}" 2>/dev/null || true)" == "001" || "${VERIFY_SCENARIO:-success}" == "recovery_clean_001" || "${VERIFY_SCENARIO:-success}" == "recovery_mixed_boundary" ]]; then
+    printf '0\n'
+  else
+    printf '25\n'
+  fi
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_003_boundary_columns"* ]]; then
@@ -375,7 +385,27 @@ if [[ "${arguments}" == *"phase=recovery_003_boundary_columns"* ]]; then
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_003_boundary_ledger_present"* ]]; then
-  printf '2\n'
+  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_mixed_boundary" ]]; then
+    printf '1\n'
+  elif [[ "$(cat "${VERIFY_STATE_FILE}" 2>/dev/null || true)" == "001" || "${VERIFY_SCENARIO:-success}" == "recovery_clean_001" ]]; then
+    printf '0\n'
+  else
+    printf '2\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_lower_ledger_count"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_mixed_boundary" ]]; then
+    printf '1\n'
+  elif [[ "$(cat "${VERIFY_STATE_FILE}" 2>/dev/null || true)" == "001" || "${VERIFY_SCENARIO:-success}" == "recovery_clean_001" ]]; then
+    printf '0\n'
+  else
+    printf '2\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_001_ledger"* || "${arguments}" == *"phase=recovery_001_owned_tables"* || "${arguments}" == *"phase=recovery_001_owned_columns"* || "${arguments}" == *"phase=recovery_001_owned_indexes"* || "${arguments}" == *"phase=recovery_001_owned_checks"* ]]; then
+  printf '0\n'
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_003_boundary_higher_ledger_before"* ]]; then
@@ -570,9 +600,14 @@ assert_sequence "${CASE_EVENTS}" \
   "phase=after_down_schema" \
   "phase=writer_connections_recovery" \
   "phase=foreign_rows_recovery" \
-  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
-  "phase=recovery_ledger" \
-  "go confirm= run ./backend/cmd/migrate up --to 005"
+  "go confirm= run ./backend/cmd/migrate recovery-plan" \
+  "phase=recovery_lower_ledger_count" \
+  "go confirm= run ./backend/cmd/migrate verify --to 001" \
+  "go confirm= run ./backend/cmd/migrate up --to 005" \
+  "go confirm= run ./backend/cmd/migrate verify --to 005" \
+  "go confirm= run ./backend/cmd/migrate status"
+assert_occurrence_count "${CASE_EVENTS}" 1 "go confirm=005 run ./backend/cmd/migrate down --to 001"
+assert_no_recovery_mutation "${CASE_EVENTS}"
 
 run_case api_running 1
 [[ "${CASE_STATUS}" -ne 0 ]] || fail "api-running gate unexpectedly succeeded"
@@ -664,6 +699,54 @@ set -e
 [[ "${RECOVERY_STATUS}" -ne 0 ]] || fail "recovery with authentication business rows unexpectedly succeeded"
 assert_contains "${RECOVERY_OUTPUT}" "non-synthetic authentication or Builder rows"
 assert_contains "${RECOVERY_EVENTS}" "phase=recovery_table_exists_yk_auth_identities"
+assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
+
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+printf '001\n' >"${RECOVERY_STATE}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery_clean_001" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-latest >"${RECOVERY_OUTPUT}" 2>&1
+RECOVERY_STATUS=$?
+set -e
+[[ "${RECOVERY_STATUS}" -eq 0 ]] || fail "clean 001 recovery exited ${RECOVERY_STATUS}: $(cat "${RECOVERY_OUTPUT}")"
+assert_sequence "${RECOVERY_EVENTS}" \
+  "go confirm= run ./backend/cmd/migrate recovery-plan" \
+  "phase=recovery_lower_ledger_count" \
+  "go confirm= run ./backend/cmd/migrate verify --to 001" \
+  "phase=recovery_001_ledger" \
+  "phase=recovery_001_owned_tables" \
+  "phase=recovery_001_owned_columns" \
+  "phase=recovery_001_owned_indexes" \
+  "phase=recovery_001_owned_checks" \
+  "go confirm= run ./backend/cmd/migrate up --to 005" \
+  "go confirm= run ./backend/cmd/migrate verify --to 005" \
+  "go confirm= run ./backend/cmd/migrate status"
+assert_no_recovery_mutation "${RECOVERY_EVENTS}"
+assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
+
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery_mixed_boundary" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-latest >"${RECOVERY_OUTPUT}" 2>&1
+RECOVERY_STATUS=$?
+set -e
+[[ "${RECOVERY_STATUS}" -ne 0 ]] || fail "mixed recovery boundary unexpectedly succeeded"
+assert_contains "${RECOVERY_OUTPUT}" "mixed migration 001/003 boundary"
+assert_contains "${RECOVERY_EVENTS}" "phase=recovery_lower_ledger_count"
+assert_no_recovery_mutation "${RECOVERY_EVENTS}"
 assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
 
 : >"${RECOVERY_OUTPUT}"
