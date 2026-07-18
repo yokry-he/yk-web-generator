@@ -371,6 +371,60 @@ INSERT INTO yk_builder_template_versions (id,template_id,version_number,schema_v
 		assertLegacyPackageVersions(t, ctx, db)
 	})
 
+	t.Run("005_verifies_and_adopts_complete_mysql_schema", func(t *testing.T) {
+		reset(t)
+		runner := &MigrationRunner{DB: db, Migrations: DefaultMigrations()}
+		if err := runner.Up(ctx, "001"); err != nil {
+			t.Fatalf("prepare isolated 001 schema: %v", err)
+		}
+		if err := runner.Up(ctx, "005"); err != nil {
+			t.Fatalf("upgrade isolated 001 schema through 005: %v", err)
+		}
+		if err := runner.Verify(ctx, "005"); err != nil {
+			t.Fatalf("verify clean MySQL 8.4 005 schema: %v", err)
+		}
+		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002", "003", "004", "005"})
+		authentication := DefaultMigrations()[4]
+		assertMigrationColumnOrdinals(t, ctx, db, database, authentication)
+		assertAuthenticationImplicitForeignKeyIndex(t, ctx, db, database)
+
+		if _, err := db.ExecContext(ctx, "DELETE FROM yk_schema_migrations WHERE version = '005'"); err != nil {
+			t.Fatalf("remove only isolated 005 ledger row: %v", err)
+		}
+		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002", "003", "004"})
+		if err := runner.Up(ctx, "005"); err != nil {
+			t.Fatalf("adopt complete MySQL 8.4 005 schema: %v", err)
+		}
+		var executionMS int64
+		if err := db.QueryRowContext(ctx, "SELECT execution_ms FROM yk_schema_migrations WHERE version = '005'").Scan(&executionMS); err != nil {
+			t.Fatalf("read adopted isolated 005 ledger row: %v", err)
+		}
+		if executionMS != 0 {
+			t.Fatalf("adopted isolated 005 execution_ms=%d want=0", executionMS)
+		}
+		if err := runner.Verify(ctx, "005"); err != nil {
+			t.Fatalf("verify adopted MySQL 8.4 005 schema: %v", err)
+		}
+		assertMigrationColumnOrdinals(t, ctx, db, database, authentication)
+		assertAuthenticationImplicitForeignKeyIndex(t, ctx, db, database)
+	})
+
+	t.Run("004_complete_schema_refuses_data_side_effect_adoption", func(t *testing.T) {
+		reset(t)
+		runner := &MigrationRunner{DB: db, Migrations: DefaultMigrations()}
+		if err := runner.Up(ctx, "004"); err != nil {
+			t.Fatalf("prepare complete isolated 004 schema: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, "DELETE FROM yk_schema_migrations WHERE version = '004'"); err != nil {
+			t.Fatalf("remove only isolated 004 ledger row: %v", err)
+		}
+		err := runner.Up(ctx, "004")
+		if !errors.Is(err, ErrMigrationSchemaMismatch) || !strings.Contains(err.Error(), "data side effects") {
+			t.Fatalf("complete 004 schema adoption error=%v", err)
+		}
+		assertMigrationLedgerVersions(t, ctx, db, []string{"001", "002", "003"})
+	})
+
 	for _, malformed := range []struct {
 		name, alter string
 	}{
@@ -597,6 +651,34 @@ func assertPackageVersionColumnCount(t *testing.T, ctx context.Context, db *sql.
 	}
 	if got != want {
 		t.Fatalf("package version column count=%d want=%d", got, want)
+	}
+}
+
+func assertMigrationColumnOrdinals(t *testing.T, ctx context.Context, db *sql.DB, database string, migration Migration) {
+	t.Helper()
+	for _, table := range migration.schemaTables {
+		for position, column := range table.Columns {
+			var got int
+			if err := db.QueryRowContext(ctx, `SELECT ordinal_position FROM information_schema.columns WHERE table_schema=? AND table_name=? AND column_name=?`, database, table.Name, column.Name).Scan(&got); err != nil {
+				t.Fatalf("read %s.%s ordinal: %v", table.Name, column.Name, err)
+			}
+			if want := position + 1; got != want {
+				t.Fatalf("%s.%s ordinal=%d want=%d", table.Name, column.Name, got, want)
+			}
+		}
+	}
+}
+
+func assertAuthenticationImplicitForeignKeyIndex(t *testing.T, ctx context.Context, db *sql.DB, database string) {
+	t.Helper()
+	var column, collation, indexType, visible string
+	var nonUnique, sequence int
+	err := db.QueryRowContext(ctx, `SELECT non_unique,seq_in_index,column_name,collation,index_type,is_visible FROM information_schema.statistics WHERE table_schema=? AND table_name='yk_auth_brand_configs' AND index_name='fk_auth_brand_configs_creator'`, database).Scan(&nonUnique, &sequence, &column, &collation, &indexType, &visible)
+	if err != nil {
+		t.Fatalf("read MySQL implicit authentication FK index: %v", err)
+	}
+	if nonUnique != 1 || sequence != 1 || column != "created_by" || !strings.EqualFold(collation, "A") || !strings.EqualFold(indexType, "BTREE") || !strings.EqualFold(visible, "YES") {
+		t.Fatalf("implicit authentication FK index metadata nonUnique=%d sequence=%d column=%q collation=%q type=%q visible=%q", nonUnique, sequence, column, collation, indexType, visible)
 	}
 }
 
