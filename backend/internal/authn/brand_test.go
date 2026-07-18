@@ -7,6 +7,8 @@ import (
 	"testing"
 )
 
+var _ func(*BrandConfig, BrandConfig, BrandConfig) BrandConfig = ResolveEffectiveBrand
+
 func TestValidateBrandConfigAcceptsSafeCompleteConfig(t *testing.T) {
 	t.Parallel()
 
@@ -193,20 +195,25 @@ func TestResolveEffectiveBrandUsesWholeValidCandidatePrecedence(t *testing.T) {
 	env.Title = "Environment"
 	builtIn := cloneBrandFixture(published)
 	builtIn.Title = "Built in"
+	for name, candidate := range map[string]BrandConfig{"published": published, "environment": env, "built-in": builtIn} {
+		if err := ValidateBrandConfig(candidate, assets); err != nil {
+			t.Fatalf("%s fixture must be validated before resolution: %v", name, err)
+		}
+	}
 
-	if got := ResolveEffectiveBrand(&published, env, builtIn, assets); got.Title != "Published" {
+	if got := ResolveEffectiveBrand(&published, env, builtIn); got.Title != "Published" {
 		t.Fatalf("published precedence title = %q", got.Title)
 	}
 
 	invalidPublished := cloneBrandFixture(published)
 	invalidPublished.Title = " invalid "
-	if got := ResolveEffectiveBrand(&invalidPublished, env, builtIn, assets); got.Title != "Environment" {
+	if got := ResolveEffectiveBrand(&invalidPublished, env, builtIn); got.Title != "Environment" {
 		t.Fatalf("invalid published fallback title = %q", got.Title)
 	}
 
 	invalidEnv := cloneBrandFixture(env)
-	invalidEnv.Assets[BrandAssetSlotBackground] = "missing"
-	if got := ResolveEffectiveBrand(&invalidPublished, invalidEnv, builtIn, assets); got.Title != "Built in" {
+	invalidEnv.FormSide = "center"
+	if got := ResolveEffectiveBrand(&invalidPublished, invalidEnv, builtIn); got.Title != "Built in" {
 		t.Fatalf("invalid environment fallback title = %q", got.Title)
 	}
 }
@@ -215,7 +222,7 @@ func TestResolveEffectiveBrandFallsBackToOwnedSafeDefault(t *testing.T) {
 	t.Parallel()
 
 	invalid := BrandConfig{}
-	got := ResolveEffectiveBrand(&invalid, invalid, invalid, nil)
+	got := ResolveEffectiveBrand(&invalid, invalid, invalid)
 	if err := ValidateBrandConfig(got, nil); err != nil {
 		t.Fatalf("hard-coded safe default is invalid: %v", err)
 	}
@@ -224,7 +231,7 @@ func TestResolveEffectiveBrandFallsBackToOwnedSafeDefault(t *testing.T) {
 	}
 
 	got.Assets[BrandAssetSlotLogo] = "caller-mutation"
-	again := ResolveEffectiveBrand(&invalid, invalid, invalid, nil)
+	again := ResolveEffectiveBrand(&invalid, invalid, invalid)
 	if _, exists := again.Assets[BrandAssetSlotLogo]; exists {
 		t.Fatal("safe default map escaped package ownership")
 	}
@@ -233,22 +240,18 @@ func TestResolveEffectiveBrandFallsBackToOwnedSafeDefault(t *testing.T) {
 func TestResolveEffectiveBrandDoesNotMutateOrAliasInputs(t *testing.T) {
 	t.Parallel()
 
-	published, assets := validBrandFixture()
+	published, _ := validBrandFixture()
 	env := cloneBrandFixture(published)
 	builtIn := cloneBrandFixture(published)
 	beforePublished := cloneBrandFixture(published)
 	beforeEnv := cloneBrandFixture(env)
 	beforeBuiltIn := cloneBrandFixture(builtIn)
-	beforeAssets := cloneAssetFixture(assets)
 
-	got := ResolveEffectiveBrand(&published, env, builtIn, assets)
+	got := ResolveEffectiveBrand(&published, env, builtIn)
 	got.Assets[BrandAssetSlotLogo] = "caller-mutation"
 
 	if !reflect.DeepEqual(published, beforePublished) || !reflect.DeepEqual(env, beforeEnv) || !reflect.DeepEqual(builtIn, beforeBuiltIn) {
 		t.Fatal("ResolveEffectiveBrand mutated an input candidate")
-	}
-	if !reflect.DeepEqual(assets, beforeAssets) {
-		t.Fatal("ResolveEffectiveBrand mutated the asset catalog")
 	}
 	if published.Assets[BrandAssetSlotLogo] == "caller-mutation" {
 		t.Fatal("ResolveEffectiveBrand returned an aliased assets map")

@@ -7,8 +7,6 @@ import (
 	"unicode/utf8"
 )
 
-const maxRedirectDecodeDepth = 16
-
 // SafeRedirect accepts only already-normalized, origin-relative absolute-path
 // references. It returns ok=false for an absent or rejected explicit target.
 // The fallback is independently checked and collapses to "/" when unsafe.
@@ -27,25 +25,18 @@ func validRedirectTarget(raw string) bool {
 	if raw == "" || !utf8.ValidString(raw) {
 		return false
 	}
-
-	candidate := raw
-	for depth := 0; depth < maxRedirectDecodeDepth; depth++ {
-		if !validRedirectLayer(candidate) {
-			return false
-		}
-		decoded, err := url.PathUnescape(candidate)
-		if err != nil {
-			return false
-		}
-		if decoded == candidate {
-			return true
-		}
-		candidate = decoded
+	if !validRedirectLayer(raw) {
+		return false
 	}
 
-	// Excessive nested encoding is unnecessary for a navigation target and can
-	// make different proxy/router decoding depths disagree. Fail closed.
-	return false
+	// Validate percent escapes exactly once. A decoded literal '%' is legal, but
+	// a remaining %XX escape would let a second proxy/router decode reinterpret
+	// separators, dot segments, controls, backslashes, or authentication routes.
+	decoded, err := url.PathUnescape(raw)
+	if err != nil || !utf8.ValidString(decoded) || containsRedirectForbiddenRune(decoded) {
+		return false
+	}
+	return !containsPercentEscape(decoded)
 }
 
 func validRedirectLayer(candidate string) bool {
@@ -76,6 +67,19 @@ func containsRedirectForbiddenRune(value string) bool {
 		}
 	}
 	return false
+}
+
+func containsPercentEscape(value string) bool {
+	for index := 0; index+2 < len(value); index++ {
+		if value[index] == '%' && isHexDigit(value[index+1]) && isHexDigit(value[index+2]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHexDigit(value byte) bool {
+	return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f') || (value >= 'A' && value <= 'F')
 }
 
 func hasDotPathSegment(path string) bool {

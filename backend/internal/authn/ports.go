@@ -19,6 +19,7 @@ type Repository interface {
 type RepositoryReader interface {
 	FindUserByID(context.Context, string) (User, error)
 	FindUserByNormalizedContact(context.Context, NormalizedContact) (User, error)
+	FindPasswordCredentialByNormalizedContact(context.Context, NormalizedContact) (PasswordCredential, error)
 	FindIdentity(context.Context, ProviderID, string) (Identity, error)
 	FindSessionByTokenHash(context.Context, string) (Session, error)
 	RoleForUser(context.Context, string) (RoleSnapshot, []PermissionSnapshot, error)
@@ -35,6 +36,7 @@ type RepositoryStore interface {
 	CreateIdentity(context.Context, Identity) error
 	UpdatePasswordHash(context.Context, string, string) error
 	CreateSession(context.Context, Session) error
+	FindSessionForUpdate(ctx context.Context, tokenHash string) (Session, error)
 	UpdateSession(context.Context, Session) error
 	RevokeUserSessions(context.Context, string, string, time.Time) error
 	CreateChallenge(context.Context, Challenge) error

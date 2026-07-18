@@ -81,6 +81,14 @@ type NormalizedContact struct {
 	Value string
 }
 
+// PasswordCredential is the internal lookup result for password verification.
+// The encoded persistence hash is available to PasswordHasher but cannot cross
+// an accidental JSON boundary; raw passwords never enter this record.
+type PasswordCredential struct {
+	User         User   `json:"user"`
+	PasswordHash string `json:"-"`
+}
+
 type UserStatus string
 
 const (

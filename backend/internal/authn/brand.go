@@ -163,6 +163,13 @@ type BrandConfig struct {
 // ValidateBrandConfig validates one self-contained candidate and its explicit
 // public asset catalog without mutating either input.
 func ValidateBrandConfig(config BrandConfig, assets map[string]BrandAsset) error {
+	if err := validateBrandConfigStructure(config); err != nil {
+		return err
+	}
+	return validateBrandAssetCatalog(config, assets)
+}
+
+func validateBrandConfigStructure(config BrandConfig) error {
 	if err := validateBrandText("productName", config.ProductName, 1, 80); err != nil {
 		return err
 	}
@@ -225,13 +232,21 @@ func ValidateBrandConfig(config BrandConfig, assets map[string]BrandAsset) error
 	}
 
 	for slot, assetID := range config.Assets {
-		expectedKind, validSlot := slot.expectedKind()
+		_, validSlot := slot.expectedKind()
 		if !validSlot {
 			return invalidBrand("asset reference uses an unsupported slot")
 		}
 		if !validBrandAssetID(assetID) {
 			return invalidBrand("asset reference has a malformed ID")
 		}
+	}
+
+	return nil
+}
+
+func validateBrandAssetCatalog(config BrandConfig, assets map[string]BrandAsset) error {
+	for slot, assetID := range config.Assets {
+		expectedKind, _ := slot.expectedKind()
 		asset, exists := assets[assetID]
 		if !exists {
 			return invalidBrand("asset reference is unknown")
@@ -257,15 +272,17 @@ func ValidateBrandConfig(config BrandConfig, assets map[string]BrandAsset) error
 }
 
 // ResolveEffectiveBrand returns the first whole valid candidate in published,
-// environment, built-in order. Every return value owns its assets map.
-func ResolveEffectiveBrand(published *BrandConfig, env, builtIn BrandConfig, assets map[string]BrandAsset) BrandConfig {
-	if published != nil && ValidateBrandConfig(*published, assets) == nil {
+// environment, built-in order. Callers must first use ValidateBrandConfig with
+// the correct asset catalog; this resolver repeats catalog-independent checks
+// defensively and every return value owns its assets map.
+func ResolveEffectiveBrand(published *BrandConfig, env, builtIn BrandConfig) BrandConfig {
+	if published != nil && validateBrandConfigStructure(*published) == nil {
 		return cloneBrandConfig(*published)
 	}
-	if ValidateBrandConfig(env, assets) == nil {
+	if validateBrandConfigStructure(env) == nil {
 		return cloneBrandConfig(env)
 	}
-	if ValidateBrandConfig(builtIn, assets) == nil {
+	if validateBrandConfigStructure(builtIn) == nil {
 		return cloneBrandConfig(builtIn)
 	}
 	return safeDefaultBrandConfig()
