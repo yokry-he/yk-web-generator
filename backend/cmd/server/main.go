@@ -331,7 +331,11 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 	if err != nil {
 		return closeOnError(err)
 	}
-	authHandler, err := NewAuthHTTP(authService, AuthHTTPConfig{AllowInsecureLoopback: strings.EqualFold(strings.TrimSpace(os.Getenv("AUTH_ALLOW_INSECURE_LOOPBACK")), "true"), PublicOrigin: strings.TrimSpace(os.Getenv("AUTH_PUBLIC_ORIGIN"))})
+	authHandler, err := NewAuthHTTP(authService, AuthHTTPConfig{
+		AllowInsecureLoopback: strings.EqualFold(strings.TrimSpace(os.Getenv("AUTH_ALLOW_INSECURE_LOOPBACK")), "true"),
+		PublicOrigin:          strings.TrimSpace(os.Getenv("AUTH_PUBLIC_ORIGIN")),
+		TrustedProxyCIDRs:     strings.TrimSpace(os.Getenv("AUTH_TRUSTED_PROXY_CIDRS")),
+	})
 	if err != nil {
 		return closeOnError(err)
 	}
@@ -415,7 +419,14 @@ func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, pers
 		mux.HandleFunc("POST /api/auth/login", handleAuthLogin)
 		mux.HandleFunc("GET /api/auth/me", handleAuthMe)
 		mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
-			if bearerToken(r) != "" {
+			hasBearer := bearerToken(r) != ""
+			cookie, cookieErr := r.Cookie(authSessionCookieName)
+			hasCookie := cookieErr == nil && cookie.Value != ""
+			if hasBearer && hasCookie {
+				writeError(w, http.StatusBadRequest, "mixed_authentication_credentials", "Use either the legacy Bearer session or the Cookie session, not both.")
+				return
+			}
+			if hasBearer {
 				handleAuthLogout(w, r)
 				return
 			}

@@ -148,15 +148,48 @@ func (l *authQueryLease) QueryContext(ctx context.Context, q string, args ...any
 	if err := l.enter(); err != nil {
 		return nil, err
 	}
-	defer l.leave()
-	return l.queryer.QueryContext(ctx, q, args...)
+	rows, err := l.queryer.QueryContext(ctx, q, args...)
+	if err != nil {
+		l.leave()
+		return nil, err
+	}
+	return &leasedAuthRows{authRows: rows, release: l.leave}, nil
 }
 func (l *authQueryLease) QueryRowContext(ctx context.Context, q string, args ...any) authRowScanner {
 	if err := l.enter(); err != nil {
 		return authErrorRow{err}
 	}
-	defer l.leave()
-	return l.queryer.QueryRowContext(ctx, q, args...)
+	return &leasedAuthRow{authRowScanner: l.queryer.QueryRowContext(ctx, q, args...), release: l.leave}
+}
+
+type leasedAuthRow struct {
+	authRowScanner
+	release func()
+	once    sync.Once
+}
+
+func (r *leasedAuthRow) Scan(dest ...any) error {
+	defer r.once.Do(r.release)
+	return r.authRowScanner.Scan(dest...)
+}
+
+type leasedAuthRows struct {
+	authRows
+	release func()
+	once    sync.Once
+}
+
+func (r *leasedAuthRows) Next() bool {
+	next := r.authRows.Next()
+	if !next {
+		r.once.Do(r.release)
+	}
+	return next
+}
+
+func (r *leasedAuthRows) Close() error {
+	defer r.once.Do(r.release)
+	return r.authRows.Close()
 }
 
 type authErrorRow struct{ err error }
@@ -184,18 +217,20 @@ func (q mysqlAuthTransaction) QueryRowContext(ctx context.Context, query string,
 type mysqlAuthReader struct{ queryer authSQLQueryer }
 
 var authQueries = map[string]string{
-	"find_user_id":        `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE id = ?`,
-	"find_user_email":     `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE normalized_email = ? OR (normalized_email IS NULL AND LOWER(email) COLLATE utf8mb4_0900_ai_ci = LOWER(?) COLLATE utf8mb4_0900_ai_ci) ORDER BY (normalized_email IS NULL) ASC LIMIT 1`,
-	"find_user_phone":     `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE normalized_phone = ?`,
-	"find_password_email": `SELECT id, display_name, status, created_at, updated_at, password_hash FROM yk_users WHERE normalized_email = ? OR (normalized_email IS NULL AND LOWER(email) COLLATE utf8mb4_0900_ai_ci = LOWER(?) COLLATE utf8mb4_0900_ai_ci) ORDER BY (normalized_email IS NULL) ASC LIMIT 1`,
-	"find_password_phone": `SELECT id, display_name, status, created_at, updated_at, password_hash FROM yk_users WHERE normalized_phone = ?`,
-	"find_identity":       `SELECT id, user_id, provider, provider_subject, normalized_email, normalized_phone, verified, verified_at, profile_summary_json, created_at, updated_at FROM yk_auth_identities WHERE provider = ? AND provider_subject = ?`,
-	"find_session":        `SELECT id, user_id, token_hash, csrf_hash, status, created_at, last_seen_at, expires_at, absolute_expires_at, rotated_from_session_id, rotated_at, revoked_at, revocation_reason, client_ip_hash, device_id_hash, user_agent_summary FROM yk_sessions WHERE token_hash = ?`,
-	"session_lock":        `SELECT id, user_id, token_hash, csrf_hash, status, created_at, last_seen_at, expires_at, absolute_expires_at, rotated_from_session_id, rotated_at, revoked_at, revocation_reason, client_ip_hash, device_id_hash, user_agent_summary FROM yk_sessions WHERE token_hash = ? FOR UPDATE`,
-	"role":                `SELECT r.id, r.name, r.permission_codes_json FROM yk_users u JOIN yk_roles r ON r.id = u.role_id WHERE u.id = ?`,
-	"password_gate":       `SELECT password_hash, status FROM yk_users WHERE id = ? FOR UPDATE`,
-	"create_session":      `INSERT INTO yk_sessions (id, user_id, token_hash, csrf_hash, status, expires_at, absolute_expires_at, last_seen_at, created_at, rotated_from_session_id, rotated_at, revoked_at, revocation_reason, client_ip_hash, device_id_hash, user_agent_summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-	"challenge_lock":      `SELECT id, purpose, provider, target_digest, secret_hash, state_hash, pkce_verifier_hash, expected_redirect, max_attempts, attempts, expires_at, consumed_at, created_at FROM yk_auth_challenges WHERE id = ? FOR UPDATE`,
+	"find_user_id":               `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE id = ?`,
+	"find_user_email":            `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE normalized_email = ?`,
+	"find_user_email_legacy":     `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE normalized_email IS NULL AND LOWER(email) COLLATE utf8mb4_0900_ai_ci = LOWER(?) COLLATE utf8mb4_0900_ai_ci LIMIT 2`,
+	"find_user_phone":            `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE normalized_phone = ?`,
+	"find_password_email":        `SELECT id, display_name, status, created_at, updated_at, password_hash FROM yk_users WHERE normalized_email = ?`,
+	"find_password_email_legacy": `SELECT id, display_name, status, created_at, updated_at, password_hash FROM yk_users WHERE normalized_email IS NULL AND LOWER(email) COLLATE utf8mb4_0900_ai_ci = LOWER(?) COLLATE utf8mb4_0900_ai_ci LIMIT 2`,
+	"find_password_phone":        `SELECT id, display_name, status, created_at, updated_at, password_hash FROM yk_users WHERE normalized_phone = ?`,
+	"find_identity":              `SELECT id, user_id, provider, provider_subject, normalized_email, normalized_phone, verified, verified_at, profile_summary_json, created_at, updated_at FROM yk_auth_identities WHERE provider = ? AND provider_subject = ?`,
+	"find_session":               `SELECT id, user_id, token_hash, csrf_hash, status, created_at, last_seen_at, expires_at, absolute_expires_at, rotated_from_session_id, rotated_at, revoked_at, revocation_reason, client_ip_hash, device_id_hash, user_agent_summary FROM yk_sessions WHERE token_hash = ?`,
+	"session_lock":               `SELECT id, user_id, token_hash, csrf_hash, status, created_at, last_seen_at, expires_at, absolute_expires_at, rotated_from_session_id, rotated_at, revoked_at, revocation_reason, client_ip_hash, device_id_hash, user_agent_summary FROM yk_sessions WHERE token_hash = ? FOR UPDATE`,
+	"role":                       `SELECT r.id, r.name, r.permission_codes_json FROM yk_users u JOIN yk_roles r ON r.id = u.role_id WHERE u.id = ?`,
+	"password_gate":              `SELECT password_hash, status FROM yk_users WHERE id = ? FOR UPDATE`,
+	"create_session":             `INSERT INTO yk_sessions (id, user_id, token_hash, csrf_hash, status, expires_at, absolute_expires_at, last_seen_at, created_at, rotated_from_session_id, rotated_at, revoked_at, revocation_reason, client_ip_hash, device_id_hash, user_agent_summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	"challenge_lock":             `SELECT id, purpose, provider, target_digest, secret_hash, state_hash, pkce_verifier_hash, expected_redirect, max_attempts, attempts, expires_at, consumed_at, created_at FROM yk_auth_challenges WHERE id = ? FOR UPDATE`,
 }
 
 func authMySQLQueries() map[string]string {
@@ -211,22 +246,39 @@ func (r mysqlAuthReader) FindUserByID(ctx context.Context, id string) (authn.Use
 }
 
 func (r mysqlAuthReader) FindUserByNormalizedContact(ctx context.Context, contact authn.NormalizedContact) (authn.User, error) {
-	query, args, err := contactQuery(contact, authQueries["find_user_email"], authQueries["find_user_phone"])
-	if err != nil {
-		return authn.User{}, err
+	switch contact.Kind {
+	case authn.ContactEmail:
+		user, err := scanAuthUser(r.queryer.QueryRowContext(ctx, authQueries["find_user_email"], contact.Value))
+		if !errors.Is(err, authn.ErrNotFound) {
+			return user, err
+		}
+		return r.findLegacyUserByEmail(ctx, contact.Value)
+	case authn.ContactPhone:
+		return scanAuthUser(r.queryer.QueryRowContext(ctx, authQueries["find_user_phone"], contact.Value))
+	default:
+		return authn.User{}, authn.ErrInvalidCredentials
 	}
-	return scanAuthUser(r.queryer.QueryRowContext(ctx, query, args...))
 }
 
 func (r mysqlAuthReader) FindPasswordCredentialByNormalizedContact(ctx context.Context, contact authn.NormalizedContact) (authn.PasswordCredential, error) {
-	query, args, err := contactQuery(contact, authQueries["find_password_email"], authQueries["find_password_phone"])
-	if err != nil {
+	if contact.Kind == authn.ContactEmail {
+		credential, err := scanPasswordCredential(r.queryer.QueryRowContext(ctx, authQueries["find_password_email"], contact.Value))
+		if !errors.Is(err, authn.ErrNotFound) {
+			return credential, err
+		}
+		return r.findLegacyPasswordCredentialByEmail(ctx, contact.Value)
+	}
+	if contact.Kind != authn.ContactPhone {
 		return authn.PasswordCredential{}, authn.ErrInvalidCredentials
 	}
+	return scanPasswordCredential(r.queryer.QueryRowContext(ctx, authQueries["find_password_phone"], contact.Value))
+}
+
+func scanPasswordCredential(row authRowScanner) (authn.PasswordCredential, error) {
 	var user authn.User
 	var created, updated sql.NullTime
 	var hash sql.NullString
-	err = r.queryer.QueryRowContext(ctx, query, args...).Scan(&user.ID, &user.DisplayName, &user.Status, &created, &updated, &hash)
+	err := row.Scan(&user.ID, &user.DisplayName, &user.Status, &created, &updated, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return authn.PasswordCredential{}, authn.ErrNotFound
 	}
@@ -234,10 +286,76 @@ func (r mysqlAuthReader) FindPasswordCredentialByNormalizedContact(ctx context.C
 		return authn.PasswordCredential{}, authStorageError("find password credential", err)
 	}
 	user.CreatedAt, user.UpdatedAt = created.Time, updated.Time
+	if err := validateAuthUser(user); err != nil || !hash.Valid {
+		if err == nil {
+			err = errors.New("missing password hash")
+		}
+		return authn.PasswordCredential{}, authStorageError("validate password credential row", err)
+	}
 	if hash.String == disabledPasswordHash {
 		hash.String = ""
 	}
 	return authn.PasswordCredential{User: user, PasswordHash: hash.String}, nil
+}
+
+func (r mysqlAuthReader) findLegacyUserByEmail(ctx context.Context, email string) (authn.User, error) {
+	rows, err := r.queryer.QueryContext(ctx, authQueries["find_user_email_legacy"], email)
+	if err != nil {
+		return authn.User{}, authStorageError("find legacy user", err)
+	}
+	defer rows.Close()
+	var result authn.User
+	count := 0
+	for rows.Next() {
+		candidate, err := scanAuthUser(rows)
+		if err != nil {
+			return authn.User{}, err
+		}
+		count++
+		if count == 1 {
+			result = candidate
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return authn.User{}, authStorageError("iterate legacy users", err)
+	}
+	if count == 0 {
+		return authn.User{}, authn.ErrNotFound
+	}
+	if count > 1 {
+		return authn.User{}, authStorageError("find legacy user", errors.New("ambiguous legacy email"))
+	}
+	return result, nil
+}
+
+func (r mysqlAuthReader) findLegacyPasswordCredentialByEmail(ctx context.Context, email string) (authn.PasswordCredential, error) {
+	rows, err := r.queryer.QueryContext(ctx, authQueries["find_password_email_legacy"], email)
+	if err != nil {
+		return authn.PasswordCredential{}, authStorageError("find legacy password credential", err)
+	}
+	defer rows.Close()
+	var result authn.PasswordCredential
+	count := 0
+	for rows.Next() {
+		candidate, err := scanPasswordCredential(rows)
+		if err != nil {
+			return authn.PasswordCredential{}, err
+		}
+		count++
+		if count == 1 {
+			result = candidate
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return authn.PasswordCredential{}, authStorageError("iterate legacy password credentials", err)
+	}
+	if count == 0 {
+		return authn.PasswordCredential{}, authn.ErrNotFound
+	}
+	if count > 1 {
+		return authn.PasswordCredential{}, authStorageError("find legacy password credential", errors.New("ambiguous legacy email"))
+	}
+	return result, nil
 }
 
 func (r mysqlAuthReader) FindIdentity(ctx context.Context, provider authn.IdentityProvider, subject string) (authn.Identity, error) {
@@ -279,7 +397,7 @@ func (r mysqlAuthReader) FindIdentity(ctx context.Context, provider authn.Identi
 			identity.PhoneVerifiedAt = &value
 		}
 	}
-	if !identity.Provider.Valid() || identity.ID == "" || identity.UserID == "" || identity.ProviderSubject == "" || identity.CreatedAt.IsZero() || identity.UpdatedAt.IsZero() || verified != verifiedAt.Valid {
+	if !identity.Provider.Valid() || identity.ID == "" || identity.UserID == "" || identity.ProviderSubject == "" || identity.CreatedAt.IsZero() || identity.UpdatedAt.IsZero() || identity.UpdatedAt.Before(identity.CreatedAt) || verified != verifiedAt.Valid || (verifiedAt.Valid && (verifiedAt.Time.Before(identity.CreatedAt) || verifiedAt.Time.After(identity.UpdatedAt))) {
 		return authn.Identity{}, authStorageError("validate identity row", errors.New("corrupt identity row"))
 	}
 	return identity, nil
@@ -503,11 +621,23 @@ func scanAuthUser(row authRowScanner) (authn.User, error) {
 	}
 	user.CreatedAt = created.Time
 	user.UpdatedAt = updated.Time
-	if user.ID == "" || (user.Status != authn.UserStatusActive && user.Status != authn.UserStatusDisabled) || user.CreatedAt.IsZero() || user.UpdatedAt.IsZero() || user.UpdatedAt.Before(user.CreatedAt) {
+	if err := validateAuthUser(user); err != nil {
 		return authn.User{}, authStorageError("validate user row", errors.New("corrupt user row"))
 	}
 	return user, nil
 }
+
+func validateAuthUser(user authn.User) error {
+	if user.ID == "" || (user.Status != authn.UserStatusActive && user.Status != authn.UserStatusDisabled) {
+		return errors.New("invalid user identity or status")
+	}
+	createdMissing, updatedMissing := user.CreatedAt.IsZero(), user.UpdatedAt.IsZero()
+	if createdMissing != updatedMissing || (!createdMissing && user.UpdatedAt.Before(user.CreatedAt)) {
+		return errors.New("invalid user timestamps")
+	}
+	return nil
+}
+
 func scanAuthSession(row authRowScanner) (authn.Session, error) {
 	var v authn.Session
 	var status string
@@ -533,6 +663,7 @@ func scanAuthSession(row authRowScanner) (authn.Session, error) {
 	if rotatedAt.Valid {
 		v.RotatedAt = &rotatedAt.Time
 	}
+	explicitRevokedAt := revokedAt.Valid
 	if revokedAt.Valid {
 		v.RevokedAt = &revokedAt.Time
 	} else if status != "active" {
@@ -541,11 +672,47 @@ func scanAuthSession(row authRowScanner) (authn.Session, error) {
 		legacyRevoked := time.Unix(0, 0).UTC()
 		v.RevokedAt = &legacyRevoked
 	}
-	if v.ID == "" || v.UserID == "" || len(v.TokenHash) != 64 || len(v.CSRFHash) != 64 || v.CreatedAt.IsZero() || v.LastActivityAt.IsZero() || v.ExpiresAt.IsZero() || v.AbsoluteExpiresAt.IsZero() || (status != "active" && status != "revoked") {
+	if err := validateAuthSession(v, status, explicitRevokedAt); err != nil {
 		return authn.Session{}, authStorageError("validate session row", errors.New("corrupt session row"))
 	}
 	return v, nil
 }
+
+func validateAuthSession(session authn.Session, status string, explicitRevokedAt bool) error {
+	if session.ID == "" || session.UserID == "" || len(session.TokenHash) != 64 || (status != "active" && status != "revoked") {
+		return errors.New("invalid session identity or status")
+	}
+	if (session.ClientIPHash != "" && len(session.ClientIPHash) != 64) || (session.DeviceIDHash != "" && len(session.DeviceIDHash) != 64) {
+		return errors.New("invalid session context digest")
+	}
+	legacy := session.CSRFHash == "" && session.AbsoluteExpiresAt.IsZero()
+	if !legacy {
+		if len(session.CSRFHash) != 64 || session.AbsoluteExpiresAt.IsZero() || session.CreatedAt.IsZero() || session.LastActivityAt.IsZero() || session.ExpiresAt.IsZero() {
+			return errors.New("incomplete session security metadata")
+		}
+		if session.LastActivityAt.Before(session.CreatedAt) || session.ExpiresAt.Before(session.LastActivityAt) || session.AbsoluteExpiresAt.Before(session.ExpiresAt) {
+			return errors.New("invalid session timestamp order")
+		}
+	} else if (!session.CreatedAt.IsZero() && !session.LastActivityAt.IsZero() && session.LastActivityAt.Before(session.CreatedAt)) ||
+		(!session.LastActivityAt.IsZero() && !session.ExpiresAt.IsZero() && session.ExpiresAt.Before(session.LastActivityAt)) ||
+		(!session.CreatedAt.IsZero() && !session.ExpiresAt.IsZero() && session.ExpiresAt.Before(session.CreatedAt)) {
+		return errors.New("invalid legacy session timestamp order")
+	}
+	if (session.CSRFHash == "") != session.AbsoluteExpiresAt.IsZero() {
+		return errors.New("partially populated session security metadata")
+	}
+	if session.RotatedAt != nil && (session.CreatedAt.IsZero() || session.RotatedAt.Before(session.CreatedAt)) {
+		return errors.New("invalid session rotation time")
+	}
+	if explicitRevokedAt && (session.CreatedAt.IsZero() || session.RevokedAt.Before(session.CreatedAt)) {
+		return errors.New("invalid session revocation time")
+	}
+	if status == "active" && explicitRevokedAt {
+		return errors.New("active session is explicitly revoked")
+	}
+	return nil
+}
+
 func scanAuthChallenge(row authRowScanner) (authn.Challenge, error) {
 	var c authn.Challenge
 	var target, secret, state, pkce, redirect sql.NullString
@@ -565,20 +732,14 @@ func scanAuthChallenge(row authRowScanner) (authn.Challenge, error) {
 	if consumed.Valid {
 		c.ConsumedAt = &consumed.Time
 	}
-	if c.ID == "" || !c.Purpose.Valid() || !c.Provider.Valid() || c.CreatedAt.IsZero() || c.ExpiresAt.IsZero() || c.MaxAttempts == 0 || c.Attempts > c.MaxAttempts {
+	if c.ID == "" || !c.Purpose.Valid() || !validChallengeProvider(c.Provider) || c.CreatedAt.IsZero() || c.ExpiresAt.IsZero() || !c.ExpiresAt.After(c.CreatedAt) || c.MaxAttempts == 0 || c.Attempts > c.MaxAttempts || (c.ConsumedAt != nil && (c.ConsumedAt.Before(c.CreatedAt) || c.ConsumedAt.After(c.ExpiresAt))) {
 		return authn.Challenge{}, authStorageError("validate challenge row", errors.New("corrupt challenge row"))
 	}
 	return c, nil
 }
-func contactQuery(contact authn.NormalizedContact, email, phone string) (string, []any, error) {
-	switch contact.Kind {
-	case authn.ContactEmail:
-		return email, []any{contact.Value, contact.Value}, nil
-	case authn.ContactPhone:
-		return phone, []any{contact.Value}, nil
-	default:
-		return "", nil, authn.ErrInvalidCredentials
-	}
+
+func validChallengeProvider(provider authn.ProviderID) bool {
+	return provider == authn.ProviderEmail || provider == authn.ProviderSMS || provider == authn.ProviderGoogle || provider == authn.ProviderGitHub
 }
 func nullString(value string) any {
 	if value == "" {

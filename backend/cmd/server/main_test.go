@@ -1031,6 +1031,21 @@ func TestPersistentAuthKeepsLegacyBearerRoutesDuringTransition(t *testing.T) {
 	if response.Code != http.StatusOK || persistentCalls != 0 {
 		t.Fatalf("legacy logout status=%d persistent=%d", response.Code, persistentCalls)
 	}
+	secondSession, err := service.Login(platform.LoginRequest{Email: "owner@example.com", Password: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	mixed.Header.Set("Authorization", "Bearer "+secondSession.Token)
+	mixed.AddCookie(&http.Cookie{Name: authSessionCookieName, Value: "cookie-token"})
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, mixed)
+	if response.Code != http.StatusBadRequest || persistentCalls != 0 {
+		t.Fatalf("mixed status=%d persistent=%d body=%s", response.Code, persistentCalls, response.Body)
+	}
+	if _, ok := service.Authenticate(secondSession.Token); !ok {
+		t.Fatal("mixed credentials revoked legacy session")
+	}
 	for _, path := range []string{"/api/login", "/api/auth/password", "/api/auth/session", "/api/auth/logout"} {
 		method := http.MethodPost
 		if path == "/api/auth/session" {

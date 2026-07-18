@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -19,7 +20,10 @@ import (
 	"yk-web-generator/backend/internal/authn"
 )
 
-const authRequestBodyLimit = 8 << 10
+const (
+	authRequestBodyLimit  = 8 << 10
+	authSessionCookieName = "yk_session"
+)
 
 type authService interface {
 	PasswordLogin(context.Context, authn.NormalizedContact, []byte) (authn.IssuedSession, error)
@@ -35,13 +39,15 @@ type AuthHTTPConfig struct {
 	LoginIPCapacity       int
 	LoginIPWindow         time.Duration
 	Now                   func() time.Time
+	TrustedProxyCIDRs     string
 }
 
 type AuthHTTP struct {
-	service      authService
-	config       AuthHTTPConfig
-	publicOrigin string
-	ipLimiter    *httpAttemptLimiter
+	service        authService
+	config         AuthHTTPConfig
+	publicOrigin   string
+	ipLimiter      *httpAttemptLimiter
+	trustedProxies []netip.Prefix
 }
 
 func NewAuthHTTP(service authService, config AuthHTTPConfig) (*AuthHTTP, error) {
@@ -49,7 +55,7 @@ func NewAuthHTTP(service authService, config AuthHTTPConfig) (*AuthHTTP, error) 
 		return nil, errors.New("authentication HTTP service is not configured")
 	}
 	if config.CookieName == "" {
-		config.CookieName = "yk_session"
+		config.CookieName = authSessionCookieName
 	}
 	if config.CookieMaxAge <= 0 {
 		config.CookieMaxAge = authn.DefaultSessionPolicy().AbsoluteTTL
@@ -66,6 +72,10 @@ func NewAuthHTTP(service authService, config AuthHTTPConfig) (*AuthHTTP, error) 
 			return nil, errors.New("AUTH_PUBLIC_ORIGIN must be an absolute http/https origin without path")
 		}
 	}
+	trustedProxies, err := parseTrustedProxyCIDRs(config.TrustedProxyCIDRs)
+	if err != nil {
+		return nil, err
+	}
 	if config.LoginIPCapacity <= 0 {
 		config.LoginIPCapacity = 30
 	}
@@ -75,7 +85,7 @@ func NewAuthHTTP(service authService, config AuthHTTPConfig) (*AuthHTTP, error) 
 	if config.Now == nil {
 		config.Now = time.Now
 	}
-	return &AuthHTTP{service: service, config: config, publicOrigin: publicOrigin, ipLimiter: newHTTPAttemptLimiter(config.LoginIPCapacity, config.LoginIPWindow, config.Now)}, nil
+	return &AuthHTTP{service: service, config: config, publicOrigin: publicOrigin, ipLimiter: newHTTPAttemptLimiter(config.LoginIPCapacity, config.LoginIPWindow, config.Now), trustedProxies: trustedProxies}, nil
 }
 
 func (h *AuthHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -114,13 +124,13 @@ func (h *AuthHTTP) Password(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request passwordLoginRequest
+	defer func() { clear(request.Password) }()
 	if err := decodePasswordLoginJSON(w, r, &request); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "Request body must be one JSON object with known fields.")
 		return
 	}
 	contactValue := strings.TrimSpace(request.Contact)
 	if contactValue != "" && strings.TrimSpace(request.Email) != "" {
-		clear(request.Password)
 		writeError(w, http.StatusBadRequest, "invalid_request", "contact and email are mutually exclusive.")
 		return
 	}
@@ -135,11 +145,12 @@ func (h *AuthHTTP) Password(w http.ResponseWriter, r *http.Request) {
 	password := request.Password
 	request.Password = nil
 	defer clear(password)
-	remoteHost, _, splitErr := net.SplitHostPort(r.RemoteAddr)
-	if splitErr != nil {
-		remoteHost = r.RemoteAddr
+	clientIP, clientErr := h.clientIP(r)
+	if clientErr != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request_context", "Request network context is invalid.")
+		return
 	}
-	if !h.ipLimiter.Allow(authn.DigestSecret(remoteHost)) {
+	if !h.ipLimiter.Allow(authn.DigestSecret(clientIP.String())) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many authentication attempts.")
 		return
 	}
@@ -207,7 +218,13 @@ func (h *AuthHTTP) Logout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "signed_out"})
 }
 
-func decodePasswordLoginJSON(w http.ResponseWriter, r *http.Request, target *passwordLoginRequest) error {
+func decodePasswordLoginJSON(w http.ResponseWriter, r *http.Request, target *passwordLoginRequest) (returnErr error) {
+	defer func() {
+		if returnErr != nil {
+			clear(target.Password)
+			target.Password = nil
+		}
+	}()
 	r.Body = http.MaxBytesReader(w, r.Body, authRequestBodyLimit)
 	decoder := json.NewDecoder(r.Body)
 	token, err := decoder.Token()
@@ -229,6 +246,9 @@ func decodePasswordLoginJSON(w http.ResponseWriter, r *http.Request, target *pas
 		if err != nil {
 			return err
 		}
+		// encoding/json exposes string tokens as immutable Go strings, which
+		// cannot be wiped. Copy the password immediately into the only mutable
+		// buffer retained beyond this decoder iteration.
 		value, ok := valueToken.(string)
 		if !ok {
 			return errors.New("fields must be strings")
@@ -392,6 +412,13 @@ func (l *httpAttemptLimiter) Allow(key string) bool {
 	defer l.mu.Unlock()
 	now := l.now()
 	entry := l.entries[key]
+	if entry.started.IsZero() {
+		for existing, value := range l.entries {
+			if now.Sub(value.started) >= l.window {
+				delete(l.entries, existing)
+			}
+		}
+	}
 	if entry.started.IsZero() && len(l.entries) >= 4096 {
 		return false
 	}
@@ -404,4 +431,62 @@ func (l *httpAttemptLimiter) Allow(key string) bool {
 	entry.count++
 	l.entries[key] = entry
 	return true
+}
+
+func parseTrustedProxyCIDRs(raw string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	prefixes := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(part))
+		if err != nil {
+			return nil, errors.New("AUTH_TRUSTED_PROXY_CIDRS contains an invalid CIDR")
+		}
+		prefixes = append(prefixes, prefix.Masked())
+	}
+	return prefixes, nil
+}
+func (h *AuthHTTP) isTrustedProxy(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, prefix := range h.trustedProxies {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+func (h *AuthHTTP) clientIP(r *http.Request) (netip.Addr, error) {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	remote, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	remote = remote.Unmap()
+	if !h.isTrustedProxy(remote) {
+		return remote, nil
+	}
+	raw := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
+	if strings.TrimSpace(raw) == "" {
+		return remote, nil
+	}
+	parts := strings.Split(raw, ",")
+	addresses := make([]netip.Addr, 0, len(parts))
+	for _, part := range parts {
+		addr, err := netip.ParseAddr(strings.TrimSpace(part))
+		if err != nil {
+			return netip.Addr{}, err
+		}
+		addresses = append(addresses, addr.Unmap())
+	}
+	for index := len(addresses) - 1; index >= 0; index-- {
+		if !h.isTrustedProxy(addresses[index]) {
+			return addresses[index], nil
+		}
+	}
+	return addresses[0], nil
 }

@@ -27,8 +27,11 @@ func TestAuthMySQLQueriesUseDigestsAndRequiredRowLocks(t *testing.T) {
 	if strings.Contains(queries["create_session"], "session_token") || !strings.Contains(queries["create_session"], "token_hash") || !strings.Contains(queries["create_session"], "csrf_hash") {
 		t.Fatalf("unsafe session insert: %s", queries["create_session"])
 	}
-	if query := queries["find_password_email"]; !strings.Contains(query, "normalized_email IS NULL") || !strings.Contains(query, "LOWER(email)") || !strings.Contains(query, "COLLATE utf8mb4_0900_ai_ci") || !strings.Contains(query, "ORDER BY") {
-		t.Fatalf("email lookup does not prioritize normalized contact with legacy fallback: %s", query)
+	if query := queries["find_password_email"]; strings.Contains(query, "normalized_email IS NULL") {
+		t.Fatalf("normalized lookup merged legacy candidates: %s", query)
+	}
+	if query := queries["find_password_email_legacy"]; !strings.Contains(query, "normalized_email IS NULL") || !strings.Contains(query, "COLLATE utf8mb4_0900_ai_ci") || !strings.Contains(query, "LIMIT 2") {
+		t.Fatalf("legacy lookup is not ambiguity-safe: %s", query)
 	}
 }
 
@@ -80,6 +83,7 @@ func (r authTestRow) Scan(dest ...any) error {
 
 type authTestTx struct {
 	rows                   map[string]authTestRow
+	rowSets                map[string][]authTestRow
 	calls                  []string
 	args                   [][]any
 	affected               int64
@@ -97,9 +101,24 @@ func (t *authTestTx) QueryRowContext(_ context.Context, query string, args ...an
 	}
 	return authTestRow{err: sql.ErrNoRows}
 }
-func (t *authTestTx) QueryContext(context.Context, string, ...any) (authRows, error) {
-	return nil, errors.New("unexpected rows query")
+func (t *authTestTx) QueryContext(_ context.Context, query string, _ ...any) (authRows, error) {
+	for fragment, rows := range t.rowSets {
+		if strings.Contains(query, fragment) {
+			return &authTestRows{rows: rows, index: -1}, nil
+		}
+	}
+	return &authTestRows{index: -1}, nil
 }
+
+type authTestRows struct {
+	rows  []authTestRow
+	index int
+}
+
+func (r *authTestRows) Next() bool             { r.index++; return r.index < len(r.rows) }
+func (r *authTestRows) Scan(dest ...any) error { return r.rows[r.index].Scan(dest...) }
+func (r *authTestRows) Err() error             { return nil }
+func (r *authTestRows) Close() error           { return nil }
 func (t *authTestTx) ExecContext(_ context.Context, query string, args ...any) (sql.Result, error) {
 	t.calls = append(t.calls, query)
 	t.args = append(t.args, args)
@@ -179,6 +198,81 @@ func TestAuthMySQLTransactionRollsBackBeforeRepanicking(t *testing.T) {
 	_ = repository.WithinTransaction(t.Context(), func(authn.RepositoryStore) error { panic("boom") })
 }
 
+func TestAuthQueryLeaseHoldsReadLockUntilResultsAreConsumed(t *testing.T) {
+	assertCloseBlocked := func(t *testing.T, lease *authQueryLease) <-chan struct{} {
+		t.Helper()
+		started := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			close(started)
+			lease.close()
+			close(done)
+		}()
+		<-started
+		select {
+		case <-done:
+			t.Fatal("lease closed before result consumption completed")
+		case <-time.After(50 * time.Millisecond):
+		}
+		return done
+	}
+	assertCloseCompletes := func(t *testing.T, done <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("lease close remained blocked after result consumption")
+		}
+	}
+
+	t.Run("row scan", func(t *testing.T) {
+		lease := newAuthQueryLease(&authTestTx{rows: map[string]authTestRow{"row": {values: []any{"value"}}}})
+		row := lease.QueryRowContext(t.Context(), "row")
+		done := assertCloseBlocked(t, lease)
+		var value string
+		if err := row.Scan(&value); err != nil || value != "value" {
+			t.Fatalf("value=%q err=%v", value, err)
+		}
+		assertCloseCompletes(t, done)
+	})
+
+	t.Run("rows close", func(t *testing.T) {
+		lease := newAuthQueryLease(&authTestTx{rowSets: map[string][]authTestRow{"rows": {}}})
+		rows, err := lease.QueryContext(t.Context(), "rows")
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := assertCloseBlocked(t, lease)
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		assertCloseCompletes(t, done)
+	})
+
+	t.Run("rows eof releases once", func(t *testing.T) {
+		lease := newAuthQueryLease(&authTestTx{rowSets: map[string][]authTestRow{"rows": {{values: []any{"value"}}}}})
+		rows, err := lease.QueryContext(t.Context(), "rows")
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := assertCloseBlocked(t, lease)
+		if !rows.Next() {
+			t.Fatal("expected row")
+		}
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		if rows.Next() {
+			t.Fatal("unexpected second row")
+		}
+		assertCloseCompletes(t, done)
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestAuthMySQLCreateUserUsesUniqueLegacyPlaceholderDisabledHashAndStableRoleID(t *testing.T) {
 	tx := &authTestTx{affected: 1}
 	store := &mysqlAuthStore{mysqlAuthReader: mysqlAuthReader{queryer: tx}}
@@ -208,20 +302,42 @@ func TestAuthMySQLCreateUserUsesUniqueLegacyPlaceholderDisabledHashAndStableRole
 
 func TestAuthMySQLEmailLookupUsesLegacyFallbackArguments(t *testing.T) {
 	now := time.Now().UTC()
-	tx := &authTestTx{rows: map[string]authTestRow{"normalized_email IS NULL": {values: []any{"legacy", "Legacy", "active", now, now, "$argon2id$encoded"}}}}
+	tx := &authTestTx{
+		rows: map[string]authTestRow{},
+		rowSets: map[string][]authTestRow{
+			"normalized_email IS NULL": {{values: []any{"legacy", "Legacy", "active", now, now, "$argon2id$encoded"}}},
+		},
+	}
 	reader := mysqlAuthReader{queryer: tx}
 	credential, err := reader.FindPasswordCredentialByNormalizedContact(t.Context(), authn.NormalizedContact{Kind: authn.ContactEmail, Value: "legacy@example.com"})
 	if err != nil || credential.User.ID != "legacy" {
 		t.Fatalf("credential=%+v err=%v", credential, err)
 	}
-	if got := tx.args[0]; len(got) != 2 || got[0] != "legacy@example.com" || got[1] != "legacy@example.com" {
-		t.Fatalf("lookup args=%v", got)
+}
+
+func TestAuthMySQLEmailLegacyAmbiguityFailsClosed(t *testing.T) {
+	now := time.Now().UTC()
+	rows := []authTestRow{
+		{values: []any{"u1", "One", "active", now, now, "hash1"}},
+		{values: []any{"u2", "Two", "active", now, now, "hash2"}},
+	}
+	reader := mysqlAuthReader{queryer: &authTestTx{
+		rows:    map[string]authTestRow{},
+		rowSets: map[string][]authTestRow{"normalized_email IS NULL": rows},
+	}}
+	if _, err := reader.FindPasswordCredentialByNormalizedContact(t.Context(), authn.NormalizedContact{Kind: authn.ContactEmail, Value: "duplicate@example.com"}); !errors.Is(err, authn.ErrPersistence) {
+		t.Fatalf("err=%v", err)
 	}
 }
 
 func TestAuthMySQLMapsDisabledSentinelToNoPasswordCredential(t *testing.T) {
 	now := time.Now().UTC()
-	tx := &authTestTx{rows: map[string]authTestRow{"normalized_email IS NULL": {values: []any{"u", "YK", "active", now, now, disabledPasswordHash}}}}
+	tx := &authTestTx{
+		rows: map[string]authTestRow{},
+		rowSets: map[string][]authTestRow{
+			"normalized_email IS NULL": {{values: []any{"u", "YK", "active", now, now, disabledPasswordHash}}},
+		},
+	}
 	reader := mysqlAuthReader{queryer: tx}
 	credential, err := reader.FindPasswordCredentialByNormalizedContact(t.Context(), authn.NormalizedContact{Kind: authn.ContactEmail, Value: "u@example.com"})
 	if err != nil {
@@ -271,6 +387,67 @@ func TestAuthMySQLRejectsCorruptUserAndPermissionRows(t *testing.T) {
 	if _, _, err := reader.RoleForUser(t.Context(), "u"); !errors.Is(err, authn.ErrPersistence) {
 		t.Fatalf("role err=%v", err)
 	}
+}
+
+func TestAuthMySQLRowValidationPreservesLegalLegacyNullsAndRejectsCorruption(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	t.Run("legacy user nullable timestamps", func(t *testing.T) {
+		user, err := scanAuthUser(authTestRow{values: []any{"u", "YK", "active", nil, nil}})
+		if err != nil || user.ID != "u" || !user.CreatedAt.IsZero() || !user.UpdatedAt.IsZero() {
+			t.Fatalf("user=%+v err=%v", user, err)
+		}
+		if _, err := scanAuthUser(authTestRow{values: []any{"u", "YK", "active", now, nil}}); !errors.Is(err, authn.ErrPersistence) {
+			t.Fatalf("partially-null user timestamps err=%v", err)
+		}
+	})
+
+	t.Run("password credential reuses user validation", func(t *testing.T) {
+		if _, err := scanPasswordCredential(authTestRow{values: []any{"u", "YK", "unknown", now, now, "hash"}}); !errors.Is(err, authn.ErrPersistence) {
+			t.Fatalf("credential err=%v", err)
+		}
+	})
+
+	t.Run("legacy session nullable auth metadata", func(t *testing.T) {
+		row := authTestRow{values: []any{
+			"s", "u", strings.Repeat("a", 64), nil, "active",
+			now, now.Add(time.Minute), now.Add(time.Hour), nil,
+			nil, nil, nil, nil, nil, nil, nil,
+		}}
+		if session, err := scanAuthSession(row); err != nil || session.ID != "s" || session.CSRFHash != "" || !session.AbsoluteExpiresAt.IsZero() {
+			t.Fatalf("session=%+v err=%v", session, err)
+		}
+	})
+
+	t.Run("session timestamp ordering", func(t *testing.T) {
+		row := authTestRow{values: []any{
+			"s", "u", strings.Repeat("a", 64), strings.Repeat("b", 64), "active",
+			now, now.Add(-time.Minute), now.Add(time.Hour), now.Add(2 * time.Hour),
+			nil, nil, nil, nil, nil, nil, nil,
+		}}
+		if _, err := scanAuthSession(row); !errors.Is(err, authn.ErrPersistence) {
+			t.Fatalf("session err=%v", err)
+		}
+	})
+
+	t.Run("identity timestamp ordering", func(t *testing.T) {
+		reader := mysqlAuthReader{queryer: &authTestTx{rows: map[string]authTestRow{
+			"provider = ?": {values: []any{"i", "u", "google", "subject", nil, nil, false, nil, nil, now, now.Add(-time.Minute)}},
+		}}}
+		if _, err := reader.FindIdentity(t.Context(), authn.IdentityProviderGoogle, "subject"); !errors.Is(err, authn.ErrPersistence) {
+			t.Fatalf("identity err=%v", err)
+		}
+	})
+
+	t.Run("challenge timestamp ordering", func(t *testing.T) {
+		row := authTestRow{values: []any{
+			"c", "login", "email", strings.Repeat("a", 64), strings.Repeat("b", 64), nil, nil, nil,
+			uint32(5), uint32(0), now, nil, now,
+		}}
+		if _, err := scanAuthChallenge(row); !errors.Is(err, authn.ErrPersistence) {
+			t.Fatalf("challenge err=%v", err)
+		}
+	})
 }
 
 func TestAuthMySQLCASAndSessionInsertAreDigestOnly(t *testing.T) {

@@ -14,14 +14,63 @@ import (
 )
 
 type authHTTPServiceStub struct {
-	issued      authn.IssuedSession
-	err         error
-	logoutErr   error
-	logoutCalls int
+	issued        authn.IssuedSession
+	err           error
+	logoutErr     error
+	logoutCalls   int
+	passwordCalls int
 }
 
-func (s authHTTPServiceStub) PasswordLogin(context.Context, authn.NormalizedContact, []byte) (authn.IssuedSession, error) {
+func (s *authHTTPServiceStub) PasswordLogin(context.Context, authn.NormalizedContact, []byte) (authn.IssuedSession, error) {
+	s.passwordCalls++
 	return s.issued, s.err
+}
+
+func TestAuthHTTPTrustedProxyClientIPSelectionAndPruning(t *testing.T) {
+	if _, err := NewAuthHTTP(&authHTTPServiceStub{}, AuthHTTPConfig{TrustedProxyCIDRs: "not-a-cidr"}); err == nil {
+		t.Fatal("invalid trusted proxy CIDR did not fail startup configuration")
+	}
+	now := time.Now().UTC()
+	clockNow := now
+	service := &authHTTPServiceStub{err: authn.ErrInvalidCredentials}
+	handler, err := NewAuthHTTP(service, AuthHTTPConfig{LoginIPCapacity: 1, LoginIPWindow: time.Minute, Now: func() time.Time { return clockNow }, TrustedProxyCIDRs: "10.0.0.0/8, 2001:db8::/32"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(contact, remote, xff string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/password", strings.NewReader(`{"contact":"`+contact+`","password":"x"}`))
+		r.Header.Set("Origin", "https://example.com")
+		r.Header.Set("Content-Type", "application/json")
+		r.RemoteAddr = remote
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		return r
+	}
+	for _, r := range []*http.Request{request("a@example.com", "10.0.0.2:1234", "198.51.100.8, 10.0.0.3"), request("b@example.com", "10.0.0.2:1234", "198.51.100.8, 10.0.0.4")} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, r)
+		if r.URL != nil && strings.Contains(r.Header.Get("X-Forwarded-For"), "10.0.0.4") && response.Code != 429 {
+			t.Fatalf("trusted chain status=%d", response.Code)
+		}
+	}
+	clockNow = clockNow.Add(2 * time.Minute)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request("c@example.com", "10.0.0.2:1234", "203.0.113.9"))
+	if response.Code != 401 {
+		t.Fatalf("post-prune status=%d", response.Code)
+	}
+	// An untrusted direct peer cannot spoof another client with XFF.
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request("d@example.com", "192.0.2.5:1234", "203.0.113.10"))
+	if response.Code != 401 {
+		t.Fatalf("untrusted remote status=%d", response.Code)
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request("e@example.com", "192.0.2.5:1234", "203.0.113.11"))
+	if response.Code != 429 {
+		t.Fatalf("spoofed XFF bypass status=%d", response.Code)
+	}
 }
 func (s authHTTPServiceStub) Authenticate(context.Context, string) (authn.IssuedSession, error) {
 	return s.issued, s.err
@@ -210,6 +259,31 @@ func TestAuthHTTPPasswordValidatesOriginContentTypeAndJSONShape(t *testing.T) {
 				t.Fatalf("status=%d body=%s", response.Code, response.Body)
 			}
 		})
+	}
+}
+
+func TestPasswordDecoderClearsParsedSecretWhenLaterFieldFails(t *testing.T) {
+	target := passwordLoginRequest{}
+	request := httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/password", strings.NewReader(`{"password":"secret-value","unknown":"x"}`))
+	response := httptest.NewRecorder()
+	if err := decodePasswordLoginJSON(response, request, &target); err == nil {
+		t.Fatal("expected unknown field error")
+	}
+	for index, value := range target.Password {
+		if value != 0 {
+			t.Fatalf("password byte %d retained after decode failure", index)
+		}
+	}
+
+	service := &authHTTPServiceStub{err: authn.ErrInvalidCredentials}
+	handler, _ := NewAuthHTTP(service, AuthHTTPConfig{})
+	request = httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/password", strings.NewReader(`{"password":"secret-value","unknown":"x"}`))
+	request.Header.Set("Origin", "https://example.com")
+	request.Header.Set("Content-Type", "application/json")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || service.passwordCalls != 0 {
+		t.Fatalf("status=%d passwordCalls=%d", response.Code, service.passwordCalls)
 	}
 }
 

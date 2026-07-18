@@ -329,6 +329,13 @@ func (l *attemptLimiter) Allow(key string) bool {
 	defer l.mu.Unlock()
 	now := l.clock.Now()
 	entry := l.entries[key]
+	if entry.started.IsZero() {
+		for existing, value := range l.entries {
+			if now.Sub(value.started) >= l.window {
+				delete(l.entries, existing)
+			}
+		}
+	}
 	if entry.started.IsZero() && len(l.entries) >= 8192 {
 		return false
 	}

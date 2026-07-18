@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,18 @@ import (
 type serviceTestClock struct{ now time.Time }
 
 func (c serviceTestClock) Now() time.Time { return c.now }
+
+type mutableServiceClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *mutableServiceClock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
+func (c *mutableServiceClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
 
 type serviceTestIDs struct{ next int }
 
@@ -326,6 +339,26 @@ func TestPasswordLoginAccountLimiterUsesGenericRateLimit(t *testing.T) {
 	}
 	if _, err := service.PasswordLogin(t.Context(), contact, []byte("password")); !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("second err=%v", err)
+	}
+}
+
+func TestAttemptLimiterPrunesExpiredEntriesBeforeCapacityCheck(t *testing.T) {
+	clock := &mutableServiceClock{now: time.Now().UTC()}
+	limiter := newAttemptLimiter(1, time.Minute, clock)
+	for i := 0; i < 8192; i++ {
+		if !limiter.Allow(fmt.Sprintf("key-%d", i)) {
+			t.Fatalf("fill failed at %d", i)
+		}
+	}
+	if limiter.Allow("overflow") {
+		t.Fatal("active capacity did not fail closed")
+	}
+	clock.Advance(2 * time.Minute)
+	if !limiter.Allow("after-window") {
+		t.Fatal("expired entries were not pruned")
+	}
+	if len(limiter.entries) > 8192 {
+		t.Fatalf("entries=%d", len(limiter.entries))
 	}
 }
 
