@@ -30,7 +30,7 @@ func isPublicEndpoint(r *http.Request) bool {
 	switch {
 	case method == http.MethodGet && (path == "/api/health" || path == "/api/auth/config" || path == "/api/auth/session"):
 		return true
-	case method == http.MethodPost && (path == "/api/auth/password" || path == "/api/login" || path == "/api/auth/exchange" || path == "/api/auth/logout" || path == "/api/auth/otp/request" || path == "/api/auth/otp/verify" || path == "/api/auth/password/reset/request" || path == "/api/auth/password/reset/verify" || path == "/api/auth/password/reset/confirm"):
+	case method == http.MethodPost && (path == "/api/auth/password" || path == "/api/login" || path == "/api/auth/exchange" || path == "/api/auth/logout"):
 		return true
 	case method == http.MethodGet && publicOAuthPath(path):
 		return true
@@ -46,7 +46,7 @@ func publicOAuthPath(path string) bool {
 	if len(parts) != 5 || parts[0] != "api" || parts[1] != "auth" || parts[2] != "oauth" || (parts[3] != "google" && parts[3] != "github") {
 		return false
 	}
-	return parts[4] == "start" || parts[4] == "callback"
+	return parts[4] == "callback"
 }
 
 func publicBrandAssetPath(path string) bool {
