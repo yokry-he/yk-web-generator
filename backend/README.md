@@ -85,6 +85,10 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - `AUTH_TRUSTED_PROXY_CIDRS`：以逗号分隔、允许提供 `X-Forwarded-For` 的反向代理网段（例如 `10.20.0.0/16,2001:db8:1234::/48`）。仅当直连对端位于受信网段时才解析转发链，并从右向左选择首个不受信地址；直连部署留空，生产环境不得配置全网段。
 - `AUTH_LEGACY_EXCHANGE_ENABLED`：默认 `false`。仅在旧 Bearer 会话迁移窗口中临时设为 `true`；可立即改回 `false` 紧急关闭交换入口。
 - `AUTH_LEGACY_EXCHANGE_DEADLINE`：交换开启时必填的 RFC3339 截止时间。超过该时间后 `POST /api/auth/exchange` 返回 410；完成迁移后应同时清空截止时间并关闭开关。
+- `AUTH_RUNTIME_ENV`：`development`、`test` 或 `production`；空值按 `production` 处理。开发收件箱在生产环境会拒绝启动。
+- `AUTH_EMAIL_PROVIDER`、`AUTH_SMS_PROVIDER`：当前仅支持 `disabled`（或空值）和 `development_inbox`。未知 provider 会令服务启动失败，不会降级为伪发送成功。
+- `AUTH_DEV_INBOX_ENABLED`：默认 `false`。仅在 development/test 显式开启后，`development_inbox` provider 才可用。
+- `AUTH_OTP_PEPPER`：任一 OTP provider 启用时必填，至少 32 bytes，用于验证码、目标和请求上下文摘要的 HMAC；不得记录或提交真实值。
 - `ALLOW_PRIVATE_DB_MIGRATION`：只有设置为 `true` 时，`POST /api/private-deployment/migrate` 才会执行数据库迁移。
 - `PREVIEW_WORKSPACE_DIR`、`PREVIEW_BASE_URL`、`PREVIEW_TTL_MINUTES`、`PREVIEW_BIND_HOST`、`PREVIEW_PYTHON_PATH`：预览 worker 配置。
 - `DEPLOYMENT_WORKSPACE_DIR`、`DEPLOYMENT_BIND_HOST`、`DEPLOYMENT_PYTHON_PATH`：部署 worker 配置。
@@ -92,8 +96,9 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 ## 关键 API 分组
 
 - 健康检查：`GET /api/health`
-- 平台登录：持久化 Cookie 会话使用 `GET /api/auth/config`、`POST /api/auth/password`（兼容别名为 `/api/login`）、`GET /api/auth/session` 和 `POST /api/auth/logout`。`GET /api/auth/session` 对缺失、歧义或已失效凭据返回 401，并以相同 Path/Secure/HttpOnly/SameSite 属性清除 Cookie，使前端可以在下一次独立请求中安全执行迁移。旧 `/api/auth/login`、`/api/auth/me` 不再签发或接受 Bearer；迁移窗口内只允许旧 Bearer 调用一次性 `POST /api/auth/exchange` 换取 HttpOnly Cookie，且 exchange 仍拒绝任何同时出现的 Cookie 凭据。Cookie 状态变更必须携带 `X-CSRF-Token`，并通过 `AUTH_PUBLIC_ORIGIN` 或当前 Host 的同源校验。
-- 默认鉴权：当前只公开健康检查、已实现的认证 bootstrap，以及为 Task 9/10 预留的精确 Google/GitHub OAuth callback 和公开品牌 hash 资产路径；预留形状在对应 handler 注册前返回 404。尚未实现的 OTP、密码重置和 OAuth start 仍按私有路由处理。所有其他 API 和未知路径均先验证 Cookie。Bearer 出现在任何非 exchange 路由都会被拒绝；业务 handler 只从 typed request context 读取 actor。
+- 平台登录：持久化 Cookie 会话使用 `GET /api/auth/config`、`POST /api/auth/password`（兼容别名为 `/api/login`）、`POST /api/auth/otp/request`、`POST /api/auth/otp/verify`、`GET /api/auth/session` 和 `POST /api/auth/logout`。OTP 请求始终返回通用 accepted 文案，验证码 5 分钟失效、单次原子消费并受目标/IP/设备/网段的跨进程数据库限流；首次验证成功会幂等创建 Basic Creator 账号、identity 与 Cookie session。`GET /api/auth/session` 对缺失、歧义或已失效凭据返回 401，并以相同 Path/Secure/HttpOnly/SameSite 属性清除 Cookie，使前端可以在下一次独立请求中安全执行迁移。旧 `/api/auth/login`、`/api/auth/me` 不再签发或接受 Bearer；迁移窗口内只允许旧 Bearer 调用一次性 `POST /api/auth/exchange` 换取 HttpOnly Cookie，且 exchange 仍拒绝任何同时出现的 Cookie 凭据。Cookie 状态变更必须携带 `X-CSRF-Token`，并通过 `AUTH_PUBLIC_ORIGIN` 或当前 Host 的同源校验。
+- 默认鉴权：当前公开健康检查、已实现的认证 bootstrap/OTP endpoint，以及为后续任务预留的精确 Google/GitHub OAuth callback 和公开品牌 hash 资产路径；预留形状在对应 handler 注册前返回 404。所有其他 API 和未知路径均先验证 Cookie。Bearer 出现在任何非 exchange 路由都会被拒绝；业务 handler 只从 typed request context 读取 actor。
+- 开发收件箱：本机调试可使用 `AUTH_RUNTIME_ENV=development`、`AUTH_DEV_INBOX_ENABLED=true`、`AUTH_EMAIL_PROVIDER=development_inbox`（SMS 同理）和至少 32-byte pepper。验证码只在内存中保留最多 512 条/10 分钟，不写日志。`GET /api/auth/dev/inbox?provider=email&target=<normalized-target>` 始终返回 `Cache-Control: no-store`，仅 loopback 请求或具备 `settings.manage` 的 Cookie session 可读；生产环境配置会 fail closed。
 - 持久化关闭：业务请求无 Cookie 返回 401；携带 Cookie 但认证 resolver 不可用返回 503。Vue 前端现已统一使用 Cookie/CSRF 请求源；旧 Bearer 只会在启动时读取并立即删除后用于一次性 exchange，不得为过渡恢复 Bearer 业务入口。
 - 平台治理：`GET /api/users`、`GET /api/roles`、`GET /api/audit-events`
 - 模板目录：`GET /api/template-families`、`GET /api/templates`、`GET /api/templates/{id}/versions`

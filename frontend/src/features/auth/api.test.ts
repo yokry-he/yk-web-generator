@@ -6,6 +6,8 @@ import {
   fetchAuthConfig,
   fetchPublicSession,
   logoutSession,
+  requestOTP,
+  verifyOTP,
   passwordLogin,
 } from './api'
 
@@ -55,6 +57,36 @@ describe('authentication API', () => {
     expect(input.password).toBe('')
     resolveFetch(jsonResponse(session))
     await expect(request).resolves.toEqual(session)
+  })
+
+  it('requests an OTP with a generic challenge response and cookie credentials', async () => {
+	const accepted = { status: 'accepted', challengeId: 'challenge-1', retryAfterSeconds: 60, message: 'If the target can receive verification messages, a code has been sent.' }
+	const fetcher = vi.fn().mockResolvedValue(jsonResponse(accepted, { status: 202 }))
+	await expect(requestOTP({ provider: 'email', target: 'creator@example.com' }, fetcher)).resolves.toEqual(accepted)
+	expect(fetcher).toHaveBeenCalledWith('/api/auth/otp/request', expect.objectContaining({
+		method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ provider: 'email', target: 'creator@example.com' }),
+	}))
+  })
+
+  it('verifies an OTP into the same strict cookie session shape', async () => {
+	const fetcher = vi.fn().mockResolvedValue(jsonResponse(session))
+	await expect(verifyOTP({ provider: 'sms', target: '+8613800138000', challengeId: 'challenge-1', code: '123456' }, fetcher)).resolves.toEqual(session)
+	expect(fetcher).toHaveBeenCalledWith('/api/auth/otp/verify', expect.objectContaining({
+		method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ provider: 'sms', target: '+8613800138000', challengeId: 'challenge-1', code: '123456' }),
+	}))
+  })
+
+  it('rejects malformed OTP challenge responses and never accepts a disclosed code', async () => {
+	for (const body of [
+		{ status: 'accepted', challengeId: '', retryAfterSeconds: 60, message: 'sent' },
+		{ status: 'accepted', challengeId: 'challenge', retryAfterSeconds: 0, message: 'sent' },
+		{ status: 'accepted', challengeId: 'challenge', retryAfterSeconds: 60, message: 'sent', code: '123456' },
+	]) {
+		const fetcher = vi.fn().mockResolvedValue(jsonResponse(body, { status: 202 }))
+		await expect(requestOTP({ provider: 'email', target: 'a@example.com' }, fetcher)).rejects.toMatchObject({ code: 'invalid_otp_response' })
+	}
   })
 
   it('strictly decodes the public provider configuration', async () => {

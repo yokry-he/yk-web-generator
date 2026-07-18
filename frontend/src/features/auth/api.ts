@@ -1,4 +1,4 @@
-import type { AuthSessionResponse, PasswordLoginInput, PublicAuthConfig } from './types'
+import type { AuthSessionResponse, OTPRequestInput, OTPRequestResponse, OTPVerifyInput, PasswordLoginInput, PublicAuthConfig } from './types'
 
 export const LEGACY_AUTH_STORAGE_KEY = 'yk-platform-token'
 
@@ -64,6 +64,13 @@ function isPublicAuthConfig(value: unknown): value is PublicAuthConfig {
   ) && session.cookie === true && session.csrfHeader === 'X-CSRF-Token'
 }
 
+function isOTPRequestResponse(value: unknown): value is OTPRequestResponse {
+	return isRecord(value) && hasOnlyKeys(value, ['status', 'challengeId', 'retryAfterSeconds', 'message']) &&
+		value.status === 'accepted' && typeof value.challengeId === 'string' && value.challengeId !== '' &&
+		typeof value.retryAfterSeconds === 'number' && Number.isInteger(value.retryAfterSeconds) && value.retryAfterSeconds > 0 && value.retryAfterSeconds <= 24 * 60 * 60 &&
+		typeof value.message === 'string' && value.message !== ''
+}
+
 async function decodeError(response: Response): Promise<AuthApiError> {
   const body = await response.json().catch(() => undefined)
   let error: Record<string, unknown> | undefined
@@ -115,6 +122,34 @@ export async function passwordLogin(
     body: JSON.stringify({ contact: input.contact, password: input.password }),
     signal,
   }))
+}
+
+export async function requestOTP(
+	input: OTPRequestInput,
+	fetcher: Fetcher = fetch,
+	signal?: AbortSignal,
+): Promise<OTPRequestResponse> {
+	const response = await fetcher('/api/auth/otp/request', {
+		method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ provider: input.provider, target: input.target }), signal,
+	})
+	if (!response.ok) throw await decodeError(response)
+	const body = await response.json().catch(() => undefined)
+	if (!isOTPRequestResponse(body)) {
+		throw new AuthApiError(response.status, 'invalid_otp_response', 'Authentication returned an invalid verification challenge.')
+	}
+	return body
+}
+
+export async function verifyOTP(
+	input: OTPVerifyInput,
+	fetcher: Fetcher = fetch,
+	signal?: AbortSignal,
+): Promise<AuthSessionResponse> {
+	return decodeSession(await fetcher('/api/auth/otp/verify', {
+		method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ provider: input.provider, target: input.target, challengeId: input.challengeId, code: input.code }), signal,
+	}))
 }
 
 export async function fetchPublicSession(fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<AuthSessionResponse> {

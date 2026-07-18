@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -292,12 +293,88 @@ func TestAuthMySQLCreateUserUsesUniqueLegacyPlaceholderDisabledHashAndStableRole
 	if !ok || !strings.HasSuffix(email, "@auth.invalid") || !strings.HasPrefix(email, "unbound+") || len(email) != len("unbound+")+64+len("@auth.invalid") {
 		t.Fatalf("legacy placeholder email=%v", args[1])
 	}
-	if args[2] != disabledPasswordHash || args[3] != "basic-creator" {
+	if args[4] != disabledPasswordHash || args[5] != "basic-creator" {
 		t.Fatalf("disabled hash/role args=%v", args)
 	}
 	hasher, _ := authn.NewArgon2idHasher(authn.Argon2Params{Memory: 64, Time: 1, Threads: 1, KeyLength: 32, SaltLength: 16})
-	if _, err := hasher.Verify(t.Context(), []byte("anything"), args[2].(string)); !errors.Is(err, authn.ErrInvalidPasswordHash) {
+	if _, err := hasher.Verify(t.Context(), []byte("anything"), args[4].(string)); !errors.Is(err, authn.ErrInvalidPasswordHash) {
 		t.Fatalf("disabled sentinel unexpectedly accepted by Argon2 parser: %v", err)
+	}
+}
+
+func TestAuthMySQLVerifiedOTPUserAndChallengeContextRoundTrip(t *testing.T) {
+	now := time.Date(2026, 7, 19, 2, 0, 0, 0, time.UTC)
+	tx := &authTestTx{affected: 1}
+	store := &mysqlAuthStore{mysqlAuthReader: mysqlAuthReader{queryer: tx}}
+	user := authn.User{ID: "otp-user", DisplayName: "Creator", Status: authn.UserStatusActive, NormalizedEmail: "user@example.com", CreatedAt: now, UpdatedAt: now}
+	if err := store.CreateUser(t.Context(), user); err != nil {
+		t.Fatal(err)
+	}
+	args := tx.args[0]
+	if args[2] != "user@example.com" || args[3] != nil || args[8] != now || args[9] != nil || !strings.Contains(tx.calls[0], "normalized_email") || !strings.Contains(tx.calls[0], "email_verified_at") {
+		t.Fatalf("verified user args=%v query=%s", args, tx.calls[0])
+	}
+	if err := store.MarkVerifiedContact(t.Context(), "otp-user", authn.NormalizedContact{Kind: authn.ContactPhone, Value: "+8613800138000"}, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if query := tx.calls[1]; !strings.Contains(query, "normalized_phone") || !strings.Contains(query, "phone_verified_at") {
+		t.Fatalf("verified contact query=%s", query)
+	}
+
+	device, network, ua := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	summary := authn.EncodeChallengeRequestContext(device, network, ua)
+	challenge := authn.Challenge{ID: "challenge", Purpose: authn.ChallengePurposeLogin, Provider: authn.ProviderEmail, TargetDigest: strings.Repeat("d", 64), SecretHash: strings.Repeat("e", 64), RequestIPHash: strings.Repeat("f", 64), DeviceIDHash: device, NetworkHash: network, RequestContextSummary: summary, MaxAttempts: 5, ExpiresAt: now.Add(5 * time.Minute), CreatedAt: now}
+	if err := store.CreateChallenge(t.Context(), challenge); err != nil {
+		t.Fatal(err)
+	}
+	challengeArgs := tx.args[2]
+	joined := fmt.Sprint(challengeArgs)
+	if !strings.Contains(joined, summary) || strings.Contains(joined, "user@example.com") || strings.Contains(joined, "203.0.113") || !strings.Contains(tx.calls[2], "request_ip_hash") || !strings.Contains(tx.calls[2], "user_agent_summary") {
+		t.Fatalf("challenge query=%s args=%v", tx.calls[2], challengeArgs)
+	}
+	row := authTestRow{values: []any{"challenge", "login", "email", strings.Repeat("d", 64), strings.Repeat("e", 64), nil, nil, nil, uint32(5), uint32(0), now.Add(5 * time.Minute), nil, strings.Repeat("f", 64), summary, now}}
+	decoded, err := scanAuthChallenge(row)
+	if err != nil || decoded.DeviceIDHash != device || decoded.NetworkHash != network || decoded.RequestContextSummary != summary {
+		t.Fatalf("decoded=%+v err=%v", decoded, err)
+	}
+}
+
+func TestAuthMySQLMarkVerifiedContactAcceptsAnIdempotentNoOp(t *testing.T) {
+	now := time.Date(2026, 7, 19, 2, 0, 0, 0, time.UTC)
+	tx := &authTestTx{
+		affected: 0,
+		rows: map[string]authTestRow{
+			"SELECT 1 FROM yk_users": {values: []any{1}},
+		},
+	}
+	store := &mysqlAuthStore{mysqlAuthReader: mysqlAuthReader{queryer: tx}}
+	if err := store.MarkVerifiedContact(t.Context(), "otp-user", authn.NormalizedContact{Kind: authn.ContactEmail, Value: "user@example.com"}, now); err != nil {
+		t.Fatalf("idempotent verified contact failed: %v", err)
+	}
+}
+
+func TestAuthMySQLChallengeRateGateAndSnapshotAreDatabaseLockedAcrossProviders(t *testing.T) {
+	now := time.Date(2026, 7, 19, 2, 0, 0, 0, time.UTC)
+	summary := authn.EncodeChallengeRequestContext(strings.Repeat("a", 64), strings.Repeat("b", 64), "")
+	tx := &authTestTx{
+		rows: map[string]authTestRow{"FROM yk_roles": {values: []any{"basic-creator"}}},
+		rowSets: map[string][]authTestRow{"purpose = 'login'": {
+			{values: []any{"email", strings.Repeat("c", 64), strings.Repeat("d", 64), summary, now}},
+			{values: []any{"sms", strings.Repeat("e", 64), strings.Repeat("d", 64), summary, now}},
+		}},
+	}
+	repository := &MySQLAuthRepository{beginChallengeTx: func(context.Context) (authTransaction, error) { return tx, nil }}
+	var records []authn.ChallengeRateRecord
+	err := repository.WithinChallengeTransaction(t.Context(), func(store authn.RepositoryStore) error {
+		var readErr error
+		records, readErr = store.RecentChallengesForRateLimit(t.Context(), now.Add(-time.Hour))
+		return readErr
+	})
+	if err != nil || !tx.committed || len(records) != 2 || records[0].Provider != authn.ProviderEmail || records[1].Provider != authn.ProviderSMS {
+		t.Fatalf("records=%+v committed=%v err=%v", records, tx.committed, err)
+	}
+	if len(tx.calls) == 0 || !strings.Contains(tx.calls[0], "basic-creator") || !strings.Contains(tx.calls[0], "FOR UPDATE") || strings.Contains(authQueries["challenge_rate_snapshot"], "provider = ?") || !strings.Contains(authQueries["challenge_rate_snapshot"], "FOR UPDATE") {
+		t.Fatalf("calls=%v rate query=%s", tx.calls, authQueries["challenge_rate_snapshot"])
 	}
 }
 

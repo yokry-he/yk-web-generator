@@ -214,7 +214,7 @@ The named-route whitelist is centralized in `frontend/src/features/auth/routes.t
 
 During the time-limited migration window, startup reads the legacy `yk-platform-token` key once and removes it before network I/O. It first calls `GET /api/auth/session`: a valid Cookie session wins and discards the legacy value, exactly 401 clears any stale session Cookie and permits the subsequent `POST /api/auth/exchange`, and every other failure stops without exchange. The legacy value is never mixed with Cookie credentials or restored after failure. Settings no longer contains an embedded login form; it consumes the current Cookie session and loads users, roles, and audit records only when the corresponding `users.manage`, `roles.manage`, and `audit.read` permissions are present.
 
-`/login` is a standalone responsive page and never renders the application shell. Password sign-in posts to `POST /api/login`, clears the child password state immediately after constructing the request, and uses an abortable bounded attempt so unmounts, timeouts, and newer sessions reject late responses. It accepts a valid Cookie-session snapshot into the in-memory authentication source and returns only to a validated internal path. Empty fields receive localized summaries, field associations, and first-invalid focus. Email/SMS OTP and Google/GitHub buttons remain disabled until their backend tasks are delivered; each exposes a visible configured or administrator-setup state from `GET /api/auth/config`, and configuration failure stays fail-closed without disabling password sign-in. The standalone Naive UI language selector persists only the validated `zh-CN`, `en`, or `ja` identifier and synchronizes the document language. The three built-in ImageGen visuals can be switched immediately on the page and always retain a CSS gradient fallback. Their responsive derivatives, provenance, metadata policy, verification command, and future branding-management boundary are documented in [Login brand asset runbook](docs/auth-login-brand-assets.md).
+`/login` is a standalone responsive page and never renders the application shell. Password sign-in posts to `POST /api/login`; configured email/SMS channels use `POST /api/auth/otp/request` and `POST /api/auth/otp/verify`, while disabled channels remain visible with an administrator-setup state. Both flows clear secret state immediately after constructing the request and use abortable bounded attempts so unmounts, timeouts, and newer sessions reject late responses. A successful first OTP verification creates a Basic Creator account and accepts the returned Cookie-session snapshot before returning only to a validated internal path. Empty fields and stable server errors receive localized summaries, associations, countdown status, and focus handling. Google/GitHub remain fail-closed until their backend adapters are delivered. The standalone Naive UI language selector persists only the validated `zh-CN`, `en`, or `ja` identifier and synchronizes the document language. The three built-in ImageGen visuals can be switched immediately on the page and always retain a CSS gradient fallback. Their responsive derivatives, provenance, metadata policy, verification command, and future branding-management boundary are documented in [Login brand asset runbook](docs/auth-login-brand-assets.md).
 
 ```bash
 # API
@@ -251,8 +251,11 @@ The frontend dev server proxies `/api` to `http://localhost:8090`.
 ## API
 
 - `GET /api/health`
-- `POST /api/auth/login`
-- `GET /api/auth/me`
+- `GET /api/auth/config`
+- `POST /api/auth/password`（兼容别名：`POST /api/login`）
+- `POST /api/auth/otp/request`
+- `POST /api/auth/otp/verify`
+- `GET /api/auth/session`
 - `POST /api/auth/logout`
 - `GET /api/users`
 - `GET /api/roles`

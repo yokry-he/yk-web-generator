@@ -25,12 +25,19 @@ import (
 const (
 	authRequestBodyLimit  = 8 << 10
 	authSessionCookieName = "yk_session"
+	authDeviceCookieName  = "yk_auth_device"
 )
 
 type authService interface {
 	PasswordLogin(context.Context, authn.NormalizedContact, []byte) (authn.IssuedSession, error)
 	Authenticate(context.Context, string) (authn.IssuedSession, error)
 	Logout(context.Context, string, string) error
+}
+
+type otpAuthService interface {
+	OTPProviderEnabled(authn.ProviderID) bool
+	RequestOTP(context.Context, authn.OTPRequest) (authn.OTPRequestResult, error)
+	VerifyOTP(context.Context, authn.OTPVerifyRequest) (authn.IssuedSession, error)
 }
 
 type AuthHTTPConfig struct {
@@ -48,6 +55,7 @@ type AuthHTTPConfig struct {
 	LegacyRevoke           func(string) bool
 	LegacyCleanupTimeout   time.Duration
 	SecurityEvent          func(string)
+	DevelopmentInbox       developmentInboxReader
 }
 
 type AuthHTTP struct {
@@ -135,6 +143,9 @@ func NewAuthHTTP(service authService, config AuthHTTPConfig) (*AuthHTTP, error) 
 }
 
 func (h *AuthHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Authentication responses can contain a CSRF token, session snapshot, or
+	// an explicitly development-only OTP. Never let browsers/proxies cache them.
+	w.Header().Set("Cache-Control", "no-store")
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/auth/config":
 		h.Config(w, r)
@@ -146,6 +157,12 @@ func (h *AuthHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Logout(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/auth/exchange":
 		h.Exchange(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/auth/otp/request":
+		h.OTPRequest(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/auth/otp/verify":
+		h.OTPVerify(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/auth/dev/inbox":
+		h.DevelopmentInbox(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "not_found", "Authentication endpoint was not found.")
 	}
@@ -221,7 +238,256 @@ func (h *AuthHTTP) Exchange(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHTTP) Config(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"providers": map[string]bool{"password": true, "email": false, "sms": false, "google": false, "github": false}, "session": map[string]any{"cookie": true, "csrfHeader": "X-CSRF-Token"}})
+	providers := map[string]bool{"password": true, "email": false, "sms": false, "google": false, "github": false}
+	if otp, ok := h.service.(otpAuthService); ok {
+		providers["email"] = otp.OTPProviderEnabled(authn.ProviderEmail)
+		providers["sms"] = otp.OTPProviderEnabled(authn.ProviderSMS)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"providers": providers, "session": map[string]any{"cookie": true, "csrfHeader": "X-CSRF-Token"}})
+}
+
+type otpHTTPRequest struct {
+	Provider    string
+	Target      string
+	ChallengeID string
+	Code        string
+}
+
+func (h *AuthHTTP) OTPRequest(w http.ResponseWriter, r *http.Request) {
+	if !h.strictSameOrigin(r) {
+		writeError(w, http.StatusForbidden, "csrf_rejected", "Request authenticity could not be verified.")
+		return
+	}
+	request, ok := decodeOTPHTTPRequest(w, r, false)
+	if !ok {
+		return
+	}
+	provider := authn.ProviderID(request.Provider)
+	otp, configured := h.service.(otpAuthService)
+	if !configured || !otp.OTPProviderEnabled(provider) {
+		writeError(w, http.StatusServiceUnavailable, "provider_unavailable", "This verification provider is not configured.")
+		return
+	}
+	requestContext, ok := h.otpRequestContext(w, r)
+	if !ok {
+		return
+	}
+	result, err := otp.RequestOTP(r.Context(), authn.OTPRequest{Provider: provider, Target: request.Target, Context: requestContext})
+	if err != nil {
+		switch {
+		case errors.Is(err, authn.ErrRateLimited):
+			seconds := int64((result.RetryAfter + time.Second - 1) / time.Second)
+			if seconds < 1 {
+				seconds = 1
+			}
+			w.Header().Set("Retry-After", fmt.Sprintf("%d", seconds))
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "Please wait before requesting another verification code.")
+		case errors.Is(err, authn.ErrProviderUnavailable):
+			writeError(w, http.StatusServiceUnavailable, "provider_unavailable", "The verification code could not be delivered.")
+		case errors.Is(err, authn.ErrChallengeInvalid):
+			writeError(w, http.StatusBadRequest, "invalid_request", "The verification target is invalid.")
+		default:
+			writeError(w, http.StatusInternalServerError, "authentication_failed", "Authentication could not be completed.")
+		}
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status": "accepted", "challengeId": result.ChallengeID,
+		"retryAfterSeconds": int64((result.RetryAfter + time.Second - 1) / time.Second),
+		"message":           "If the target can receive verification messages, a code has been sent.",
+	})
+}
+
+func (h *AuthHTTP) OTPVerify(w http.ResponseWriter, r *http.Request) {
+	if !h.strictSameOrigin(r) {
+		writeError(w, http.StatusForbidden, "csrf_rejected", "Request authenticity could not be verified.")
+		return
+	}
+	request, ok := decodeOTPHTTPRequest(w, r, true)
+	if !ok {
+		return
+	}
+	provider := authn.ProviderID(request.Provider)
+	otp, configured := h.service.(otpAuthService)
+	if !configured || !otp.OTPProviderEnabled(provider) {
+		writeError(w, http.StatusServiceUnavailable, "provider_unavailable", "This verification provider is not configured.")
+		return
+	}
+	requestContext, ok := h.otpRequestContext(w, r)
+	if !ok {
+		return
+	}
+	issued, err := otp.VerifyOTP(r.Context(), authn.OTPVerifyRequest{Provider: provider, Target: request.Target, ChallengeID: request.ChallengeID, Code: request.Code, Context: requestContext})
+	if err != nil {
+		switch {
+		case errors.Is(err, authn.ErrChallengeExpired):
+			writeError(w, http.StatusGone, "otp_expired", "The verification code has expired.")
+		case errors.Is(err, authn.ErrChallengeConsumed):
+			writeError(w, http.StatusConflict, "otp_consumed", "The verification code has already been used.")
+		case errors.Is(err, authn.ErrChallengeAttemptsExceeded):
+			writeError(w, http.StatusTooManyRequests, "otp_attempts_exhausted", "Too many verification attempts.")
+		case errors.Is(err, authn.ErrChallengeInvalid), errors.Is(err, authn.ErrUnauthorized):
+			writeError(w, http.StatusUnauthorized, "otp_invalid", "The verification code is invalid.")
+		case errors.Is(err, authn.ErrProviderUnavailable):
+			writeError(w, http.StatusServiceUnavailable, "provider_unavailable", "This verification provider is not configured.")
+		default:
+			writeError(w, http.StatusInternalServerError, "authentication_failed", "Authentication could not be completed.")
+		}
+		return
+	}
+	h.setSessionCookie(w, r, issued.SessionToken, issued.Session.ExpiresAt)
+	writeJSON(w, http.StatusOK, issued.Session)
+}
+
+func decodeOTPHTTPRequest(w http.ResponseWriter, r *http.Request, verify bool) (otpHTTPRequest, bool) {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
+		return otpHTTPRequest{}, false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, authRequestBodyLimit)
+	decoder := json.NewDecoder(r.Body)
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		writeError(w, http.StatusBadRequest, "invalid_json", "Request body must be one JSON object with known fields.")
+		return otpHTTPRequest{}, false
+	}
+	request := otpHTTPRequest{}
+	seen := map[string]bool{}
+	for decoder.More() {
+		keyToken, keyErr := decoder.Token()
+		key, keyOK := keyToken.(string)
+		if keyErr != nil || !keyOK || seen[key] {
+			writeError(w, http.StatusBadRequest, "invalid_json", "Request body must be one JSON object with known fields.")
+			return otpHTTPRequest{}, false
+		}
+		seen[key] = true
+		valueToken, valueErr := decoder.Token()
+		value, valueOK := valueToken.(string)
+		if valueErr != nil || !valueOK {
+			writeError(w, http.StatusBadRequest, "invalid_json", "Verification fields must be strings.")
+			return otpHTTPRequest{}, false
+		}
+		switch key {
+		case "provider":
+			request.Provider = value
+		case "target":
+			request.Target = value
+		case "challengeId":
+			if !verify {
+				writeError(w, http.StatusBadRequest, "invalid_json", "Request body contains an unknown field.")
+				return otpHTTPRequest{}, false
+			}
+			request.ChallengeID = value
+		case "code":
+			if !verify {
+				writeError(w, http.StatusBadRequest, "invalid_json", "Request body contains an unknown field.")
+				return otpHTTPRequest{}, false
+			}
+			request.Code = value
+		default:
+			writeError(w, http.StatusBadRequest, "invalid_json", "Request body contains an unknown field.")
+			return otpHTTPRequest{}, false
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "Request body must be one JSON object with known fields.")
+		return otpHTTPRequest{}, false
+	}
+	if trailing, err := decoder.Token(); err != io.EOF || trailing != nil || request.Provider == "" || request.Target == "" || (verify && (request.ChallengeID == "" || request.Code == "")) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Required verification fields are missing.")
+		return otpHTTPRequest{}, false
+	}
+	return request, true
+}
+
+func (h *AuthHTTP) otpRequestContext(w http.ResponseWriter, r *http.Request) (authn.OTPRequestContext, bool) {
+	ip, err := h.clientIP(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request_context", "Request network context is invalid.")
+		return authn.OTPRequestContext{}, false
+	}
+	deviceID := exactDeviceCookie(r)
+	if deviceID == "" {
+		secret := make([]byte, 16)
+		if _, err := rand.Read(secret); err != nil {
+			writeError(w, http.StatusInternalServerError, "authentication_failed", "Authentication could not be completed.")
+			return authn.OTPRequestContext{}, false
+		}
+		deviceID = base64.RawURLEncoding.EncodeToString(secret)
+		h.setDeviceCookie(w, r, deviceID)
+	}
+	bits := 64
+	if ip.Is4() {
+		bits = 24
+	}
+	network := netip.PrefixFrom(ip, bits).Masked().String()
+	return authn.OTPRequestContext{IP: ip.String(), Network: network, DeviceID: deviceID, UserAgent: r.UserAgent()}, true
+}
+
+func exactDeviceCookie(r *http.Request) string {
+	cookies := r.CookiesNamed(authDeviceCookieName)
+	if len(cookies) != 1 || len(cookies[0].Value) < 16 || len(cookies[0].Value) > 128 {
+		return ""
+	}
+	if _, err := base64.RawURLEncoding.DecodeString(cookies[0].Value); err != nil {
+		return ""
+	}
+	return cookies[0].Value
+}
+
+func (h *AuthHTTP) setDeviceCookie(w http.ResponseWriter, r *http.Request, value string) {
+	const lifetime = 30 * 24 * time.Hour
+	http.SetCookie(w, &http.Cookie{Name: authDeviceCookieName, Value: value, Path: "/api/auth", MaxAge: int(lifetime.Seconds()), Expires: h.config.Now().Add(lifetime), HttpOnly: true, Secure: h.secureCookie(r), SameSite: http.SameSiteLaxMode})
+}
+
+func (h *AuthHTTP) DevelopmentInbox(w http.ResponseWriter, r *http.Request) {
+	if h.config.DevelopmentInbox == nil {
+		writeError(w, http.StatusNotFound, "not_found", "Authentication endpoint was not found.")
+		return
+	}
+	ip, err := h.clientIP(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request_context", "Request network context is invalid.")
+		return
+	}
+	if !ip.IsLoopback() {
+		token, _, ok := exactSessionCookie(r, h.config.CookieName)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication is required.")
+			return
+		}
+		authorized, err := h.AuthorizeApplicationRequest(r.Context(), token, "", false)
+		if err != nil {
+			if errors.Is(err, authn.ErrUnauthorized) {
+				writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication is required.")
+			} else {
+				writeError(w, http.StatusServiceUnavailable, "authentication_unavailable", "Authentication is temporarily unavailable.")
+			}
+			return
+		}
+		if !authorized.Actor.HasPermission("settings.manage") {
+			writeError(w, http.StatusForbidden, "forbidden", "This action requires platform settings permission.")
+			return
+		}
+	}
+	query := r.URL.Query()
+	if len(query) != 2 || len(query["provider"]) != 1 || len(query["target"]) != 1 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Provider and target are required.")
+		return
+	}
+	provider := authn.ProviderID(query.Get("provider"))
+	contact, err := authn.NormalizeOTPContact(provider, query.Get("target"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Provider or target is invalid.")
+		return
+	}
+	message, ok := h.config.DevelopmentInbox.Latest(provider, contact.Value)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "No development message is available.")
+		return
+	}
+	writeJSON(w, http.StatusOK, message)
 }
 
 type passwordLoginRequest struct {

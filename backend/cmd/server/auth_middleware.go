@@ -31,7 +31,9 @@ func isPublicEndpoint(r *http.Request) bool {
 	switch {
 	case method == http.MethodGet && (path == "/api/health" || path == "/api/auth/config" || path == "/api/auth/session"):
 		return true
-	case method == http.MethodPost && (path == "/api/auth/password" || path == "/api/login" || path == "/api/auth/exchange" || path == "/api/auth/logout"):
+	case method == http.MethodGet && path == "/api/auth/dev/inbox":
+		return true
+	case method == http.MethodPost && (path == "/api/auth/password" || path == "/api/login" || path == "/api/auth/exchange" || path == "/api/auth/logout" || path == "/api/auth/otp/request" || path == "/api/auth/otp/verify"):
 		return true
 	case method == http.MethodGet && publicOAuthPath(path):
 		return true

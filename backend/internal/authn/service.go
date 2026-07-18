@@ -38,6 +38,7 @@ type Service struct {
 	policy       SessionPolicy
 	dummyHash    string
 	loginLimiter *attemptLimiter
+	otp          *otpRuntime
 }
 
 func NewService(repository Repository, hasher PasswordHasher, clock Clock, ids IDGenerator, secrets SecretGenerator, policy SessionPolicy) (*Service, error) {

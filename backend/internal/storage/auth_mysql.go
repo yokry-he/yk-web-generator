@@ -19,14 +19,16 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/go-sql-driver/mysql"
 	"yk-web-generator/backend/internal/authn"
 )
 
 var ErrAuthPersistence = errors.New("authentication persistence failed")
 
 type MySQLAuthRepository struct {
-	db      *sql.DB
-	beginTx func(context.Context) (authTransaction, error)
+	db               *sql.DB
+	beginTx          func(context.Context) (authTransaction, error)
+	beginChallengeTx func(context.Context) (authTransaction, error)
 }
 
 func NewMySQLAuthRepository(db *sql.DB) (*MySQLAuthRepository, error) {
@@ -34,6 +36,12 @@ func NewMySQLAuthRepository(db *sql.DB) (*MySQLAuthRepository, error) {
 		return nil, errors.New("authentication database is not configured")
 	}
 	return &MySQLAuthRepository{db: db, beginTx: func(ctx context.Context) (authTransaction, error) {
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			return nil, err
+		}
+		return mysqlAuthTransaction{Tx: tx}, nil
+	}, beginChallengeTx: func(ctx context.Context) (authTransaction, error) {
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 		if err != nil {
 			return nil, err
@@ -47,10 +55,64 @@ func (r *MySQLAuthRepository) reader() mysqlAuthReader {
 }
 
 func (r *MySQLAuthRepository) WithinTransaction(ctx context.Context, fn func(authn.RepositoryStore) error) (returnErr error) {
+	return r.withinTransaction(ctx, r.beginTx, fn)
+}
+
+func (r *MySQLAuthRepository) WithinChallengeTransaction(ctx context.Context, fn func(authn.RepositoryStore) error) error {
+	if r.beginChallengeTx == nil {
+		return errors.Join(authn.ErrPersistence, errors.New("serializable challenge transaction is not configured"))
+	}
+	return r.withinChallengeTransaction(ctx, fn)
+}
+
+func (r *MySQLAuthRepository) withinChallengeTransaction(ctx context.Context, fn func(authn.RepositoryStore) error) (returnErr error) {
+	if fn == nil {
+		return errors.New("authentication challenge transaction callback is nil")
+	}
+	tx, err := r.beginChallengeTx(ctx)
+	if err != nil {
+		return authStorageError("begin challenge transaction", err)
+	}
+	// The immutable Basic Creator seed is a stable database row shared by every
+	// instance. Locking it serializes only OTP issuance decisions without schema
+	// changes or connection-scoped advisory locks that could leak past commit.
+	var gateID string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM yk_roles WHERE id = 'basic-creator' FOR UPDATE`).Scan(&gateID); err != nil {
+		_ = tx.Rollback()
+		return authStorageError("lock challenge rate gate", err)
+	}
+	if gateID != "basic-creator" {
+		_ = tx.Rollback()
+		return authStorageError("lock challenge rate gate", errors.New("unexpected challenge rate gate"))
+	}
+	lease := newAuthQueryLease(tx)
+	store := &mysqlAuthStore{mysqlAuthReader: mysqlAuthReader{queryer: lease}}
+	defer func() {
+		lease.close()
+		panicValue := recover()
+		rollbackErr := tx.Rollback()
+		if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+			returnErr = errors.Join(returnErr, authStorageError("rollback challenge transaction", rollbackErr))
+		}
+		if panicValue != nil {
+			panic(panicValue)
+		}
+	}()
+	if err := fn(store); err != nil {
+		return err
+	}
+	lease.close()
+	if err := tx.Commit(); err != nil {
+		return authStorageError("commit challenge transaction", err)
+	}
+	return nil
+}
+
+func (r *MySQLAuthRepository) withinTransaction(ctx context.Context, begin func(context.Context) (authTransaction, error), fn func(authn.RepositoryStore) error) (returnErr error) {
 	if fn == nil {
 		return errors.New("authentication transaction callback is nil")
 	}
-	tx, err := r.beginTx(ctx)
+	tx, err := begin(ctx)
 	if err != nil {
 		return authStorageError("begin transaction", err)
 	}
@@ -231,7 +293,8 @@ var authQueries = map[string]string{
 	"role":                       `SELECT r.id, r.name, r.permission_codes_json FROM yk_users u JOIN yk_roles r ON r.id = u.role_id WHERE u.id = ?`,
 	"password_gate":              `SELECT password_hash, status FROM yk_users WHERE id = ? FOR UPDATE`,
 	"create_session":             `INSERT INTO yk_sessions (id, user_id, token_hash, csrf_hash, status, expires_at, absolute_expires_at, last_seen_at, created_at, rotated_from_session_id, rotated_at, revoked_at, revocation_reason, client_ip_hash, device_id_hash, user_agent_summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-	"challenge_lock":             `SELECT id, purpose, provider, target_digest, secret_hash, state_hash, pkce_verifier_hash, expected_redirect, max_attempts, attempts, expires_at, consumed_at, created_at FROM yk_auth_challenges WHERE id = ? FOR UPDATE`,
+	"challenge_lock":             `SELECT id, purpose, provider, target_digest, secret_hash, state_hash, pkce_verifier_hash, expected_redirect, max_attempts, attempts, expires_at, consumed_at, request_ip_hash, user_agent_summary, created_at FROM yk_auth_challenges WHERE id = ? FOR UPDATE`,
+	"challenge_rate_snapshot":    `SELECT provider, target_digest, request_ip_hash, user_agent_summary, created_at FROM yk_auth_challenges WHERE purpose = 'login' AND created_at >= ? ORDER BY created_at ASC FOR UPDATE`,
 }
 
 func authMySQLQueries() map[string]string {
@@ -495,8 +558,50 @@ func (s *mysqlAuthStore) CreateUser(ctx context.Context, user authn.User) error 
 	// The reserved .invalid TLD cannot receive mail. The full digest keeps the
 	// NOT NULL/UNIQUE legacy column deterministic without exposing the user ID.
 	legacyPlaceholder := "unbound+" + hex.EncodeToString(placeholderDigest[:]) + "@auth.invalid"
-	_, err := s.queryer.ExecContext(ctx, `INSERT INTO yk_users (id, email, password_hash, role_id, display_name, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, user.ID, legacyPlaceholder, disabledPasswordHash, "basic-creator", user.DisplayName, user.Status, user.CreatedAt, user.UpdatedAt)
-	return authExecError("create user", err)
+	verifiedAt := user.CreatedAt
+	_, err := s.queryer.ExecContext(ctx, `INSERT INTO yk_users (id, email, normalized_email, normalized_phone, password_hash, role_id, display_name, status, email_verified_at, phone_verified_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, user.ID, legacyPlaceholder, nullString(user.NormalizedEmail), nullString(user.NormalizedPhone), disabledPasswordHash, "basic-creator", user.DisplayName, user.Status, nullableVerifiedAt(user.NormalizedEmail, verifiedAt), nullableVerifiedAt(user.NormalizedPhone, verifiedAt), user.CreatedAt, user.UpdatedAt)
+	return authIdentityWriteError("create user", err)
+}
+
+func (s *mysqlAuthStore) MarkVerifiedContact(ctx context.Context, userID string, contact authn.NormalizedContact, at time.Time) error {
+	var result sql.Result
+	var err error
+	switch contact.Kind {
+	case authn.ContactEmail:
+		result, err = s.queryer.ExecContext(ctx, `UPDATE yk_users SET normalized_email=?,email_verified_at=?,updated_at=? WHERE id=? AND (normalized_email IS NULL OR normalized_email=?)`, contact.Value, at, at, userID, contact.Value)
+	case authn.ContactPhone:
+		result, err = s.queryer.ExecContext(ctx, `UPDATE yk_users SET normalized_phone=?,phone_verified_at=?,updated_at=? WHERE id=? AND (normalized_phone IS NULL OR normalized_phone=?)`, contact.Value, at, at, userID, contact.Value)
+	default:
+		return authn.ErrChallengeInvalid
+	}
+	if err != nil {
+		return authIdentityWriteError("mark verified contact", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return authStorageError("read verified contact result", err)
+	}
+	if affected != 1 {
+		// MySQL reports zero changed rows when the normalized contact and
+		// verification timestamps already equal the requested values. Confirm
+		// that idempotent state explicitly; a missing or conflicting row still
+		// fails closed.
+		query := `SELECT 1 FROM yk_users WHERE id=? AND normalized_email=?`
+		if contact.Kind == authn.ContactPhone {
+			query = `SELECT 1 FROM yk_users WHERE id=? AND normalized_phone=?`
+		}
+		var matching int
+		if err := s.queryer.QueryRowContext(ctx, query, userID, contact.Value).Scan(&matching); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return authn.ErrIdentityConflict
+			}
+			return authStorageError("confirm verified contact", err)
+		}
+		if matching != 1 {
+			return authn.ErrIdentityConflict
+		}
+	}
+	return nil
 }
 func (s *mysqlAuthStore) CreateIdentity(ctx context.Context, identity authn.Identity) error {
 	verifiedAt := identity.EmailVerifiedAt
@@ -519,7 +624,7 @@ func (s *mysqlAuthStore) CreateIdentity(ctx context.Context, identity authn.Iden
 		profileJSON = encoded
 	}
 	_, err := s.queryer.ExecContext(ctx, `INSERT INTO yk_auth_identities (id,user_id,provider,provider_subject,normalized_email,normalized_phone,verified,verified_at,profile_summary_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, identity.ID, identity.UserID, identity.Provider, identity.ProviderSubject, nullString(identity.NormalizedEmail), nullString(identity.NormalizedPhone), verified, verifiedAt, profileJSON, identity.CreatedAt, identity.UpdatedAt)
-	return authExecError("create identity", err)
+	return authIdentityWriteError("create identity", err)
 }
 func (s *mysqlAuthStore) PasswordCredentialIsCurrentForUpdate(ctx context.Context, userID, expected string) (bool, bool, error) {
 	var current sql.NullString
@@ -590,8 +695,39 @@ func (s *mysqlAuthStore) RevokeUserSessions(ctx context.Context, userID, reason 
 	return authExecError("revoke user sessions", err)
 }
 func (s *mysqlAuthStore) CreateChallenge(ctx context.Context, c authn.Challenge) error {
-	_, err := s.queryer.ExecContext(ctx, `INSERT INTO yk_auth_challenges (id,purpose,provider,target_digest,secret_hash,state_hash,pkce_verifier_hash,expected_redirect,max_attempts,attempts,expires_at,consumed_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, c.ID, c.Purpose, c.Provider, nullString(c.TargetDigest), nullString(c.SecretHash), nullString(c.StateHash), nullString(c.PKCEVerifierHash), nullString(c.RedirectTarget), c.MaxAttempts, c.Attempts, c.ExpiresAt, c.ConsumedAt, c.CreatedAt)
+	if _, _, _, ok := authn.DecodeChallengeRequestContext(c.RequestContextSummary); c.RequestContextSummary != "" && !ok {
+		return errors.Join(authn.ErrPersistence, errors.New("invalid challenge request context summary"))
+	}
+	_, err := s.queryer.ExecContext(ctx, `INSERT INTO yk_auth_challenges (id,purpose,provider,target_digest,secret_hash,state_hash,pkce_verifier_hash,expected_redirect,max_attempts,attempts,expires_at,consumed_at,request_ip_hash,user_agent_summary,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, c.ID, c.Purpose, c.Provider, nullString(c.TargetDigest), nullString(c.SecretHash), nullString(c.StateHash), nullString(c.PKCEVerifierHash), nullString(c.RedirectTarget), c.MaxAttempts, c.Attempts, c.ExpiresAt, c.ConsumedAt, nullString(c.RequestIPHash), nullString(c.RequestContextSummary), c.CreatedAt)
 	return authExecError("create challenge", err)
+}
+
+func (s *mysqlAuthStore) RecentChallengesForRateLimit(ctx context.Context, since time.Time) ([]authn.ChallengeRateRecord, error) {
+	rows, err := s.queryer.QueryContext(ctx, authQueries["challenge_rate_snapshot"], since)
+	if err != nil {
+		return nil, authStorageError("lock challenge rate snapshot", err)
+	}
+	defer rows.Close()
+	result := []authn.ChallengeRateRecord{}
+	for rows.Next() {
+		var record authn.ChallengeRateRecord
+		var target, ip, summary sql.NullString
+		if err := rows.Scan(&record.Provider, &target, &ip, &summary, &record.CreatedAt); err != nil {
+			return nil, authStorageError("scan challenge rate snapshot", err)
+		}
+		record.TargetDigest, record.RequestIPHash, record.RequestContextSummary = target.String, ip.String, summary.String
+		if record.Provider != authn.ProviderEmail && record.Provider != authn.ProviderSMS {
+			return nil, authStorageError("validate challenge rate provider", errors.New("unexpected login challenge provider"))
+		}
+		if _, _, _, ok := authn.DecodeChallengeRequestContext(record.RequestContextSummary); record.RequestContextSummary != "" && !ok {
+			return nil, authStorageError("validate challenge rate context", errors.New("corrupt request context summary"))
+		}
+		result = append(result, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, authStorageError("iterate challenge rate snapshot", err)
+	}
+	return result, nil
 }
 func (s *mysqlAuthStore) FindChallengeForUpdate(ctx context.Context, id string) (authn.Challenge, error) {
 	return scanAuthChallenge(s.queryer.QueryRowContext(ctx, authQueries["challenge_lock"], id))
@@ -720,8 +856,9 @@ func validateAuthSession(session authn.Session, status string, explicitRevokedAt
 func scanAuthChallenge(row authRowScanner) (authn.Challenge, error) {
 	var c authn.Challenge
 	var target, secret, state, pkce, redirect sql.NullString
+	var requestIP, contextSummary sql.NullString
 	var consumed sql.NullTime
-	err := row.Scan(&c.ID, &c.Purpose, &c.Provider, &target, &secret, &state, &pkce, &redirect, &c.MaxAttempts, &c.Attempts, &c.ExpiresAt, &consumed, &c.CreatedAt)
+	err := row.Scan(&c.ID, &c.Purpose, &c.Provider, &target, &secret, &state, &pkce, &redirect, &c.MaxAttempts, &c.Attempts, &c.ExpiresAt, &consumed, &requestIP, &contextSummary, &c.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return authn.Challenge{}, authn.ErrChallengeInvalid
 	}
@@ -733,13 +870,32 @@ func scanAuthChallenge(row authRowScanner) (authn.Challenge, error) {
 	c.StateHash = state.String
 	c.PKCEVerifierHash = pkce.String
 	c.RedirectTarget = redirect.String
+	c.RequestIPHash = requestIP.String
+	c.RequestContextSummary = contextSummary.String
+	c.DeviceIDHash, c.NetworkHash, _, _ = authn.DecodeChallengeRequestContext(c.RequestContextSummary)
 	if consumed.Valid {
 		c.ConsumedAt = &consumed.Time
 	}
-	if c.ID == "" || !c.Purpose.Valid() || !validChallengeProvider(c.Provider) || c.CreatedAt.IsZero() || c.ExpiresAt.IsZero() || !c.ExpiresAt.After(c.CreatedAt) || c.MaxAttempts == 0 || c.Attempts > c.MaxAttempts || (c.ConsumedAt != nil && (c.ConsumedAt.Before(c.CreatedAt) || c.ConsumedAt.After(c.ExpiresAt))) {
+	_, _, _, contextOK := authn.DecodeChallengeRequestContext(c.RequestContextSummary)
+	if c.ID == "" || !c.Purpose.Valid() || !validChallengeProvider(c.Provider) || c.CreatedAt.IsZero() || c.ExpiresAt.IsZero() || !c.ExpiresAt.After(c.CreatedAt) || c.MaxAttempts == 0 || c.Attempts > c.MaxAttempts || (c.RequestIPHash != "" && len(c.RequestIPHash) != 64) || (c.RequestContextSummary != "" && !contextOK) || (c.ConsumedAt != nil && (c.ConsumedAt.Before(c.CreatedAt) || c.ConsumedAt.After(c.ExpiresAt))) {
 		return authn.Challenge{}, authStorageError("validate challenge row", errors.New("corrupt challenge row"))
 	}
 	return c, nil
+}
+
+func nullableVerifiedAt(value string, at time.Time) any {
+	if value == "" {
+		return nil
+	}
+	return at
+}
+
+func authIdentityWriteError(operation string, err error) error {
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+		return errors.Join(authn.ErrIdentityConflict, fmt.Errorf("%s: duplicate verified identity", operation))
+	}
+	return authExecError(operation, err)
 }
 
 func validChallengeProvider(provider authn.ProviderID) bool {

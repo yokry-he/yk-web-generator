@@ -11,6 +11,9 @@ import (
 type Repository interface {
 	RepositoryReader
 	WithinTransaction(context.Context, func(RepositoryStore) error) error
+	// WithinChallengeTransaction acquires the repository's database-backed OTP
+	// rate gate before the snapshot and insert, making the decision cross-process.
+	WithinChallengeTransaction(context.Context, func(RepositoryStore) error) error
 }
 
 // RepositoryReader exposes lookup operations that do not require row locks.
@@ -40,6 +43,7 @@ type RepositoryStore interface {
 	// session. Adapters must use SELECT ... FOR UPDATE or an equivalent lock.
 	FindUserForUpdate(context.Context, string) (User, error)
 	CreateUser(context.Context, User) error
+	MarkVerifiedContact(context.Context, string, NormalizedContact, time.Time) error
 	CreateIdentity(context.Context, Identity) error
 	// PasswordCredentialIsCurrentForUpdate is the mandatory gate for both ordinary
 	// and rehashing password logins. The adapter must lock the credential row
@@ -68,6 +72,7 @@ type RepositoryStore interface {
 	CreateChallenge(context.Context, Challenge) error
 	FindChallengeForUpdate(context.Context, string) (Challenge, error)
 	UpdateChallenge(context.Context, Challenge) error
+	RecentChallengesForRateLimit(context.Context, time.Time) ([]ChallengeRateRecord, error)
 }
 
 // PasswordVerification separates a credential match from hash-parameter

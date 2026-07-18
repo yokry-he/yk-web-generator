@@ -88,6 +88,92 @@ func TestAuthMySQLAdapterRoundTripOnPreapplied005(t *testing.T) {
 		t.Fatal("authentication integration fixture escaped rollback")
 	}
 
+	challengeID := "auth_test_challenge_" + suffix
+	contextSummary := authn.EncodeChallengeRequestContext(strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64))
+	err = repository.WithinChallengeTransaction(ctx, func(store authn.RepositoryStore) error {
+		challenge := authn.Challenge{ID: challengeID, Purpose: authn.ChallengePurposeLogin, Provider: authn.ProviderEmail, TargetDigest: strings.Repeat("d", 64), SecretHash: strings.Repeat("e", 64), RequestIPHash: strings.Repeat("f", 64), RequestContextSummary: contextSummary, MaxAttempts: 5, ExpiresAt: now.Add(5 * time.Minute), CreatedAt: now}
+		if err := store.CreateChallenge(ctx, challenge); err != nil {
+			return err
+		}
+		loaded, err := store.FindChallengeForUpdate(ctx, challengeID)
+		if err != nil {
+			return err
+		}
+		if loaded.TargetDigest != challenge.TargetDigest || loaded.RequestIPHash != challenge.RequestIPHash || loaded.RequestContextSummary != contextSummary || loaded.DeviceIDHash != strings.Repeat("a", 64) || loaded.NetworkHash != strings.Repeat("b", 64) {
+			return errors.New("authentication challenge context round-trip mismatch")
+		}
+		records, err := store.RecentChallengesForRateLimit(ctx, now.Add(-time.Minute))
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, record := range records {
+			if record.TargetDigest == challenge.TargetDigest && record.RequestContextSummary == contextSummary {
+				found = true
+			}
+		}
+		if !found {
+			return errors.New("challenge missing from locked rate snapshot")
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("challenge round-trip transaction must roll back: %v", err)
+	}
+
+	// Two independent repositories/process analogues must not enter the rate
+	// decision concurrently. The stable database row gate serializes callbacks.
+	repositoryTwo, err := NewMySQLAuthRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateCtx, gateCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer gateCancel()
+	firstEntered, releaseFirst := make(chan struct{}), make(chan struct{})
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- repository.WithinChallengeTransaction(gateCtx, func(authn.RepositoryStore) error {
+			close(firstEntered)
+			<-releaseFirst
+			return rollback
+		})
+	}()
+	<-firstEntered
+	secondEntered := make(chan struct{})
+	secondDone := make(chan error, 1)
+	go func() {
+		secondDone <- repositoryTwo.WithinChallengeTransaction(gateCtx, func(authn.RepositoryStore) error {
+			close(secondEntered)
+			return rollback
+		})
+	}()
+	bypassed := false
+	select {
+	case <-secondEntered:
+		bypassed = true
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(releaseFirst)
+	var firstErr error
+	select {
+	case firstErr = <-firstDone:
+	case <-gateCtx.Done():
+		firstErr = gateCtx.Err()
+	}
+	select {
+	case <-secondEntered:
+	case <-gateCtx.Done():
+	}
+	var secondErr error
+	select {
+	case secondErr = <-secondDone:
+	case <-gateCtx.Done():
+		secondErr = gateCtx.Err()
+	}
+	if bypassed || !errors.Is(firstErr, rollback) || !errors.Is(secondErr, rollback) {
+		t.Fatalf("database rate gate bypassed=%v first=%v second=%v", bypassed, firstErr, secondErr)
+	}
+
 	// Commit one isolated fixture to exercise a real two-connection
 	// disable-vs-login row-lock race, then delete it before returning.
 	if err := repository.WithinTransaction(ctx, func(store authn.RepositoryStore) error {

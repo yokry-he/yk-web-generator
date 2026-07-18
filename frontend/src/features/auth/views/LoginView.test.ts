@@ -6,7 +6,7 @@ import { motion } from 'motion-v'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { AuthApiError, fetchAuthConfig, passwordLogin } from '../api'
+import { AuthApiError, fetchAuthConfig, passwordLogin, requestOTP, verifyOTP } from '../api'
 import { authSession } from '../session'
 import LoginView from './LoginView.vue'
 import enLocale from '../../../i18n/locales/en.json'
@@ -15,7 +15,7 @@ import zhCNLocale from '../../../i18n/locales/zh-CN.json'
 
 vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>()
-  return { ...actual, fetchAuthConfig: vi.fn(), passwordLogin: vi.fn() }
+  return { ...actual, fetchAuthConfig: vi.fn(), passwordLogin: vi.fn(), requestOTP: vi.fn(), verifyOTP: vi.fn() }
 })
 
 const messages = {
@@ -41,8 +41,23 @@ const messages = {
   loginValidationPasswordRequired: 'Enter your password.',
   loginEmailOtp: 'Email verification code',
   loginSmsOtp: 'SMS verification code',
-  loginOtpProviderPending: 'Verification code sign-in will be available soon',
-  loginOtpPending: 'Verification code sign-in will be available soon.',
+  loginOtpProviderLabel: 'Verification channel',
+  loginOtpEmailLabel: 'Email address',
+  loginOtpPhoneLabel: 'Phone number',
+  loginOtpEmailPlaceholder: "name{'@'}example.com",
+  loginOtpPhonePlaceholder: '+86 138 0013 8000',
+  loginOtpCodeLabel: 'Verification code',
+  loginOtpCodePlaceholder: '6-digit code',
+  loginOtpSend: 'Send code',
+  loginOtpSending: 'Sending',
+  loginOtpResendIn: 'Resend in {seconds}s',
+  loginOtpSubmit: 'Verify and sign in',
+  loginOtpVerifying: 'Verifying',
+  loginOtpTargetRequired: 'Enter your email address.',
+  loginOtpTargetRequiredPhone: 'Enter your phone number.',
+  loginOtpCodeRequired: 'Enter the 6-digit code.',
+  loginOtpCodeInvalid: 'Enter a 6-digit code.',
+  loginOtpSent: 'A verification code was sent.',
   loginOtherMethods: 'Other sign-in methods',
   loginGoogle: 'Continue with Google',
   loginGithub: 'Continue with GitHub',
@@ -61,6 +76,11 @@ const messages = {
   loginErrorInvalidCredentials: 'The account or password is incorrect.',
   loginErrorRateLimited: 'Too many attempts. Please try again later.',
   loginErrorCsrf: 'Refresh this page and try again.',
+  loginErrorOtpInvalid: 'The verification code is incorrect.',
+  loginErrorOtpExpired: 'The verification code expired. Request a new code.',
+  loginErrorOtpConsumed: 'This verification code was already used. Request a new code.',
+  loginErrorOtpAttemptsExhausted: 'Too many incorrect codes. Request a new code.',
+  loginErrorProviderUnavailable: 'The verification service is temporarily unavailable.',
   loginErrorGeneric: 'Sign-in is temporarily unavailable. Please try again.',
   loginSessionUnavailable: 'Your session could not be checked. You can still sign in.',
   loginLogoutUnconfirmed: 'Your previous sign-out could not be confirmed. Sign in again to continue.',
@@ -101,6 +121,8 @@ describe('standalone login view', () => {
     authSession.clear()
     vi.mocked(fetchAuthConfig).mockResolvedValue(config)
     vi.mocked(passwordLogin).mockReset()
+    vi.mocked(requestOTP).mockReset()
+    vi.mocked(verifyOTP).mockReset()
     vi.spyOn(authSession, 'accept')
   })
 
@@ -113,8 +135,8 @@ describe('standalone login view', () => {
   it('renders semantic tabs without the authenticated application shell', async () => {
     const { wrapper } = await renderLogin()
     expect(wrapper.find('[role="tablist"]').exists()).toBe(true)
-    expect(wrapper.findAll('[role="tab"]')).toHaveLength(2)
-    expect(wrapper.find('[role="tab"][aria-selected="true"]').text()).toBe('Password')
+    expect(wrapper.findAll('.auth-login__tabs [role="tab"]')).toHaveLength(2)
+    expect(wrapper.find('.auth-login__tabs [role="tab"][aria-selected="true"]').text()).toBe('Password')
     expect(wrapper.find('.app-shell').exists()).toBe(false)
     expect(wrapper.find('form[aria-labelledby="login-password-tab"]').exists()).toBe(true)
     expect(wrapper.findAll('#login-contact')).toHaveLength(1)
@@ -356,17 +378,146 @@ describe('standalone login view', () => {
     }
   })
 
-  it('shows per-provider coming-soon state when OTP and OAuth are configured', async () => {
+  it('requests and verifies an email code, accepts the session and safely redirects', async () => {
     vi.mocked(fetchAuthConfig).mockResolvedValue({
       ...config,
       providers: { ...config.providers, email: true, google: true },
     })
-    const { wrapper } = await renderLogin()
+    vi.mocked(requestOTP).mockResolvedValue({
+      status: 'accepted', challengeId: 'challenge-1', retryAfterSeconds: 60, message: 'generic',
+    })
+    let verificationSnapshot: Parameters<typeof verifyOTP>[0] | undefined
+    vi.mocked(verifyOTP).mockImplementation((input) => {
+      verificationSnapshot = { ...input }
+      return Promise.resolve(session)
+    })
+    const { wrapper, router } = await renderLogin('/login?redirect=%2Fprojects')
     await wrapper.get('#login-otp-tab').trigger('click')
-    expect(wrapper.get('[data-provider-state="email"]').text()).toContain('available soon')
-    expect(wrapper.get('[data-provider-state="sms"]').text()).toContain('Requires administrator setup')
+    await wrapper.get('input[name="otp-target"]').setValue('creator@example.com')
+    await wrapper.get('[data-testid="otp-send"]').trigger('click')
+    await flushPromises()
+    expect(requestOTP).toHaveBeenCalledWith(
+      { provider: 'email', target: 'creator@example.com' }, undefined, expect.any(AbortSignal),
+    )
+    expect(wrapper.get('[data-testid="otp-send"]').text()).toContain('60s')
+    await wrapper.get('input[name="otp-code"]').setValue('123456')
+    await wrapper.get('#login-otp-panel form').trigger('submit')
+    await flushPromises()
+    expect(verificationSnapshot).toEqual({
+      provider: 'email', target: 'creator@example.com', challengeId: 'challenge-1', code: '123456',
+    })
+    expect(verifyOTP).toHaveBeenCalledWith(expect.objectContaining({ code: '' }), undefined, expect.any(AbortSignal))
+    expect((wrapper.get('input[name="otp-code"]').element as HTMLInputElement).value).toBe('')
+    expect(authSession.accept).toHaveBeenCalledWith(session)
+    expect(router.currentRoute.value.path).toBe('/projects')
     expect(wrapper.get('[data-provider-status="google"]').text()).toContain('available soon')
     expect(wrapper.get('[data-provider-status="github"]').text()).toContain('Requires administrator setup')
+  })
+
+  it('maps OTP failures to stable copy, clears the secret and invalidates terminal challenges', async () => {
+    vi.mocked(fetchAuthConfig).mockResolvedValue({
+      ...config, providers: { ...config.providers, email: true },
+    })
+    vi.mocked(requestOTP).mockResolvedValue({
+      status: 'accepted', challengeId: 'challenge-1', retryAfterSeconds: 60, message: 'generic',
+    })
+    vi.mocked(verifyOTP).mockRejectedValue(new AuthApiError(410, 'otp_expired', 'private detail'))
+    const { wrapper } = await renderLogin()
+    await wrapper.get('#login-otp-tab').trigger('click')
+    await wrapper.get('input[name="otp-target"]').setValue('creator@example.com')
+    await wrapper.get('[data-testid="otp-send"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('input[name="otp-code"]').setValue('123456')
+    await wrapper.get('#login-otp-panel form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="otp-error"]').text()).toBe('The verification code expired. Request a new code.')
+    expect((wrapper.get('input[name="otp-code"]').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.get('[data-testid="otp-submit"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).not.toContain('private detail')
+  })
+
+  it('aborts an OTP request and ignores its late response after unmount', async () => {
+    vi.mocked(fetchAuthConfig).mockResolvedValue({
+      ...config, providers: { ...config.providers, email: true },
+    })
+    let requestSignal: AbortSignal | undefined
+    let resolveRequest!: (value: Awaited<ReturnType<typeof requestOTP>>) => void
+    vi.mocked(requestOTP).mockImplementation((_input, _fetcher, signal) => {
+      requestSignal = signal
+      return new Promise((resolve) => { resolveRequest = resolve })
+    })
+    const { wrapper } = await renderLogin()
+    await wrapper.get('#login-otp-tab').trigger('click')
+    await wrapper.get('input[name="otp-target"]').setValue('creator@example.com')
+    void wrapper.get('[data-testid="otp-send"]').trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(requestSignal?.aborted).toBe(false)
+    wrapper.unmount()
+    expect(requestSignal?.aborted).toBe(true)
+    resolveRequest({ status: 'accepted', challengeId: 'late', retryAfterSeconds: 60, message: 'generic' })
+    await flushPromises()
+    expect(authSession.accept).not.toHaveBeenCalled()
+  })
+
+  it('clears the OTP payload, aborts verification and ignores a late session after unmount', async () => {
+    vi.mocked(fetchAuthConfig).mockResolvedValue({
+      ...config, providers: { ...config.providers, email: true },
+    })
+    vi.mocked(requestOTP).mockResolvedValue({
+      status: 'accepted', challengeId: 'challenge-1', retryAfterSeconds: 60, message: 'generic',
+    })
+    let verificationSignal: AbortSignal | undefined
+    let payloadReference: Parameters<typeof verifyOTP>[0] | undefined
+    let resolveVerification!: (value: typeof session) => void
+    vi.mocked(verifyOTP).mockImplementation((input, _fetcher, signal) => {
+      payloadReference = input
+      verificationSignal = signal
+      return new Promise((resolve) => { resolveVerification = resolve })
+    })
+    const { wrapper, router } = await renderLogin()
+    const replace = vi.spyOn(router, 'replace')
+    await wrapper.get('#login-otp-tab').trigger('click')
+    await wrapper.get('input[name="otp-target"]').setValue('creator@example.com')
+    await wrapper.get('[data-testid="otp-send"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('input[name="otp-code"]').setValue('123456')
+    void wrapper.get('#login-otp-panel form').trigger('submit')
+    await wrapper.vm.$nextTick()
+    expect(payloadReference?.code).toBe('')
+    expect(verificationSignal?.aborted).toBe(false)
+    wrapper.unmount()
+    expect(verificationSignal?.aborted).toBe(true)
+    resolveVerification(session)
+    await flushPromises()
+    expect(authSession.accept).not.toHaveBeenCalled()
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('does not replace a newer authenticated session with a late OTP verification', async () => {
+    vi.mocked(fetchAuthConfig).mockResolvedValue({
+      ...config, providers: { ...config.providers, email: true },
+    })
+    vi.mocked(requestOTP).mockResolvedValue({
+      status: 'accepted', challengeId: 'challenge-1', retryAfterSeconds: 60, message: 'generic',
+    })
+    let resolveVerification!: (value: typeof session) => void
+    vi.mocked(verifyOTP).mockImplementation(() => new Promise((resolve) => { resolveVerification = resolve }))
+    const { wrapper, router } = await renderLogin()
+    await wrapper.get('#login-otp-tab').trigger('click')
+    await wrapper.get('input[name="otp-target"]').setValue('creator@example.com')
+    await wrapper.get('[data-testid="otp-send"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('input[name="otp-code"]').setValue('123456')
+    void wrapper.get('#login-otp-panel form').trigger('submit')
+    await wrapper.vm.$nextTick()
+    const newer = { ...session, user: { ...session.user, id: 'user-new' } }
+    authSession.accept(newer)
+    vi.mocked(authSession.accept).mockClear()
+    resolveVerification(session)
+    await flushPromises()
+    expect(authSession.accept).not.toHaveBeenCalled()
+    expect(authSession.state.value.session?.user.id).toBe('user-new')
+    expect(router.currentRoute.value.path).toBe('/login')
   })
 
   it('persists a non-sensitive language selection and updates the page language', async () => {
@@ -412,7 +563,7 @@ describe('standalone login view', () => {
     expect(wrapper.get('[data-provider="google"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-provider-status="google"]').text()).toBe('Requires administrator setup')
     await wrapper.get('#login-otp-tab').trigger('click')
-    expect(wrapper.get('[data-provider-state="email"]').text()).toContain('Requires administrator setup')
+    expect(wrapper.get('[data-provider="email"]').text()).toContain('Requires administrator setup')
   })
 
   it('aborts the public config request when the standalone page unmounts', async () => {

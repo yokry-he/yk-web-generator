@@ -343,6 +343,15 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 	if err != nil {
 		return closeOnError(err)
 	}
+	otpProviders, err := otpProviderRuntimeFromEnv(os.Getenv, time.Now)
+	if err != nil {
+		return closeOnError(err)
+	}
+	if otpProviders.email != nil || otpProviders.sms != nil {
+		if err := authService.ConfigureOTP(authn.OTPConfig{Pepper: otpProviders.pepper, EmailSender: otpProviders.email, SMSSender: otpProviders.sms, Policy: authn.DefaultOTPPolicy()}); err != nil {
+			return closeOnError(err)
+		}
+	}
 	legacyExchangeEnabled, legacyExchangeDeadline, err := legacyExchangeConfigFromEnv(os.Getenv)
 	if err != nil {
 		return closeOnError(err)
@@ -360,8 +369,9 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 			}
 			return session.User.ID, true
 		},
-		LegacyRevoke:  func(token string) bool { return currentPlatformService().Logout(token) },
-		SecurityEvent: func(event string) { securityLogger.Error("authentication security event", "event", event) },
+		LegacyRevoke:     func(token string) bool { return currentPlatformService().Logout(token) },
+		SecurityEvent:    func(event string) { securityLogger.Error("authentication security event", "event", event) },
+		DevelopmentInbox: otpProviders.inbox,
 	})
 	if err != nil {
 		return closeOnError(err)
@@ -447,6 +457,9 @@ func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, pers
 		mux.Handle("GET /api/auth/session", cookieAuth)
 		mux.Handle("POST /api/auth/logout", cookieAuth)
 		mux.Handle("POST /api/auth/exchange", cookieAuth)
+		mux.Handle("POST /api/auth/otp/request", cookieAuth)
+		mux.Handle("POST /api/auth/otp/verify", cookieAuth)
+		mux.Handle("GET /api/auth/dev/inbox", cookieAuth)
 		mux.HandleFunc("POST /api/auth/login", legacyBearerDisabled)
 		mux.HandleFunc("GET /api/auth/me", legacyBearerDisabled)
 	} else {
@@ -458,6 +471,9 @@ func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, pers
 		mux.HandleFunc("GET /api/auth/session", authenticationUnavailable)
 		mux.HandleFunc("POST /api/auth/logout", authenticationUnavailable)
 		mux.HandleFunc("POST /api/auth/exchange", authenticationUnavailable)
+		mux.HandleFunc("POST /api/auth/otp/request", authenticationUnavailable)
+		mux.HandleFunc("POST /api/auth/otp/verify", authenticationUnavailable)
+		mux.HandleFunc("GET /api/auth/dev/inbox", authenticationUnavailable)
 		mux.HandleFunc("POST /api/auth/login", legacyBearerDisabled)
 		mux.HandleFunc("GET /api/auth/me", legacyBearerDisabled)
 	}

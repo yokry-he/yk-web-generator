@@ -9,19 +9,20 @@ import (
 )
 
 var (
-	ErrInvalidCredentials  = errors.New("invalid credentials")
-	ErrUnauthorized        = errors.New("unauthorized")
-	ErrCSRFRejected        = errors.New("csrf rejected")
-	ErrRateLimited         = errors.New("rate limited")
-	ErrChallengeInvalid    = errors.New("challenge invalid")
-	ErrChallengeExpired    = errors.New("challenge expired")
-	ErrChallengeConsumed   = errors.New("challenge consumed")
-	ErrProviderUnavailable = errors.New("provider unavailable")
-	ErrIdentityConflict    = errors.New("identity conflict")
-	ErrInvalidRedirect     = errors.New("invalid redirect")
-	ErrInvalidBrandConfig  = errors.New("invalid brand config")
-	ErrNotFound            = errors.New("not found")
-	ErrPersistence         = errors.New("persistence unavailable")
+	ErrInvalidCredentials        = errors.New("invalid credentials")
+	ErrUnauthorized              = errors.New("unauthorized")
+	ErrCSRFRejected              = errors.New("csrf rejected")
+	ErrRateLimited               = errors.New("rate limited")
+	ErrChallengeInvalid          = errors.New("challenge invalid")
+	ErrChallengeExpired          = errors.New("challenge expired")
+	ErrChallengeConsumed         = errors.New("challenge consumed")
+	ErrChallengeAttemptsExceeded = errors.New("challenge attempts exceeded")
+	ErrProviderUnavailable       = errors.New("provider unavailable")
+	ErrIdentityConflict          = errors.New("identity conflict")
+	ErrInvalidRedirect           = errors.New("invalid redirect")
+	ErrInvalidBrandConfig        = errors.New("invalid brand config")
+	ErrNotFound                  = errors.New("not found")
+	ErrPersistence               = errors.New("persistence unavailable")
 )
 
 // ProviderID identifies an authentication transport or interactive provider.
@@ -144,11 +145,13 @@ const (
 // an authenticated session response. Normalized contacts used for account
 // linking remain on Identity instead of being inferred from display fields.
 type User struct {
-	ID          string     `json:"id"`
-	DisplayName string     `json:"displayName"`
-	Status      UserStatus `json:"status"`
-	CreatedAt   time.Time  `json:"createdAt,omitempty"`
-	UpdatedAt   time.Time  `json:"updatedAt,omitempty"`
+	ID              string     `json:"id"`
+	DisplayName     string     `json:"displayName"`
+	Status          UserStatus `json:"status"`
+	NormalizedEmail string     `json:"-"`
+	NormalizedPhone string     `json:"-"`
+	CreatedAt       time.Time  `json:"createdAt,omitempty"`
+	UpdatedAt       time.Time  `json:"updatedAt,omitempty"`
 }
 
 // Identity binds an immutable provider subject to one local user. Verified
@@ -221,19 +224,32 @@ type PublicSession struct {
 // Challenge stores only digests of an OTP, OAuth state, or PKCE verifier.
 // Digest fields and request-context summaries are never HTTP response fields.
 type Challenge struct {
-	ID               string           `json:"id"`
-	Purpose          ChallengePurpose `json:"purpose"`
-	Provider         ProviderID       `json:"provider"`
-	TargetDigest     string           `json:"-"`
-	SecretHash       string           `json:"-"`
-	StateHash        string           `json:"-"`
-	PKCEVerifierHash string           `json:"-"`
-	RedirectTarget   string           `json:"-"`
-	MaxAttempts      uint32           `json:"maxAttempts"`
-	Attempts         uint32           `json:"attempts"`
-	ExpiresAt        time.Time        `json:"expiresAt"`
-	ConsumedAt       *time.Time       `json:"consumedAt,omitempty"`
-	CreatedAt        time.Time        `json:"createdAt"`
+	ID                    string           `json:"id"`
+	Purpose               ChallengePurpose `json:"purpose"`
+	Provider              ProviderID       `json:"provider"`
+	TargetDigest          string           `json:"-"`
+	SecretHash            string           `json:"-"`
+	StateHash             string           `json:"-"`
+	PKCEVerifierHash      string           `json:"-"`
+	RedirectTarget        string           `json:"-"`
+	RequestIPHash         string           `json:"-"`
+	DeviceIDHash          string           `json:"-"`
+	NetworkHash           string           `json:"-"`
+	RequestContextSummary string           `json:"-"`
+	MaxAttempts           uint32           `json:"maxAttempts"`
+	Attempts              uint32           `json:"attempts"`
+	ExpiresAt             time.Time        `json:"expiresAt"`
+	ConsumedAt            *time.Time       `json:"consumedAt,omitempty"`
+	CreatedAt             time.Time        `json:"createdAt"`
+}
+
+// ChallengeRateRecord is a digest-only transactional rate-limit snapshot.
+type ChallengeRateRecord struct {
+	Provider              ProviderID `json:"-"`
+	TargetDigest          string     `json:"-"`
+	RequestIPHash         string     `json:"-"`
+	RequestContextSummary string     `json:"-"`
+	CreatedAt             time.Time  `json:"-"`
 }
 
 // OAuthIdentityResult is the internal verified identity returned by an OAuth

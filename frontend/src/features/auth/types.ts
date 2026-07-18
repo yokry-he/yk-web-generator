@@ -48,6 +48,25 @@ export interface PasswordLoginInput {
   password: string
 }
 
+export type OTPProvider = 'email' | 'sms'
+
+export interface OTPRequestInput {
+	provider: OTPProvider
+	target: string
+}
+
+export interface OTPRequestResponse {
+	status: 'accepted'
+	challengeId: string
+	retryAfterSeconds: number
+	message: string
+}
+
+export interface OTPVerifyInput extends OTPRequestInput {
+	challengeId: string
+	code: string
+}
+
 export interface AuthSessionState {
   status: AuthStatus
   session: PublicSession | null

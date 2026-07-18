@@ -5,13 +5,14 @@ import { NButton, NSelect } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 
-import { AuthApiError, fetchAuthConfig, passwordLogin } from '../api'
+import { AuthApiError, fetchAuthConfig, passwordLogin, requestOTP, verifyOTP } from '../api'
 import OAuthButtons from '../components/OAuthButtons.vue'
+import OTPLoginForm from '../components/OTPLoginForm.vue'
 import PasswordLoginForm from '../components/PasswordLoginForm.vue'
 import LoginBrandVisual from '../components/LoginBrandVisual.vue'
 import { resolveSafeRedirect } from '../redirect'
 import { authSession, DEFAULT_AUTH_TIMEOUT_MS, validateAuthTimeout } from '../session'
-import type { PasswordLoginInput, PublicAuthConfig } from '../types'
+import type { OTPRequestInput, OTPVerifyInput, PasswordLoginInput, PublicAuthConfig } from '../types'
 import { isLanguageId, languages, setI18nLanguage, type LanguageId } from '../../../i18n'
 import '../styles/login.css'
 
@@ -24,14 +25,21 @@ const route = useRoute()
 const router = useRouter()
 const reducedMotion = useReducedMotion()
 const loginMode = ref<LoginMode>('password')
-const busy = ref(false)
+const passwordBusy = ref(false)
+const otpRequestBusy = ref(false)
+const otpVerifyBusy = ref(false)
+const busy = computed(() => passwordBusy.value || otpRequestBusy.value || otpVerifyBusy.value)
 const errorCode = ref('')
 const form = ref<InstanceType<typeof PasswordLoginForm> | null>(null)
+const otpForm = ref<InstanceType<typeof OTPLoginForm> | null>(null)
 const authConfig = ref<PublicAuthConfig | null>(null)
 const configController = new AbortController()
 let loginController: AbortController | null = null
+let otpRequestController: AbortController | null = null
 let loginTimer: ReturnType<typeof setTimeout> | undefined
+let otpRequestTimer: ReturnType<typeof setTimeout> | undefined
 let attempt = 0
+let otpRequestAttempt = 0
 let mounted = true
 const languageOptions = languages.map((language) => ({ label: language.nativeName, value: language.id }))
 const activeLanguage = computed(() => i18nLocale.value as LanguageId)
@@ -41,6 +49,11 @@ const errorMessage = computed(() => {
     case 'invalid_credentials': return t('loginErrorInvalidCredentials')
     case 'rate_limited': return t('loginErrorRateLimited')
     case 'csrf_rejected': return t('loginErrorCsrf')
+    case 'otp_invalid': return t('loginErrorOtpInvalid')
+    case 'otp_expired': return t('loginErrorOtpExpired')
+    case 'otp_consumed': return t('loginErrorOtpConsumed')
+    case 'otp_attempts_exhausted': return t('loginErrorOtpAttemptsExhausted')
+    case 'provider_unavailable': return t('loginErrorProviderUnavailable')
     case 'authentication_failed':
     case 'invalid_session_response':
     case 'invalid_error_response':
@@ -68,7 +81,9 @@ onBeforeUnmount(() => {
   attempt += 1
   configController.abort()
   loginController?.abort()
+  otpRequestController?.abort()
   if (loginTimer !== undefined) clearTimeout(loginTimer)
+  if (otpRequestTimer !== undefined) clearTimeout(otpRequestTimer)
 })
 
 function selectMode(mode: LoginMode) {
@@ -76,6 +91,7 @@ function selectMode(mode: LoginMode) {
   loginMode.value = mode
   errorCode.value = ''
   form.value?.clearSecret()
+  otpForm.value?.invalidateChallenge()
 }
 
 async function moveMode(event: KeyboardEvent, mode: LoginMode) {
@@ -95,7 +111,7 @@ async function submitPassword(input: PasswordLoginInput) {
   const controller = new AbortController()
   loginController?.abort()
   loginController = controller
-  busy.value = true
+  passwordBusy.value = true
   errorCode.value = ''
   let request: Promise<Awaited<ReturnType<typeof passwordLogin>>>
   try {
@@ -127,7 +143,101 @@ async function submitPassword(input: PasswordLoginInput) {
     }
     if (attempt === thisAttempt) {
       loginController = null
-      if (mounted) busy.value = false
+      if (mounted) passwordBusy.value = false
+    }
+  }
+}
+
+async function requestVerificationCode(input: OTPRequestInput) {
+  if (busy.value) return
+  const timeoutMs = validateAuthTimeout(props.loginTimeoutMs)
+  const thisAttempt = ++otpRequestAttempt
+  const controller = new AbortController()
+  otpRequestController?.abort()
+  otpRequestController = controller
+  otpRequestBusy.value = true
+  errorCode.value = ''
+  let request: Promise<Awaited<ReturnType<typeof requestOTP>>>
+  try {
+    request = requestOTP(input, undefined, controller.signal)
+  } catch (error) {
+    request = Promise.reject(error)
+  }
+  const timeout = new Promise<never>((_resolve, reject) => {
+    otpRequestTimer = setTimeout(() => {
+      controller.abort()
+      reject(new AuthApiError(0, 'network_error', 'Verification request timed out.'))
+    }, timeoutMs)
+  })
+  try {
+    const response = await Promise.race([request, timeout])
+    if (!mounted || otpRequestAttempt !== thisAttempt || loginMode.value !== 'otp') return
+    otpForm.value?.acceptChallenge(response)
+  } catch (error: unknown) {
+    if (!mounted || otpRequestAttempt !== thisAttempt) return
+    otpForm.value?.clearSecret()
+    errorCode.value = error instanceof AuthApiError ? error.code : 'network_error'
+    await nextTick()
+  } finally {
+    if (otpRequestTimer !== undefined) {
+      clearTimeout(otpRequestTimer)
+      otpRequestTimer = undefined
+    }
+    if (otpRequestAttempt === thisAttempt) {
+      otpRequestController = null
+      if (mounted) otpRequestBusy.value = false
+    }
+  }
+}
+
+async function submitVerificationCode(input: OTPVerifyInput) {
+  if (busy.value) return
+  const capturedAuthState = authSession.state.value
+  if (capturedAuthState.status !== 'anonymous' && capturedAuthState.status !== 'unknown') return
+  const timeoutMs = validateAuthTimeout(props.loginTimeoutMs)
+  const thisAttempt = ++attempt
+  const controller = new AbortController()
+  loginController?.abort()
+  loginController = controller
+  otpVerifyBusy.value = true
+  errorCode.value = ''
+  let request: Promise<Awaited<ReturnType<typeof verifyOTP>>>
+  try {
+    request = verifyOTP(input, undefined, controller.signal)
+  } catch (error) {
+    request = Promise.reject(error)
+  }
+  input.code = ''
+  otpForm.value?.clearSecret()
+  const timeout = new Promise<never>((_resolve, reject) => {
+    loginTimer = setTimeout(() => {
+      controller.abort()
+      reject(new AuthApiError(0, 'network_error', 'Verification request timed out.'))
+    }, timeoutMs)
+  })
+  try {
+    const response = await Promise.race([request, timeout])
+    if (!mounted || attempt !== thisAttempt || authSession.state.value !== capturedAuthState) return
+    authSession.accept(response)
+    await router.replace(resolveSafeRedirect(route.query.redirect))
+  } catch (error: unknown) {
+    if (!mounted || attempt !== thisAttempt) return
+    const code = error instanceof AuthApiError ? error.code : 'network_error'
+    if (['otp_expired', 'otp_consumed', 'otp_attempts_exhausted'].includes(code)) {
+      otpForm.value?.invalidateChallenge()
+    } else {
+      otpForm.value?.clearSecret()
+    }
+    errorCode.value = code
+    await nextTick()
+  } finally {
+    if (loginTimer !== undefined) {
+      clearTimeout(loginTimer)
+      loginTimer = undefined
+    }
+    if (attempt === thisAttempt) {
+      loginController = null
+      if (mounted) otpVerifyBusy.value = false
     }
   }
 }
@@ -224,8 +334,8 @@ function selectLanguage(language: LanguageId) {
           >
             <PasswordLoginForm
               ref="form"
-              :busy="busy"
-              :error-message="errorMessage"
+              :busy="passwordBusy"
+              :error-message="loginMode === 'password' ? errorMessage : ''"
               @submit="submitPassword"
             />
           </section>
@@ -237,19 +347,16 @@ function selectLanguage(language: LanguageId) {
             role="tabpanel"
             aria-labelledby="login-otp-tab"
           >
-            <div class="auth-login__provider-list">
-              <p
-                v-for="provider in ['email', 'sms'] as const"
-                :key="provider"
-                class="auth-login__provider-state"
-                :data-provider-state="provider"
-                role="status"
-                :aria-label="`${provider === 'email' ? t('loginEmailOtp') : t('loginSmsOtp')}: ${authConfig?.providers[provider] ? t('loginOtpProviderPending') : t('loginProviderNeedsAdmin')}`"
-              >
-                <strong class="auth-login__provider-name">{{ provider === 'email' ? t('loginEmailOtp') : t('loginSmsOtp') }}</strong>
-                <span class="auth-login__provider-copy">{{ authConfig?.providers[provider] ? t('loginOtpProviderPending') : t('loginProviderNeedsAdmin') }}</span>
-              </p>
-            </div>
+            <OTPLoginForm
+              ref="otpForm"
+              :email-enabled="authConfig?.providers.email ?? false"
+              :sms-enabled="authConfig?.providers.sms ?? false"
+              :request-busy="otpRequestBusy"
+              :verify-busy="otpVerifyBusy"
+              :error-message="loginMode === 'otp' ? errorMessage : ''"
+              @request="requestVerificationCode"
+              @verify="submitVerificationCode"
+            />
           </section>
 
           <OAuthButtons

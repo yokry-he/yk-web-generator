@@ -138,33 +138,97 @@
 }
 
 .auth-login__otp-panel {
-  display: flex;
   min-height: 252px;
-  align-items: center;
-  justify-content: center;
+}
+
+.auth-otp-form {
+  display: grid;
+  gap: 16px;
+}
+
+.auth-otp-form__provider-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.auth-otp-form__provider-tab.n-button {
+  min-height: 44px;
   border: 1px solid var(--auth-line);
-  border-radius: 16px;
-  padding: 28px;
-  background: var(--auth-surface-soft);
+  border-radius: 10px;
+  background: #ffffff;
   color: var(--auth-muted);
-  text-align: center;
-  line-height: 1.55;
 }
 
-.auth-login__provider-list {
-  display: grid;
-  width: 100%;
-  gap: 12px;
+.auth-otp-form__provider-tab--active.n-button {
+  border-color: #78b49c;
+  background: var(--auth-surface-soft);
+  color: #174f3d;
+  box-shadow: inset 0 0 0 1px rgb(19 123 90 / 0.08);
 }
 
-.auth-login__provider-state {
-  display: grid;
-  gap: 4px;
+.auth-otp-form__provider-tab.n-button[aria-disabled="true"] {
+  opacity: 0.64;
+}
+
+.auth-otp-form__provider-note {
+  display: block;
+  margin-left: 7px;
+  color: #687c74;
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.auth-otp-form__error {
   margin: 0;
+  border-left: 3px solid var(--auth-error);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fff0f1;
+  color: #842833;
+  font-size: 13px;
+  line-height: 1.45;
 }
 
-.auth-login__provider-name {
-  color: var(--auth-ink);
+.auth-otp-form__error:focus-visible {
+  outline: 3px solid rgb(19 123 90 / 0.28);
+  outline-offset: 2px;
+}
+
+.auth-otp-form__field {
+  display: grid;
+  gap: 8px;
+}
+
+.auth-otp-form__label {
+  color: #2d4d42;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.auth-otp-form__input.n-input {
+  --n-border: 1px solid var(--auth-line) !important;
+  --n-border-hover: 1px solid #72ab94 !important;
+  --n-border-focus: 1px solid var(--auth-accent) !important;
+  --n-box-shadow-focus: 0 0 0 3px rgb(19 123 90 / 0.14) !important;
+  --n-border-radius: 10px !important;
+  --n-text-color: var(--auth-ink) !important;
+  --n-placeholder-color: #657970 !important;
+  background: #ffffff;
+}
+
+.auth-otp-form__send.n-button {
+  min-height: 40px;
+  border-radius: 10px;
+  color: #25624e;
+  font-weight: 650;
+}
+
+.auth-otp-form__status {
+  margin: -7px 0 0;
+  color: #396b59;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .auth-password-form {

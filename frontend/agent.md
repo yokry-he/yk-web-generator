@@ -80,11 +80,20 @@ src/
 - 组件库预览统一复用 `ComponentThemePreview`，抽屉内使用紧凑模式，完整预览页使用 full 模式，并按当前选中的全部组件库逐个展示。扩展示例时优先在共享预览组件中补齐，不要在抽屉和完整页面分别复制实现。
 - 完整预览页需要承担主题覆盖验收职责，至少展示语义色、表面色、文本色、边框色、状态色的 token 覆盖矩阵，并按基础、表单、数据、导航、反馈等类别展示组件库真实控件。
 
+## 认证页面约定
+
+- `/login` 必须保持独立于 `AppShell`，受保护路由仍默认拒绝匿名访问；白名单只在 `features/auth/routes.ts` 维护。
+- 密码和 OTP 的敏感字段在请求构造后立即清空。请求必须可取消、带有有界超时，并用 authentication state 对象身份/attempt gate 拒绝卸载后或新会话之后的迟到响应。
+- OTP 渠道只能由 `GET /api/auth/config` 显式启用；未配置渠道保持可见但不可操作，不得在前端伪造 provider URL 或验证码。
+- OTP 子表单负责渠道切换、目标保存、challenge/countdown 与验证码清理；页面容器负责 API、稳定错误映射、Cookie session 接受和安全 redirect。终态 challenge 错误必须失效当前 challenge。
+- 登录表单继续优先使用 Naive UI，并通过 `input-props` 把 `id`、`name`、autocomplete、ARIA 关联落到真实 input；新增文案必须同步 `zh-CN`、`en`、`ja`。
+
 ## 变更验证
 
 前端代码改动完成后，至少运行：
 
 ```bash
+npm test -- --run src/features/auth
 npm run build
 ```
 
