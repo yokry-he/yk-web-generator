@@ -65,6 +65,10 @@ if [[ " $* " == *" down --to 001 "* ]]; then
     echo "canonical 005 down retried an already-missing object" >&2
     exit 44
   fi
+  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_004" ]] && ! grep -Fq -- "DELETE FROM yk_schema_migrations WHERE version = '004'" "${VERIFY_EVENT_LOG}"; then
+    echo "canonical 004 down retried an already-missing column" >&2
+    exit 45
+  fi
   printf 'down\n' >"${VERIFY_STATE_FILE}"
 fi
 exit 0
@@ -208,7 +212,11 @@ if [[ "${arguments}" == *"phase=recovery_table_exists_"* ]]; then
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_005_ledger_before"* ]]; then
-  printf '1\n'
+  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_004" || "${VERIFY_SCENARIO:-success}" == "recovery_unowned_004" || "${VERIFY_SCENARIO:-success}" == "recovery_at_003" ]]; then
+    printf '0\n'
+  else
+    printf '1\n'
+  fi
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_005_table_state_"* ]]; then
@@ -237,7 +245,7 @@ if [[ "${arguments}" == *"phase=recovery_005_post_tables"* || "${arguments}" == 
   printf '0\n'
   exit 0
 fi
-if [[ "${arguments}" == *"phase=recovery_004_boundary_tables"* || "${arguments}" == *"phase=recovery_004_boundary_columns"* || "${arguments}" == *"phase=recovery_004_ledger"* ]]; then
+if [[ "${arguments}" == *"phase=recovery_004_boundary_tables"* || "${arguments}" == *"phase=recovery_004_boundary_columns"* || "${arguments}" == *"phase=recovery_004_ledger */"* ]]; then
   if [[ "${arguments}" == *"phase=recovery_004_boundary_tables"* ]]; then
     printf '25\n'
   elif [[ "${arguments}" == *"phase=recovery_004_boundary_columns"* ]]; then
@@ -248,6 +256,48 @@ if [[ "${arguments}" == *"phase=recovery_004_boundary_tables"* || "${arguments}"
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_005_ledger_after"* ]]; then
+  printf '0\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_004_ledger_before"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_at_003" ]]; then
+    printf '0\n'
+  else
+    printf '1\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_004_column_state_"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_unowned_004" && "${arguments}" == *"yk_builder_template_versions"* ]]; then
+    printf 'foreign\n'
+  elif [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_004" && "${arguments}" == *"yk_builder_template_versions"* ]]; then
+    printf 'missing\n'
+  else
+    printf 'owned\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_004_post_columns"* ]]; then
+  printf '0\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_003_boundary_tables"* ]]; then
+  printf '25\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_003_boundary_columns"* ]]; then
+  printf '0\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_003_boundary_ledger_present"* ]]; then
+  printf '2\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_003_boundary_higher_ledger_before"* ]]; then
+  printf '1\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_004_ledger_after"* || "${arguments}" == *"phase=recovery_003_boundary_higher_ledger_after"* ]]; then
   printf '0\n'
   exit 0
 fi
@@ -691,6 +741,87 @@ assert_sequence "${RECOVERY_EVENTS}" \
   "phase=recovery_004_ledger" \
   "DELETE FROM yk_schema_migrations WHERE version = '005'" \
   "phase=recovery_005_ledger_after" \
+  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
+  "go confirm= run ./backend/cmd/migrate up --to 005" \
+  "go confirm= run ./backend/cmd/migrate verify --to 005"
+
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery_unowned_004" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-latest >"${RECOVERY_OUTPUT}" 2>&1
+RECOVERY_STATUS=$?
+set -e
+[[ "${RECOVERY_STATUS}" -ne 0 ]] || fail "recovery with an unexpected 004 column signature succeeded"
+assert_contains "${RECOVERY_OUTPUT}" "refuses to drop unexpected column yk_builder_template_versions.template_package_version"
+assert_not_contains "${RECOVERY_EVENTS}" 'ALTER TABLE `yk_builder_template_versions` DROP COLUMN `template_package_version`'
+assert_not_contains "${RECOVERY_EVENTS}" "DELETE FROM yk_schema_migrations WHERE version = '004'"
+assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
+
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery_at_003" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-latest >"${RECOVERY_OUTPUT}" 2>&1
+assert_not_contains "${RECOVERY_EVENTS}" "phase=recovery_004_column_state_"
+assert_not_contains "${RECOVERY_EVENTS}" "DELETE FROM yk_schema_migrations WHERE version = '004'"
+assert_sequence "${RECOVERY_EVENTS}" \
+  "phase=recovery_004_ledger_before" \
+  "phase=recovery_003_boundary_tables" \
+  "phase=recovery_003_boundary_columns" \
+  "phase=recovery_003_boundary_ledger_present" \
+  "phase=recovery_003_boundary_higher_ledger_after" \
+  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
+  "go confirm= run ./backend/cmd/migrate up --to 005" \
+  "go confirm= run ./backend/cmd/migrate verify --to 005"
+
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery_partial_004" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-latest >"${RECOVERY_OUTPUT}" 2>&1
+RECOVERY_STATUS=$?
+set -e
+[[ "${RECOVERY_STATUS}" -eq 0 ]] || fail "partially committed 004 recovery exited ${RECOVERY_STATUS}: $(cat "${RECOVERY_OUTPUT}")"
+assert_contains "${SCRIPT}" "complete_interrupted_004_down()"
+assert_contains "${SCRIPT}" "AND SUM(column_default IS NOT NULL) = 0"
+assert_contains "${SCRIPT}" "AND COALESCE(MIN(extra), '') = ''"
+assert_contains "${RECOVERY_OUTPUT}" "Completing interrupted migration 004 rollback"
+assert_not_contains "${RECOVERY_EVENTS}" 'ALTER TABLE `yk_builder_template_versions` DROP COLUMN `template_package_version`'
+assert_sequence "${RECOVERY_EVENTS}" \
+  "phase=recovery_005_ledger_before" \
+  "phase=recovery_005_post_columns" \
+  "phase=recovery_004_ledger_before" \
+  "phase=recovery_004_column_state_yk_builder_template_versions_template_package_version" \
+  "phase=recovery_004_column_state_yk_builder_templates_template_package_version" \
+  'ALTER TABLE `yk_builder_templates` DROP COLUMN `template_package_version`' \
+  "phase=recovery_004_column_state_yk_builder_documents_template_package_version" \
+  'ALTER TABLE `yk_builder_documents` DROP COLUMN `template_package_version`' \
+  "phase=recovery_004_post_columns" \
+  "phase=recovery_003_boundary_tables" \
+  "phase=recovery_003_boundary_columns" \
+  "phase=recovery_003_boundary_ledger_present" \
+  "phase=recovery_003_boundary_higher_ledger_before" \
+  "DELETE FROM yk_schema_migrations WHERE version = '004'" \
+  "phase=recovery_004_ledger_after" \
+  "phase=recovery_003_boundary_higher_ledger_after" \
   "go confirm=005 run ./backend/cmd/migrate down --to 001" \
   "go confirm= run ./backend/cmd/migrate up --to 005" \
   "go confirm= run ./backend/cmd/migrate verify --to 005"

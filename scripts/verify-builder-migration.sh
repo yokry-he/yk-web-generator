@@ -382,6 +382,67 @@ complete_interrupted_005_down() {
   [[ "${ledger_after}" == "0" ]] || { echo "recovery could not confirm deletion of migration 005 ledger row" >&2; return 1; }
 }
 
+recovery_004_column_state() {
+  local table="$1"
+  mysql_query "/* phase=recovery_004_column_state_${table}_template_package_version */ SELECT CASE
+    WHEN COUNT(*) = 0 THEN 'missing'
+    WHEN COUNT(*) = 1
+      AND MIN(LOWER(column_type)) = 'varchar(64)'
+      AND MIN(is_nullable) = 'YES'
+      AND SUM(column_default IS NOT NULL) = 0
+      AND COALESCE(MIN(extra), '') = ''
+      AND COALESCE(MIN(generation_expression), '') = '' THEN 'owned'
+    ELSE 'foreign'
+  END
+  FROM information_schema.columns
+  WHERE table_schema=DATABASE() AND table_name='${table}' AND column_name='template_package_version';"
+}
+
+drop_004_column_if_owned() {
+  local table="$1" state
+  state="$(recovery_004_column_state "${table}")" || return 1
+  case "${state}" in
+    missing) return 0 ;;
+    owned) mysql_query "/* phase=recovery_004_drop_column_${table}_template_package_version */ ALTER TABLE \`${table}\` DROP COLUMN \`template_package_version\`;" >/dev/null || return 1 ;;
+    *) echo "recovery refuses to drop unexpected column ${table}.template_package_version" >&2; return 1 ;;
+  esac
+}
+
+verify_003_schema_boundary() {
+  local higher_phase="$1" expected_higher="$2" tables columns ledger_present ledger_higher
+  tables="$(mysql_query "/* phase=recovery_003_boundary_tables */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' AND table_name IN ('yk_users','yk_roles','yk_permissions','yk_sessions','yk_template_families','yk_templates','yk_template_versions','yk_industry_packs','yk_presets','yk_themes','yk_projects','yk_generation_runs','yk_preview_sessions','yk_deploy_targets','yk_deployment_runs','yk_audit_events','yk_builder_documents','yk_builder_pages','yk_builder_command_receipts','yk_builder_versions','yk_builder_templates','yk_builder_template_versions','yk_media_assets','yk_builder_asset_references','yk_builder_creation_receipts');")" || return 1
+  columns="$(mysql_query "/* phase=recovery_003_boundary_columns */ SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND column_name='template_package_version' AND table_name IN ('yk_builder_documents','yk_builder_templates','yk_builder_template_versions');")" || return 1
+  ledger_present="$(mysql_query "/* phase=recovery_003_boundary_ledger_present */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version IN ('002','003');")" || return 1
+  ledger_higher="$(mysql_query "/* phase=recovery_003_boundary_${higher_phase} */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version IN ('004','005');")" || return 1
+  [[ "${tables}" == "25" && "${columns}" == "0" && "${ledger_present}" == "2" && "${ledger_higher}" == "${expected_higher}" ]] || { echo "recovery could not prove the migration 003 schema boundary" >&2; return 1; }
+}
+
+# Migration 004 uses three independent ALTER statements, so its DownSQL can
+# stop after any one column drop. Converge that exact allowlist before asking
+# the runner to execute only the idempotent 003/002 table drops.
+complete_interrupted_004_down() {
+  local ledger_before ledger_after table columns_after
+  ledger_before="$(mysql_query "/* phase=recovery_004_ledger_before */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version='004';")" || return 1
+  [[ "${ledger_before}" =~ ^[0-9]+$ ]] || { echo "recovery 004 ledger inspection returned an invalid count" >&2; return 1; }
+  if [[ "${ledger_before}" == "0" ]]; then
+    verify_003_schema_boundary higher_ledger_after 0
+    return $?
+  fi
+  [[ "${ledger_before}" == "1" ]] || { echo "recovery found duplicate migration 004 ledger rows" >&2; return 1; }
+
+  echo "Completing interrupted migration 004 rollback with guarded schema cleanup..." >&2
+  for table in yk_builder_template_versions yk_builder_templates yk_builder_documents; do
+    drop_004_column_if_owned "${table}" || return 1
+  done
+  columns_after="$(mysql_query "/* phase=recovery_004_post_columns */ SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND column_name='template_package_version' AND table_name IN ('yk_builder_documents','yk_builder_templates','yk_builder_template_versions');")" || return 1
+  [[ "${columns_after}" == "0" ]] || { echo "recovery could not prove all 004-owned columns were removed" >&2; return 1; }
+  verify_003_schema_boundary higher_ledger_before 1 || return 1
+  mysql_query "/* phase=recovery_004_ledger_delete */ DELETE FROM yk_schema_migrations WHERE version = '004';" >/dev/null || return 1
+  ledger_after="$(mysql_query "/* phase=recovery_004_ledger_after */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version='004';")" || return 1
+  [[ "${ledger_after}" == "0" ]] || { echo "recovery could not confirm deletion of migration 004 ledger row" >&2; return 1; }
+  verify_003_schema_boundary higher_ledger_after 0 || return 1
+}
+
 complete_latest_recovery() {
   local connections foreign_rows auth_metadata_rows ledger_rows
   connections="$(writer_connections writer_connections_recovery)" || return 1
@@ -392,7 +453,8 @@ complete_latest_recovery() {
   [[ "${auth_metadata_rows}" =~ ^[0-9]+$ && "${auth_metadata_rows}" == "0" ]] || { echo "recovery found authentication metadata in remaining 005-owned columns" >&2; return 1; }
 
   complete_interrupted_005_down || return 1
-  echo "Completing migrations 004, 003, and 002 down in version order before recovery..." >&2
+  complete_interrupted_004_down || return 1
+  echo "Completing migrations 003 and 002 down in version order before recovery..." >&2
   CONFIRM_DESTRUCTIVE_MIGRATION=005 migrate down --to 001 || return 1
   ledger_rows="$(mysql_query "/* phase=recovery_ledger */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version IN ('002','003','004','005');")" || return 1
   [[ "${ledger_rows}" == "0" ]] || { echo "recovery could not confirm deletion of migration 002/003/004/005 ledger rows" >&2; return 1; }
