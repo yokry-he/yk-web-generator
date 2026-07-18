@@ -654,13 +654,39 @@ func TestAuthHTTPPublicOriginSupportsTrustedReverseProxy(t *testing.T) {
 	}
 }
 
-func TestAuthHTTPApplicationSessionConfigKeepsRawPublicOriginForCORS(t *testing.T) {
-	handler, err := NewAuthHTTP(&authHTTPServiceStub{}, AuthHTTPConfig{PublicOrigin: "https://app.example:8443"})
+func TestAuthHTTPPublicOriginCanonicalDefaultPortMatchesCSRFInBothDirections(t *testing.T) {
+	for _, test := range []struct {
+		name, configured, origin string
+	}{
+		{name: "https configured explicit", configured: "https://app.example:443", origin: "https://app.example"},
+		{name: "https request explicit", configured: "https://app.example", origin: "https://app.example:443"},
+		{name: "http configured explicit", configured: "http://app.example:80", origin: "http://app.example"},
+		{name: "http request explicit", configured: "http://app.example", origin: "http://app.example:80"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			handler, err := NewAuthHTTP(&authHTTPServiceStub{err: authn.ErrInvalidCredentials}, AuthHTTPConfig{PublicOrigin: test.configured})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8090/api/auth/password", strings.NewReader(`{"contact":"a@b.co","password":"x"}`))
+			request.Header.Set("Origin", test.origin)
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusUnauthorized {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestAuthHTTPApplicationSessionConfigKeepsCanonicalPublicOriginForCORS(t *testing.T) {
+	handler, err := NewAuthHTTP(&authHTTPServiceStub{}, AuthHTTPConfig{PublicOrigin: "https://app.example:443"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := handler.applicationSessionConfig().PublicOrigin; got != "https://app.example:8443" {
-		t.Fatalf("public origin was replaced by internal canonical form: %q", got)
+	if got := handler.applicationSessionConfig().ExpectedOrigin; got != "https|app.example|443" {
+		t.Fatalf("public origin was not canonicalized: %q", got)
 	}
 }
 

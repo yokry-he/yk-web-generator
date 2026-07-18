@@ -12,7 +12,7 @@ func TestCORSExactConfiguredOriginSupportsCredentialedRequestsAndPreflight(t *te
 	handler := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		nextCalls++
 		w.WriteHeader(http.StatusOK)
-	}), corsPolicy{AllowedOrigin: "https://app.example"})
+	}), corsPolicy{ExpectedOrigin: "https|app.example|443"})
 
 	preflight := httptest.NewRequest(http.MethodOptions, "https://api.internal/api/projects", nil)
 	preflight.Header.Set("Origin", "https://app.example")
@@ -46,6 +46,97 @@ func TestCORSExactConfiguredOriginSupportsCredentialedRequestsAndPreflight(t *te
 	}
 }
 
+func TestCORSCanonicalOriginMatchesDefaultPortsAndEchoesValidatedRequestOrigin(t *testing.T) {
+	for _, test := range []struct {
+		name, configured, origin string
+	}{
+		{name: "https configured explicit", configured: "https://app.example:443", origin: "https://app.example"},
+		{name: "https request explicit", configured: "https://app.example", origin: "https://app.example:443"},
+		{name: "http configured explicit", configured: "http://app.example:80", origin: "http://app.example"},
+		{name: "http request explicit", configured: "http://app.example", origin: "http://app.example:80"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			authHandler, err := NewAuthHTTP(&authHTTPServiceStub{}, AuthHTTPConfig{PublicOrigin: test.configured})
+			if err != nil {
+				t.Fatal(err)
+			}
+			nextCalls := 0
+			handler := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				nextCalls++
+				w.WriteHeader(http.StatusOK)
+			}), corsPolicy{ExpectedOrigin: authHandler.applicationSessionConfig().ExpectedOrigin})
+
+			request := httptest.NewRequest(http.MethodGet, "https://api.internal/api/projects", nil)
+			request.Header.Set("Origin", test.origin)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+
+			if response.Code != http.StatusOK || nextCalls != 1 {
+				t.Fatalf("status=%d next=%d body=%s", response.Code, nextCalls, response.Body.String())
+			}
+			if got := response.Header().Get("Access-Control-Allow-Origin"); got != test.origin {
+				t.Fatalf("Access-Control-Allow-Origin=%q want request origin %q", got, test.origin)
+			}
+			if response.Header().Get("Access-Control-Allow-Credentials") != "true" || !headerTokenContains(response.Header().Values("Vary"), "Origin") {
+				t.Fatalf("credentialed CORS headers=%v", response.Header())
+			}
+
+			preflight := httptest.NewRequest(http.MethodOptions, "https://api.internal/api/projects", nil)
+			preflight.Header.Set("Origin", test.origin)
+			preflight.Header.Set("Access-Control-Request-Method", http.MethodPost)
+			response = httptest.NewRecorder()
+			handler.ServeHTTP(response, preflight)
+			if response.Code != http.StatusNoContent || nextCalls != 1 {
+				t.Fatalf("preflight status=%d next=%d body=%s", response.Code, nextCalls, response.Body.String())
+			}
+			if got := response.Header().Get("Access-Control-Allow-Origin"); got != test.origin {
+				t.Fatalf("preflight Access-Control-Allow-Origin=%q want request origin %q", got, test.origin)
+			}
+		})
+	}
+}
+
+func TestCORSRejectsNonCanonicalOrAmbiguousRequestOriginsBeforeNext(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		origins []string
+	}{
+		{name: "non-default port", origins: []string{"https://app.example:444"}},
+		{name: "path", origins: []string{"https://app.example/path"}},
+		{name: "root path", origins: []string{"https://app.example/"}},
+		{name: "userinfo", origins: []string{"https://user@app.example"}},
+		{name: "query", origins: []string{"https://app.example?x=1"}},
+		{name: "fragment", origins: []string{"https://app.example#fragment"}},
+		{name: "malformed", origins: []string{"https://[::1"}},
+		{name: "malformed hostname", origins: []string{"https://app_example"}},
+		{name: "empty port", origins: []string{"https://app.example:"}},
+		{name: "multiple values", origins: []string{"https://app.example", "https://app.example:443"}},
+		{name: "multiple serialized in one value", origins: []string{"https://app.example,https://evil.example"}},
+		{name: "null", origins: []string{"null"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			authHandler, err := NewAuthHTTP(&authHTTPServiceStub{}, AuthHTTPConfig{PublicOrigin: "https://app.example"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			nextCalls := 0
+			handler := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				nextCalls++
+				w.WriteHeader(http.StatusOK)
+			}), corsPolicy{ExpectedOrigin: authHandler.applicationSessionConfig().ExpectedOrigin})
+			request := httptest.NewRequest(http.MethodGet, "https://api.internal/api/projects", nil)
+			for _, origin := range test.origins {
+				request.Header.Add("Origin", origin)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusForbidden || nextCalls != 0 || response.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Fatalf("status=%d next=%d headers=%v body=%s", response.Code, nextCalls, response.Header(), response.Body.String())
+			}
+		})
+	}
+}
+
 func TestCORSFailsClosedForUntrustedOrAmbiguousOriginsAndPreflights(t *testing.T) {
 	for _, test := range []struct {
 		name, configured, target string
@@ -54,7 +145,7 @@ func TestCORSFailsClosedForUntrustedOrAmbiguousOriginsAndPreflights(t *testing.T
 		requestedHeaders         string
 		wantNext                 bool
 	}{
-		{name: "configured exact only", configured: "https://app.example", target: "https://api.internal/api/projects", origins: []string{"https://app.example:443"}, method: http.MethodGet},
+		{name: "configured non-default port only", configured: "https://app.example", target: "https://api.internal/api/projects", origins: []string{"https://app.example:444"}, method: http.MethodGet},
 		{name: "cross origin", configured: "https://app.example", target: "https://api.internal/api/projects", origins: []string{"https://evil.example"}, method: http.MethodGet},
 		{name: "null", configured: "https://app.example", target: "https://api.internal/api/projects", origins: []string{"null"}, method: http.MethodGet},
 		{name: "multiple", configured: "https://app.example", target: "https://api.internal/api/projects", origins: []string{"https://app.example", "https://evil.example"}, method: http.MethodGet},
@@ -67,7 +158,11 @@ func TestCORSFailsClosedForUntrustedOrAmbiguousOriginsAndPreflights(t *testing.T
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			nextCalls := 0
-			handler := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { nextCalls++; w.WriteHeader(http.StatusOK) }), corsPolicy{AllowedOrigin: test.configured})
+			expectedOrigin, ok := canonicalAuthOrigin(test.configured, false)
+			if test.configured != "" && !ok {
+				t.Fatalf("invalid configured origin in test: %q", test.configured)
+			}
+			handler := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { nextCalls++; w.WriteHeader(http.StatusOK) }), corsPolicy{ExpectedOrigin: expectedOrigin})
 			request := httptest.NewRequest(test.method, test.target, nil)
 			for _, origin := range test.origins {
 				request.Header.Add("Origin", origin)

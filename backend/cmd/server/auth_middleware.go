@@ -15,10 +15,10 @@ type applicationRequestAuthorizer interface {
 }
 
 type applicationSessionConfig struct {
-	Authorizer   applicationRequestAuthorizer
-	CookieName   string
-	SameOrigin   func(*http.Request) bool
-	PublicOrigin string
+	Authorizer     applicationRequestAuthorizer
+	CookieName     string
+	SameOrigin     func(*http.Request) bool
+	ExpectedOrigin string
 }
 
 // isPublicEndpoint is deliberately an allowlist of exact method/path shapes.

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -84,7 +85,7 @@ func (h *AuthHTTP) AuthorizeApplicationRequest(ctx context.Context, token, csrf 
 }
 
 func (h *AuthHTTP) applicationSessionConfig() applicationSessionConfig {
-	return applicationSessionConfig{Authorizer: h, CookieName: h.config.CookieName, SameOrigin: h.strictSameOrigin, PublicOrigin: strings.TrimSpace(h.config.PublicOrigin)}
+	return applicationSessionConfig{Authorizer: h, CookieName: h.config.CookieName, SameOrigin: h.strictSameOrigin, ExpectedOrigin: h.publicOrigin}
 }
 
 func NewAuthHTTP(service authService, config AuthHTTPConfig) (*AuthHTTP, error) {
@@ -99,10 +100,6 @@ func NewAuthHTTP(service authService, config AuthHTTPConfig) (*AuthHTTP, error) 
 	}
 	var publicOrigin string
 	if config.PublicOrigin != "" {
-		parsed, err := url.Parse(config.PublicOrigin)
-		if err != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
-			return nil, errors.New("AUTH_PUBLIC_ORIGIN must be an absolute http/https origin without path")
-		}
 		var ok bool
 		publicOrigin, ok = canonicalAuthOrigin(config.PublicOrigin, false)
 		if !ok {
@@ -462,10 +459,10 @@ func (h *AuthHTTP) sameOrigin(r *http.Request) bool {
 		authority = r.URL.Host
 	}
 	if h.publicOrigin != "" {
-		return sourceOrigin == h.publicOrigin
+		return canonicalOriginsEqual(sourceOrigin, h.publicOrigin)
 	}
 	requestOrigin, ok := canonicalAuthOrigin(scheme+"://"+authority, false)
-	return ok && sourceOrigin == requestOrigin
+	return ok && canonicalOriginsEqual(sourceOrigin, requestOrigin)
 }
 
 func (h *AuthHTTP) strictSameOrigin(r *http.Request) bool {
@@ -474,21 +471,29 @@ func (h *AuthHTTP) strictSameOrigin(r *http.Request) bool {
 
 func canonicalAuthOrigin(raw string, allowPath bool) (string, bool) {
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if err != nil || parsed == nil {
 		return "", false
 	}
-	if !allowPath && parsed.Path != "" && parsed.Path != "/" {
+	scheme := strings.ToLower(parsed.Scheme)
+	if parsed.Opaque != "" || parsed.User != nil || (scheme != "http" && scheme != "https") || parsed.Hostname() == "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.RawFragment != "" {
+		return "", false
+	}
+	if strings.ContainsAny(raw, " \t\r\n,") || (!allowPath && (parsed.Path != "" || parsed.RawPath != "")) || strings.HasSuffix(parsed.Host, ":") {
 		return "", false
 	}
 	port := parsed.Port()
 	if port == "" {
-		if parsed.Scheme == "https" {
+		if scheme == "https" {
 			port = "443"
 		} else {
 			port = "80"
 		}
 	}
-	return strings.ToLower(parsed.Scheme) + "|" + strings.ToLower(parsed.Hostname()) + "|" + port, true
+	return scheme + "|" + strings.ToLower(parsed.Hostname()) + "|" + port, true
+}
+
+func canonicalOriginsEqual(left, right string) bool {
+	return subtle.ConstantTimeCompare([]byte(left), []byte(right)) == 1
 }
 
 func requestHostname(r *http.Request) (string, bool) {

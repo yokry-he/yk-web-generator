@@ -41,7 +41,8 @@ func (handler *serverTestAuthHandler) AuthorizeApplicationRequest(context.Contex
 }
 
 func (handler *serverTestAuthHandler) applicationSessionConfig() applicationSessionConfig {
-	return applicationSessionConfig{Authorizer: handler, CookieName: authSessionCookieName, SameOrigin: func(*http.Request) bool { return true }, PublicOrigin: handler.publicOrigin}
+	expectedOrigin, _ := canonicalAuthOrigin(handler.publicOrigin, false)
+	return applicationSessionConfig{Authorizer: handler, CookieName: authSessionCookieName, SameOrigin: func(*http.Request) bool { return true }, ExpectedOrigin: expectedOrigin}
 }
 
 func permissionSnapshots(codes ...string) []authn.PermissionSnapshot {

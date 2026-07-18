@@ -6,7 +6,7 @@ import (
 )
 
 type corsPolicy struct {
-	AllowedOrigin string
+	ExpectedOrigin string
 }
 
 var (
@@ -15,7 +15,6 @@ var (
 )
 
 func cors(next http.Handler, policy corsPolicy) http.Handler {
-	policy.AllowedOrigin = strings.TrimSpace(policy.AllowedOrigin)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		appendVary(w.Header(), "Origin")
 		origins := r.Header.Values("Origin")
@@ -32,13 +31,14 @@ func cors(next http.Handler, policy corsPolicy) http.Handler {
 			return
 		}
 		origin := strings.TrimSpace(origins[0])
-		if origin == "" || strings.EqualFold(origin, "null") {
+		canonicalOrigin, validOrigin := canonicalAuthOrigin(origin, false)
+		if origin == "" || strings.EqualFold(origin, "null") || !validOrigin {
 			writeError(w, http.StatusForbidden, "cors_rejected", "Cross-origin request is not allowed.")
 			return
 		}
-		crossOrigin := policy.AllowedOrigin != ""
+		crossOrigin := policy.ExpectedOrigin != ""
 		if crossOrigin {
-			if origin != policy.AllowedOrigin {
+			if !canonicalOriginsEqual(canonicalOrigin, policy.ExpectedOrigin) {
 				writeError(w, http.StatusForbidden, "cors_rejected", "Cross-origin request is not allowed.")
 				return
 			}
@@ -53,13 +53,13 @@ func cors(next http.Handler, policy corsPolicy) http.Handler {
 				return
 			}
 			if crossOrigin {
-				setCORSResponseHeaders(w.Header(), policy.AllowedOrigin)
+				setCORSResponseHeaders(w.Header(), origin)
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		if crossOrigin {
-			setCORSResponseHeaders(w.Header(), policy.AllowedOrigin)
+			setCORSResponseHeaders(w.Header(), origin)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -83,7 +83,7 @@ func sameRequestOrigin(r *http.Request, origin string) bool {
 		authority = r.URL.Host
 	}
 	target, ok := canonicalAuthOrigin(scheme+"://"+authority, false)
-	return ok && source == target
+	return ok && canonicalOriginsEqual(source, target)
 }
 
 func validCORSPreflight(r *http.Request) bool {

@@ -498,7 +498,7 @@ func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, pers
 	mux.HandleFunc("POST /api/projects/write", handleWriteProject)
 
 	protected := requireApplicationSession(mux, authConfig)
-	return requestLog(logger, cors(protected, corsPolicy{AllowedOrigin: authConfig.PublicOrigin}))
+	return requestLog(logger, cors(protected, corsPolicy{ExpectedOrigin: authConfig.ExpectedOrigin}))
 }
 
 func authenticationUnavailable(w http.ResponseWriter, _ *http.Request) {
