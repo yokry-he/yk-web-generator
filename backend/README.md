@@ -112,7 +112,7 @@ deployments/mysql/005_authentication_and_login_branding.up.sql
 deployments/mysql/005_authentication_and_login_branding.down.sql
 ```
 
-后端执行的 schema 由 `internal/generator/asset_schema.go`、`builder_schema.go`、`builder_creation_receipt_schema.go` 和 `builder_package_version_schema.go` 的静态契约生成；测试锁定生成 SQL 与 `deployments/mysql` 审计副本逐字一致，禁止只修改其中一份。
+后端执行的 schema 由 `internal/generator/asset_schema.go`、`builder_schema.go`、`builder_creation_receipt_schema.go`、`builder_package_version_schema.go` 和 `backend/internal/generator/auth_schema.go` 的静态契约生成；测试锁定生成 SQL 与 `deployments/mysql` 审计副本逐字一致，禁止只修改其中一份。
 
 Builder API 启用前的标准命令是：
 

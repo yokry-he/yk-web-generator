@@ -77,6 +77,7 @@ for migration_doc in "${BACKEND_README}" "${MIGRATION_RUNBOOK}"; do
   assert_contains "${migration_doc}" "deployments/mysql/005_authentication_and_login_branding.down.sql"
   assert_not_contains "${migration_doc}" "005_authentication_persistence"
 done
+assert_contains "${BACKEND_README}" "backend/internal/generator/auth_schema.go"
 
 FAKE_BIN="${TEMP_DIR}/bin"
 mkdir -p "${FAKE_BIN}"
