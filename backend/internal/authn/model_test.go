@@ -158,17 +158,17 @@ func TestInternalIdentityModelsDoNotSerializePII(t *testing.T) {
 	now := time.Date(2026, 7, 18, 8, 0, 0, 0, time.UTC)
 	values := []any{
 		Identity{
-			ID:                "identity-secret-id",
-			UserID:            "user-secret-id",
-			Provider:          IdentityProviderGoogle,
-			ProviderSubject:   "provider-secret-subject",
-			NormalizedEmail:   "private@example.test",
-			EmailVerifiedAt:   &now,
-			NormalizedPhone:   "+8613800000000",
-			PhoneVerifiedAt:   &now,
-			ProviderProfileID: "profile-secret-id",
-			CreatedAt:         now,
-			UpdatedAt:         now,
+			ID:              "identity-secret-id",
+			UserID:          "user-secret-id",
+			Provider:        IdentityProviderGoogle,
+			ProviderSubject: "provider-secret-subject",
+			NormalizedEmail: "private@example.test",
+			EmailVerifiedAt: &now,
+			NormalizedPhone: "+8613800000000",
+			PhoneVerifiedAt: &now,
+			Profile:         ProviderProfileSummary{DisplayName: "YK", AvatarURL: "https://example.com/avatar.png"},
+			CreatedAt:       now,
+			UpdatedAt:       now,
 		},
 		OAuthIdentityResult{
 			Provider:        ProviderGoogle,

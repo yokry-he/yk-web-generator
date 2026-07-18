@@ -2,9 +2,25 @@ package authn
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 )
+
+type blockingRandom struct {
+	started, release chan struct{}
+	once             sync.Once
+}
+
+func (r *blockingRandom) Read(p []byte) (int, error) {
+	r.once.Do(func() { close(r.started) })
+	<-r.release
+	for i := range p {
+		p[i] = byte(i + 1)
+	}
+	return len(p), nil
+}
 
 func TestArgon2idHashVerifyAndRehash(t *testing.T) {
 	current := Argon2Params{Memory: 64, Time: 1, Threads: 1, KeyLength: 32, SaltLength: 16}
@@ -72,5 +88,27 @@ func TestArgon2idHonorsCancelledContext(t *testing.T) {
 	cancel()
 	if _, err := hasher.Hash(ctx, []byte("password")); err == nil {
 		t.Fatal("Hash accepted cancelled context")
+	}
+}
+
+func TestArgon2idRejectsSaturationAndExcessiveHistoricalWork(t *testing.T) {
+	random := &blockingRandom{started: make(chan struct{}), release: make(chan struct{})}
+	hasher, err := NewArgon2idHasherWithOptions(Argon2Params{Memory: 64, Time: 1, Threads: 1, KeyLength: 32, SaltLength: 16}, random, Argon2Limits{MaxMemory: 64 * 1024, MaxTime: 3, MaxThreads: 4, MaxWork: 64 * 1024 * 3}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := hasher.Hash(t.Context(), []byte("password")); done <- err }()
+	<-random.started
+	if _, err := hasher.Hash(t.Context(), []byte("password")); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("saturated err=%v", err)
+	}
+	close(random.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	encoded := "$argon2id$v=19$m=262144,t=10,p=4$MDEyMzQ1Njc4OWFiY2RlZg$MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY"
+	if _, err := hasher.Verify(t.Context(), []byte("password"), encoded); !errors.Is(err, ErrInvalidPasswordHash) {
+		t.Fatalf("historical work err=%v", err)
 	}
 }

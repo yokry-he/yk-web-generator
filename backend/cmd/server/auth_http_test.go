@@ -38,6 +38,8 @@ func TestAuthHTTPPasswordSetsSecureServerCookieAndReturnsNoSessionSecret(t *test
 		t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/password", strings.NewReader(`{"contact":"user@example.com","password":"secret"}`))
+	request.Header.Set("Origin", "https://example.com")
+	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -56,13 +58,19 @@ func TestAuthHTTPStrictJSONAndGenericCredentialError(t *testing.T) {
 	handler, _ := NewAuthHTTP(&authHTTPServiceStub{err: authn.ErrInvalidCredentials}, AuthHTTPConfig{})
 	for _, body := range []string{`{"contact":"a@b.co","password":"x","extra":true}`, `{"contact":"a@b.co","password":"x"}{}`} {
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/auth/password", strings.NewReader(body)))
+		request := httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/password", strings.NewReader(body))
+		request.Header.Set("Origin", "https://example.com")
+		request.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(response, request)
 		if response.Code != http.StatusBadRequest {
 			t.Fatalf("body=%q status=%d response=%s", body, response.Code, response.Body)
 		}
 	}
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/auth/password", strings.NewReader(`{"contact":"a@b.co","password":"wrong"}`)))
+	request := httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/password", strings.NewReader(`{"contact":"a@b.co","password":"wrong"}`))
+	request.Header.Set("Origin", "https://example.com")
+	request.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "invalid_credentials") {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body)
 	}
@@ -71,7 +79,10 @@ func TestAuthHTTPStrictJSONAndGenericCredentialError(t *testing.T) {
 func TestAuthHTTPPasswordReturnsSafe500ForPersistenceFailure(t *testing.T) {
 	handler, _ := NewAuthHTTP(&authHTTPServiceStub{err: errors.Join(authn.ErrPersistence, errors.New("secret database detail"))}, AuthHTTPConfig{})
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/password", strings.NewReader(`{"contact":"a@b.co","password":"password"}`)))
+	request := httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/password", strings.NewReader(`{"contact":"a@b.co","password":"password"}`))
+	request.Header.Set("Origin", "https://example.com")
+	request.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "secret database detail") {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body)
 	}
@@ -168,9 +179,80 @@ func TestAuthHTTPCookieAllowsExplicitIPv6LoopbackDevelopment(t *testing.T) {
 	issued := authn.IssuedSession{SessionToken: "token", Session: authn.PublicSession{ExpiresAt: time.Now().Add(time.Hour)}}
 	handler, _ := NewAuthHTTP(&authHTTPServiceStub{issued: issued}, AuthHTTPConfig{AllowInsecureLoopback: true})
 	request := httptest.NewRequest(http.MethodPost, "http://[::1]:7173/api/auth/password", strings.NewReader(`{"contact":"user@example.com","password":"secret"}`))
+	request.Header.Set("Origin", "http://[::1]:7173")
+	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if cookies := response.Result().Cookies(); len(cookies) != 1 || cookies[0].Secure {
 		t.Fatalf("cookies=%+v", cookies)
+	}
+}
+
+func TestAuthHTTPPasswordValidatesOriginContentTypeAndJSONShape(t *testing.T) {
+	handler, _ := NewAuthHTTP(&authHTTPServiceStub{err: authn.ErrInvalidCredentials}, AuthHTTPConfig{})
+	tests := []struct {
+		name, origin, contentType, body string
+		want                            int
+	}{
+		{name: "missing origin", contentType: "application/json", body: `{"contact":"a@b.co","password":"x"}`, want: 403},
+		{name: "wrong content type", origin: "https://example.com", contentType: "text/plain", body: `{"contact":"a@b.co","password":"x"}`, want: 415},
+		{name: "duplicate key", origin: "https://example.com", contentType: "application/json", body: `{"contact":"a@b.co","contact":"b@b.co","password":"x"}`, want: 400},
+		{name: "contact and email", origin: "https://example.com", contentType: "application/json", body: `{"contact":"a@b.co","email":"a@b.co","password":"x"}`, want: 400},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/password", strings.NewReader(test.body))
+			request.Header.Set("Origin", test.origin)
+			request.Header.Set("Content-Type", test.contentType)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != test.want {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body)
+			}
+		})
+	}
+}
+
+func TestAuthHTTPPublicOriginSupportsTrustedReverseProxy(t *testing.T) {
+	handler, err := NewAuthHTTP(&authHTTPServiceStub{err: authn.ErrInvalidCredentials}, AuthHTTPConfig{PublicOrigin: "https://public.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8090/api/auth/password", strings.NewReader(`{"contact":"a@b.co","password":"x"}`))
+	request.Header.Set("Origin", "https://public.example:443")
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Forwarded-Host", "evil.example")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body)
+	}
+	if _, err := NewAuthHTTP(&authHTTPServiceStub{}, AuthHTTPConfig{PublicOrigin: "https://public.example/path"}); err == nil {
+		t.Fatal("accepted PublicOrigin path")
+	}
+}
+
+func TestAuthHTTPIPLimiterAndHasherSaturationReturn429(t *testing.T) {
+	service := &authHTTPServiceStub{err: authn.ErrInvalidCredentials}
+	handler, _ := NewAuthHTTP(service, AuthHTTPConfig{LoginIPCapacity: 1, LoginIPWindow: time.Hour})
+	for i, contact := range []string{"a@example.com", "b@example.com"} {
+		request := httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/password", strings.NewReader(`{"contact":"`+contact+`","password":"x"}`))
+		request.Header.Set("Origin", "https://example.com")
+		request.Header.Set("Content-Type", "application/json")
+		request.RemoteAddr = "192.0.2.1:1234"
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if i == 1 && response.Code != http.StatusTooManyRequests {
+			t.Fatalf("status=%d body=%s", response.Code, response.Body)
+		}
+	}
+	handler, _ = NewAuthHTTP(&authHTTPServiceStub{err: authn.ErrRateLimited}, AuthHTTPConfig{})
+	request := httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/password", strings.NewReader(`{"contact":"a@example.com","password":"x"}`))
+	request.Header.Set("Origin", "https://example.com")
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != 429 {
+		t.Fatalf("status=%d", response.Code)
 	}
 }

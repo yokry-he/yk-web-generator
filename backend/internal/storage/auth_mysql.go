@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -9,7 +10,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"yk-web-generator/backend/internal/authn"
 )
@@ -38,7 +46,7 @@ func (r *MySQLAuthRepository) reader() mysqlAuthReader {
 	return mysqlAuthReader{queryer: mysqlAuthDB{DB: r.db}}
 }
 
-func (r *MySQLAuthRepository) WithinTransaction(ctx context.Context, fn func(authn.RepositoryStore) error) error {
+func (r *MySQLAuthRepository) WithinTransaction(ctx context.Context, fn func(authn.RepositoryStore) error) (returnErr error) {
 	if fn == nil {
 		return errors.New("authentication transaction callback is nil")
 	}
@@ -46,11 +54,23 @@ func (r *MySQLAuthRepository) WithinTransaction(ctx context.Context, fn func(aut
 	if err != nil {
 		return authStorageError("begin transaction", err)
 	}
-	store := &mysqlAuthStore{mysqlAuthReader: mysqlAuthReader{queryer: tx}}
+	lease := newAuthQueryLease(tx)
+	store := &mysqlAuthStore{mysqlAuthReader: mysqlAuthReader{queryer: lease}}
+	defer func() {
+		lease.close()
+		panicValue := recover()
+		rollbackErr := tx.Rollback()
+		if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+			returnErr = errors.Join(returnErr, authStorageError("rollback transaction", rollbackErr))
+		}
+		if panicValue != nil {
+			panic(panicValue)
+		}
+	}()
 	if err := fn(store); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
+	lease.close()
 	if err := tx.Commit(); err != nil {
 		return authStorageError("commit transaction", err)
 	}
@@ -96,6 +116,53 @@ type authTransaction interface {
 	Commit() error
 	Rollback() error
 }
+type authQueryLease struct {
+	queryer authSQLQueryer
+	active  atomic.Bool
+	mu      sync.RWMutex
+}
+
+func newAuthQueryLease(queryer authSQLQueryer) *authQueryLease {
+	lease := &authQueryLease{queryer: queryer}
+	lease.active.Store(true)
+	return lease
+}
+func (l *authQueryLease) close() { l.active.Store(false); l.mu.Lock(); l.mu.Unlock() }
+func (l *authQueryLease) enter() error {
+	l.mu.RLock()
+	if !l.active.Load() {
+		l.mu.RUnlock()
+		return errors.Join(authn.ErrPersistence, ErrAuthPersistence, errors.New("authentication transaction store lease expired"))
+	}
+	return nil
+}
+func (l *authQueryLease) leave() { l.mu.RUnlock() }
+func (l *authQueryLease) ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	if err := l.enter(); err != nil {
+		return nil, err
+	}
+	defer l.leave()
+	return l.queryer.ExecContext(ctx, q, args...)
+}
+func (l *authQueryLease) QueryContext(ctx context.Context, q string, args ...any) (authRows, error) {
+	if err := l.enter(); err != nil {
+		return nil, err
+	}
+	defer l.leave()
+	return l.queryer.QueryContext(ctx, q, args...)
+}
+func (l *authQueryLease) QueryRowContext(ctx context.Context, q string, args ...any) authRowScanner {
+	if err := l.enter(); err != nil {
+		return authErrorRow{err}
+	}
+	defer l.leave()
+	return l.queryer.QueryRowContext(ctx, q, args...)
+}
+
+type authErrorRow struct{ err error }
+
+func (r authErrorRow) Scan(...any) error { return r.err }
+
 type mysqlAuthDB struct{ *sql.DB }
 
 func (q mysqlAuthDB) QueryContext(ctx context.Context, query string, args ...any) (authRows, error) {
@@ -167,6 +234,9 @@ func (r mysqlAuthReader) FindPasswordCredentialByNormalizedContact(ctx context.C
 		return authn.PasswordCredential{}, authStorageError("find password credential", err)
 	}
 	user.CreatedAt, user.UpdatedAt = created.Time, updated.Time
+	if hash.String == disabledPasswordHash {
+		hash.String = ""
+	}
 	return authn.PasswordCredential{User: user, PasswordHash: hash.String}, nil
 }
 
@@ -182,7 +252,23 @@ func (r mysqlAuthReader) FindIdentity(ctx context.Context, provider authn.Identi
 	if err != nil {
 		return authn.Identity{}, authStorageError("find identity", err)
 	}
-	identity.NormalizedEmail, identity.NormalizedPhone, identity.ProviderProfileID = email.String, phone.String, profile.String
+	identity.NormalizedEmail, identity.NormalizedPhone = email.String, phone.String
+	if profile.Valid {
+		if len(profile.String) > 4096 {
+			return authn.Identity{}, authStorageError("decode identity profile", errors.New("profile summary exceeds limit"))
+		}
+		decoder := json.NewDecoder(bytes.NewReader([]byte(profile.String)))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&identity.Profile); err != nil {
+			return authn.Identity{}, authStorageError("decode identity profile", err)
+		}
+		if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			return authn.Identity{}, authStorageError("decode identity profile", errors.New("multiple JSON values"))
+		}
+	}
+	if err := validateProviderProfile(identity.Profile); err != nil {
+		return authn.Identity{}, authStorageError("validate identity profile", err)
+	}
 	if verified && verifiedAt.Valid {
 		if email.Valid {
 			value := verifiedAt.Time
@@ -192,6 +278,9 @@ func (r mysqlAuthReader) FindIdentity(ctx context.Context, provider authn.Identi
 			value := verifiedAt.Time
 			identity.PhoneVerifiedAt = &value
 		}
+	}
+	if !identity.Provider.Valid() || identity.ID == "" || identity.UserID == "" || identity.ProviderSubject == "" || identity.CreatedAt.IsZero() || identity.UpdatedAt.IsZero() || verified != verifiedAt.Valid {
+		return authn.Identity{}, authStorageError("validate identity row", errors.New("corrupt identity row"))
 	}
 	return identity, nil
 }
@@ -214,8 +303,19 @@ func (r mysqlAuthReader) RoleForUser(ctx context.Context, userID string) (authn.
 		return authn.RoleSnapshot{}, nil, authStorageError("decode role permissions", err)
 	}
 	permissions := make([]authn.PermissionSnapshot, len(codes))
+	seen := make(map[string]struct{}, len(codes))
 	for i, code := range codes {
+		if !validPermissionCode(code) {
+			return authn.RoleSnapshot{}, nil, authStorageError("validate role permissions", errors.New("empty permission code"))
+		}
+		if _, exists := seen[code]; exists {
+			return authn.RoleSnapshot{}, nil, authStorageError("validate role permissions", errors.New("duplicate permission code"))
+		}
+		seen[code] = struct{}{}
 		permissions[i] = authn.PermissionSnapshot{Code: code}
+	}
+	if role.ID == "" || role.Name == "" {
+		return authn.RoleSnapshot{}, nil, authStorageError("validate role row", errors.New("corrupt role row"))
 	}
 	return role, permissions, nil
 }
@@ -285,7 +385,21 @@ func (s *mysqlAuthStore) CreateIdentity(ctx context.Context, identity authn.Iden
 		verifiedAt = identity.PhoneVerifiedAt
 	}
 	verified := verifiedAt != nil
-	_, err := s.queryer.ExecContext(ctx, `INSERT INTO yk_auth_identities (id,user_id,provider,provider_subject,normalized_email,normalized_phone,verified,verified_at,profile_summary_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, identity.ID, identity.UserID, identity.Provider, identity.ProviderSubject, nullString(identity.NormalizedEmail), nullString(identity.NormalizedPhone), verified, verifiedAt, nullString(identity.ProviderProfileID), identity.CreatedAt, identity.UpdatedAt)
+	if !identity.Provider.Valid() || identity.ID == "" || identity.UserID == "" || identity.ProviderSubject == "" || identity.CreatedAt.IsZero() || identity.UpdatedAt.IsZero() {
+		return errors.Join(authn.ErrPersistence, errors.New("invalid identity persistence value"))
+	}
+	var profileJSON any
+	if identity.Profile != (authn.ProviderProfileSummary{}) {
+		if err := validateProviderProfile(identity.Profile); err != nil {
+			return authStorageError("validate identity profile", err)
+		}
+		encoded, err := json.Marshal(identity.Profile)
+		if err != nil {
+			return authStorageError("encode identity profile", err)
+		}
+		profileJSON = encoded
+	}
+	_, err := s.queryer.ExecContext(ctx, `INSERT INTO yk_auth_identities (id,user_id,provider,provider_subject,normalized_email,normalized_phone,verified,verified_at,profile_summary_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, identity.ID, identity.UserID, identity.Provider, identity.ProviderSubject, nullString(identity.NormalizedEmail), nullString(identity.NormalizedPhone), verified, verifiedAt, profileJSON, identity.CreatedAt, identity.UpdatedAt)
 	return authExecError("create identity", err)
 }
 func (s *mysqlAuthStore) PasswordCredentialIsCurrentForUpdate(ctx context.Context, userID, expected string) (bool, bool, error) {
@@ -389,6 +503,9 @@ func scanAuthUser(row authRowScanner) (authn.User, error) {
 	}
 	user.CreatedAt = created.Time
 	user.UpdatedAt = updated.Time
+	if user.ID == "" || (user.Status != authn.UserStatusActive && user.Status != authn.UserStatusDisabled) || user.CreatedAt.IsZero() || user.UpdatedAt.IsZero() || user.UpdatedAt.Before(user.CreatedAt) {
+		return authn.User{}, authStorageError("validate user row", errors.New("corrupt user row"))
+	}
 	return user, nil
 }
 func scanAuthSession(row authRowScanner) (authn.Session, error) {
@@ -424,6 +541,9 @@ func scanAuthSession(row authRowScanner) (authn.Session, error) {
 		legacyRevoked := time.Unix(0, 0).UTC()
 		v.RevokedAt = &legacyRevoked
 	}
+	if v.ID == "" || v.UserID == "" || len(v.TokenHash) != 64 || len(v.CSRFHash) != 64 || v.CreatedAt.IsZero() || v.LastActivityAt.IsZero() || v.ExpiresAt.IsZero() || v.AbsoluteExpiresAt.IsZero() || (status != "active" && status != "revoked") {
+		return authn.Session{}, authStorageError("validate session row", errors.New("corrupt session row"))
+	}
 	return v, nil
 }
 func scanAuthChallenge(row authRowScanner) (authn.Challenge, error) {
@@ -445,6 +565,9 @@ func scanAuthChallenge(row authRowScanner) (authn.Challenge, error) {
 	if consumed.Valid {
 		c.ConsumedAt = &consumed.Time
 	}
+	if c.ID == "" || !c.Purpose.Valid() || !c.Provider.Valid() || c.CreatedAt.IsZero() || c.ExpiresAt.IsZero() || c.MaxAttempts == 0 || c.Attempts > c.MaxAttempts {
+		return authn.Challenge{}, authStorageError("validate challenge row", errors.New("corrupt challenge row"))
+	}
 	return c, nil
 }
 func contactQuery(contact authn.NormalizedContact, email, phone string) (string, []any, error) {
@@ -462,6 +585,32 @@ func nullString(value string) any {
 		return nil
 	}
 	return value
+}
+func validPermissionCode(code string) bool {
+	if code == "" || len(code) > 120 {
+		return false
+	}
+	for _, r := range code {
+		if !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == ':' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+func validateProviderProfile(profile authn.ProviderProfileSummary) error {
+	if !utf8.ValidString(profile.DisplayName) || len([]rune(profile.DisplayName)) > 190 || strings.IndexFunc(profile.DisplayName, unicode.IsControl) >= 0 {
+		return errors.New("invalid profile display name")
+	}
+	if profile.AvatarURL != "" {
+		if len(profile.AvatarURL) > 2048 {
+			return errors.New("profile avatar URL too long")
+		}
+		parsed, err := url.Parse(profile.AvatarURL)
+		if err != nil || parsed.User != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" {
+			return errors.New("invalid profile avatar URL")
+		}
+	}
+	return nil
 }
 func authExecError(operation string, err error) error {
 	if err == nil {

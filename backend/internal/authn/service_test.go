@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -20,9 +21,14 @@ func (g *serviceTestIDs) NewID(context.Context, string) (string, error) {
 	return "session-id-" + string(rune('0'+g.next)), nil
 }
 
-type serviceTestSecrets struct{ values []string }
+type serviceTestSecrets struct {
+	values []string
+	mu     sync.Mutex
+}
 
 func (g *serviceTestSecrets) NewSecret(context.Context, int) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	value := g.values[0]
 	g.values = g.values[1:]
 	return value, nil
@@ -31,11 +37,51 @@ func (g *serviceTestSecrets) NewSecret(context.Context, int) (string, error) {
 type serviceTestHasher struct {
 	verification PasswordVerification
 	replacement  string
+	verifyErr    error
+	verifyCalls  *int
 }
 
-func (h serviceTestHasher) Hash(context.Context, []byte) (string, error) { return h.replacement, nil }
+func (h serviceTestHasher) Hash(context.Context, []byte) (string, error) {
+	if h.replacement == "" {
+		return "dummy-hash", nil
+	}
+	return h.replacement, nil
+}
 func (h serviceTestHasher) Verify(context.Context, []byte, string) (PasswordVerification, error) {
-	return h.verification, nil
+	if h.verifyCalls != nil {
+		*h.verifyCalls++
+	}
+	return h.verification, h.verifyErr
+}
+
+func TestPasswordLoginUsesDummyVerificationAndClassifiesHasherErrors(t *testing.T) {
+	now := time.Now().UTC()
+	calls := 0
+	repo := &serviceTestRepository{credentialErr: ErrNotFound, store: &serviceTestStore{}}
+	service := serviceForTest(t, repo, serviceTestHasher{verifyCalls: &calls}, now, "session", "csrf")
+	if _, err := service.PasswordLogin(t.Context(), NormalizedContact{Kind: ContactEmail, Value: "missing@example.com"}, []byte("password")); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("err=%v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("dummy verify calls=%d", calls)
+	}
+
+	for _, test := range []struct {
+		name  string
+		cause error
+		want  error
+	}{
+		{name: "cancel", cause: context.Canceled, want: context.Canceled},
+		{name: "corrupt", cause: ErrInvalidPasswordHash, want: ErrPersistence},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			repo := &serviceTestRepository{credential: PasswordCredential{User: User{ID: "u", Status: UserStatusActive}, PasswordHash: "encoded"}, store: &serviceTestStore{}}
+			service := serviceForTest(t, repo, serviceTestHasher{verifyErr: test.cause}, now, "session", "csrf")
+			if _, err := service.PasswordLogin(t.Context(), NormalizedContact{Kind: ContactEmail, Value: "u@example.com"}, []byte("password")); !errors.Is(err, test.want) {
+				t.Fatalf("err=%v want=%v", err, test.want)
+			}
+		})
+	}
 }
 
 type serviceTestRepository struct {
@@ -65,6 +111,30 @@ func (r *serviceTestRepository) WithinTransaction(ctx context.Context, fn func(R
 	return fn(r.store)
 }
 
+type concurrentRestoreRepository struct {
+	*serviceTestRepository
+	mu      sync.Mutex
+	readMu  sync.Mutex
+	reads   int
+	allRead chan struct{}
+}
+
+func (r *concurrentRestoreRepository) FindSessionByTokenHash(context.Context, string) (Session, error) {
+	r.readMu.Lock()
+	r.reads++
+	if r.reads == 2 {
+		close(r.allRead)
+	}
+	r.readMu.Unlock()
+	<-r.allRead
+	return r.session, nil
+}
+func (r *concurrentRestoreRepository) WithinTransaction(ctx context.Context, fn func(RepositoryStore) error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return fn(r.store)
+}
+
 type serviceTestStore struct {
 	RepositoryStore
 	current bool
@@ -91,6 +161,7 @@ func (s *serviceTestStore) FindSessionForUpdate(context.Context, string) (Sessio
 }
 func (s *serviceTestStore) UpdateSession(_ context.Context, session Session) error {
 	s.updated = append(s.updated, session)
+	s.locked = session
 	return nil
 }
 func (s *serviceTestStore) FindUserByID(context.Context, string) (User, error) {
@@ -195,6 +266,66 @@ func TestAuthenticatePreservesSessionLookupPersistenceError(t *testing.T) {
 	service := serviceForTest(t, repo, serviceTestHasher{}, time.Now().UTC())
 	if _, err := service.Authenticate(t.Context(), "session"); !errors.Is(err, ErrPersistence) {
 		t.Fatalf("session persistence error was collapsed: %v", err)
+	}
+}
+
+func TestAuthenticateRejectsConcurrentCSRFRotation(t *testing.T) {
+	now := time.Now().UTC()
+	snapshot := Session{ID: "s", UserID: "u", TokenHash: DigestSecret("token"), CSRFHash: DigestSecret("first"), CreatedAt: now, LastActivityAt: now, ExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(2 * time.Hour)}
+	locked := snapshot
+	locked.CSRFHash = DigestSecret("second")
+	store := &serviceTestStore{locked: locked}
+	repo := &serviceTestRepository{session: snapshot, store: store}
+	service := serviceForTest(t, repo, serviceTestHasher{}, now, "new-csrf")
+	if _, err := service.Authenticate(t.Context(), "token"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("err=%v", err)
+	}
+	if len(store.updated) != 0 {
+		t.Fatal("stale restore overwrote a newer CSRF hash")
+	}
+}
+
+func TestAuthenticateConcurrentRestoresAllowOnlyOneCSRFUpdate(t *testing.T) {
+	now := time.Now().UTC()
+	session := Session{ID: "s", UserID: "u", TokenHash: DigestSecret("token"), CSRFHash: DigestSecret("first"), CreatedAt: now, LastActivityAt: now, ExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(2 * time.Hour)}
+	store := &serviceTestStore{locked: session}
+	base := &serviceTestRepository{session: session, store: store}
+	repo := &concurrentRestoreRepository{serviceTestRepository: base, allRead: make(chan struct{})}
+	service, err := NewService(repo, serviceTestHasher{}, serviceTestClock{now}, &serviceTestIDs{}, &serviceTestSecrets{values: []string{"csrf-one", "csrf-two"}}, SessionPolicy{IdleTTL: 30 * time.Minute, AbsoluteTTL: 24 * time.Hour, RotationAfter: time.Hour, SessionSecretBytes: 32, CSRFSecretBytes: 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := service.Authenticate(t.Context(), "token"); results <- err }()
+	}
+	success, unauthorized := 0, 0
+	for range 2 {
+		err := <-results
+		if err == nil {
+			success++
+		} else if errors.Is(err, ErrUnauthorized) {
+			unauthorized++
+		} else {
+			t.Fatalf("unexpected err=%v", err)
+		}
+	}
+	if success != 1 || unauthorized != 1 {
+		t.Fatalf("success=%d unauthorized=%d", success, unauthorized)
+	}
+}
+
+func TestPasswordLoginAccountLimiterUsesGenericRateLimit(t *testing.T) {
+	now := time.Now().UTC()
+	repo := &serviceTestRepository{credentialErr: ErrNotFound, store: &serviceTestStore{}}
+	service := serviceForTest(t, repo, serviceTestHasher{}, now, "session", "csrf")
+	service.loginLimiter = newAttemptLimiter(1, time.Hour, serviceTestClock{now})
+	contact := NormalizedContact{Kind: ContactEmail, Value: "missing@example.com"}
+	if _, err := service.PasswordLogin(t.Context(), contact, []byte("password")); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("first err=%v", err)
+	}
+	if _, err := service.PasswordLogin(t.Context(), contact, []byte("password")); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("second err=%v", err)
 	}
 }
 

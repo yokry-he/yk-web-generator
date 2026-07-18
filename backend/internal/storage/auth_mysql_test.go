@@ -79,11 +79,12 @@ func (r authTestRow) Scan(dest ...any) error {
 }
 
 type authTestTx struct {
-	rows                  map[string]authTestRow
-	calls                 []string
-	args                  [][]any
-	affected              int64
-	committed, rolledBack bool
+	rows                   map[string]authTestRow
+	calls                  []string
+	args                   [][]any
+	affected               int64
+	committed, rolledBack  bool
+	commitErr, rollbackErr error
 }
 
 func (t *authTestTx) QueryRowContext(_ context.Context, query string, args ...any) authRowScanner {
@@ -104,8 +105,8 @@ func (t *authTestTx) ExecContext(_ context.Context, query string, args ...any) (
 	t.args = append(t.args, args)
 	return authTestResult(t.affected), nil
 }
-func (t *authTestTx) Commit() error   { t.committed = true; return nil }
-func (t *authTestTx) Rollback() error { t.rolledBack = true; return nil }
+func (t *authTestTx) Commit() error   { t.committed = true; return t.commitErr }
+func (t *authTestTx) Rollback() error { t.rolledBack = true; return t.rollbackErr }
 
 func TestAuthMySQLScansPasswordAndSessionWithoutExposingSecrets(t *testing.T) {
 	now := time.Now().UTC()
@@ -149,6 +150,35 @@ func TestAuthMySQLTransactionRollsBackAndPasswordGateUsesRowLock(t *testing.T) {
 	}
 }
 
+func TestAuthMySQLTransactionJoinsRollbackFailureAndClosesEscapedStore(t *testing.T) {
+	sentinel := errors.New("callback failed")
+	rollbackFailure := errors.New("rollback failed")
+	tx := &authTestTx{rollbackErr: rollbackFailure, affected: 1}
+	repository := &MySQLAuthRepository{beginTx: func(context.Context) (authTransaction, error) { return tx, nil }}
+	var escaped authn.RepositoryStore
+	err := repository.WithinTransaction(t.Context(), func(store authn.RepositoryStore) error { escaped = store; return sentinel })
+	if !errors.Is(err, sentinel) || !errors.Is(err, rollbackFailure) {
+		t.Fatalf("err=%v", err)
+	}
+	if err := escaped.CreateSession(t.Context(), authn.Session{}); !errors.Is(err, authn.ErrPersistence) {
+		t.Fatalf("escaped store err=%v", err)
+	}
+}
+
+func TestAuthMySQLTransactionRollsBackBeforeRepanicking(t *testing.T) {
+	tx := &authTestTx{}
+	repository := &MySQLAuthRepository{beginTx: func(context.Context) (authTransaction, error) { return tx, nil }}
+	defer func() {
+		if recover() != "boom" {
+			t.Fatal("panic was not preserved")
+		}
+		if !tx.rolledBack {
+			t.Fatal("panic did not rollback")
+		}
+	}()
+	_ = repository.WithinTransaction(t.Context(), func(authn.RepositoryStore) error { panic("boom") })
+}
+
 func TestAuthMySQLCreateUserUsesUniqueLegacyPlaceholderDisabledHashAndStableRoleID(t *testing.T) {
 	tx := &authTestTx{affected: 1}
 	store := &mysqlAuthStore{mysqlAuthReader: mysqlAuthReader{queryer: tx}}
@@ -189,12 +219,57 @@ func TestAuthMySQLEmailLookupUsesLegacyFallbackArguments(t *testing.T) {
 	}
 }
 
+func TestAuthMySQLMapsDisabledSentinelToNoPasswordCredential(t *testing.T) {
+	now := time.Now().UTC()
+	tx := &authTestTx{rows: map[string]authTestRow{"normalized_email IS NULL": {values: []any{"u", "YK", "active", now, now, disabledPasswordHash}}}}
+	reader := mysqlAuthReader{queryer: tx}
+	credential, err := reader.FindPasswordCredentialByNormalizedContact(t.Context(), authn.NormalizedContact{Kind: authn.ContactEmail, Value: "u@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if credential.PasswordHash != "" {
+		t.Fatalf("password hash=%q", credential.PasswordHash)
+	}
+}
+
 func TestAuthMySQLPersistenceErrorsJoinDomainClassification(t *testing.T) {
 	cause := errors.New("database unavailable")
 	reader := mysqlAuthReader{queryer: &authTestTx{rows: map[string]authTestRow{"normalized_email": {err: cause}}}}
 	_, err := reader.FindPasswordCredentialByNormalizedContact(t.Context(), authn.NormalizedContact{Kind: authn.ContactEmail, Value: "user@example.com"})
 	if !errors.Is(err, authn.ErrPersistence) || !errors.Is(err, ErrAuthPersistence) || !errors.Is(err, cause) {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestAuthMySQLIdentityUsesSanitizedProfileJSONAndRejectsCorruption(t *testing.T) {
+	now := time.Now().UTC()
+	tx := &authTestTx{rows: map[string]authTestRow{"provider = ?": {values: []any{"i", "u", "google", "subject", "u@example.com", nil, true, now, `{"displayName":"YK","avatarUrl":"https://example.com/a.png"}`, now, now}}}}
+	reader := mysqlAuthReader{queryer: tx}
+	identity, err := reader.FindIdentity(t.Context(), authn.IdentityProviderGoogle, "subject")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity.Profile.DisplayName != "YK" || identity.Profile.AvatarURL == "" {
+		t.Fatalf("identity=%+v", identity)
+	}
+	tx.rows["provider = ?"] = authTestRow{values: []any{"i", "u", "unknown", "subject", nil, nil, false, nil, `{"secret":"leak"}`, now, now}}
+	if _, err := reader.FindIdentity(t.Context(), authn.IdentityProviderGoogle, "subject"); !errors.Is(err, authn.ErrPersistence) {
+		t.Fatalf("corrupt identity err=%v", err)
+	}
+	store := &mysqlAuthStore{mysqlAuthReader: mysqlAuthReader{queryer: &authTestTx{affected: 1}}}
+	if err := store.CreateIdentity(t.Context(), identity); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAuthMySQLRejectsCorruptUserAndPermissionRows(t *testing.T) {
+	now := time.Now().UTC()
+	if _, err := scanAuthUser(authTestRow{values: []any{"u", "YK", "unknown", now, now}}); !errors.Is(err, authn.ErrPersistence) {
+		t.Fatalf("user err=%v", err)
+	}
+	reader := mysqlAuthReader{queryer: &authTestTx{rows: map[string]authTestRow{"JOIN yk_roles": {values: []any{"role", "basic-creator", `["", "projects.create", "projects.create"]`}}}}}
+	if _, _, err := reader.RoleForUser(t.Context(), "u"); !errors.Is(err, authn.ErrPersistence) {
+		t.Fatalf("role err=%v", err)
 	}
 }
 

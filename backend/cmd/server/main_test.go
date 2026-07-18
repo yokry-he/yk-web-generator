@@ -1000,6 +1000,54 @@ func TestAuthLoginReturnsPlatformSession(t *testing.T) {
 	}
 }
 
+func TestPersistentAuthKeepsLegacyBearerRoutesDuringTransition(t *testing.T) {
+	service := platform.NewService(platform.Config{AdminEmail: "owner@example.com", AdminPassword: "secret"})
+	restore := setPlatformServiceForTest(service)
+	t.Cleanup(restore)
+	persistentCalls := 0
+	persistent := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { persistentCalls++; w.WriteHeader(http.StatusAccepted) })
+	handler := newServerHTTPHandler(testLogger(), disabledBuilderHandler(), persistent)
+	login := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"email":"owner@example.com","password":"secret"}`))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, login)
+	if response.Code != http.StatusOK || persistentCalls != 0 {
+		t.Fatalf("legacy login status=%d persistent=%d body=%s", response.Code, persistentCalls, response.Body)
+	}
+	var session platform.Session
+	if err := json.Unmarshal(response.Body.Bytes(), &session); err != nil {
+		t.Fatal(err)
+	}
+	me := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	me.Header.Set("Authorization", "Bearer "+session.Token)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, me)
+	if response.Code != http.StatusOK || persistentCalls != 0 {
+		t.Fatalf("legacy me status=%d persistent=%d", response.Code, persistentCalls)
+	}
+	logout := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	logout.Header.Set("Authorization", "Bearer "+session.Token)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, logout)
+	if response.Code != http.StatusOK || persistentCalls != 0 {
+		t.Fatalf("legacy logout status=%d persistent=%d", response.Code, persistentCalls)
+	}
+	for _, path := range []string{"/api/login", "/api/auth/password", "/api/auth/session", "/api/auth/logout"} {
+		method := http.MethodPost
+		if path == "/api/auth/session" {
+			method = http.MethodGet
+		}
+		request := httptest.NewRequest(method, path, nil)
+		response = httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("path=%s status=%d", path, response.Code)
+		}
+	}
+	if persistentCalls != 4 {
+		t.Fatalf("persistent calls=%d", persistentCalls)
+	}
+}
+
 func TestAuthMeRequiresBearerToken(t *testing.T) {
 	restore := setPlatformServiceForTest(platform.NewService(platform.Config{
 		AdminEmail:    "owner@example.com",

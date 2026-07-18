@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -29,12 +30,14 @@ type IssuedSession struct {
 }
 
 type Service struct {
-	repository Repository
-	hasher     PasswordHasher
-	clock      Clock
-	ids        IDGenerator
-	secrets    SecretGenerator
-	policy     SessionPolicy
+	repository   Repository
+	hasher       PasswordHasher
+	clock        Clock
+	ids          IDGenerator
+	secrets      SecretGenerator
+	policy       SessionPolicy
+	dummyHash    string
+	loginLimiter *attemptLimiter
 }
 
 func NewService(repository Repository, hasher PasswordHasher, clock Clock, ids IDGenerator, secrets SecretGenerator, policy SessionPolicy) (*Service, error) {
@@ -42,7 +45,13 @@ func NewService(repository Repository, hasher PasswordHasher, clock Clock, ids I
 		policy.RotationAfter <= 0 || policy.SessionSecretBytes < 16 || policy.CSRFSecretBytes < 16 {
 		return nil, errors.New("authentication service is not configured")
 	}
-	return &Service{repository: repository, hasher: hasher, clock: clock, ids: ids, secrets: secrets, policy: policy}, nil
+	dummyPassword := []byte("yk-auth-dummy-password-v1")
+	dummyHash, err := hasher.Hash(context.Background(), dummyPassword)
+	clear(dummyPassword)
+	if err != nil {
+		return nil, fmt.Errorf("initialize password verification: %w", err)
+	}
+	return &Service{repository: repository, hasher: hasher, clock: clock, ids: ids, secrets: secrets, policy: policy, dummyHash: dummyHash, loginLimiter: newAttemptLimiter(10, 5*time.Minute, clock)}, nil
 }
 
 func DigestSecret(secret string) string {
@@ -55,18 +64,30 @@ func (s *Service) PasswordLogin(ctx context.Context, contact NormalizedContact, 
 	if !contact.Kind.Valid() || contact.Value == "" || len(password) == 0 {
 		return IssuedSession{}, ErrInvalidCredentials
 	}
+	if !s.loginLimiter.Allow(DigestSecret(string(contact.Kind) + "\x00" + contact.Value)) {
+		return IssuedSession{}, ErrRateLimited
+	}
 	credential, err := s.repository.FindPasswordCredentialByNormalizedContact(ctx, contact)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidCredentials) {
+			if _, verifyErr := s.verifyPassword(ctx, password, s.dummyHash); verifyErr != nil {
+				return IssuedSession{}, verifyErr
+			}
 			return IssuedSession{}, ErrInvalidCredentials
 		}
 		return IssuedSession{}, fmt.Errorf("look up password credential: %w", err)
 	}
 	if credential.User.Status != UserStatusActive || credential.PasswordHash == "" {
+		if _, verifyErr := s.verifyPassword(ctx, password, s.dummyHash); verifyErr != nil {
+			return IssuedSession{}, verifyErr
+		}
 		return IssuedSession{}, ErrInvalidCredentials
 	}
-	verification, err := s.hasher.Verify(ctx, password, credential.PasswordHash)
-	if err != nil || !verification.Match {
+	verification, err := s.verifyPassword(ctx, password, credential.PasswordHash)
+	if err != nil {
+		return IssuedSession{}, err
+	}
+	if !verification.Match {
 		return IssuedSession{}, ErrInvalidCredentials
 	}
 
@@ -117,6 +138,17 @@ func (s *Service) PasswordLogin(ctx context.Context, contact NormalizedContact, 
 	return issued, nil
 }
 
+func (s *Service) verifyPassword(ctx context.Context, password []byte, encoded string) (PasswordVerification, error) {
+	verification, err := s.hasher.Verify(ctx, password, encoded)
+	if err == nil {
+		return verification, nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRateLimited) {
+		return PasswordVerification{}, err
+	}
+	return PasswordVerification{}, errors.Join(ErrPersistence, fmt.Errorf("verify stored password credential: %w", err))
+}
+
 func (s *Service) Authenticate(ctx context.Context, sessionToken string) (IssuedSession, error) {
 	if sessionToken == "" {
 		return IssuedSession{}, ErrUnauthorized
@@ -155,6 +187,9 @@ func (s *Service) Authenticate(ctx context.Context, sessionToken string) (Issued
 			return err
 		}
 		if !s.sessionActive(locked, now) {
+			return ErrUnauthorized
+		}
+		if subtle.ConstantTimeCompare([]byte(snapshot.CSRFHash), []byte(locked.CSRFHash)) != 1 {
 			return ErrUnauthorized
 		}
 		user, err := store.FindUserByID(ctx, locked.UserID)
@@ -272,4 +307,38 @@ func minTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+type attemptWindow struct {
+	started time.Time
+	count   int
+}
+type attemptLimiter struct {
+	mu       sync.Mutex
+	capacity int
+	window   time.Duration
+	clock    Clock
+	entries  map[string]attemptWindow
+}
+
+func newAttemptLimiter(capacity int, window time.Duration, clock Clock) *attemptLimiter {
+	return &attemptLimiter{capacity: capacity, window: window, clock: clock, entries: make(map[string]attemptWindow)}
+}
+func (l *attemptLimiter) Allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.clock.Now()
+	entry := l.entries[key]
+	if entry.started.IsZero() && len(l.entries) >= 8192 {
+		return false
+	}
+	if entry.started.IsZero() || now.Sub(entry.started) >= l.window {
+		entry = attemptWindow{started: now}
+	}
+	if entry.count >= l.capacity {
+		return false
+	}
+	entry.count++
+	l.entries[key] = entry
+	return true
 }

@@ -155,17 +155,25 @@ type User struct {
 // normalized contacts are explicit so future linking logic never relies on a
 // mutable provider username or an unverified profile claim.
 type Identity struct {
-	ID                string           `json:"-"`
-	UserID            string           `json:"-"`
-	Provider          IdentityProvider `json:"-"`
-	ProviderSubject   string           `json:"-"`
-	NormalizedEmail   string           `json:"-"`
-	EmailVerifiedAt   *time.Time       `json:"-"`
-	NormalizedPhone   string           `json:"-"`
-	PhoneVerifiedAt   *time.Time       `json:"-"`
-	ProviderProfileID string           `json:"-"`
-	CreatedAt         time.Time        `json:"-"`
-	UpdatedAt         time.Time        `json:"-"`
+	ID              string                 `json:"-"`
+	UserID          string                 `json:"-"`
+	Provider        IdentityProvider       `json:"-"`
+	ProviderSubject string                 `json:"-"`
+	NormalizedEmail string                 `json:"-"`
+	EmailVerifiedAt *time.Time             `json:"-"`
+	NormalizedPhone string                 `json:"-"`
+	PhoneVerifiedAt *time.Time             `json:"-"`
+	Profile         ProviderProfileSummary `json:"-"`
+	CreatedAt       time.Time              `json:"-"`
+	UpdatedAt       time.Time              `json:"-"`
+}
+
+// ProviderProfileSummary is the only provider profile data allowed at rest.
+// OAuth tokens, provider payloads, and mutable provider identifiers are never
+// represented by this DTO.
+type ProviderProfileSummary struct {
+	DisplayName string `json:"displayName,omitempty"`
+	AvatarURL   string `json:"avatarUrl,omitempty"`
 }
 
 type PermissionSnapshot struct {

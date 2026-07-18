@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"yk-web-generator/backend/internal/authn"
@@ -29,11 +31,17 @@ type AuthHTTPConfig struct {
 	CookieName            string
 	CookieMaxAge          time.Duration
 	AllowInsecureLoopback bool
+	PublicOrigin          string
+	LoginIPCapacity       int
+	LoginIPWindow         time.Duration
+	Now                   func() time.Time
 }
 
 type AuthHTTP struct {
-	service authService
-	config  AuthHTTPConfig
+	service      authService
+	config       AuthHTTPConfig
+	publicOrigin string
+	ipLimiter    *httpAttemptLimiter
 }
 
 func NewAuthHTTP(service authService, config AuthHTTPConfig) (*AuthHTTP, error) {
@@ -46,7 +54,28 @@ func NewAuthHTTP(service authService, config AuthHTTPConfig) (*AuthHTTP, error) 
 	if config.CookieMaxAge <= 0 {
 		config.CookieMaxAge = authn.DefaultSessionPolicy().AbsoluteTTL
 	}
-	return &AuthHTTP{service: service, config: config}, nil
+	var publicOrigin string
+	if config.PublicOrigin != "" {
+		parsed, err := url.Parse(config.PublicOrigin)
+		if err != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
+			return nil, errors.New("AUTH_PUBLIC_ORIGIN must be an absolute http/https origin without path")
+		}
+		var ok bool
+		publicOrigin, ok = canonicalAuthOrigin(config.PublicOrigin, false)
+		if !ok {
+			return nil, errors.New("AUTH_PUBLIC_ORIGIN must be an absolute http/https origin without path")
+		}
+	}
+	if config.LoginIPCapacity <= 0 {
+		config.LoginIPCapacity = 30
+	}
+	if config.LoginIPWindow <= 0 {
+		config.LoginIPWindow = 5 * time.Minute
+	}
+	if config.Now == nil {
+		config.Now = time.Now
+	}
+	return &AuthHTTP{service: service, config: config, publicOrigin: publicOrigin, ipLimiter: newHTTPAttemptLimiter(config.LoginIPCapacity, config.LoginIPWindow, config.Now)}, nil
 }
 
 func (h *AuthHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -71,16 +100,30 @@ func (h *AuthHTTP) Config(w http.ResponseWriter, _ *http.Request) {
 type passwordLoginRequest struct {
 	Contact  string `json:"contact"`
 	Email    string `json:"email"`
-	Password string `json:"password"`
+	Password []byte `json:"-"`
 }
 
 func (h *AuthHTTP) Password(w http.ResponseWriter, r *http.Request) {
+	if !h.sameOrigin(r) {
+		writeError(w, http.StatusForbidden, "csrf_rejected", "Request authenticity could not be verified.")
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
+		return
+	}
 	var request passwordLoginRequest
-	if err := decodeStrictAuthJSON(w, r, &request); err != nil {
+	if err := decodePasswordLoginJSON(w, r, &request); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "Request body must be one JSON object with known fields.")
 		return
 	}
 	contactValue := strings.TrimSpace(request.Contact)
+	if contactValue != "" && strings.TrimSpace(request.Email) != "" {
+		clear(request.Password)
+		writeError(w, http.StatusBadRequest, "invalid_request", "contact and email are mutually exclusive.")
+		return
+	}
 	if contactValue == "" {
 		contactValue = strings.TrimSpace(request.Email)
 	}
@@ -89,10 +132,22 @@ func (h *AuthHTTP) Password(w http.ResponseWriter, r *http.Request) {
 		contact.Kind = authn.ContactEmail
 		contact.Value = strings.ToLower(contactValue)
 	}
-	password := []byte(request.Password)
-	request.Password = ""
+	password := request.Password
+	request.Password = nil
 	defer clear(password)
+	remoteHost, _, splitErr := net.SplitHostPort(r.RemoteAddr)
+	if splitErr != nil {
+		remoteHost = r.RemoteAddr
+	}
+	if !h.ipLimiter.Allow(authn.DigestSecret(remoteHost)) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many authentication attempts.")
+		return
+	}
 	issued, err := h.service.PasswordLogin(r.Context(), contact, password)
+	if errors.Is(err, authn.ErrRateLimited) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many authentication attempts.")
+		return
+	}
 	if errors.Is(err, authn.ErrInvalidCredentials) {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Credentials are invalid.")
 		return
@@ -127,7 +182,7 @@ func (h *AuthHTTP) Session(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHTTP) Logout(w http.ResponseWriter, r *http.Request) {
-	if !sameOriginAuthRequest(r) {
+	if !h.sameOrigin(r) {
 		writeError(w, http.StatusForbidden, "csrf_rejected", "Request authenticity could not be verified.")
 		return
 	}
@@ -152,15 +207,51 @@ func (h *AuthHTTP) Logout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "signed_out"})
 }
 
-func decodeStrictAuthJSON(w http.ResponseWriter, r *http.Request, target any) error {
+func decodePasswordLoginJSON(w http.ResponseWriter, r *http.Request, target *passwordLoginRequest) error {
 	r.Body = http.MaxBytesReader(w, r.Body, authRequestBodyLimit)
 	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return errors.New("expected JSON object")
+	}
+	seen := map[string]bool{}
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := keyToken.(string)
+		if !ok || seen[key] {
+			return errors.New("duplicate or invalid key")
+		}
+		seen[key] = true
+		valueToken, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		value, ok := valueToken.(string)
+		if !ok {
+			return errors.New("fields must be strings")
+		}
+		switch key {
+		case "contact":
+			target.Contact = value
+		case "email":
+			target.Email = value
+		case "password":
+			target.Password = []byte(value)
+		default:
+			return errors.New("unknown field")
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
 		return err
 	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errors.New("request body contains multiple JSON values")
+	if token, err := decoder.Token(); err != io.EOF || token != nil {
+		return errors.New("multiple JSON values")
+	}
+	if len(target.Password) == 0 {
+		return errors.New("password required")
 	}
 	return nil
 }
@@ -182,7 +273,7 @@ func (h *AuthHTTP) secureCookie(r *http.Request) bool {
 	return !(strings.EqualFold(host, "localhost") || (net.ParseIP(host) != nil && net.ParseIP(host).IsLoopback()))
 }
 
-func sameOriginAuthRequest(r *http.Request) bool {
+func (h *AuthHTTP) sameOrigin(r *http.Request) bool {
 	origins := r.Header.Values("Origin")
 	originHeader := len(origins) > 0
 	var source string
@@ -216,6 +307,9 @@ func sameOriginAuthRequest(r *http.Request) bool {
 	authority := r.Host
 	if authority == "" {
 		authority = r.URL.Host
+	}
+	if h.publicOrigin != "" {
+		return sourceOrigin == h.publicOrigin
 	}
 	requestOrigin, ok := canonicalAuthOrigin(scheme+"://"+authority, false)
 	return ok && sourceOrigin == requestOrigin
@@ -271,8 +365,43 @@ func (authCryptoSecretGenerator) NewSecret(ctx context.Context, size int) (strin
 		return "", errors.New("invalid secret size")
 	}
 	buffer := make([]byte, size)
+	defer clear(buffer)
 	if _, err := rand.Read(buffer); err != nil {
 		return "", fmt.Errorf("generate authentication secret: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(buffer), nil
+}
+
+type httpAttemptWindow struct {
+	started time.Time
+	count   int
+}
+type httpAttemptLimiter struct {
+	mu       sync.Mutex
+	capacity int
+	window   time.Duration
+	now      func() time.Time
+	entries  map[string]httpAttemptWindow
+}
+
+func newHTTPAttemptLimiter(capacity int, window time.Duration, now func() time.Time) *httpAttemptLimiter {
+	return &httpAttemptLimiter{capacity: capacity, window: window, now: now, entries: make(map[string]httpAttemptWindow)}
+}
+func (l *httpAttemptLimiter) Allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	entry := l.entries[key]
+	if entry.started.IsZero() && len(l.entries) >= 4096 {
+		return false
+	}
+	if entry.started.IsZero() || now.Sub(entry.started) >= l.window {
+		entry = httpAttemptWindow{started: now}
+	}
+	if entry.count >= l.capacity {
+		return false
+	}
+	entry.count++
+	l.entries[key] = entry
+	return true
 }

@@ -331,7 +331,7 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 	if err != nil {
 		return closeOnError(err)
 	}
-	authHandler, err := NewAuthHTTP(authService, AuthHTTPConfig{AllowInsecureLoopback: strings.EqualFold(strings.TrimSpace(os.Getenv("AUTH_ALLOW_INSECURE_LOOPBACK")), "true")})
+	authHandler, err := NewAuthHTTP(authService, AuthHTTPConfig{AllowInsecureLoopback: strings.EqualFold(strings.TrimSpace(os.Getenv("AUTH_ALLOW_INSECURE_LOOPBACK")), "true"), PublicOrigin: strings.TrimSpace(os.Getenv("AUTH_PUBLIC_ORIGIN"))})
 	if err != nil {
 		return closeOnError(err)
 	}
@@ -407,8 +407,20 @@ func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, pers
 
 	mux.HandleFunc("GET /api/health", handleHealth)
 	if len(persistentAuth) > 0 && persistentAuth[0] != nil {
-		mux.Handle("/api/auth/", persistentAuth[0])
-		mux.Handle("/api/login", persistentAuth[0])
+		cookieAuth := persistentAuth[0]
+		mux.Handle("GET /api/auth/config", cookieAuth)
+		mux.Handle("POST /api/auth/password", cookieAuth)
+		mux.Handle("POST /api/login", cookieAuth)
+		mux.Handle("GET /api/auth/session", cookieAuth)
+		mux.HandleFunc("POST /api/auth/login", handleAuthLogin)
+		mux.HandleFunc("GET /api/auth/me", handleAuthMe)
+		mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+			if bearerToken(r) != "" {
+				handleAuthLogout(w, r)
+				return
+			}
+			cookieAuth.ServeHTTP(w, r)
+		})
 	} else {
 		// 未启用 MySQL 时保留现有内存认证，便于迁移期间本地开发。
 		mux.HandleFunc("POST /api/auth/login", handleAuthLogin)

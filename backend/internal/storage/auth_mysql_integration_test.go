@@ -15,7 +15,7 @@ import (
 	"yk-web-generator/backend/internal/authn"
 )
 
-func TestAuthMySQLMigration005RoundTrip(t *testing.T) {
+func TestAuthMySQLAdapterRoundTripOnPreapplied005(t *testing.T) {
 	dsn := os.Getenv("YK_AUTH_TEST_MYSQL_DSN")
 	if dsn == "" {
 		t.Skip("YK_AUTH_TEST_MYSQL_DSN is not configured; refusing to use a development database")
@@ -44,6 +44,13 @@ func TestAuthMySQLMigration005RoundTrip(t *testing.T) {
 	if count != 1 {
 		t.Fatal("isolated authentication integration database must have migration 005 applied")
 	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM yk_roles WHERE id = 'basic-creator'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatal("isolated authentication integration database must include the basic-creator catalog seed")
+	}
+	db.SetMaxOpenConns(4)
 
 	repository, err := NewMySQLAuthRepository(db)
 	if err != nil {
@@ -79,5 +86,57 @@ func TestAuthMySQLMigration005RoundTrip(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatal("authentication integration fixture escaped rollback")
+	}
+
+	// Commit one isolated fixture to exercise a real two-connection
+	// disable-vs-login row-lock race, then delete it before returning.
+	if err := repository.WithinTransaction(ctx, func(store authn.RepositoryStore) error {
+		return store.CreateUser(ctx, authn.User{ID: userID, DisplayName: "Authentication Lock Race", Status: authn.UserStatusActive, CreatedAt: now, UpdatedAt: now})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = db.ExecContext(context.Background(), `DELETE FROM yk_users WHERE id = ?`, userID) }()
+	if _, err := db.ExecContext(ctx, `UPDATE yk_users SET password_hash = ? WHERE id = ?`, "expected-hash", userID); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockedStore := &mysqlAuthStore{mysqlAuthReader: mysqlAuthReader{queryer: mysqlAuthTransaction{Tx: tx}}}
+	current, active, err := lockedStore.PasswordCredentialIsCurrentForUpdate(ctx, userID, "expected-hash")
+	if err != nil || !current || !active {
+		t.Fatalf("gate current=%v active=%v err=%v", current, active, err)
+	}
+	disableDone := make(chan error, 1)
+	disableStarted := make(chan struct{})
+	go func() {
+		close(disableStarted)
+		_, err := db.ExecContext(ctx, `UPDATE yk_users SET status = 'disabled' WHERE id = ?`, userID)
+		disableDone <- err
+	}()
+	<-disableStarted
+	select {
+	case err := <-disableDone:
+		t.Fatalf("disable bypassed login row lock: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-disableDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.WithinTransaction(ctx, func(store authn.RepositoryStore) error {
+		current, active, err := store.PasswordCredentialIsCurrentForUpdate(ctx, userID, "expected-hash")
+		if err != nil {
+			return err
+		}
+		if !current || active {
+			return errors.New("disabled user passed locked credential gate")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
