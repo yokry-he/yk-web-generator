@@ -57,6 +57,7 @@ function commitDraft(): void {
   if (props.disabled || composing.value) return
   const parsed = parseInspectorDraft(props.field, draft.value)
   if (!parsed.ok) return
+  if (typeof parsed.value !== 'string' && typeof parsed.value !== 'number' && typeof parsed.value !== 'boolean') return
   const baseline = hasPendingAcknowledgement ? lastEmittedValue : props.modelValue
   if (!inspectorValuesEqual(parsed.value, baseline)) {
     emit('commit', parsed.value)
@@ -100,7 +101,11 @@ function handleCompositionEnd(): void {
 function commitImmediate(value: unknown): void {
   if (props.disabled) return
   const parsed = parseInspectorDraft(props.field, value)
-  if (parsed.ok && !inspectorValuesEqual(parsed.value, props.modelValue)) emit('commit', parsed.value)
+  if (
+    parsed.ok &&
+    (typeof parsed.value === 'string' || typeof parsed.value === 'number' || typeof parsed.value === 'boolean') &&
+    !inspectorValuesEqual(parsed.value, props.modelValue)
+  ) emit('commit', parsed.value)
 }
 
 watch(

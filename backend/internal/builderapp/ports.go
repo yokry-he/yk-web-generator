@@ -93,6 +93,13 @@ type MigrationRegistryProvider interface {
 	MigrationRegistryFor(templatePackageID string) (*builder.MigrationRegistry, error)
 }
 
+// TemplateCustomizationProvider is an optional package capability. Builderapp
+// knows neither package IDs nor preset/theme catalogs; package assembly injects
+// the exact strategy for an exact package version.
+type TemplateCustomizationProvider interface {
+	CustomizationFor(templatePackageID, templatePackageVersion string) (builder.TemplateCustomizationStrategy, error)
+}
+
 // AuditEvent 是不含请求、令牌或传输头的应用审计事实。Metadata 仅保存非敏感、
 // 可稳定序列化的诊断标签，并在跨层传递时复制。
 type AuditEvent struct {

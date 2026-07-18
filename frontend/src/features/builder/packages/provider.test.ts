@@ -1,5 +1,7 @@
 import { h } from 'vue'
 import { describe, expect, it } from 'vitest'
+import { readFileSync, readdirSync } from 'node:fs'
+import { extname, join, resolve } from 'node:path'
 
 import {
   ComponentRegistry,
@@ -150,6 +152,31 @@ function createValuePackage(
 }
 
 describe('TemplatePackageProvider', () => {
+  it('keeps package-specific effect identifiers out of builder core fixtures', () => {
+    const packageEffectIds = [
+      'scroll-reveal', 'magnetic-pointer', 'spotlight-surface', 'kinetic-heading',
+      'depth-tilt', 'particle-field', 'shader-gradient', 'image-distortion',
+      'project-orbit', 'terminal-sequence',
+    ]
+    const coreRoot = resolve(process.cwd(), 'src/features/builder/core')
+    const sourceFiles: string[] = []
+    const collect = (directory: string): void => {
+      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        const path = join(directory, entry.name)
+        if (entry.isDirectory()) collect(path)
+        else if (['.ts', '.vue'].includes(extname(entry.name))) sourceFiles.push(path)
+      }
+    }
+    collect(coreRoot)
+
+    for (const sourceFile of sourceFiles) {
+      const source = readFileSync(sourceFile, 'utf8')
+      for (const effectId of packageEffectIds) {
+        expect(source, `${sourceFile} owns package effect ${effectId}`).not.toContain(effectId)
+      }
+    }
+  })
+
   it('exposes the acceptance package only in development with an explicit opt-in', () => {
     expect(() => createDefaultBuilderPackageProvider({ development: false, acceptancePackageEnabled: true })
       .require('test-package', '1.0.0')).toThrow(/Unsupported template package/)

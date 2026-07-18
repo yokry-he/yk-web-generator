@@ -52,6 +52,19 @@ type encodedStoredDocument struct {
 	pages    []builderPageRow
 }
 
+type persistedRawDocument struct {
+	ID                     string            `json:"id"`
+	ProjectID              string            `json:"projectId"`
+	TemplatePackageID      string            `json:"templatePackageId"`
+	TemplatePackageVersion *string           `json:"templatePackageVersion,omitempty"`
+	SchemaVersion          int               `json:"schemaVersion"`
+	Revision               int               `json:"revision"`
+	GlobalSettings         json.RawMessage   `json:"globalSettings"`
+	DataSources            json.RawMessage   `json:"dataSources"`
+	AssetIDs               json.RawMessage   `json:"assetIds"`
+	Pages                  []json.RawMessage `json:"pages"`
+}
+
 func encodeStoredDocument(stored builderapp.StoredDocument, limits builderapp.Limits, provider builderapp.RegistryProvider) (encodedStoredDocument, error) {
 	if !stored.Status.Valid() || strings.TrimSpace(stored.Document.ID) == "" || strings.TrimSpace(stored.Document.ProjectID) == "" || strings.TrimSpace(stored.Document.TemplatePackageID) == "" {
 		return encodedStoredDocument{}, validationError("document metadata is invalid", nil)
@@ -144,23 +157,20 @@ func assembleStoredDocument(row builderDocumentRow, pageRows []builderPageRow, p
 	if err != nil {
 		return builderapp.StoredDocument{}, err
 	}
-	var global builder.GlobalSettings
-	if err := decodeSingleJSON(row.globalSettingsJSON, &global); err != nil {
+	if !row.status.Valid() {
+		return builderapp.StoredDocument{}, validationError("document status is invalid", nil)
+	}
+	globalJSON, err := decodeLosslessJSON(row.globalSettingsJSON)
+	if err != nil {
 		return builderapp.StoredDocument{}, validationError("decode global settings", err)
 	}
-	if global.DefaultThemeID != row.defaultThemeID || !row.status.Valid() {
-		return builderapp.StoredDocument{}, validationError("document indexed columns differ from global JSON or status is invalid", nil)
-	}
-	var dataSources map[string]any
-	if err := decodeSingleJSON(row.dataSourcesJSON, &dataSources); err != nil {
+	dataSourcesJSON, err := decodeLosslessJSON(row.dataSourcesJSON)
+	if err != nil {
 		return builderapp.StoredDocument{}, validationError("decode data sources", err)
 	}
-	var assetIDs []string
-	if err := decodeSingleJSON(row.assetIDsJSON, &assetIDs); err != nil {
+	assetIDsJSON, err := decodeLosslessJSON(row.assetIDsJSON)
+	if err != nil {
 		return builderapp.StoredDocument{}, validationError("decode asset ids", err)
-	}
-	if dataSources == nil || assetIDs == nil {
-		return builderapp.StoredDocument{}, validationError("data sources and asset ids must use object and array JSON values", nil)
 	}
 	sort.Slice(pageRows, func(i, j int) bool {
 		if pageRows[i].sortOrder == pageRows[j].sortOrder {
@@ -168,7 +178,16 @@ func assembleStoredDocument(row builderDocumentRow, pageRows []builderPageRow, p
 		}
 		return pageRows[i].sortOrder < pageRows[j].sortOrder
 	})
-	document := builder.Document{ID: row.id, ProjectID: row.projectID, TemplatePackageID: row.templatePackageID, TemplatePackageVersion: row.templatePackageVersion, SchemaVersion: row.schemaVersion, Revision: revision, GlobalSettings: global, DataSources: dataSources, AssetIDs: assetIDs, Pages: make([]builder.Page, 0, len(pageRows))}
+	raw := persistedRawDocument{
+		ID: row.id, ProjectID: row.projectID, TemplatePackageID: row.templatePackageID,
+		SchemaVersion: row.schemaVersion, Revision: revision,
+		GlobalSettings: globalJSON, DataSources: dataSourcesJSON, AssetIDs: assetIDsJSON,
+		Pages: make([]json.RawMessage, 0, len(pageRows)),
+	}
+	if row.schemaVersion >= 2 {
+		packageVersion := row.templatePackageVersion
+		raw.TemplatePackageVersion = &packageVersion
+	}
 	pageRevisions := make(map[string]uint64, len(pageRows))
 	for _, pageRow := range pageRows {
 		if pageRow.documentID != row.id {
@@ -178,32 +197,46 @@ func assembleStoredDocument(row builderDocumentRow, pageRows []builderPageRow, p
 		if err != nil {
 			return builderapp.StoredDocument{}, fmt.Errorf("decode builder page storage envelope: %w", err)
 		}
-		var page builder.Page
-		if err := decodeSingleJSON(pageJSON, &page); err != nil {
-			return builderapp.StoredDocument{}, validationError("decode page", err)
-		}
-		if page.ID != pageRow.id || page.Key != pageRow.pageKey || page.RoutePath != pageRow.routePath || page.Title != pageRow.title || page.SortOrder != pageRow.sortOrder {
-			return builderapp.StoredDocument{}, validationError("page JSON differs from indexed columns", nil)
-		}
 		if pageRow.pageRevision > builderapp.MaxJavaScriptSafeInteger {
 			return builderapp.StoredDocument{}, fmt.Errorf("page revision out of range: %w", builderapp.ErrRevisionOutOfRange)
 		}
-		if _, exists := pageRevisions[page.ID]; exists {
+		if _, exists := pageRevisions[pageRow.id]; exists {
 			return builderapp.StoredDocument{}, validationError("duplicate page row", nil)
 		}
-		pageRevisions[page.ID] = pageRow.pageRevision
-		document.Pages = append(document.Pages, page)
+		pageRevisions[pageRow.id] = pageRow.pageRevision
+		raw.Pages = append(raw.Pages, pageJSON)
 	}
-	registry, err := registryFor(provider, document.TemplatePackageID, document.TemplatePackageVersion)
+	registry, err := registryFor(provider, row.templatePackageID, row.templatePackageVersion)
 	if err != nil {
 		return builderapp.StoredDocument{}, err
 	}
-	document, err = builder.MigrateDocument(document, registry)
+	var migrations *builder.MigrationRegistry
+	if row.schemaVersion < builder.CurrentSchemaVersion {
+		migrationProvider, ok := provider.(builderapp.MigrationRegistryProvider)
+		if !ok {
+			return builderapp.StoredDocument{}, validationError("template package has no persisted document migration registry", builderapp.ErrTemplatePackageUnsupported)
+		}
+		migrations, err = migrationProvider.MigrationRegistryFor(row.templatePackageID)
+		if err != nil {
+			return builderapp.StoredDocument{}, err
+		}
+	}
+	rawJSON, err := json.Marshal(raw)
+	if err != nil {
+		return builderapp.StoredDocument{}, validationError("assemble raw persisted document", err)
+	}
+	document, err := builder.MigrateRawDocumentJSON(rawJSON, migrations, registry)
 	if err != nil {
 		return builderapp.StoredDocument{}, validationError("migrate persisted document", err)
 	}
-	if problems := builder.ValidateDocument(document, registry); len(problems) != 0 {
-		return builderapp.StoredDocument{}, validationError("validate persisted document", fmt.Errorf("%s at %s", problems[0].Code, problems[0].Path))
+	if document.ID != row.id || document.ProjectID != row.projectID || document.TemplatePackageID != row.templatePackageID || document.TemplatePackageVersion != row.templatePackageVersion || document.SchemaVersion != builder.CurrentSchemaVersion || document.Revision != revision || document.GlobalSettings.DefaultThemeID != row.defaultThemeID || document.DataSources == nil || document.AssetIDs == nil || len(document.Pages) != len(pageRows) {
+		return builderapp.StoredDocument{}, validationError("document indexed columns differ from migrated JSON", nil)
+	}
+	for index, page := range document.Pages {
+		pageRow := pageRows[index]
+		if page.ID != pageRow.id || page.Key != pageRow.pageKey || page.RoutePath != pageRow.routePath || page.Title != pageRow.title || page.SortOrder != pageRow.sortOrder {
+			return builderapp.StoredDocument{}, validationError("page JSON differs from indexed columns", nil)
+		}
 	}
 	result := builderapp.StoredDocument{Document: document, Revision: row.revision, Status: row.status, SourceTemplateID: row.sourceTemplateID, SourceTemplateVersionNumber: cloneUint64(row.sourceTemplateVersion), PageRevisions: pageRevisions, CreatedBy: row.createdBy, UpdatedBy: row.updatedBy, CreatedAt: row.createdAt.UTC(), UpdatedAt: row.updatedAt.UTC()}
 	owned, err := result.Clone()

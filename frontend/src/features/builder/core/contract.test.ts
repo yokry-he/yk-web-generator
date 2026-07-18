@@ -51,7 +51,7 @@ describe('builder current shared contract', () => {
       { type: 'MovePage', pageId: 'page-notes', index: 0 },
       { type: 'RemovePage', pageId: 'page-notes' },
       { type: 'UpdateVisibility', nodeId: 'hero-main', visibility: { base: false, tablet: true } },
-      { type: 'UpdateEffects', nodeId: 'hero-main', effects: [{ id: 'scroll-reveal', enabled: true, intensity: 'medium', options: { delay: 120, once: true } }] },
+      { type: 'UpdateEffects', nodeId: 'hero-main', effects: [{ id: 'test-fade', enabled: true, intensity: 'medium', options: { delay: 120, once: true } }] },
       { type: 'UpdateResponsiveValue', nodeId: 'hero-main', property: 'gap', breakpoint: 'tablet', clear: true },
     ]
     for (const command of commands) expect(JSON.parse(JSON.stringify(command))).toEqual(command)

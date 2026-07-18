@@ -78,6 +78,7 @@ function resolvedCssProperty(element: Element, property: string, width: number):
 
 function installMatchMedia(width: number): ControlledMediaQueryList[] {
   const lists: ControlledMediaQueryList[] = []
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     value: vi.fn((query: string) => {
@@ -179,6 +180,7 @@ describe('builder viewport', () => {
     const viewport = useBuilderViewport()
     await nextTick()
     expect(viewport.mode.value).toBe(expected)
+    expect(viewport.width.value).toBe(width)
   })
 })
 
@@ -556,6 +558,89 @@ describe('responsive builder workspace', () => {
     await nextTick()
     const updated = wrapper.findComponent(BuilderResourcePanel).props('document')
     expect(updated.pages[0].root.children.default[0].children.default[0].children.default[0].props.heading).toBe('已更新标题')
+  })
+
+  it('uses the real 390px viewport for inspector authorization while desktop is only a canvas preview', async () => {
+    const wrapper = mountView({ width: 390, runtime: runtime(apiClient()) })
+    await flushPromises()
+    wrapper.findComponent(BuilderCanvas).vm.$emit('select', 'hero-main')
+    wrapper.findComponent(BuilderTopbar).vm.$emit('update:breakpoint', 'desktop')
+    await nextTick()
+    await wrapper.get('[aria-label="移动编辑操作"]').findAll('button')
+      .find((button) => button.text() === '内容')!.trigger('click')
+    await flushPromises()
+
+    const inspector = wrapper.findComponent(BuilderInspector)
+    expect(wrapper.get('[data-preview-breakpoint="desktop"]')).toBeDefined()
+    expect(inspector.props('breakpoint')).toBe('mobile')
+
+    inspector.vm.$emit('dispatch', {
+      type: 'UpdateResponsiveValue', nodeId: 'hero-main', property: 'gap',
+      breakpoint: 'desktop', value: 48,
+    })
+    inspector.vm.$emit('dispatch', {
+      type: 'UpdateEffects', nodeId: 'hero-main',
+      effects: [{ id: 'scroll-reveal', enabled: true, intensity: 'high', options: {} }],
+    })
+    await nextTick()
+
+    const hero = wrapper.findComponent(BuilderCanvas).props('page')
+      .root.children.default[0].children.default[0].children.default[0]
+    expect(hero.responsive.gap).toBeUndefined()
+    expect(hero.effects).toEqual([])
+    expect(wrapper.findAll('[role="alert"]').some((notice) => notice.text().length > 0)).toBe(true)
+  })
+
+  it('rejects desktop direct commands that forge undeclared inspector targets', async () => {
+    const wrapper = mountView({ width: 1440, runtime: runtime(apiClient()) })
+    await flushPromises()
+    wrapper.findComponent(BuilderInspector).vm.$emit('dispatch', {
+      type: 'UpdateResponsiveValue', nodeId: 'hero-main', property: 'forged-layout',
+      breakpoint: 'desktop', value: 48,
+    })
+    wrapper.findComponent(BuilderInspector).vm.$emit('dispatch', {
+      type: 'UpdateEffects', nodeId: 'hero-main',
+      effects: [{ id: 'scroll-reveal', enabled: true, intensity: 'high', options: {} }],
+    })
+    wrapper.findComponent(BuilderInspector).vm.$emit('dispatch', {
+      type: 'UpdateEffects', nodeId: 'hero-main',
+      effects: [{ id: 'test-fade', enabled: true, intensity: 'high', options: { forged: true } }],
+    })
+    await nextTick()
+    const hero = wrapper.findComponent(BuilderResourcePanel).props('document')
+      .pages[0].root.children.default[0].children.default[0].children.default[0]
+    expect(hero.responsive['forged-layout']).toBeUndefined()
+    expect(hero.effects).toEqual([])
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+  })
+
+  it('fails closed for every structural command emitted directly at 390px', async () => {
+    const initial = envelope()
+    const wrapper = mountView({ width: 390, runtime: runtime(apiClient(initial)) })
+    await flushPromises()
+    await wrapper.get('[aria-label="移动编辑操作"]').findAll('button')
+      .find((button) => button.text() === '内容')!.trigger('click')
+    await flushPromises()
+    const inspector = wrapper.findComponent(BuilderInspector)
+    const page = structuredClone(initial.document.pages[0]!)
+    page.id = 'forged-page'
+    const node = structuredClone(page.root.children.default[0]!)
+    node.id = 'forged-node'
+    const commands = [
+      { type: 'AddPage', page },
+      { type: 'MovePage', pageId: page.id, index: 0 },
+      { type: 'RemovePage', pageId: initial.document.pages[0]!.id },
+      { type: 'InsertNode', parentId: initial.document.pages[0]!.root.id, slot: 'default', index: 0, node },
+      { type: 'MoveNode', nodeId: 'hero-main', parentId: initial.document.pages[0]!.root.id, slot: 'default', index: 0 },
+      { type: 'RemoveNode', nodeId: 'hero-main' },
+      { type: 'DuplicateNode', nodeId: 'hero-main', newIds: { 'hero-main': 'forged-copy' } },
+      { type: 'WrapNodes', nodeIds: ['hero-main'], parentId: initial.document.pages[0]!.root.id, slot: 'default', index: 0, wrapper: node },
+    ] as const
+    const before = JSON.stringify(wrapper.findComponent(BuilderCanvas).props('page'))
+    for (const command of commands) inspector.vm.$emit('dispatch', command)
+    await nextTick()
+    expect(JSON.stringify(wrapper.findComponent(BuilderCanvas).props('page'))).toBe(before)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
   })
 
   it('maps hosted internal navigation to Builder page selection without entering the app router', async () => {

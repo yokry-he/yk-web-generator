@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"yk-web-generator/backend/internal/builder"
+	"yk-web-generator/backend/internal/personalsite"
 )
 
 func snapshotSHAForTest(payload []byte) string {
@@ -138,10 +139,13 @@ func TestCloneTemplateCreatesNewProjectAndRemapsEveryStructuralID(t *testing.T) 
 	version := uint64(1)
 	values := append([]string{"bcrec_clone_a", "bcrec_token_a", "project_clone_a", "bdoc_clone_a", "bpage_clone_a1", "bnode_clone_a1", "bnode_clone_a2", "bnode_clone_a3", "bnode_clone_a4", "bpage_clone_a2", "bnode_clone_a5", "bnode_clone_a6", "bnode_clone_a7", "bnode_clone_a8"}, []string{"bcrec_clone_b", "bcrec_token_b", "project_clone_b", "bdoc_clone_b", "bpage_clone_b1", "bnode_clone_b1", "bnode_clone_b2", "bnode_clone_b3", "bnode_clone_b4", "bpage_clone_b2", "bnode_clone_b5", "bnode_clone_b6", "bnode_clone_b7", "bnode_clone_b8"}...)
 	ids := &recordingIDGenerator{values: values}
-	service := mustService(t, transactions, ids, DefaultLimits())
+	service, err := NewService(transactions, clockAt{value: now}, ids, customizationRegistryProviderFake{}, auditSinkFake{}, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
 	audit := &recordingAuditSink{}
 	service.audit = audit
-	request := CloneTemplateRequest{TemplateID: template.ID, TemplateVersion: &version, ProjectName: "Cloned", ProjectDescription: "Exact", StackJSON: json.RawMessage(`{"runtime":"vue"}`), FeaturesJSON: json.RawMessage(`{"cms":true}`), VariablesJSON: json.RawMessage(`{"brand":"blue"}`), ProjectStatus: "draft"}
+	request := CloneTemplateRequest{TemplateID: template.ID, TemplateVersion: &version, PresetID: "design-engineer", ThemeID: "lavender-glass", ProjectName: "Cloned", ProjectDescription: "Exact", StackJSON: json.RawMessage(`{"runtime":"vue"}`), FeaturesJSON: json.RawMessage(`{"cms":true}`), VariablesJSON: json.RawMessage(`{"brand":"blue"}`), ProjectStatus: "draft"}
 	request.IdempotencyKey = "clone-a"
 	request.RequestFingerprint, _ = cloneTemplateFingerprint(request)
 
@@ -167,6 +171,10 @@ func TestCloneTemplateCreatesNewProjectAndRemapsEveryStructuralID(t *testing.T) 
 	if first.Document.Document.Pages[0].Root.Bindings["title"].SourceID != "catalog" || first.Document.Document.DataSources["catalog"].(map[string]any)["id"] != "home-hero-container" {
 		t.Fatalf("data binding or arbitrary data string was rewritten: %#v %#v", first.Document.Document.Pages[0].Root.Bindings, first.Document.Document.DataSources)
 	}
+	identity := first.Document.Document.DataSources["identity"].(map[string]any)
+	if first.Document.Document.GlobalSettings.DefaultThemeID != "lavender-glass" || identity["role"] != "设计工程师" {
+		t.Fatalf("production package customization missing: settings=%#v identity=%#v", first.Document.Document.GlobalSettings, identity)
+	}
 	if first.Document.Revision != 0 || firstStored.Revision != 0 || firstStored.PageRevisions[first.Document.Document.Pages[0].ID] != 0 {
 		t.Fatalf("clone revisions=%#v stored=%#v", first.Document, firstStored)
 	}
@@ -190,27 +198,85 @@ func TestCloneTemplateCreatesNewProjectAndRemapsEveryStructuralID(t *testing.T) 
 	}
 }
 
-func TestCustomizeClonedPersonalSiteUsesOnlyCatalogAllowlist(t *testing.T) {
+type legacyMigrationRegistryProviderFake struct{ registryProviderFake }
+
+func (legacyMigrationRegistryProviderFake) MigrationRegistryFor(packageID string) (*builder.MigrationRegistry, error) {
+	if packageID != "personal-site" {
+		return nil, ErrTemplatePackageUnsupported
+	}
+	return builder.PersonalSiteMigrationRegistry(), nil
+}
+
+func TestCloneTemplateMigratesSchemaV1UsingPersistedPackagePin(t *testing.T) {
+	transactions := newServiceTransactionsFake()
+	document := builder.FixtureDocument()
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(payload, &raw); err != nil {
+		t.Fatal(err)
+	}
+	delete(raw, "templatePackageVersion")
+	raw["schemaVersion"] = 1
+	legacyPayload, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	number := uint64(1)
+	now := time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)
+	template := TemplateSummary{ID: "btpl_schema_v1", TemplatePackageID: "personal-site", TemplatePackageVersion: "1.0.0", Kind: TemplateOfficial, Name: "Schema v1", Slug: "schema-v1", Status: TemplatePublished, CurrentVersionNumber: &number, CreatedAt: now, UpdatedAt: now}
+	version := StoredTemplateVersion{Template: template, ID: "btplv_schema_v1", TemplateID: template.ID, TemplatePackageVersion: "1.0.0", VersionNumber: number, SchemaVersion: 1, DocumentJSON: legacyPayload, ContentSHA256: snapshotSHAForTest(legacyPayload), CreatedAt: now}
+	transactions.read.templates[serviceTemplateKey(template.ID, number)] = version
+	transactions.store.templateVersions[serviceTemplateKey(template.ID, number)] = version
+	ids := &recordingIDGenerator{values: []string{"bcrec_schema_v1", "bcrec_schema_v1_token", "project_schema_v1", "bdoc_schema_v1", "bpage_schema_v1", "bnode_schema_v1_1", "bnode_schema_v1_2", "bnode_schema_v1_3", "bnode_schema_v1_4"}}
+	service, err := NewService(transactions, clockAt{value: now}, ids, legacyMigrationRegistryProviderFake{}, auditSinkFake{}, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := CloneTemplateRequest{TemplateID: template.ID, TemplateVersion: &number, ProjectName: "Migrated clone", StackJSON: json.RawMessage(`{}`), FeaturesJSON: json.RawMessage(`{}`), VariablesJSON: json.RawMessage(`{}`), ProjectStatus: "draft", IdempotencyKey: "schema-v1-clone"}
+	request.RequestFingerprint, err = cloneTemplateFingerprint(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.CloneTemplate(t.Context(), NewActor("reader", nil), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Document.Document.SchemaVersion != builder.CurrentSchemaVersion || result.Document.Document.TemplatePackageVersion != "1.0.0" {
+		t.Fatalf("clone schema=%d packageVersion=%q", result.Document.Document.SchemaVersion, result.Document.Document.TemplatePackageVersion)
+	}
+}
+
+type customizationRegistryProviderFake struct{ registryProviderFake }
+
+func (customizationRegistryProviderFake) CustomizationFor(packageID, packageVersion string) (builder.TemplateCustomizationStrategy, error) {
+	return personalsite.NewCustomizationProvider().CustomizationFor(packageID, packageVersion)
+}
+
+func TestCustomizeClonedTemplateUsesInjectedPackageStrategy(t *testing.T) {
 	document := builder.FixtureDocument()
 	document.DataSources = map[string]any{"identity": map[string]any{"name": "Original"}}
 	document.Pages[0].Root.Props["headline"] = "Original headline"
 	version := StoredTemplateVersion{Template: TemplateSummary{Kind: TemplateOfficial}}
+	service := &Service{registry: customizationRegistryProviderFake{}}
 
-	customized, err := customizeClonedPersonalSite(document, version, "design-engineer", "lavender-glass")
+	customized, err := service.customizeClonedTemplate(document, version, "design-engineer", "lavender-glass")
 	if err != nil {
 		t.Fatal(err)
 	}
 	identity := customized.DataSources["identity"].(map[string]any)
-	if customized.GlobalSettings.DefaultThemeID != "lavender-glass" || identity["role"] != "设计工程师" || customized.Pages[0].Root.Props["headline"] != "在设计精度与工程质量之间建立同一种语言" {
+	if customized.GlobalSettings.DefaultThemeID != "lavender-glass" || identity["role"] != "设计工程师" {
 		t.Fatalf("customization=%#v identity=%#v", customized.GlobalSettings, identity)
 	}
 	for _, invalid := range []struct{ preset, theme string }{{"unknown", ""}, {"", "unknown"}} {
-		if _, err := customizeClonedPersonalSite(document, version, invalid.preset, invalid.theme); !errors.Is(err, ErrInvalidArgument) {
+		if _, err := service.customizeClonedTemplate(document, version, invalid.preset, invalid.theme); !errors.Is(err, ErrInvalidArgument) {
 			t.Fatalf("invalid customization %#v error=%v", invalid, err)
 		}
 	}
 	version.Template.Kind = TemplatePersonal
-	if _, err := customizeClonedPersonalSite(document, version, "design-engineer", ""); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := service.customizeClonedTemplate(document, version, "design-engineer", ""); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("personal template customization error=%v", err)
 	}
 }

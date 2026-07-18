@@ -27,6 +27,7 @@ import { capabilityFor } from '../session/capabilities'
 import DataBindingField from './DataBindingField.vue'
 import InspectorFieldControl from './InspectorField.vue'
 import ResponsiveField from './ResponsiveField.vue'
+import StructuredInspectorField from './StructuredInspectorField.vue'
 import { dataBindingOptions, dataBindingsEqual } from './dataBindings'
 import { inspectorValuesEqual, parseInspectorDraft, resolveResponsiveValue } from './value'
 
@@ -46,6 +47,11 @@ const emit = defineEmits<{
 type InspectorCommand = Extract<PublicBuilderCommand, {
   type: 'UpdateProps' | 'UpdateResponsiveValue' | 'BindDataSource' | 'UpdateVisibility' | 'UpdateEffects'
 }>
+type StructuredInspectorField = Extract<InspectorField, { kind: 'asset' | 'object' | 'list' }>
+
+function isStructuredField(field: InspectorField): field is StructuredInspectorField {
+  return field.kind === 'asset' || field.kind === 'object' || field.kind === 'list'
+}
 
 const errorMessage = ref('')
 const groupOrder: InspectorGroup[] = [
@@ -159,7 +165,17 @@ function withUpdatedEffect(
   if (field.target.type !== 'UpdateEffects') throw new Error('unsupported_target')
   const target = field.target
   const found = node.effects.some((effect) => effect.id === target.effectId)
-  if (!found) throw new Error('missing_effect')
+  if (!found) {
+    if (target.property !== 'enabled' || typeof value !== 'boolean') throw new Error('missing_effect')
+    return value
+      ? [...node.effects.map((effect) => cloneBuilderValue(effect)), {
+          id: target.effectId, enabled: true, intensity: 'medium', options: {},
+        }]
+      : node.effects.map((effect) => cloneBuilderValue(effect))
+  }
+  if (target.property === 'enabled' && value === false) {
+    return node.effects.filter((effect) => effect.id !== target.effectId).map((effect) => cloneBuilderValue(effect))
+  }
   return node.effects.map((effect) => {
     const cloned = cloneBuilderValue(effect)
     if (effect.id !== target.effectId) return cloned
@@ -179,7 +195,7 @@ function withUpdatedEffect(
 
 function commandFor(
   field: InspectorField,
-  value: string | number | boolean,
+  value: BuilderJsonValue,
   breakpoint = props.breakpoint,
 ): InspectorCommand {
   const node = selectedNode.value
@@ -209,6 +225,9 @@ function commandFor(
       return { type: 'UpdateVisibility', nodeId: node.id, visibility }
     }
     case 'UpdateEffects':
+      if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+        throw new Error('invalid_effect_value')
+      }
       return { type: 'UpdateEffects', nodeId: node.id, effects: withUpdatedEffect(node, field, value) }
   }
 }
@@ -248,6 +267,26 @@ function commitField(field: InspectorField, value: string | number | boolean): v
     rejectFieldCommand()
   }
 }
+
+function commitStructured(field: InspectorField, value: BuilderJsonValue): void {
+  try {
+    const current = currentEditableField(field)
+    if (current.target.type !== 'UpdateProps' || !['asset', 'object', 'list'].includes(current.kind)) {
+      throw new Error('invalid_structured_target')
+    }
+    validateAndDispatch(commandFor(current, value))
+  } catch { rejectFieldCommand() }
+}
+
+function structuredSchema(field: InspectorField) {
+  if (field.target.type !== 'UpdateProps') return undefined
+  return descriptorState.value.descriptor?.propertySchemas[field.target.property]
+}
+
+const assetOptions = computed(() => props.templatePackage.catalog.assets.map((asset) => ({
+  label: asset.id,
+  value: asset.path,
+})))
 
 function commitBinding(field: InspectorField, binding: DataBinding | null): void {
   try {
@@ -368,13 +407,23 @@ watch(
             @commit="commitBinding(field, $event)"
           />
           <InspectorFieldControl
-            v-for="field in group.fields.filter((candidate) => candidate.target.type !== 'UpdateResponsiveValue' && candidate.target.type !== 'BindDataSource')"
+            v-for="field in group.fields.filter((candidate) => candidate.target.type !== 'UpdateResponsiveValue' && candidate.target.type !== 'BindDataSource' && !['asset', 'object', 'list'].includes(candidate.kind))"
             :key="`${selectedNode!.id}:${field.key}`"
             :field="field"
             :model-value="fieldValue(field, selectedNode!)"
             :disabled="capabilityReason(field) !== ''"
             :disabled-reason="capabilityReason(field)"
             @commit="commitField(field, $event)"
+          />
+          <StructuredInspectorField
+            v-for="field in group.fields.filter(isStructuredField)"
+            :key="`${selectedNode!.id}:${field.key}`"
+            :field="field"
+            :schema="structuredSchema(field)!"
+            :model-value="fieldValue(field, selectedNode!)"
+            :asset-options="assetOptions"
+            :disabled="capabilityReason(field) !== ''"
+            @commit="commitStructured(field, $event)"
           />
         </div>
       </section>

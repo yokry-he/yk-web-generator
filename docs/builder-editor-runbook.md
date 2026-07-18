@@ -73,7 +73,7 @@ Phase 3A 使用以下 Builder API：模板列表与克隆、文档读取、命�
 
 1. 先设置 `VITE_BUILDER_EDITOR_ENABLED=false` 并重新构建前端，使模板目录与编辑器入口停止使用；旧生成器继续工作。
 2. 如需停止持久化流量，设置 `BUILDER_PERSISTENCE_ENABLED=false` 并重启后端。不要在回滚应用时删除 Builder 数据。
-3. 003 迁移包含创建回执等安全重放数据。仅在已备份、确认没有新版本服务实例、并遵循 `docs/builder-persistence-runbook.md` 的破坏性回滚流程时才执行数据库 down。
+3. 当前服务要求 004；003 包含创建回执，004 固定历史文档与模板版本的 package version。仅在已备份、确认没有新版本服务实例、并遵循 `docs/builder-persistence-runbook.md` 的破坏性回滚流程时才执行数据库 down。
 4. 回滚后验证 `/api/health`、旧生成 API 和 `/templates`，并保留恢复副本供再次启用时人工处理。
 
 ## 故障排查

@@ -1,5 +1,4 @@
 import type { BuilderNodeKind } from './types'
-import { FIXTURE_EFFECTS, FIXTURE_HERO_EFFECT_IDS } from './fixtureEffects'
 
 export interface ComponentSlotDescriptor {
   accepts: string[]
@@ -957,10 +956,9 @@ export class ComponentRegistry {
 /** Creates the versioned layout/content registry used by the builder fixture. */
 export function createFixtureRegistry(): ComponentRegistry {
   const registry = new ComponentRegistry()
-  for (const effect of FIXTURE_EFFECTS) registry.registerEffect({
-    id: effect.id,
-    conflicts: [...effect.conflicts],
-  })
+  registry.registerEffect({ id: 'test-fade', conflicts: [] })
+  registry.registerEffect({ id: 'test-particles', conflicts: ['test-shader'] })
+  registry.registerEffect({ id: 'test-shader', conflicts: ['test-particles'] })
   type FixtureDescriptor = Omit<
     ComponentDescriptor,
     'version' | 'propertySchemas' | 'allowedEffects' | 'accessibility' | 'performanceTier'
@@ -1082,7 +1080,7 @@ export function createFixtureRegistry(): ComponentRegistry {
       heading: { kind: 'text', required: true, maxLength: 120 },
       tone: { kind: 'enum', values: ['calm'] },
     },
-    allowedEffects: [...FIXTURE_HERO_EFFECT_IDS],
+    allowedEffects: ['test-fade', 'test-particles', 'test-shader'],
     accessibility: {
       label: 'Hero',
       requiresAltText: false,

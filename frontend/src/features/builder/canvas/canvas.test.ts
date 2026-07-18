@@ -199,8 +199,14 @@ describe('BuilderCanvas', () => {
     const internal = wrapper.get('[data-internal-link]').element
     expect(internal.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(false)
     expect(wrapper.emitted('navigate')).toEqual([['/work']])
-    expect(internal.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))).toBe(true)
-    expect(wrapper.emitted('navigate')).toEqual([['/work']])
+    for (const modifier of ['metaKey', 'ctrlKey', 'shiftKey', 'altKey'] as const) {
+      expect(internal.dispatchEvent(new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        [modifier]: true,
+      })), `${modifier} internal navigation`).toBe(false)
+      expect(wrapper.emitted('navigate')).toEqual([['/work']])
+    }
     expect(wrapper.get('[data-unsafe-link]').element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(false)
 	for (const selector of ['[data-relative-link]', '[data-backslash-link]', '[data-protocol-relative-link]']) {
 		expect(wrapper.get(selector).element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(false)

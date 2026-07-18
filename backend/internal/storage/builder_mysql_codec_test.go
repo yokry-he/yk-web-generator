@@ -12,6 +12,19 @@ import (
 	"yk-web-generator/backend/internal/builderapp"
 )
 
+type legacyPersonalSiteRegistryProvider struct{}
+
+func (legacyPersonalSiteRegistryProvider) RegistryFor(packageID, packageVersion string) (*builder.Registry, error) {
+	return fixtureRegistryProvider{}.RegistryFor(packageID, packageVersion)
+}
+
+func (legacyPersonalSiteRegistryProvider) MigrationRegistryFor(packageID string) (*builder.MigrationRegistry, error) {
+	if packageID != "personal-site" {
+		return nil, builderapp.ErrTemplatePackageUnsupported
+	}
+	return builder.PersonalSiteMigrationRegistry(), nil
+}
+
 func TestBuilderDocumentCodecRoundTripsCanonicalFixture(t *testing.T) {
 	fixture := builder.FixtureDocument()
 	fixture.DataSources["largeInteger"] = json.Number("900719925474099312345")
@@ -59,6 +72,55 @@ func TestBuilderDocumentCodecRoundTripsCanonicalFixture(t *testing.T) {
 	decoded.Document.Pages[0].Root.Props["mutated"] = true
 	if stored.PageRevisions[fixture.Pages[0].ID] != 0 || stored.Document.Pages[0].Root.Props["mutated"] != nil {
 		t.Fatal("codec returned shared mutable state")
+	}
+}
+
+func TestBuilderDocumentCodecMigratesPersistedPersonalSiteSchemaV1AfterPackageBackfill(t *testing.T) {
+	fixture := builder.FixtureDocument()
+	stored := builderapp.StoredDocument{
+		Document:      fixture,
+		Revision:      0,
+		Status:        builderapp.DocumentDraft,
+		PageRevisions: map[string]uint64{},
+		CreatedAt:     time.Date(2026, 7, 15, 1, 2, 3, 4, time.UTC),
+		UpdatedAt:     time.Date(2026, 7, 15, 1, 2, 3, 4, time.UTC),
+	}
+	for _, page := range fixture.Pages {
+		stored.PageRevisions[page.ID] = 0
+	}
+	encoded, err := encodeStoredDocument(stored, builderapp.DefaultLimits(), fixtureRegistryProvider{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Migration 004 backfills the indexed package version but deliberately
+	// leaves historical Builder payloads at schema v1 for the package-owned
+	// decode/migration chain to normalize on read.
+	encoded.document.schemaVersion = 1
+	decoded, err := assembleStoredDocument(encoded.document, encoded.pages, legacyPersonalSiteRegistryProvider{}, builderapp.DefaultLimits())
+	if err != nil {
+		t.Fatalf("read persisted personal-site schema v1 after 004 backfill: %v", err)
+	}
+	if decoded.Document.SchemaVersion != builder.CurrentSchemaVersion || decoded.Document.TemplatePackageVersion != "1.0.0" {
+		t.Fatalf("migrated document schema=%d packageVersion=%q", decoded.Document.SchemaVersion, decoded.Document.TemplatePackageVersion)
+	}
+
+	for _, test := range []struct {
+		name     string
+		provider builderapp.RegistryProvider
+		mutate   func(*builderDocumentRow)
+	}{
+		{name: "unknown package", provider: legacyPersonalSiteRegistryProvider{}, mutate: func(row *builderDocumentRow) { row.templatePackageID = "unknown-package" }},
+		{name: "unknown package version", provider: legacyPersonalSiteRegistryProvider{}, mutate: func(row *builderDocumentRow) { row.templatePackageVersion = "9.9.9" }},
+		{name: "missing migration provider", provider: fixtureRegistryProvider{}, mutate: func(*builderDocumentRow) {}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			row := encoded.document
+			test.mutate(&row)
+			if _, err := assembleStoredDocument(row, encoded.pages, test.provider, builderapp.DefaultLimits()); !errors.Is(err, builderapp.ErrTemplatePackageUnsupported) {
+				t.Fatalf("historical package must fail closed: %v", err)
+			}
+		})
 	}
 }
 

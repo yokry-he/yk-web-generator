@@ -307,6 +307,71 @@ describe('personal-site visitor theme runtime', () => {
     expect(listeners.size).toBe(0)
   })
 
+  it('retries an exceptional follow-system listener removal on repeated dispose', () => {
+    const root = document.createElement('main')
+    const listeners = new Set<(event: { matches: boolean }) => void>()
+    let removalAttempts = 0
+    const systemColorScheme = {
+      matches: false,
+      addEventListener: (_type: 'change', listener: (event: { matches: boolean }) => void) => listeners.add(listener),
+      removeEventListener: (_type: 'change', listener: (event: { matches: boolean }) => void) => {
+        removalAttempts += 1
+        if (removalAttempts === 1) throw new Error('transient host cleanup failure')
+        listeners.delete(listener)
+      },
+    }
+    const preference = createVisitorThemePreference({
+      root,
+      storage: {
+        getItem: () => FOLLOW_SYSTEM_THEME,
+        setItem: () => {},
+      },
+      projectThemeId: 'citrus-grid',
+      systemDark: false,
+      systemColorScheme,
+    })
+    expect(listeners.size).toBe(1)
+
+    preference.dispose()
+    expect(removalAttempts).toBe(1)
+    expect(listeners.size).toBe(1)
+
+    preference.dispose()
+    expect(removalAttempts).toBe(2)
+    expect(listeners.size).toBe(0)
+  })
+
+  it('cleans up when follow-system registration installs the listener before throwing', () => {
+    const root = document.createElement('main')
+    const listeners = new Set<(event: { matches: boolean }) => void>()
+    let removalAttempts = 0
+    const systemColorScheme = {
+      matches: false,
+      addEventListener: (_type: 'change', listener: (event: { matches: boolean }) => void) => {
+        listeners.add(listener)
+        throw new Error('host threw after registration')
+      },
+      removeEventListener: (_type: 'change', listener: (event: { matches: boolean }) => void) => {
+        removalAttempts += 1
+        listeners.delete(listener)
+      },
+    }
+    const preference = createVisitorThemePreference({
+      root,
+      storage: { getItem: () => FOLLOW_SYSTEM_THEME, setItem: () => {} },
+      projectThemeId: 'citrus-grid',
+      systemDark: false,
+      systemColorScheme,
+    })
+    expect(listeners.size).toBe(1)
+
+    preference.dispose()
+    expect(removalAttempts).toBe(1)
+    expect(listeners.size).toBe(0)
+    preference.dispose()
+    expect(removalAttempts).toBe(1)
+  })
+
   it('keeps current-session switching available when storage reads and writes throw', () => {
     const root = document.createElement('main')
     const preference = createVisitorThemePreference({

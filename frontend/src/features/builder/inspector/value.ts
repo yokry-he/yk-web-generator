@@ -3,7 +3,7 @@ import type { InspectorField } from '../packages/types'
 import { builderT } from '../builderI18n'
 
 export type InspectorParseResult =
-  | { ok: true; value: string | number | boolean }
+  | { ok: true; value: BuilderJsonValue }
   | { ok: false; error: string }
 
 const STRICT_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
@@ -66,11 +66,24 @@ export function parseInspectorDraft(
       return typeof draft === 'boolean'
         ? { ok: true, value: draft }
         : { ok: false, error: builderT('builder.inspector.validation.boolean', { label: field.label }) }
+    case 'asset':
+      return typeof draft === 'string'
+        ? { ok: true, value: draft }
+        : { ok: false, error: builderT('builder.inspector.validation.text') }
+    case 'object':
+      return typeof draft === 'object' && draft !== null && !Array.isArray(draft)
+        ? { ok: true, value: draft as Record<string, BuilderJsonValue> }
+        : { ok: false, error: builderT('builder.inspector.validation.text') }
+    case 'list':
+      return Array.isArray(draft)
+        ? { ok: true, value: draft as BuilderJsonValue[] }
+        : { ok: false, error: builderT('builder.inspector.validation.text') }
   }
 }
 
 export function formatInspectorValue(field: InspectorField, value: unknown): string {
   if (field.kind === 'boolean') return value === true ? 'true' : 'false'
+  if (field.kind === 'object' || field.kind === 'list') return JSON.stringify(value ?? (field.kind === 'list' ? [] : {}))
   return typeof value === 'string' || typeof value === 'number' ? String(value) : ''
 }
 

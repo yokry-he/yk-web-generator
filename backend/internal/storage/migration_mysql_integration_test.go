@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 
+	"yk-web-generator/backend/internal/builder"
 	"yk-web-generator/backend/internal/builderapp"
 	"yk-web-generator/backend/internal/generator"
 )
@@ -272,6 +274,57 @@ INSERT INTO yk_builder_template_versions (id,template_id,version_number,schema_v
 		if _, err := db.ExecContext(ctx, fixtureSQL); err != nil {
 			t.Fatalf("insert 003 legacy package fixtures: %v", err)
 		}
+		legacyDocument := builder.FixtureDocument()
+		legacyDocument.ID, legacyDocument.ProjectID = "doc_personal_valid_v1", "project_personal_valid_v1"
+		globalJSON, err := json.Marshal(legacyDocument.GlobalSettings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dataSourcesJSON, err := json.Marshal(legacyDocument.DataSources)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assetIDsJSON, err := json.Marshal(legacyDocument.AssetIDs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Date(2026, 7, 15, 1, 2, 3, 0, time.UTC)
+		if _, err := db.ExecContext(ctx, `INSERT INTO yk_projects (id,name,stack_json,features_json,variables_json,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)`, legacyDocument.ProjectID, "valid schema v1", `{}`, `{}`, `{}`, "draft", now, now); err != nil {
+			t.Fatalf("insert valid schema-v1 project: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO yk_builder_documents (id,project_id,template_package_id,schema_version,revision,status,default_theme_id,global_settings_json,data_sources_json,asset_ids_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, legacyDocument.ID, legacyDocument.ProjectID, legacyDocument.TemplatePackageID, 1, 0, "draft", legacyDocument.GlobalSettings.DefaultThemeID, globalJSON, dataSourcesJSON, assetIDsJSON, now, now); err != nil {
+			t.Fatalf("insert valid schema-v1 document: %v", err)
+		}
+		for _, page := range legacyDocument.Pages {
+			pageJSON, marshalErr := json.Marshal(page)
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO yk_builder_pages (id,document_id,page_key,route_path,title,sort_order,page_revision,page_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`, page.ID, legacyDocument.ID, page.Key, page.RoutePath, page.Title, page.SortOrder, 0, pageJSON, now, now); err != nil {
+				t.Fatalf("insert valid schema-v1 page: %v", err)
+			}
+		}
+		legacySnapshotMap := map[string]any{}
+		currentSnapshot, err := json.Marshal(legacyDocument)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(currentSnapshot, &legacySnapshotMap); err != nil {
+			t.Fatal(err)
+		}
+		delete(legacySnapshotMap, "templatePackageVersion")
+		legacySnapshotMap["schemaVersion"] = 1
+		legacySnapshot, err := json.Marshal(legacySnapshotMap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacyEnvelope, err := encodeLosslessJSONWithinLimit(legacySnapshot, builderapp.DefaultLimits().MaxSnapshotJSONBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE yk_builder_template_versions SET document_json=?,content_sha256=? WHERE id='tplv_personal_legacy'`, legacyEnvelope, snapshotDigest(legacySnapshot)); err != nil {
+			t.Fatalf("replace personal template fixture with valid schema-v1 snapshot: %v", err)
+		}
 
 		assertPackageVersionColumnCount(t, ctx, db, database, 0)
 		if err := runner.Up(ctx, "004"); err != nil {
@@ -282,7 +335,15 @@ INSERT INTO yk_builder_template_versions (id,template_id,version_number,schema_v
 		}
 		assertLegacyPackageVersions(t, ctx, db)
 
-		transactions := NewMySQLTransactions(db, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+		transactions := NewMySQLTransactions(db, legacyPersonalSiteRegistryProvider{}, builderapp.DefaultLimits())
+		migrated, err := transactions.ReadStore().GetDocument(ctx, legacyDocument.ID)
+		if err != nil || migrated.Document.SchemaVersion != builder.CurrentSchemaVersion || migrated.Document.TemplatePackageVersion != "1.0.0" || len(migrated.Document.Pages) != len(legacyDocument.Pages) {
+			t.Fatalf("read valid schema-v1 document after 004: schema=%d packageVersion=%q pages=%d err=%v", migrated.Document.SchemaVersion, migrated.Document.TemplatePackageVersion, len(migrated.Document.Pages), err)
+		}
+		legacyTemplate, err := transactions.ReadStore().GetTemplateVersion(ctx, "tpl_personal_legacy", nil)
+		if err != nil || legacyTemplate.SchemaVersion != 1 || !json.Valid(legacyTemplate.DocumentJSON) || !strings.Contains(string(legacyTemplate.DocumentJSON), `"schemaVersion":1`) {
+			t.Fatalf("read valid immutable schema-v1 template after 004: version=%#v err=%v", legacyTemplate, err)
+		}
 		if _, err := transactions.ReadStore().GetDocument(ctx, "doc_unknown_legacy"); !errors.Is(err, builderapp.ErrValidation) {
 			t.Fatalf("unknown legacy document must fail closed with validation error, got %v", err)
 		}

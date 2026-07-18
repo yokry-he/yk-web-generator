@@ -98,6 +98,10 @@ function editorEnvelope(configure?: (document: BuilderDocument) => void): Builde
 }
 
 function mountWorkspace(options: { width?: number; configure?: (document: BuilderDocument) => void } = {}) {
+  Object.defineProperty(window, 'innerWidth', {
+    configurable: true,
+    value: options.width ?? 1440,
+  })
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     value: vi.fn((query: string) => ({

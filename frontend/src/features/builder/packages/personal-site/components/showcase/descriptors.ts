@@ -6,7 +6,8 @@ import {
   type ComponentPropertySchema,
 } from '../../../../core/registry'
 import type { BuilderJsonValue, ResponsiveValue } from '../../../../core/types'
-import type { EditorComponentDescriptor, InspectorField } from '../../../types'
+import type { EditorComponentDescriptor } from '../../../types'
+import { personalComponentInspector } from '../inspector'
 
 export const SHOWCASE_COMPONENT_IDS = Object.freeze([
   'editorial-hero',
@@ -57,20 +58,6 @@ const list = (maxItems: number, item: ComponentPropertySchema): ComponentPropert
   maxItems,
   item,
 })
-
-function headingInspector(label: string, schema: ComponentPropertySchema): InspectorField[] {
-  if (schema.kind !== 'text') throw new Error(`${label} heading must use a text schema`)
-  return [{
-    kind: 'text',
-    key: 'heading',
-    label,
-    required: schema.required,
-    maxLength: schema.maxLength,
-    group: 'content',
-    capability: 'content',
-    target: { type: 'UpdateProps', property: 'heading' },
-  }]
-}
 
 const loaders = {
   'editorial-hero': () => import('./EditorialHero.vue').then((module) => module.default),
@@ -254,7 +241,7 @@ for (const id of SHOWCASE_COMPONENT_IDS) {
     performanceTier: definition.performanceTier,
     displayName: definition.displayName,
     category: definition.category,
-    inspector: headingInspector(definition.displayName, definition.propertySchemas.heading!),
+    inspector: personalComponentInspector({ ...definition, bindingProperty: 'heading' }),
     preview: () => loader(),
     output: () => loader(),
     emptyProps: definition.emptyProps,

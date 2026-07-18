@@ -479,6 +479,14 @@ func TestMigrationRunnerVerifyRequiresAppliedTargetAndValidSchemaWithoutDDL(t *t
 		t.Fatalf("expected target-not-applied, got %v", err)
 	}
 	fake.assertDone(t)
+
+	ledger003 := append(append([][]driver.Value(nil), ledger...), []driver.Value{migrations[2].Version, migrations[2].Name, migrations[2].Checksum, checksum(migrations[2].DownSQL), time.Unix(3, 0), int64(3)})
+	steps = []dbStep{acquireStep(), ledgerStep(ledger003), releaseStep()}
+	runner, fake = newScriptedMigrationRunner(t, steps)
+	if err := runner.Verify(context.Background(), "004"); !errors.Is(err, ErrMigrationTargetNotApplied) {
+		t.Fatalf("003-only database must fail 004 startup verification, got %v", err)
+	}
+	fake.assertDone(t)
 }
 
 func TestMigrationRunnerVerifyErrorPathsNeverExecuteWrites(t *testing.T) {

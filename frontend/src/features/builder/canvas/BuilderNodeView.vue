@@ -215,9 +215,9 @@ function handleNavigation(event: MouseEvent): void {
   const route = internalRoute(href)
   if (route !== undefined) {
     if (props.navigationMode !== 'host') return
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
     event.stopPropagation()
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     emit('navigate', route)
     return
   }

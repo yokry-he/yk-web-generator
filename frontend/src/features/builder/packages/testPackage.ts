@@ -79,15 +79,15 @@ export function createTestTemplatePackage(): TemplatePackage {
       themes: [{ id: 'default', name: 'Default', mode: 'light', motionScale: 1, backgroundEffect: null, tokens: {} }],
       effects: [
         {
-          id: 'scroll-reveal', runtime: 'motion', compatibleComponents: ['content.hero'], conflicts: [],
+          id: 'test-fade', runtime: 'motion', compatibleComponents: ['content.hero'], conflicts: [],
           fallback: 'Hero content remains visible.', performanceTier: 1,
         },
         {
-          id: 'particle-field', runtime: 'webgl', compatibleComponents: ['content.hero'], conflicts: ['shader-gradient'],
+          id: 'test-particles', runtime: 'webgl', compatibleComponents: ['content.hero'], conflicts: ['test-shader'],
           fallback: 'Hero content remains visible.', performanceTier: 3,
         },
         {
-          id: 'shader-gradient', runtime: 'webgl', compatibleComponents: ['content.hero'], conflicts: ['particle-field'],
+          id: 'test-shader', runtime: 'webgl', compatibleComponents: ['content.hero'], conflicts: ['test-particles'],
           fallback: 'Hero content remains visible.', performanceTier: 3,
         },
       ],

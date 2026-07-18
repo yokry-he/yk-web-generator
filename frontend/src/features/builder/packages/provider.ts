@@ -278,6 +278,9 @@ function validateInspectorField(
     number: ['min', 'max', 'step'],
     select: ['options'],
     boolean: [],
+    asset: [],
+    object: [],
+    list: [],
   }
   if (typeof data.kind !== 'string') {
     invalidInspector(packageId, componentId, fieldKey, 'kind is invalid')
@@ -411,6 +414,9 @@ function validateInspectorField(
       break
     }
     case 'boolean':
+    case 'asset':
+    case 'object':
+    case 'list':
       break
     default:
       invalidInspector(packageId, componentId, key, 'unsupported kind')
@@ -441,6 +447,12 @@ function validateInspectorField(
       return { ...base, kind: 'select', options: exactData.options } as InspectorField
     case 'boolean':
       return { ...base, kind: 'boolean' } as InspectorField
+    case 'asset':
+      return { ...base, kind: 'asset' } as InspectorField
+    case 'object':
+      return { ...base, kind: 'object' } as InspectorField
+    case 'list':
+      return { ...base, kind: 'list' } as InspectorField
     default:
       return invalidInspector(packageId, componentId, key, 'unsupported kind')
   }
@@ -639,6 +651,10 @@ function validateInspectorSchemaTarget(
     target.type !== 'BindDataSource'
   ) return
   const schema = schemas[target.property]
+  if (
+    target.type === 'UpdateResponsiveValue' && target.property === 'columns' &&
+    field.kind === 'number' && field.min === 1 && field.max === 12 && field.step === 1
+  ) return
   if (schema === undefined) {
     invalidInspector(
       packageId,
@@ -657,6 +673,9 @@ function validateInspectorSchemaTarget(
     invalidInspector(packageId, componentId, field.key, `number field constraints do not match propertySchemas.${target.property}`)
   }
   if (field.kind === 'boolean' && schema.kind === 'boolean') return
+  if (field.kind === 'asset' && schema.kind === 'asset') return
+  if (field.kind === 'object' && schema.kind === 'object') return
+  if (field.kind === 'list' && schema.kind === 'list') return
   if (field.kind === 'select' && schema.kind === 'enum') {
     const options = field.options.map((option) => option.value)
     if (options.length === schema.values.length && options.every((value, index) => value === schema.values[index])) return

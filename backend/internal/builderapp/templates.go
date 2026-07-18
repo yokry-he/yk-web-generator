@@ -251,7 +251,7 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 	if err != nil {
 		return CloneTemplateResult{}, service.withConflictAudit(ctx, actor, request.TemplateID, err)
 	}
-	document, err = customizeClonedPersonalSite(document, preflight, request.PresetID, request.ThemeID)
+	document, err = service.customizeClonedTemplate(document, preflight, request.PresetID, request.ThemeID)
 	if err != nil {
 		return CloneTemplateResult{}, err
 	}
@@ -347,72 +347,29 @@ func (service *Service) CloneTemplate(ctx context.Context, actor Actor, request 
 	return CloneTemplateResult{Project: project.Clone(), Document: documentResult, Response: response}, nil
 }
 
-type personalSitePresetProfile struct {
-	Role     string
-	Headline string
-	Summary  string
-}
-
-var personalSitePresetProfiles = map[string]personalSitePresetProfile{
-	"technical-leader": {Role: "技术负责人", Headline: "把复杂系统变成可持续的产品能力", Summary: "专注系统架构、工程效能、团队领导与技术写作。"},
-	"indie-maker":      {Role: "独立开发者", Headline: "从真实问题出发，持续交付有价值的产品", Summary: "展示产品作品、增长证据、构建日志与客户价值。"},
-	"design-engineer":  {Role: "设计工程师", Headline: "在设计精度与工程质量之间建立同一种语言", Summary: "聚焦设计系统、交互原型、视觉工艺与创作过程。"},
-}
-
-var personalSiteThemeIDs = map[string]bool{
-	"editorial-minimal": true, "digital-studio": true, "creative-gallery": true, "dark-terminal": true,
-	"mist-blue-porcelain": true, "citrus-grid": true, "botanical-calm": true, "lavender-glass": true,
-}
-
-// customizeClonedPersonalSite applies only catalog-governed preset fields and
-// theme IDs. Arbitrary JSON merge input is intentionally unsupported so clone
-// customization cannot mutate structural identities or bypass validation.
-func customizeClonedPersonalSite(document builder.Document, version StoredTemplateVersion, presetID, themeID string) (builder.Document, error) {
+func (service *Service) customizeClonedTemplate(document builder.Document, version StoredTemplateVersion, presetID, themeID string) (builder.Document, error) {
 	if presetID == "" && themeID == "" {
 		return document, nil
 	}
-	if version.Template.Kind != TemplateOfficial || document.TemplatePackageID != "personal-site" || document.TemplatePackageVersion != "1.0.0" {
+	if version.Template.Kind != TemplateOfficial || service == nil {
 		return builder.Document{}, ErrInvalidArgument
 	}
-	if themeID != "" {
-		if !personalSiteThemeIDs[themeID] {
-			return builder.Document{}, ErrInvalidArgument
-		}
-		document.GlobalSettings.DefaultThemeID = themeID
-	}
-	if presetID == "" {
-		return document, nil
-	}
-	profile, ok := personalSitePresetProfiles[presetID]
+	provider, ok := service.registry.(TemplateCustomizationProvider)
 	if !ok {
 		return builder.Document{}, ErrInvalidArgument
 	}
-	identity, _ := document.DataSources["identity"].(map[string]any)
-	if identity == nil {
-		identity = map[string]any{}
-		document.DataSources["identity"] = identity
+	strategy, err := provider.CustomizationFor(document.TemplatePackageID, document.TemplatePackageVersion)
+	if err != nil || strategy == nil {
+		return builder.Document{}, ErrInvalidArgument
 	}
-	identity["role"], identity["headline"], identity["summary"] = profile.Role, profile.Headline, profile.Summary
-	for _, page := range document.Pages {
-		applyPersonalSiteProfile(page.Root, profile)
+	customized, err := strategy.CustomizeClone(document, builder.TemplateCustomizationRequest{PresetID: presetID, ThemeID: themeID})
+	if err != nil {
+		return builder.Document{}, ErrInvalidArgument
 	}
-	return document, nil
-}
-
-func applyPersonalSiteProfile(node *builder.Node, profile personalSitePresetProfile) {
-	if node == nil {
-		return
+	if customized.TemplatePackageID != document.TemplatePackageID || customized.TemplatePackageVersion != document.TemplatePackageVersion {
+		return builder.Document{}, ErrValidation
 	}
-	for key, value := range map[string]string{"role": profile.Role, "headline": profile.Headline, "summary": profile.Summary} {
-		if _, exists := node.Props[key]; exists {
-			node.Props[key] = value
-		}
-	}
-	for _, children := range node.Children {
-		for _, child := range children {
-			applyPersonalSiteProfile(child, profile)
-		}
-	}
+	return customized, nil
 }
 
 func (service *Service) migrateTemplateRaw(version StoredTemplateVersion) (builder.Document, error) {
@@ -423,7 +380,10 @@ func (service *Service) migrateTemplateRaw(version StoredTemplateVersion) (build
 	if err != nil {
 		return builder.Document{}, fmt.Errorf("inspect raw template version: %w: %v", ErrValidation, err)
 	}
-	registry, err := service.registry.RegistryFor(metadata.TemplatePackageID, metadata.TemplatePackageVersion)
+	// Historical schema-v1 JSON predates templatePackageVersion. Migration 004
+	// supplies the audited indexed pin used to select current code and assets;
+	// the migrated raw payload must prove that it resolves to the same pin.
+	registry, err := service.registry.RegistryFor(metadata.TemplatePackageID, version.TemplatePackageVersion)
 	if err != nil {
 		return builder.Document{}, err
 	}
@@ -457,7 +417,11 @@ func validateStoredTemplateVersion(version StoredTemplateVersion, templateID str
 		return ErrValidation
 	}
 	metadata, canonical, err := builder.InspectRawDocumentJSON(version.DocumentJSON)
-	if err != nil || !bytes.Equal(canonical, version.DocumentJSON) || metadata.SchemaVersion != version.SchemaVersion || metadata.TemplatePackageID != version.Template.TemplatePackageID || metadata.TemplatePackageVersion != version.TemplatePackageVersion || version.TemplatePackageVersion != version.Template.TemplatePackageVersion {
+	rawPackageVersionMatches := metadata.TemplatePackageVersion == version.TemplatePackageVersion
+	if metadata.SchemaVersion < builder.CurrentSchemaVersion {
+		rawPackageVersionMatches = metadata.TemplatePackageVersion == ""
+	}
+	if err != nil || !bytes.Equal(canonical, version.DocumentJSON) || metadata.SchemaVersion != version.SchemaVersion || metadata.TemplatePackageID != version.Template.TemplatePackageID || !rawPackageVersionMatches || version.TemplatePackageVersion != version.Template.TemplatePackageVersion {
 		return ErrValidation
 	}
 	return nil

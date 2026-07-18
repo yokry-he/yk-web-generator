@@ -604,6 +604,23 @@ func TestPrivateDeploymentMigrationUsesVersionedRunner(t *testing.T) {
 	}
 }
 
+func TestServerUsesLatestBuilderMigrationForApplyAndStartupVerify(t *testing.T) {
+	originalUp, originalVerify := runPrivateMigrationsTo, verifyBuilderMigrationsTo
+	t.Cleanup(func() { runPrivateMigrationsTo, verifyBuilderMigrationsTo = originalUp, originalVerify })
+	var upTarget, verifyTarget string
+	runPrivateMigrationsTo = func(_ context.Context, _ *sql.DB, target string) error { upTarget = target; return nil }
+	verifyBuilderMigrationsTo = func(_ context.Context, _ *sql.DB, target string) error { verifyTarget = target; return nil }
+	if err := applyPrivateMigrations(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyBuilderMigrations(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if upTarget != "004" || verifyTarget != "004" || builderMigrationTarget != "004" {
+		t.Fatalf("migration targets apply=%q verify=%q server=%q", upTarget, verifyTarget, builderMigrationTarget)
+	}
+}
+
 func TestPrivateDeploymentMigrationRequiresSettingsManageBeforeWorkflow(t *testing.T) {
 	withEnabledMigration(t)
 	original := runPrivateMigration

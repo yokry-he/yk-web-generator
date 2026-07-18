@@ -99,6 +99,10 @@ type deploymentRunRequest struct {
 	TargetID string `json:"targetId"`
 }
 
+// builderMigrationTarget is the single server-side compatibility target for
+// explicit migration, startup verification, audit metadata, and responses.
+const builderMigrationTarget = "004"
+
 var (
 	// generationRecords 和 projectRecords 是当前本地开发版的内存运行记录。
 	// 私有化生产版本会逐步迁移到 MySQL 表 yk_generation_runs 和 yk_projects。
@@ -125,9 +129,19 @@ var (
 		return ok
 	}
 	openPrivateMigrationDatabase = storage.OpenMySQL
-	applyPrivateMigrations       = func(ctx context.Context, db *sql.DB) error {
+	runPrivateMigrationsTo       = func(ctx context.Context, db *sql.DB, target string) error {
 		runner := storage.MigrationRunner{DB: db, Migrations: storage.DefaultMigrations()}
-		return runner.Up(ctx, "003")
+		return runner.Up(ctx, target)
+	}
+	applyPrivateMigrations = func(ctx context.Context, db *sql.DB) error {
+		return runPrivateMigrationsTo(ctx, db, builderMigrationTarget)
+	}
+	verifyBuilderMigrationsTo = func(ctx context.Context, db *sql.DB, target string) error {
+		runner := storage.MigrationRunner{DB: db, Migrations: storage.DefaultMigrations()}
+		return runner.Verify(ctx, target)
+	}
+	verifyBuilderMigrations = func(ctx context.Context, db *sql.DB) error {
+		return verifyBuilderMigrationsTo(ctx, db, builderMigrationTarget)
 	}
 	applyPrivateSeeds = func(ctx context.Context, db *sql.DB) (int, error) {
 		plan := storage.PrivateAssetSeedPlan()
@@ -270,9 +284,9 @@ func runServer(ctx context.Context, logger *slog.Logger, getenv func(string) str
 func safeBuilderStartupError(err error) error {
 	switch {
 	case errors.Is(err, storage.ErrMigrationTargetNotApplied):
-		return errors.New("Builder persistence requires applied migration 004")
+		return fmt.Errorf("Builder persistence requires applied migration %s", builderMigrationTarget)
 	case errors.Is(err, storage.ErrMigrationChecksumMismatch), errors.Is(err, storage.ErrMigrationSchemaMismatch):
-		return errors.New("Builder persistence migration 004 verification failed")
+		return fmt.Errorf("Builder persistence migration %s verification failed", builderMigrationTarget)
 	case errors.Is(err, storage.ErrMySQLConnect):
 		return errors.New("Builder persistence MySQL is unavailable")
 	default:
@@ -289,8 +303,7 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 		_ = db.Close()
 		return builderRuntime{}, err
 	}
-	runner := storage.MigrationRunner{DB: db, Migrations: storage.DefaultMigrations()}
-	if err := runner.Verify(ctx, "003"); err != nil {
+	if err := verifyBuilderMigrations(ctx, db); err != nil {
 		return closeOnError(err)
 	}
 	limits := builderapp.DefaultLimits()
@@ -471,7 +484,7 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 
 	seedCount, err := runPrivateMigration(r.Context())
 	if err != nil {
-		recordRequestAudit(r, "private_deployment.migrate", "migration", "004", "failure", map[string]string{
+		recordRequestAudit(r, "private_deployment.migrate", "migration", builderMigrationTarget, "failure", map[string]string{
 			"error": err.Error(),
 		})
 		status, code := http.StatusInternalServerError, "migration_failed"
@@ -489,7 +502,7 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 			status, code = http.StatusBadGateway, "mysql_connect_failed"
 		case errors.Is(err, storage.ErrPrivateAssetSeed):
 			status, code = http.StatusInternalServerError, "private_asset_seed_failed"
-			message = "Migration 004 schema is applied, but idempotent seed failed; it is safe to retry this endpoint. " + err.Error()
+			message = "Migration " + builderMigrationTarget + " schema is applied, but idempotent seed failed; it is safe to retry this endpoint. " + err.Error()
 		}
 		writeError(w, status, code, message)
 		return
@@ -497,13 +510,13 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 
 	migration := generator.BuilderPackageVersionMigration()
 	tableCount := len(migration.Tables)
-	recordRequestAudit(r, "private_deployment.migrate", "migration", "004", "success", map[string]string{
+	recordRequestAudit(r, "private_deployment.migrate", "migration", builderMigrationTarget, "success", map[string]string{
 		"tables":         strconv.Itoa(tableCount),
 		"seedStatements": strconv.Itoa(seedCount),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"engine":         "mysql",
-		"version":        "004",
+		"version":        builderMigrationTarget,
 		"migrationPath":  migration.UpPath,
 		"tables":         tableCount,
 		"seedStatements": seedCount,

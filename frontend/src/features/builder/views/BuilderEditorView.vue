@@ -39,9 +39,10 @@ import { planDrop } from '../dnd/planner'
 import type { BuilderDropOperation } from '../dnd/types'
 import BuilderInspector from '../inspector/BuilderInspector.vue'
 import { createDefaultBuilderPackageProvider } from '../packages/defaultProvider'
-import type { TemplatePackage } from '../packages/types'
+import type { InspectorField, TemplatePackage } from '../packages/types'
+import { inspectorValuesEqual } from '../inspector/value'
 import { clearRecovery, exportRecovery, memoryRecoveryStorage, saveRecovery } from '../session/recovery'
-import { capabilityFor } from '../session/capabilities'
+import { capabilityFor, capabilityForViewport } from '../session/capabilities'
 import { createBuilderSession, type BuilderSession } from '../session/session'
 import { BuilderSessionTransportError } from '../session/types'
 import { useWorkspaceContext } from '../../workspace/workspaceContext'
@@ -330,9 +331,106 @@ watch(document, (current) => {
   if (selectedNodeId.value !== null && findBuilderNode(current, selectedNodeId.value) === undefined) selectedNodeId.value = null
 })
 
+function inspectorTargetAuthorized(command: PublicBuilderCommand): boolean {
+  if (!['UpdateProps', 'BindDataSource', 'UpdateResponsiveValue', 'UpdateVisibility', 'UpdateEffects'].includes(command.type)) {
+    return true
+  }
+  const currentDocument = document.value
+  const pkg = templatePackage.value
+  if (currentDocument === undefined || pkg === null || !('nodeId' in command)) return false
+  const node = findBuilderNode(currentDocument, command.nodeId)
+  const descriptor = node === undefined ? undefined : pkg.editorComponents.get(node.componentType)
+  if (node === undefined || descriptor === undefined || descriptor.version !== node.componentVersion) return false
+  if (command.type === 'UpdateProps') {
+    return Object.keys(command.patch).every((property) => descriptor.inspector.some((field) =>
+      field.target.type === 'UpdateProps' && field.target.property === property))
+  }
+  if (command.type === 'BindDataSource') {
+    return descriptor.inspector.some((field) =>
+      field.target.type === 'BindDataSource' && field.target.property === command.property &&
+      (command.binding === null || field.target.sourceId === command.binding.sourceId))
+  }
+  if (command.type === 'UpdateResponsiveValue') {
+    return descriptor.inspector.some((field) =>
+      field.target.type === 'UpdateResponsiveValue' && field.target.property === command.property)
+  }
+  if (command.type === 'UpdateVisibility') {
+    return descriptor.inspector.some((field) => field.target.type === 'UpdateVisibility')
+  }
+  if (command.type !== 'UpdateEffects') return false
+  if (new Set(command.effects.map((effect) => effect.id)).size !== command.effects.length) return false
+  const before = new Map(node.effects.map((effect) => [effect.id, effect]))
+  const after = new Map(command.effects.map((effect) => [effect.id, effect]))
+  return [...new Set([...before.keys(), ...after.keys()])].every((effectId) => {
+    const previous = before.get(effectId)
+    const next = after.get(effectId)
+    if (inspectorValuesEqual(previous, next)) return true
+    const fields = descriptor.inspector.filter((field): field is InspectorField & {
+      target: Extract<InspectorField['target'], { type: 'UpdateEffects' }>
+    } => field.target.type === 'UpdateEffects' && field.target.effectId === effectId)
+    if (fields.length === 0) return false
+    if (previous === undefined || next === undefined) {
+      if (!fields.some((field) => field.target.property === 'enabled')) return false
+      return next === undefined || next.enabled === true && next.intensity === 'medium' && Object.keys(next.options).length === 0
+    }
+    if (previous.enabled !== next.enabled && !fields.some((field) => field.target.property === 'enabled')) return false
+    if (previous.intensity !== next.intensity && !fields.some((field) => field.target.property === 'intensity')) return false
+    const optionKeys = new Set([...Object.keys(previous.options), ...Object.keys(next.options)])
+    return [...optionKeys].every((option) =>
+      inspectorValuesEqual(previous.options[option], next.options[option]) || fields.some((field) =>
+        field.target.property === 'option' && field.target.option === option))
+  })
+}
+
 function dispatch(command: PublicBuilderCommand): void {
   if (viewState.value !== 'ready' || previewing.value) return
   try {
+    const capability = capabilityForViewport(viewport.mode.value, viewport.width.value)
+    const authorized = (() => {
+      switch (command.type) {
+        case 'UpdateProps':
+        case 'BindDataSource':
+        case 'UpdatePage':
+          return capability.content === true
+        case 'UpdateResponsiveValue':
+          return capability.layout === true
+            || capability.layout === 'limited' && command.breakpoint === viewport.mode.value
+        case 'UpdateVisibility':
+        case 'UpdateEffects':
+          return capability.layout === true
+        case 'ApplyTheme':
+          return capability.theme === true
+        case 'MovePage':
+          return capability.reorder === true
+        case 'AddPage':
+        case 'RemovePage':
+          return capability.layout === true
+        case 'MoveNode': { // Reordering siblings is less powerful than changing ownership.
+          const current = document.value
+          if (current === undefined) return false
+          let currentParentId: string | undefined
+          const pending = current.pages.map((page) => page.root)
+          while (pending.length > 0) {
+            const parent = pending.pop()!
+            for (const children of Object.values(parent.children)) {
+              for (const child of children) {
+                if (child.id === command.nodeId) currentParentId = parent.id
+                pending.push(child)
+              }
+            }
+          }
+          return currentParentId === command.parentId
+            ? capability.reorder === true
+            : capability.nestedMove === true
+        }
+        case 'InsertNode':
+        case 'RemoveNode':
+        case 'DuplicateNode':
+        case 'WrapNodes':
+          return capability.nestedMove === true
+      }
+    })()
+    if (!authorized || !inspectorTargetAuthorized(command)) throw new Error('builder_capability_forbidden')
     session.value?.dispatch(command)
     transientNotice.value = ''
   } catch {
@@ -700,7 +798,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div v-if="viewport.isDesktop.value && inspectorExpanded" id="builder-inspector-panel" class="builder-editor__inspector" data-permanent-inspector>
-          <BuilderInspector :document="document" :template-package="templatePackage" :selected-node-id="selectedNodeId ?? undefined" :breakpoint="previewBreakpoint" @dispatch="dispatch" />
+          <BuilderInspector :document="document" :template-package="templatePackage" :selected-node-id="selectedNodeId ?? undefined" :breakpoint="viewport.mode.value" @dispatch="dispatch" />
         </div>
       </div>
     </component>
@@ -755,7 +853,7 @@ onBeforeUnmount(() => {
     >
       <NDrawerContent :title="builderT('builder.panels.inspector')" closable>
         <div id="builder-inspector-drawer-panel">
-        <BuilderInspector :document="document" :template-package="templatePackage" :selected-node-id="selectedNodeId ?? undefined" :breakpoint="previewBreakpoint" @dispatch="dispatch" />
+        <BuilderInspector :document="document" :template-package="templatePackage" :selected-node-id="selectedNodeId ?? undefined" :breakpoint="viewport.mode.value" @dispatch="dispatch" />
         </div>
       </NDrawerContent>
     </NDrawer>

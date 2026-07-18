@@ -46,3 +46,18 @@ export function capabilityFor(device: BreakpointId) {
 
   return EDITOR_CAPABILITIES[device]
 }
+
+/**
+ * Authorizes against both independent browser signals. A stale media-query
+ * result or a forged device value must never promote editor capabilities.
+ */
+export function capabilityForViewport(device: BreakpointId, width: number) {
+  if (!Number.isFinite(width) || width < 0) throw new Error('builder_capability_forbidden')
+  const measuredDevice: BreakpointId = width >= 1200
+    ? 'desktop'
+    : width >= 768
+      ? 'tablet'
+      : 'mobile'
+  if (measuredDevice !== device) throw new Error('builder_capability_forbidden')
+  return capabilityFor(device)
+}

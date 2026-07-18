@@ -64,6 +64,9 @@ export type InspectorField =
       options: Array<{ label: string; value: string }>
     })
   | (InspectorFieldBase & { kind: 'boolean' })
+  | (InspectorFieldBase & { kind: 'asset' })
+  | (InspectorFieldBase & { kind: 'object' })
+  | (InspectorFieldBase & { kind: 'list' })
 
 export interface EditorComponentDescriptor extends ComponentDescriptor {
   displayName: string

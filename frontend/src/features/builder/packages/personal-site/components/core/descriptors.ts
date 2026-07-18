@@ -6,7 +6,8 @@ import {
   type ComponentPropertySchema,
 } from '../../../../core/registry'
 import type { BuilderJsonValue, ResponsiveValue } from '../../../../core/types'
-import type { EditorComponentDescriptor, InspectorField } from '../../../types'
+import type { EditorComponentDescriptor } from '../../../types'
+import { personalComponentInspector } from '../inspector'
 
 export const CORE_COMPONENT_IDS = Object.freeze([
   'site-header',
@@ -56,24 +57,6 @@ const list = (maxItems: number, item: ComponentPropertySchema): ComponentPropert
   maxItems,
   item,
 })
-
-function contentInspector(
-  property: string,
-  label: string,
-  schema: ComponentPropertySchema,
-): InspectorField[] {
-  if (schema.kind !== 'text') throw new Error(`Inspector property ${property} must use a text schema`)
-  return [{
-    kind: 'text',
-    key: property,
-    label,
-    required: schema.required,
-    maxLength: schema.maxLength,
-    group: 'content',
-    capability: 'content',
-    target: { type: 'UpdateProps', property },
-  }]
-}
 
 const loaders = {
   'site-header': () => import('./SiteHeader.vue').then((module) => module.default),
@@ -300,11 +283,7 @@ for (const id of CORE_COMPONENT_IDS) {
     performanceTier: definition.performanceTier ?? 1,
     displayName: definition.displayName,
     category: definition.category,
-    inspector: contentInspector(
-      definition.inspectorProperty,
-      definition.displayName,
-      definition.propertySchemas[definition.inspectorProperty]!,
-    ),
+    inspector: personalComponentInspector({ ...definition, bindingProperty: definition.inspectorProperty }),
     preview: () => loader(),
     output: () => loader(),
     emptyProps: definition.emptyProps,

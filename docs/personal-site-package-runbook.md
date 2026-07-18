@@ -32,8 +32,8 @@ go run ./backend/cmd/template-sync apply --package personal-site
 
 - 新增 package matrix/accessibility：2 个文件、56 个测试通过。48 个 canonical template×theme cell 均从后端 canonical JSON 装载完整 8 路由 node tree，经真实 `BuilderCanvas`、package registry/runtime 和 memory router 挂载；逐 cell 断言 validation/render errors、routes、缺失 token、全部 node ID、theme application，以及 package 声明的最小宽度/overflow contract。happy-dom 不具备布局引擎，真实 `scrollWidth` 仍归下方 OPEN 浏览器门禁，不能用该 contract 断言替代。
 - 其余 package 测试覆盖完整 pages/presets/themes/effects/assets/output/migrations 协议、provider 唯一注册和深层独立快照、per-require runtime factory 隔离、clone 输入独立性、完整可信元数据门禁、主题持久化与存储异常、opt-in visitor 选择器的组件级键盘事件、长内容焦点、effect mount/change/unmount cleanup、reduced-motion/WebGL static fallback 和重复 mount/dispose 稳定性。真实生成/访客宿主尚未接入该 opt-in，浏览器键盘门禁因此仍保持 OPEN。
-- 前端重点回归：8 个文件、257 个测试通过；全量 `npm test` 为 33 个文件、913 个测试通过。
-- 前端 production build 通过；`BuilderEditorView` 166.35 kB（gzip 46.19 kB），`BuilderDragProvider` 93.52 kB（gzip 31.40 kB），Three.js 为独立 `three.module` chunk 734.33 kB（gzip 189.46 kB）。构建后的 WebGL manifest gate 确认四个效果可达且非 WebGL 入口不静态包含 Three.js。
+- 前端 Inspector、viewport 与 provider 重点回归：3 个文件、143 个测试通过；全量 `npm test` 为 35 个文件、951 个测试通过。
+- 前端 production build 通过；`BuilderEditorView` 185.31 kB（gzip 51.16 kB），`BuilderDragProvider` 93.52 kB（gzip 31.40 kB），Three.js 为独立 `three.module` chunk 734.33 kB（gzip 189.46 kB）。构建后的 WebGL manifest gate 确认四个效果可达且非 WebGL 入口不静态包含 Three.js。
 - Go 全仓测试、全仓 race、`go vet ./...` 全部通过。
 - standalone `templates/personal-homepage-vue/source` build 通过：57 modules，入口 JS 98.45 kB（gzip 40.07 kB），CSS 22.50 kB（gzip 5.32 kB）。
 
@@ -41,7 +41,7 @@ go run ./backend/cmd/template-sync apply --package personal-site
 
 ## 隔离 MySQL 同步证据
 
-Step 5 使用新建的 MySQL 8.4 tmpfs 容器、独立数据库和 loopback 端口；未访问或清理其他容器。003 up/verify 成功。第一次 apply 创建 6 个官方模板与各自 v1，并得到 8 个 package assets；第二次 apply 对以下 6 个 ID 全部报告 `unchanged`：
+Step 5 使用新建的 MySQL 8.4.9 tmpfs 容器、独立数据库和 loopback 端口；未访问或清理其他容器。004 up/verify 成功，并验证 003-only 数据库无法通过服务启动门禁。第一次 apply 创建 6 个官方模板与各自 v1，并得到 8 个 package assets；第二次 apply 对以下 6 个 ID 全部报告 `unchanged`：
 
 ```text
 official-template-01-technical-vanguard
@@ -52,7 +52,7 @@ official-template-05-design-engineer-portfolio
 official-template-06-creative-archive
 ```
 
-二次同步前后脱敏行签名一致：assets `8 / 78cedc3c...a38f`，templates `6 / 9dd68dac...f98`，versions `6 / ae6c410b...4dfc`。验收结束后只删除专用 `yk-phase3b-task10-mysql`，并确认容器不存在；没有保留 env 文件、凭据、volume 或服务。
+本轮完整 storage 集成在 4.466 秒内通过：包含 004/003/002/001 往返、有效 schema-v1 personal document 读取迁移至 schema-v2、unknown package/version fail closed、官方模板真实内容推进至 v2 并由 API 报告 current，以及个人模板克隆、并发、事务与回滚合同。随后 CLI dry-run 报告 6 created，apply 报告 6 created，status 报告 6 unchanged。验收结束后删除该专用容器并确认不存在；tmpfs 没有 volume mount，也没有保留 env 文件或凭据。
 
 ## 浏览器门禁（未关闭）
 
@@ -69,5 +69,5 @@ official-template-06-creative-archive
 1. 前端紧急停用仍使用 `VITE_BUILDER_EDITOR_ENABLED=false`；旧生成器与非 personal catalog 不受影响。
 2. 停止持久化流量使用 `BUILDER_PERSISTENCE_ENABLED=false`。不要删除模板、版本、个人文档或 package assets。
 3. 回滚前端包注册时，已有 `personal-site` 文档会 fail closed；恢复相同包版本即可重新打开。
-4. 模板未显示时检查 003、平台会话、`builder.read` 和 sync 输出；显示但无法克隆时检查 `builder.edit`、current version 和幂等回执。
+4. 模板未显示时检查 004 验收、平台会话、`builder.read` 和 sync 输出；显示但无法克隆时检查 `builder.edit`、current version、package version 与幂等回执。
 5. WebGL 失败必须落到 static fallback；若 Three.js 出现在非 WebGL entry graph，先检查新的静态 import，再运行 `npm --prefix frontend run build` 的 manifest gate。

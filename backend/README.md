@@ -147,8 +147,9 @@ go run ./backend/cmd/template-sync apply --package personal-site
 CLI 会先完整校验内嵌 manifest、六个模板、八个资产字节、SHA-256、JSON/SVG 安全边界和 Builder
 registry，之后才连接数据库。资产以固定 owner `system_personal_site` 登记到现有
 `yk_media_assets` 表；ID、owner、hash、storage provider/object key、尺寸和 metadata 均不可变，
-同步器没有 update/delete 端口。现有 003 schema 已包含所需字段、唯一约束和引用删除 RESTRICT，
-因此本功能不新增 migration。
+同步器没有 update/delete 端口。当前服务启动前必须通过 004 验收；002/003 已包含同步所需的
+媒体、模板及创建回执结构，004 额外固定 document/template/version 的模板包版本。同步器自身不再
+创建额外 migration。
 
 每个模板在独立事务中锁定 current：缺失时创建 v1，规范文档 hash 改变时创建 N+1 并原子推进
 current；仅 package version 改变但规范 hash 相同时保持 `unchanged` 和零写入，避免违反
@@ -193,8 +194,9 @@ go test -count=1 ./backend/internal/storage -v
 
 该单一命令会在同一隔离库上运行 Builder repository/service 并发测试，以及迁移测试自身的
 `004 -> 002 -> 004`、`004 -> 001 -> 004` roundtrip、ledger、9 表恢复和失败清理合同。004
-还会从真实 003 schema 构造 `personal-site` 与未知模板包的历史 document/template/version 行，
-验证仅 `personal-site` 回填 `1.0.0`、未知包保持 `NULL` 并在 repository 读取时 fail closed；随后
+还会从真实 003 schema 构造有效的 schema-v1 `personal-site` 文档、页面与模板快照，以及未知模板包
+的历史 document/template/version 行；验证 personal-site 回填 `1.0.0` 后可经注册迁移读取为
+schema-v2，未知包保持 `NULL` 并在 repository 读取时 fail closed；随后
 执行 `004 -> 003 -> 004`，确认三个 package version 列删除、003 验收通过且恢复后再次正确回填。
 
 repository 把 Builder 聚合作为文档主行、按 `sort_order,id` 排序的页面行和独立页面修订号装配；

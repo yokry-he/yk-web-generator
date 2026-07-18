@@ -152,7 +152,7 @@ export function createVisitorThemePreference(
   let preference = isPersonalThemeId(saved) || saved === FOLLOW_SYSTEM_THEME ? saved : themeId
   let application = applyTheme(options.root, themeId)
   let active = true
-  let listening = false
+  let listenerState: 'absent' | 'present' | 'unknown' = 'absent'
   const handleSystemChange = (event: { readonly matches: boolean }): void => {
     if (!active || preference !== FOLLOW_SYSTEM_THEME) return
     const nextThemeId = event.matches ? SYSTEM_DARK_THEME_ID : SAFE_PERSONAL_THEME_ID
@@ -169,15 +169,23 @@ export function createVisitorThemePreference(
   const synchronizeSystemListener = (): void => {
     const colorScheme = options.systemColorScheme
     const shouldListen = active && preference === FOLLOW_SYSTEM_THEME && colorScheme !== undefined
-    if (shouldListen === listening || colorScheme === undefined) return
+    if (colorScheme === undefined) return
+    if (shouldListen && listenerState !== 'absent') return
+    if (!shouldListen && listenerState === 'absent') return
     try {
-      if (shouldListen) colorScheme.addEventListener('change', handleSystemChange)
-      else colorScheme.removeEventListener('change', handleSystemChange)
-      listening = shouldListen
+      if (shouldListen) {
+        // Some hosts install the listener before throwing. Mark the outcome
+        // uncertain first so disposal still attempts a best-effort removal.
+        listenerState = 'unknown'
+        colorScheme.addEventListener('change', handleSystemChange)
+        listenerState = 'present'
+      } else {
+        colorScheme.removeEventListener('change', handleSystemChange)
+        listenerState = 'absent'
+      }
     } catch {
-		// Failed registration means no listener was installed. Failed removal
-		// keeps the state truthful so a later lifecycle boundary may retry.
-		if (shouldListen) listening = false
+		// Keep present/unknown state so a later lifecycle boundary retries
+		// cleanup rather than assuming a throwing host made no side effect.
     }
   }
   synchronizeSystemListener()
@@ -199,10 +207,10 @@ export function createVisitorThemePreference(
       synchronizeSystemListener()
     },
     dispose() {
-      if (!active) return
+      const shouldDisposeApplication = active
       active = false
       synchronizeSystemListener()
-      application.dispose()
+      if (shouldDisposeApplication) application.dispose()
     },
   }
 }

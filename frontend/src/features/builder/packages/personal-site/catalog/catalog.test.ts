@@ -3,12 +3,12 @@ import { describe, expect, it } from 'vitest'
 import sharedCasesJson from '../../../../../../../backend/internal/builder/testdata/personal-site-component-cases.json?raw'
 import {
   ComponentRegistry,
-  createFixtureRegistry,
   type ComponentDescriptor,
 } from '../../../core/registry'
 import { createBuilderFixture } from '../../../core/fixtures'
 import type { BuilderNode } from '../../../core/types'
 import { validateBuilderDocument } from '../../../core/validation'
+import { personalSiteComponentRegistry } from '../components/registry'
 import {
   SEMANTIC_THEME_TOKENS,
   validatePersonalSiteCatalog,
@@ -288,7 +288,7 @@ describe('personal-site component descriptor parity fixture', () => {
     hero.props = structuredClone(testCase.props) as BuilderNode['props']
     hero.effects = structuredClone(testCase.effects) as BuilderNode['effects']
 
-    const errors = validateBuilderDocument(document, createFixtureRegistry())
+    const errors = validateBuilderDocument(document, personalSiteComponentRegistry())
     if (testCase.valid) expect(errors).toEqual([])
     else expect(errors.map((error) => error.code)).toContain(testCase.errorCode)
   })
@@ -321,11 +321,10 @@ describe('personal-site component descriptor parity fixture', () => {
   })
 
   it('requires schema, effect, accessibility, and performance metadata', () => {
-    const descriptor = createFixtureRegistry().get('content.hero', 1)!
+    const descriptor = personalSiteComponentRegistry().get('content.hero', 1)!
     expect(descriptor.propertySchemas).toEqual({
       eyebrow: { kind: 'text', required: false, maxLength: 60 },
       heading: { kind: 'text', required: true, maxLength: 120 },
-      tone: { kind: 'enum', values: ['calm'] },
     })
     expect(descriptor.allowedEffects).toEqual([
       'scroll-reveal',

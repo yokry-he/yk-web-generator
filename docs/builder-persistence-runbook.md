@@ -76,7 +76,7 @@ go run ./backend/cmd/migrate status
 go run ./backend/cmd/migrate verify --to 004
 ```
 
-`status` 显示 catalog 与 ledger 状态；如果 migration ledger 尚不存在，它会通过 `CREATE TABLE IF NOT EXISTS` 初始化 ledger，因此不能视为绝对只读。`verify` 才是 query-only 检查：目标版本必须已记账，所有已应用 checksum 必须与仓库一致，002/003 的表、列、主键/索引、外键、生成列、默认值和检查约束必须匹配。
+`status` 显示 catalog 与 ledger 状态；如果 migration ledger 尚不存在，它会通过 `CREATE TABLE IF NOT EXISTS` 初始化 ledger，因此不能视为绝对只读。`verify` 才是 query-only 检查：目标版本必须已记账，所有已应用 checksum 必须与仓库一致，002/003/004 的表、列、主键/索引、外键、生成列、默认值和检查约束必须匹配。003-only 数据库必须拒绝服务启动，不能依赖响应文案冒充 004 已应用。
 
 ### 4.2 首次升级或正常发布
 

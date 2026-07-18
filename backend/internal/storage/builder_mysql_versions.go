@@ -630,7 +630,11 @@ func validateRawTemplateVersionSnapshot(template builderapp.TemplateSummary, ver
 	if err := validatePersistentVersionIdentity(template.ID, version.ID, version.VersionNumber); err != nil {
 		return err
 	}
-	if template.CurrentVersionNumber == nil || *template.CurrentVersionNumber == 0 || *template.CurrentVersionNumber > builderapp.MaxJavaScriptSafeInteger || version.TemplateID != template.ID || version.TemplatePackageVersion != template.TemplatePackageVersion || !reflect.DeepEqual(version.Template, template) || version.SchemaVersion <= 0 || version.SchemaVersion != metadata.SchemaVersion || metadata.TemplatePackageID != template.TemplatePackageID || metadata.TemplatePackageVersion != template.TemplatePackageVersion || !validSnapshotDigest(version.ContentSHA256, version.DocumentJSON) {
+	rawPackageVersionMatches := metadata.TemplatePackageVersion == template.TemplatePackageVersion
+	if metadata.SchemaVersion < builder.CurrentSchemaVersion {
+		rawPackageVersionMatches = metadata.TemplatePackageVersion == ""
+	}
+	if template.CurrentVersionNumber == nil || *template.CurrentVersionNumber == 0 || *template.CurrentVersionNumber > builderapp.MaxJavaScriptSafeInteger || version.TemplateID != template.ID || version.TemplatePackageVersion != template.TemplatePackageVersion || !reflect.DeepEqual(version.Template, template) || version.SchemaVersion <= 0 || version.SchemaVersion != metadata.SchemaVersion || metadata.TemplatePackageID != template.TemplatePackageID || !rawPackageVersionMatches || !validSnapshotDigest(version.ContentSHA256, version.DocumentJSON) {
 		return validationError("builder template version snapshot mirrors are inconsistent", nil)
 	}
 	return nil

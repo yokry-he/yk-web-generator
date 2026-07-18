@@ -271,13 +271,13 @@ describe('executeBuilderCommand', () => {
 
   it('updates visibility and effects without using props and owns both directions', () => {
     const visibility = { base: false, tablet: true }
-    const effects = [{ id: 'scroll-reveal', enabled: true, intensity: 'medium' as const, options: { delay: 120, once: true } }]
+    const effects = [{ id: 'test-fade', enabled: true, intensity: 'medium' as const, options: { delay: 120, once: true } }]
     const visible = executeBuilderCommand(createBuilderFixture(), registry, { type: 'UpdateVisibility', nodeId: 'hero-main', visibility })
     const effected = executeBuilderCommand(visible.document, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects })
     visibility.base = true
     effects[0]!.options.delay = 999
     expect(findBuilderNode(effected.document, 'hero-main')!.visibility).toEqual({ base: false, tablet: true })
-    expect(findBuilderNode(effected.document, 'hero-main')!.effects[0]).toEqual({ id: 'scroll-reveal', enabled: true, intensity: 'medium', options: { delay: 120, once: true } })
+    expect(findBuilderNode(effected.document, 'hero-main')!.effects[0]).toEqual({ id: 'test-fade', enabled: true, intensity: 'medium', options: { delay: 120, once: true } })
     expect(executeBuilderCommand(effected.document, registry, effected.inverse).document).toEqual(visible.document)
     expect(executeBuilderCommand(visible.document, registry, visible.inverse).document).toEqual(createBuilderFixture())
   })
@@ -365,12 +365,12 @@ describe('executeBuilderCommand', () => {
   it('keeps inverse visibility and effects isolated from input and output mutations', () => {
     const before = createBuilderFixture()
     const hero = findBuilderNode(before, 'hero-main')!
-    hero.effects = [{ id: 'scroll-reveal', enabled: true, intensity: 'low', options: { delay: 10 } }]
+    hero.effects = [{ id: 'test-fade', enabled: true, intensity: 'low', options: { delay: 10 } }]
     const visibilityResult = executeBuilderCommand(before, registry, { type: 'UpdateVisibility', nodeId: 'hero-main', visibility: { base: false } })
     hero.visibility.base = false
     expect(findBuilderNode(executeBuilderCommand(visibilityResult.document, registry, visibilityResult.inverse).document, 'hero-main')!.visibility.base).toBe(true)
 
-    const effectsResult = executeBuilderCommand(before, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects: [{ id: 'scroll-reveal', enabled: true, intensity: 'medium', options: { delay: 20 } }] })
+    const effectsResult = executeBuilderCommand(before, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects: [{ id: 'test-fade', enabled: true, intensity: 'medium', options: { delay: 20 } }] })
     ;(hero.effects[0]!.options as { delay: number }).delay = 999
     findBuilderNode(effectsResult.document, 'hero-main')!.effects[0]!.options.delay = 777
     const restored = executeBuilderCommand(effectsResult.document, registry, effectsResult.inverse).document
@@ -380,10 +380,10 @@ describe('executeBuilderCommand', () => {
   it('clones repeated effects and options into independent output entries', () => {
     const before = createBuilderFixture()
     const oldOptions = { delay: 5 }
-    const oldEffect = { id: 'scroll-reveal', enabled: true, intensity: 'low' as const, options: oldOptions }
+    const oldEffect = { id: 'test-fade', enabled: true, intensity: 'low' as const, options: oldOptions }
     findBuilderNode(before, 'hero-main')!.effects = [oldEffect, oldEffect]
     const options = { delay: 10 }
-    const effect = { id: 'scroll-reveal', enabled: true, intensity: 'low' as const, options }
+    const effect = { id: 'test-fade', enabled: true, intensity: 'low' as const, options }
     const effects = [effect, effect]
     const result = executeBuilderCommand(before, registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects })
     const output = findBuilderNode(result.document, 'hero-main')!.effects
@@ -407,7 +407,7 @@ describe('executeBuilderCommand', () => {
       }
     }
     const options = { delay: 10 }
-    const effect = { id: 'scroll-reveal', enabled: true, intensity: 'low' as const, options }
+    const effect = { id: 'test-fade', enabled: true, intensity: 'low' as const, options }
     const effects = new EffectsArray<typeof effect>(effect, effect)
     const result = executeBuilderCommand(createBuilderFixture(), registry, { type: 'UpdateEffects', nodeId: 'hero-main', effects })
     const output = findBuilderNode(result.document, 'hero-main')!.effects
