@@ -26,6 +26,12 @@ type sessionForUpdateLookupContract interface {
 
 var _ sessionForUpdateLookupContract = (RepositoryStore)(nil)
 
+type passwordHashCurrentForUpdateContract interface {
+	PasswordHashIsCurrentForUpdate(context.Context, string, string) (bool, error)
+}
+
+var _ passwordHashCurrentForUpdateContract = (RepositoryStore)(nil)
+
 type passwordHashMutationContract interface {
 	CompareAndSwapPasswordHash(context.Context, string, string, string, time.Time) (bool, error)
 	ReplacePasswordHash(context.Context, string, string, time.Time) error
