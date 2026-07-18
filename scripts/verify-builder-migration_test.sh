@@ -61,6 +61,10 @@ printf 'go confirm=%s ' "${CONFIRM_DESTRUCTIVE_MIGRATION:-}" >>"${VERIFY_EVENT_L
 printf '%s ' "$@" >>"${VERIFY_EVENT_LOG}"
 printf '\n' >>"${VERIFY_EVENT_LOG}"
 if [[ " $* " == *" down --to 001 "* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_005" ]] && ! grep -Fq -- "DELETE FROM yk_schema_migrations WHERE version = '005'" "${VERIFY_EVENT_LOG}"; then
+    echo "canonical 005 down retried an already-missing object" >&2
+    exit 44
+  fi
   printf 'down\n' >"${VERIFY_STATE_FILE}"
 fi
 exit 0
@@ -184,6 +188,14 @@ if [[ "${arguments}" == *"phase=recovery_column_exists_yk_users_normalized_email
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_column_exists_"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_005" ]]; then
+    if [[ "${arguments}" == *"recovery_column_exists_yk_media_assets_"* || "${arguments}" == *"recovery_column_exists_yk_sessions_device_id_hash"* || "${arguments}" == *"recovery_column_exists_yk_users_phone_verified_at"* ]]; then
+      printf '0\n'
+    else
+      printf '1\n'
+    fi
+    exit 0
+  fi
   printf '0\n'
   exit 0
 fi
@@ -192,6 +204,50 @@ if [[ "${arguments}" == *"phase=recovery_table_exists_yk_builder_documents"* ]];
   exit 0
 fi
 if [[ "${arguments}" == *"phase=recovery_table_exists_"* ]]; then
+  printf '0\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_005_ledger_before"* ]]; then
+  printf '1\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_005_table_state_"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_unowned_005" && "${arguments}" == *"yk_auth_brand_asset_references"* ]]; then
+    printf 'foreign\n'
+  elif [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_005" ]]; then
+    printf 'missing\n'
+  else
+    printf 'owned\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_005_check_state_"* || "${arguments}" == *"phase=recovery_005_index_state_"* || "${arguments}" == *"phase=recovery_005_column_state_"* ]]; then
+  if [[ "${VERIFY_SCENARIO:-success}" == "recovery_partial_005" ]]; then
+    if [[ "${arguments}" == *"yk_media_assets"* || "${arguments}" == *"yk_sessions_device_id_hash"* || "${arguments}" == *"yk_users_phone_verified_at"* ]]; then
+      printf 'missing\n'
+    else
+      printf 'owned\n'
+    fi
+  else
+    printf 'owned\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_005_post_tables"* || "${arguments}" == *"phase=recovery_005_post_checks"* || "${arguments}" == *"phase=recovery_005_post_indexes"* || "${arguments}" == *"phase=recovery_005_post_columns"* ]]; then
+  printf '0\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_004_boundary_tables"* || "${arguments}" == *"phase=recovery_004_boundary_columns"* || "${arguments}" == *"phase=recovery_004_ledger"* ]]; then
+  if [[ "${arguments}" == *"phase=recovery_004_boundary_tables"* ]]; then
+    printf '25\n'
+  elif [[ "${arguments}" == *"phase=recovery_004_boundary_columns"* ]]; then
+    printf '3\n'
+  else
+    printf '3\n'
+  fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=recovery_005_ledger_after"* ]]; then
   printf '0\n'
   exit 0
 fi
@@ -524,8 +580,121 @@ done
 assert_contains "${RECOVERY_EVENTS}" "phase=recovery_column_exists_yk_users_normalized_email"
 assert_contains "${RECOVERY_EVENTS}" "version IN ('002','003','004','005')"
 assert_not_contains "${RECOVERY_EVENTS}" "phase=synthetic_integration"
+guarded_cleanup_order=(
+  'DROP TABLE `yk_auth_brand_asset_references`'
+  'DROP TABLE `yk_auth_brand_configs`'
+  'DROP TABLE `yk_auth_challenges`'
+  'DROP TABLE `yk_auth_identities`'
+  'ALTER TABLE `yk_media_assets` DROP CHECK `chk_media_assets_auth_metadata`'
+  'ALTER TABLE `yk_media_assets` DROP CHECK `chk_media_assets_safety_status`'
+  'ALTER TABLE `yk_media_assets` DROP CHECK `chk_media_assets_derivative_pair`'
+  'ALTER TABLE `yk_media_assets` DROP CHECK `chk_media_assets_auth_visibility`'
+  'ALTER TABLE `yk_media_assets` DROP CHECK `chk_media_assets_auth_purpose`'
+  'ALTER TABLE `yk_sessions` DROP CHECK `chk_auth_sessions_absolute_expiry`'
+  'ALTER TABLE `yk_media_assets` DROP INDEX `idx_media_assets_derivative_parent`'
+  'ALTER TABLE `yk_media_assets` DROP INDEX `idx_media_assets_auth_delivery`'
+  'ALTER TABLE `yk_sessions` DROP INDEX `idx_auth_sessions_rotated_from`'
+  'ALTER TABLE `yk_sessions` DROP INDEX `idx_auth_sessions_user_revoked`'
+  'ALTER TABLE `yk_sessions` DROP INDEX `idx_auth_sessions_absolute_expiry`'
+  'ALTER TABLE `yk_users` DROP INDEX `uq_users_normalized_phone`'
+  'ALTER TABLE `yk_users` DROP INDEX `uq_users_normalized_email`'
+  'ALTER TABLE `yk_media_assets` DROP COLUMN `metadata_sanitized_at`'
+  'ALTER TABLE `yk_media_assets` DROP COLUMN `safety_scan_status`'
+  'ALTER TABLE `yk_media_assets` DROP COLUMN `derivative_metadata_json`'
+  'ALTER TABLE `yk_media_assets` DROP COLUMN `derivative_variant`'
+  'ALTER TABLE `yk_media_assets` DROP COLUMN `derivative_of_asset_id`'
+  'ALTER TABLE `yk_media_assets` DROP COLUMN `visibility`'
+  'ALTER TABLE `yk_media_assets` DROP COLUMN `purpose`'
+  'ALTER TABLE `yk_sessions` DROP COLUMN `device_id_hash`'
+  'ALTER TABLE `yk_sessions` DROP COLUMN `user_agent_summary`'
+  'ALTER TABLE `yk_sessions` DROP COLUMN `client_ip_hash`'
+  'ALTER TABLE `yk_sessions` DROP COLUMN `revocation_reason`'
+  'ALTER TABLE `yk_sessions` DROP COLUMN `revoked_at`'
+  'ALTER TABLE `yk_sessions` DROP COLUMN `rotated_at`'
+  'ALTER TABLE `yk_sessions` DROP COLUMN `rotated_from_session_id`'
+  'ALTER TABLE `yk_sessions` DROP COLUMN `absolute_expires_at`'
+  'ALTER TABLE `yk_sessions` DROP COLUMN `csrf_hash`'
+  'ALTER TABLE `yk_users` DROP COLUMN `phone_verified_at`'
+  'ALTER TABLE `yk_users` DROP COLUMN `email_verified_at`'
+  'ALTER TABLE `yk_users` DROP COLUMN `password_changed_at`'
+  'ALTER TABLE `yk_users` DROP COLUMN `password_hash_parameters_json`'
+  'ALTER TABLE `yk_users` DROP COLUMN `password_hash_algorithm`'
+  'ALTER TABLE `yk_users` DROP COLUMN `normalized_phone`'
+  'ALTER TABLE `yk_users` DROP COLUMN `normalized_email`'
+  'phase=recovery_005_post_tables'
+  'phase=recovery_005_post_checks'
+  'phase=recovery_005_post_indexes'
+  'phase=recovery_005_post_columns'
+  'phase=recovery_004_boundary_tables'
+  'phase=recovery_004_boundary_columns'
+  'phase=recovery_004_ledger'
+  "DELETE FROM yk_schema_migrations WHERE version = '005'"
+  'phase=recovery_005_ledger_after'
+)
+assert_sequence "${RECOVERY_EVENTS}" "${guarded_cleanup_order[@]}"
 
 cp "${RECOVERY_EVENTS}" "${TEMP_DIR}/recover-002.events"
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery_unowned_005" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-latest >"${RECOVERY_OUTPUT}" 2>&1
+RECOVERY_STATUS=$?
+set -e
+[[ "${RECOVERY_STATUS}" -ne 0 ]] || fail "recovery with an unexpected 005 table signature succeeded"
+assert_contains "${RECOVERY_OUTPUT}" "refuses to drop unexpected table yk_auth_brand_asset_references"
+assert_not_contains "${RECOVERY_EVENTS}" 'DROP TABLE `yk_auth_brand_asset_references`'
+assert_not_contains "${RECOVERY_EVENTS}" "DELETE FROM yk_schema_migrations WHERE version = '005'"
+assert_not_contains "${RECOVERY_EVENTS}" "down --to 001"
+
+: >"${RECOVERY_OUTPUT}"
+: >"${RECOVERY_EVENTS}"
+: >"${RECOVERY_STATE}"
+set +e
+PATH="${FAKE_BIN}:${PATH}" \
+  BUILDER_MIGRATION_ENV_FILE="${ENV_FILE}" \
+  CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
+  VERIFY_SCENARIO="recovery_partial_005" \
+  VERIFY_EVENT_LOG="${RECOVERY_EVENTS}" \
+  VERIFY_STATE_FILE="${RECOVERY_STATE}" \
+  bash "${SCRIPT}" --recover-latest >"${RECOVERY_OUTPUT}" 2>&1
+RECOVERY_STATUS=$?
+set -e
+[[ "${RECOVERY_STATUS}" -eq 0 ]] || fail "partially committed 005 recovery exited ${RECOVERY_STATUS}: $(cat "${RECOVERY_OUTPUT}")"
+assert_contains "${SCRIPT}" "complete_interrupted_005_down()"
+assert_contains "${RECOVERY_OUTPUT}" "Completing interrupted migration 005 rollback"
+assert_not_contains "${RECOVERY_EVENTS}" 'ALTER TABLE `yk_media_assets` DROP'
+assert_not_contains "${RECOVERY_EVENTS}" 'DROP COLUMN `device_id_hash`'
+assert_not_contains "${RECOVERY_EVENTS}" 'DROP COLUMN `phone_verified_at`'
+assert_sequence "${RECOVERY_EVENTS}" \
+  "phase=recovery_005_ledger_before" \
+  "phase=recovery_005_table_state_yk_auth_brand_asset_references" \
+  "phase=recovery_005_check_state_yk_sessions_chk_auth_sessions_absolute_expiry" \
+  'ALTER TABLE `yk_sessions` DROP CHECK `chk_auth_sessions_absolute_expiry`' \
+  "phase=recovery_005_index_state_yk_sessions_idx_auth_sessions_rotated_from" \
+  'ALTER TABLE `yk_sessions` DROP INDEX `idx_auth_sessions_rotated_from`' \
+  "phase=recovery_005_column_state_yk_sessions_user_agent_summary" \
+  'ALTER TABLE `yk_sessions` DROP COLUMN `user_agent_summary`' \
+  "phase=recovery_005_column_state_yk_users_email_verified_at" \
+  'ALTER TABLE `yk_users` DROP COLUMN `email_verified_at`' \
+  "phase=recovery_005_post_tables" \
+  "phase=recovery_005_post_checks" \
+  "phase=recovery_005_post_indexes" \
+  "phase=recovery_005_post_columns" \
+  "phase=recovery_004_boundary_tables" \
+  "phase=recovery_004_ledger" \
+  "DELETE FROM yk_schema_migrations WHERE version = '005'" \
+  "phase=recovery_005_ledger_after" \
+  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
+  "go confirm= run ./backend/cmd/migrate up --to 005" \
+  "go confirm= run ./backend/cmd/migrate verify --to 005"
+
 : >"${RECOVERY_OUTPUT}"
 : >"${RECOVERY_EVENTS}"
 : >"${RECOVERY_STATE}"
