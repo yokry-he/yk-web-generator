@@ -1,8 +1,8 @@
 # Builder persistence 运维手册
 
-本文面向 YK Web Generator 私有化部署的开发、发布和数据库运维人员，说明 Builder MySQL 架构、迁移 002/003/004 的上线与回滚验证、数据约束和故障处理。所有命令默认从仓库根目录执行。
+本文面向 YK Web Generator 私有化部署的开发、发布和数据库运维人员，说明 Builder 与认证 MySQL 架构、迁移 002/003/004/005 的上线与回滚验证、数据约束和故障处理。所有命令默认从仓库根目录执行。
 
-> `down --to 001` 会按 004→003→002 删除 package-version 列及全部 9 张 Builder/媒体表以及其中的数据。生产库、共享库或包含任何业务记录的库不得执行回滚验证脚本。目标必须是隔离且无其他 writer 的验证库，并停止 API writer；先备份，再核对目标，最后才允许显式确认。应用版本回滚应保留 002/003/004 schema 与数据，只回滚应用二进制。
+> `down --to 001` 会按 005→004→003→002 删除认证对象、package-version 列及全部 9 张 Builder/媒体表以及其中的数据。生产库、共享库或包含任何业务记录的库不得执行回滚验证脚本。目标必须是隔离且无其他 writer 的验证库，并停止 API writer；先备份，再核对目标，最后才允许显式确认。应用版本回滚应保留 002/003/004/005 schema 与数据，只回滚应用二进制。
 
 ## 1. 交付边界与数据流
 
@@ -11,7 +11,7 @@ Builder persistence 默认关闭。`BUILDER_PERSISTENCE_ENABLED=false` 时，`/a
 ```text
 读取 MySQL 配置
   -> 连接 MySQL
-  -> 只读 Verify(004)：ledger + checksum + live schema
+  -> 只读 Verify(005)：ledger + checksum + live schema
   -> 组装 MySQL repository / builderapp / builderapi
   -> 开始监听 HTTP
 ```
@@ -26,6 +26,7 @@ Phase 2 当前包含持久化 repository、应用服务、HTTP API、乐观并�
 - `002_builder_persistence`：Builder 持久化与媒体资产元数据，共 8 张表。
 - `003_builder_creation_receipts`：创建型操作的跨项目幂等租约与终态响应，共 1 张表；不修改 001/002 对象。
 - `004_builder_package_versions`：为文档、模板目录和不可变模板版本增加精确 package version；仅对可证明的 personal-site 历史行回填 `1.0.0`，未知包保持 NULL 并由应用失败关闭。
+- `005_authentication_persistence`：新增 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表，并在账号、会话与媒体表增加 23 个认证列及配套索引/CHECK。
 - `yk_schema_migrations`：迁移 ledger，保存版本、名称、up/down checksum、耗时和应用时间。
 
 | 表 | 职责 | 关键约束 |
@@ -60,8 +61,8 @@ Phase 2 当前包含持久化 repository、应用服务、HTTP API、乐观并�
 | `MYSQL_USER` | `yk_admin` | 应用/迁移账号 |
 | `MYSQL_PASSWORD` | 必须由部署安全配置 | MySQL 密码；不得写入终端、工单或日志 |
 | `MYSQL_ROOT_PASSWORD` | 验证脚本必需 | 仅在容器内 root processlist gate 使用，以确保能看见所有用户连接；值不进入 argv/输出 |
-| `BUILDER_PERSISTENCE_ENABLED` | `false` | 只有最新 004 已应用且 verify 成功后才设为 `true` |
-| `CONFIRM_DESTRUCTIVE_MIGRATION` | unset | migration CLI 执行 `down --to 001` 时必须临时为最新版本 `004` |
+| `BUILDER_PERSISTENCE_ENABLED` | `false` | 只有最新 005 已应用且 verify 成功后才设为 `true` |
+| `CONFIRM_DESTRUCTIVE_MIGRATION` | unset | migration CLI 执行 `down --to 001` 时必须临时为最新版本 `005` |
 | `CONFIRM_BUILDER_MIGRATION_ROLLBACK` | unset | 回滚验证脚本必须临时为 `1` |
 | `BUILDER_MIGRATION_ENV_FILE` | `deployments/private.env` | 验证脚本的可选 env 文件覆盖；测试/隔离环境使用 |
 
@@ -73,10 +74,10 @@ Phase 2 当前包含持久化 repository、应用服务、HTTP API、乐观并�
 
 ```bash
 go run ./backend/cmd/migrate status
-go run ./backend/cmd/migrate verify --to 004
+go run ./backend/cmd/migrate verify --to 005
 ```
 
-`status` 显示 catalog 与 ledger 状态；如果 migration ledger 尚不存在，它会通过 `CREATE TABLE IF NOT EXISTS` 初始化 ledger，因此不能视为绝对只读。`verify` 才是 query-only 检查：目标版本必须已记账，所有已应用 checksum 必须与仓库一致，002/003/004 的表、列、主键/索引、外键、生成列、默认值和检查约束必须匹配。003-only 数据库必须拒绝服务启动，不能依赖响应文案冒充 004 已应用。
+`status` 显示 catalog 与 ledger 状态；如果 migration ledger 尚不存在，它会通过 `CREATE TABLE IF NOT EXISTS` 初始化 ledger，因此不能视为绝对只读。`verify` 才是 query-only 检查：目标版本必须已记账，所有已应用 checksum 必须与仓库一致，002/003/004/005 的表、列、主键/索引、外键、生成列、默认值和检查约束必须匹配。004-only 数据库必须拒绝服务启动，不能依赖响应文案冒充 005 已应用。
 
 ### 4.2 首次升级或正常发布
 
@@ -85,15 +86,15 @@ go run ./backend/cmd/migrate verify --to 004
 3. 执行并验证迁移：
 
    ```bash
-   go run ./backend/cmd/migrate up --to 004
-   go run ./backend/cmd/migrate verify --to 004
+   go run ./backend/cmd/migrate up --to 005
+   go run ./backend/cmd/migrate verify --to 005
    go run ./backend/cmd/migrate status
    ```
 
 4. 只有三个命令都成功后，设置 `BUILDER_PERSISTENCE_ENABLED=true` 并启动/重启 API。
 5. 检查 `/api/health`、受认证 Builder 读请求、API 启动日志和平台审计。
 
-开发脚本 `scripts/dev-backend-local-mysql.sh` 与 `scripts/dev-backend-docker-mysql.sh` 已按 `false -> up 004 -> verify 004 -> status -> true -> server` 顺序执行。
+开发脚本 `scripts/dev-backend-local-mysql.sh` 与 `scripts/dev-backend-docker-mysql.sh` 已按 `false -> up 005 -> verify 005 -> status -> true -> server` 顺序执行。
 
 ## 5. 备份与恢复
 
@@ -130,20 +131,20 @@ CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
 
 脚本依次执行：
 
-1. 打印目标 host/database/container，用容器内 `SELECT DATABASE()` 确认运行中 schema 与 env 一致，再执行 `up 004 -> verify 004 -> status`，确保检查从最新迁移链开始。
+1. 打印目标 host/database/container，用容器内 `SELECT DATABASE()` 确认运行中 schema 与 env 一致，再执行 `up 005 -> verify 005 -> status`，确保检查从最新迁移链开始。
 2. 要求 Compose `api` 已停止；仅此连接门使用容器 root 和 `information_schema.processlist` 检查目标库没有任何用户的其他连接，root 密码只按环境变量名转发且不进入 argv/日志。随后再检查包含 `yk_builder_creation_receipts` 的 9 张 Builder 表行数和全部 16 张 001 表基线行数。
 3. 只要发现 ID 不以精确小写保留前缀 `phase2_verify_` 开始的 Builder/媒体业务行，立即中止；前缀使用 binary 比较，不受表的大小写不敏感 collation 影响。
 4. 定向清理旧的 `phase2_verify_` 数据，插入覆盖 001 project、9 张 Builder 表及外键的合成记录，其中包括 `yk_builder_creation_receipts`，再验证并定向清理全部合成记录。
-5. 确认 9 张 Builder 表为空后，紧邻 down 再次检查其他连接和 non-synthetic 行；两者仍为零才以 CLI 执行 `down --to 001`。Migration runner 必须按逆版本顺序执行 004、003、002 down，随后验证 9 张表消失且 001 行数完全不变。
-6. 执行 `up 004 -> verify 004 -> status` 恢复并校验最终 latest 状态。
+5. 确认 9 张 Builder 表为空后，紧邻 down 再次检查其他连接、non-synthetic 行和 23 个认证列中的非空 metadata；全部仍为零才以 CLI 执行 `down --to 001`。Migration runner 必须按逆版本顺序执行 005、004、003、002 down，随后验证认证对象与 9 张 Builder 表消失且 001 行数完全不变。
+6. 执行 `up 005 -> verify 005 -> status` 恢复并校验最终 latest 状态。
 
 脚本要求 Compose `api` service 已停止，并从不对不具备精确小写 `phase2_verify_` 前缀的 Builder/媒体 ID 执行 `DELETE`。001 project 只允许删除固定 ID `phase2_verify_project`；发现其他同前缀 project 会在任何清理前 fail closed。该前缀是运维验证保留命名空间，业务代码和导入数据不得使用。脚本不能阻止 Compose 之外的 writer，因此数据库必须隔离且整个验证窗口不得有其他连接写入；最终空表检查到 DDL down 之间仍按这一运维前提执行。
 
 ### 6.1 partial-down 恢复
 
-004、003 与 002 DownSQL 按逆版本顺序执行；其中 002 是一个包含多条 DDL、最后才删除 ledger 的 multi-statement Exec。MySQL DDL 会隐式提交；如果任一版本的中间语句失败，可能出现部分 Builder 表或 004 新增列已删除但对应 ledger 仍为 applied 的状态。此时直接运行 `up` 会因 ledger applied 跳过缺失对象；恢复必须先按 004、003、002 的逆版本顺序完成 down 并确认三条 ledger 删除，再执行 `up --to 004 -> verify --to 004 -> status`，不得手工删除 ledger 或直接编辑 schema。
+005、004、003 与 002 DownSQL 按逆版本顺序执行；其中 005、004 和 002 都可能在多条 DDL 之间被中断。MySQL DDL 会隐式提交；如果任一版本的中间语句失败，可能出现部分认证对象、Builder 表或 004 新增列已删除但对应 ledger 仍为 applied 的状态。此时直接运行 `up` 会因 ledger applied 跳过缺失对象；恢复必须先按 005、004、003、002 的逆版本顺序完成 down 并确认四条 ledger 删除，再执行 `up --to 005 -> verify --to 005 -> status`，不得手工删除 ledger 或直接编辑 schema。
 
-EXIT trap 和显式 `--recover-latest` 使用相同的 fail-closed 恢复路径：再次确认 API 已停止、目标 database/port 匹配且没有其他目标库连接；逐张检查仍存在的 9 张 Builder 表没有 non-synthetic 行；随后以 `CONFIRM_DESTRUCTIVE_MIGRATION=004` 幂等重跑 `down --to 001`，按版本顺序完成 004、003 与 002 down 并确认三条 ledger 均删除，最后才执行 `up --to 004 -> verify --to 004 -> status`。`--recover-002` 为兼容旧自动化保留，但现在是 `--recover-latest` 的完全等价别名，不会停留在 002。显式恢复必须再次提供破坏性确认：
+EXIT trap 和显式 `--recover-latest` 使用相同的 fail-closed 恢复路径：再次确认 API 已停止、目标 database/port 匹配且没有其他目标库连接；逐张检查仍存在的 Builder/认证表没有 non-synthetic 行或认证 metadata；随后运行只读 `go run ./backend/cmd/migrate recovery-plan`。该 V1 TSV 计划对 005/004 的 43 个对象做完整 MySQL 8.4 指纹验证；Phase A 必须先验证全部对象、ledger 与边界，Phase B 才允许以 `CONFIRM_DESTRUCTIVE_MIGRATION=005` 删除 owned 对象。部分完成的 005/004 会以 `owned`/`missing` 状态收敛，任一同名 foreign 对象使整个计划失败且不执行任何 DDL 或 ledger DELETE。最后才执行 `up --to 005 -> verify --to 005 -> status`。`--recover-002` 为兼容旧自动化保留，但现在是 `--recover-latest` 的完全等价别名，不会停留在 002。显式恢复必须再次提供破坏性确认：
 
 ```bash
 CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 \
@@ -245,7 +246,7 @@ ORDER BY status;
 1. 停止发布并保持 Builder persistence 关闭。
 2. 核对部署 commit、迁移文件和 ledger；确认是否部署了错误版本或有人修改了已发布迁移。
 3. 恢复与 ledger 对应的原始迁移文件，或由数据库负责人制定新的前向迁移。不要改写旧迁移，也不要直接更新 ledger checksum。
-4. 重新执行 `status` 和 `verify --to 004`。
+4. 重新执行 `status` 和 `verify --to 005`。
 
 `migration_schema_mismatch` 表示 live schema 与版本契约不一致。保存完整错误中的 table/object/mismatch，再用上一节的 `information_schema` 查询定位。额外客户对象允许存在，但必需对象的类型、顺序、约束或表达式不能漂移。
 
@@ -317,14 +318,14 @@ POST /api/builder/templates/{id}/clone
 - [ ] `BUILDER_PERSISTENCE_ENABLED=false`。
 - [ ] 备份完成且恢复演练有效。
 - [ ] `status` 无未知版本或 checksum 漂移。
-- [ ] `up --to 004`、`verify --to 004`、`status` 全部成功。
+- [ ] `up --to 005`、`verify --to 005`、`status` 全部成功。
 - [ ] 启用后健康检查、认证、权限和至少一个只读 Builder 请求成功。
 
-需要回滚应用但保留数据时，只回滚应用版本并保持 002/003/004 schema，不要执行 migration down。只有可丢弃且通过零业务行 preflight 的验证库才允许运行破坏性脚本。
+需要回滚应用但保留数据时，只回滚应用版本并保持 002/003/004/005 schema，不要执行 migration down。只有可丢弃且通过零业务行与认证 metadata preflight 的验证库才允许运行破坏性脚本。
 
 故障恢复后：
 
-- [ ] 004 最终为 applied 且 verify 成功。
+- [ ] 005 最终为 applied 且 verify 成功。
 - [ ] 16 张 001 表行数与操作前一致。
 - [ ] 9 张 Builder 表存在，业务行数符合预期。
 - [ ] API 启动不含 DSN/密码，Builder route 不再返回 disabled 503。

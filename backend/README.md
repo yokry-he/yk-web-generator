@@ -79,7 +79,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - `PLATFORM_ADMIN_NAME`：平台初始管理员显示名称。
 - `PLATFORM_ADMIN_PASSWORD`：平台初始管理员密码。生产或演示环境必须显式设置。
 - `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`：MySQL 连接配置。
-- `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有最新 004 已应用且 `verify --to 004` 成功后才可设为 `true`。
+- `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有最新 005 已应用且 `verify --to 005` 成功后才可设为 `true`。
 - `ALLOW_PRIVATE_DB_MIGRATION`：只有设置为 `true` 时，`POST /api/private-deployment/migrate` 才会执行数据库迁移。
 - `PREVIEW_WORKSPACE_DIR`、`PREVIEW_BASE_URL`、`PREVIEW_TTL_MINUTES`、`PREVIEW_BIND_HOST`、`PREVIEW_PYTHON_PATH`：预览 worker 配置。
 - `DEPLOYMENT_WORKSPACE_DIR`、`DEPLOYMENT_BIND_HOST`、`DEPLOYMENT_PYTHON_PATH`：部署 worker 配置。
@@ -108,6 +108,8 @@ deployments/mysql/003_builder_creation_receipts.up.sql
 deployments/mysql/003_builder_creation_receipts.down.sql
 deployments/mysql/004_builder_package_versions.up.sql
 deployments/mysql/004_builder_package_versions.down.sql
+deployments/mysql/005_authentication_persistence.up.sql
+deployments/mysql/005_authentication_persistence.down.sql
 ```
 
 后端执行的 schema 由 `internal/generator/asset_schema.go`、`builder_schema.go`、`builder_creation_receipt_schema.go` 和 `builder_package_version_schema.go` 的静态契约生成；测试锁定生成 SQL 与 `deployments/mysql` 审计副本逐字一致，禁止只修改其中一份。
@@ -115,22 +117,22 @@ deployments/mysql/004_builder_package_versions.down.sql
 Builder API 启用前的标准命令是：
 
 ```bash
-go run ./backend/cmd/migrate up --to 004
-go run ./backend/cmd/migrate verify --to 004
+go run ./backend/cmd/migrate up --to 005
+go run ./backend/cmd/migrate verify --to 005
 go run ./backend/cmd/migrate status
 ```
 
-`verify` 不执行 DDL，也不创建 ledger；它只检查截至 004 的版本已记账、checksum 未漂移且 live schema 符合契约。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空数据库中运行：
+`verify` 不执行 DDL，也不创建 ledger；它只检查截至 005 的版本已记账、checksum 未漂移且 live schema 符合契约。005 新增 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表，并在账号、会话和媒体表增加 23 个认证列。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空数据库中运行：
 
 ```bash
 CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 ./scripts/verify-builder-migration.sh
 ```
 
-脚本会拒绝任何非 `phase2_verify_` Builder/媒体业务行，并在 down 后异常退出时恢复完整 latest 链到 004。`--recover-002` 仅是 `--recover-latest` 的兼容别名。生产回滚应用代码时应保留 002/003/004 数据结构，只回滚应用，不要运行破坏性的 migration down。
+脚本会拒绝任何非 `phase2_verify_` Builder/媒体业务行及非空认证元数据，并在 down 后异常退出时恢复完整 latest 链到 005。`--recover-002` 仅是 `--recover-latest` 的兼容别名。生产回滚应用代码时应保留 002/003/004/005 数据结构，只回滚应用，不要运行破坏性的 migration down。
 
 ### 官方 personal-site 模板同步
 
-官方模板不会在 API 启动或 migration 中隐式写入。确认 004 已应用并通过 verify 后，由运维人员
+官方模板不会在 API 启动或 migration 中隐式写入。确认 005 已应用并通过 verify 后，由运维人员
 显式运行同步 CLI；它复用上面的 `MYSQL_*` 环境变量，并且不会输出 DSN、密码或模板快照：
 
 ```bash
@@ -147,7 +149,7 @@ go run ./backend/cmd/template-sync apply --package personal-site
 CLI 会先完整校验内嵌 manifest、六个模板、八个资产字节、SHA-256、JSON/SVG 安全边界和 Builder
 registry，之后才连接数据库。资产以固定 owner `system_personal_site` 登记到现有
 `yk_media_assets` 表；ID、owner、hash、storage provider/object key、尺寸和 metadata 均不可变，
-同步器没有 update/delete 端口。当前服务启动前必须通过 004 验收；002/003 已包含同步所需的
+同步器没有 update/delete 端口。当前服务启动前必须通过 005 验收；002/003 已包含同步所需的
 媒体、模板及创建回执结构，004 额外固定 document/template/version 的模板包版本。同步器自身不再
 创建额外 migration。
 
