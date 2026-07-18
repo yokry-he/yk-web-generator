@@ -7,12 +7,12 @@
 前端 `VITE_BUILDER_EDITOR_ENABLED` 仅在值为 `false` 时关闭 Builder；关闭后模板库不加载 Builder 目录，直接访问编辑器会返回 `/templates`。后端必须显式设置 `BUILDER_PERSISTENCE_ENABLED=true`，并在启动服务前完成 MySQL 迁移：
 
 ```bash
-go run ./backend/cmd/migrate up --to 004
-go run ./backend/cmd/migrate verify --to 004
+go run ./backend/cmd/migrate up --to 005
+go run ./backend/cmd/migrate verify --to 005
 go run ./backend/cmd/migrate status
 ```
 
-服务端还需要可用的 MySQL 连接配置。用户必须持有有效的 Bearer 平台会话；读取目录和文档需要 `builder.read`，克隆模板、编辑、保存、创建或恢复版本需要 `builder.edit`。模板包 ID 必须能由前端 `TemplatePackageProvider` 解析，否则编辑器安全地显示不可用状态，不渲染未知组件。
+服务端还需要可用的 MySQL 连接配置。用户必须持有有效的 HttpOnly Cookie 会话；Bearer 只允许在限时 `POST /api/auth/exchange` 中一次性换取 Cookie，不能访问 Builder。读取目录和文档需要 `builder.read`，克隆模板、编辑、保存、创建或恢复版本需要 `builder.edit`。模板包 ID 必须能由前端 `TemplatePackageProvider` 解析，否则编辑器安全地显示不可用状态，不渲染未知组件。
 
 本地前端验收可显式设置 `VITE_BUILDER_ACCEPTANCE_PACKAGE_ENABLED=true`，让 development build 的默认 provider 注册确定性的 `test-package`。该开关必须同时满足 `import.meta.env.DEV`，因此 production build 即使误配同名变量也不会注册测试组件。该包只用于 Phase 3A 自动化和本地交互验收，不是 Phase 3B 的真实个人主页模板包。
 
@@ -20,7 +20,7 @@ go run ./backend/cmd/migrate status
 
 正常入口为 `/templates` 的“从模板开始”：选择官方或个人模板，提交项目名后调用 `POST /api/builder/templates/{templateId}/clone`，再导航到 `/builder/{documentId}`。编辑器路由按需加载 `BuilderEditorView.vue`。
 
-Phase 3A 使用以下 Builder API：模板列表与克隆、文档读取、命令保存、版本列表/创建/恢复，以及保存个人模板。所有变更请求使用当前 ETag 和 revision；重复模板克隆使用稳定的 `Idempotency-Key`。后端未启用时 `/api/builder/*` 返回 503，不应影响健康检查或旧 API。
+Phase 3A 使用以下 Builder API：模板列表与克隆、文档读取、命令保存、版本列表/创建/恢复，以及保存个人模板。所有变更请求使用当前 ETag 和 revision；重复模板克隆使用稳定的 `Idempotency-Key`。所有 POST/PUT/PATCH/DELETE 还必须携带当前 `X-CSRF-Token` 并通过同源校验。后端未启用时，无 Cookie 返回 401；已有 Cookie 但认证持久化不可用返回 503，不影响健康检查。
 
 ## 设备验收矩阵
 

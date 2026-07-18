@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"yk-web-generator/backend/internal/authn"
 	"yk-web-generator/backend/internal/builder"
 	"yk-web-generator/backend/internal/builderapi"
 	"yk-web-generator/backend/internal/builderapp"
@@ -24,8 +25,40 @@ import (
 	"yk-web-generator/backend/internal/worker"
 )
 
-func TestBuilderPersistenceDisabledKeepsLegacyRoutesAndReturns503(t *testing.T) {
+type serverTestAuthHandler struct {
+	actor authn.ApplicationActor
+	calls int
+}
+
+func (handler *serverTestAuthHandler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	handler.calls++
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (handler *serverTestAuthHandler) AuthorizeApplicationRequest(context.Context, string, string, bool) (authn.AuthorizedApplicationRequest, error) {
+	return authn.AuthorizedApplicationRequest{Actor: handler.actor, ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
+func (handler *serverTestAuthHandler) applicationSessionConfig() applicationSessionConfig {
+	return applicationSessionConfig{Authorizer: handler, CookieName: authSessionCookieName, SameOrigin: func(*http.Request) bool { return true }}
+}
+
+func permissionSnapshots(codes ...string) []authn.PermissionSnapshot {
+	permissions := make([]authn.PermissionSnapshot, len(codes))
+	for index, code := range codes {
+		permissions[index] = authn.PermissionSnapshot{Code: code}
+	}
+	return permissions
+}
+
+func requestWithApplicationActor(request *http.Request, userID string, permissions ...string) *http.Request {
+	actor := authn.NewApplicationActor(userID, "session-test", authn.RoleSnapshot{ID: "role-test", Name: "test"}, permissionSnapshots(permissions...))
+	return request.WithContext(authn.ContextWithApplicationActor(request.Context(), actor))
+}
+
+func TestBuilderPersistenceDisabledKeepsPublicAuthReachableAndProtectsBusinessRoutes(t *testing.T) {
 	opened := false
+	var listenerErr error
 	dependencies := serverDependencies{
 		openBuilder: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 			opened = true
@@ -36,14 +69,16 @@ func TestBuilderPersistenceDisabledKeepsLegacyRoutesAndReturns503(t *testing.T) 
 				path string
 				want int
 			}{
-				{path: "/api/builder/templates", want: http.StatusServiceUnavailable},
+				{path: "/api/builder/templates", want: http.StatusUnauthorized},
 				{path: "/api/health", want: http.StatusOK},
-				{path: "/api/stacks", want: http.StatusOK},
+				{path: "/api/stacks", want: http.StatusUnauthorized},
+				{path: "/api/auth/config", want: http.StatusServiceUnavailable},
 			} {
 				response := httptest.NewRecorder()
 				server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, test.path, nil))
 				if response.Code != test.want {
-					t.Fatalf("path=%s status=%d want=%d body=%s", test.path, response.Code, test.want, response.Body.String())
+					listenerErr = fmt.Errorf("path=%s status=%d want=%d body=%s", test.path, response.Code, test.want, response.Body.String())
+					return listenerErr
 				}
 			}
 			return http.ErrServerClosed
@@ -54,6 +89,9 @@ func TestBuilderPersistenceDisabledKeepsLegacyRoutesAndReturns503(t *testing.T) 
 	}
 	if opened {
 		t.Fatal("disabled Builder persistence opened MySQL")
+	}
+	if listenerErr != nil {
+		t.Fatal(listenerErr)
 	}
 }
 
@@ -136,28 +174,24 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 	}
 }
 
-func TestBuilderPersistenceInjectedHandlerMountsAndBearerSessionBecomesActor(t *testing.T) {
-	platformService := platform.NewService(platform.Config{AdminEmail: "owner@example.com", AdminPassword: "secret", SessionTTL: time.Hour})
-	session, err := platformService.Login(platform.LoginRequest{Email: "owner@example.com", Password: "secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	restore := setPlatformServiceForTest(platformService)
-	t.Cleanup(restore)
-
+func TestBuilderPersistenceInjectedHandlerUsesCookieContextActor(t *testing.T) {
+	actor := authn.NewApplicationActor("user-builder", "session-builder", authn.RoleSnapshot{ID: "role-admin", Name: "admin"}, permissionSnapshots("builder.read", "builder.edit", "builder.templates.manage"))
+	authHandler := &serverTestAuthHandler{actor: actor}
 	service := newCaptureBuilderService()
+	var listenerErr error
 	dependencies := serverDependencies{
 		openBuilder: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 			handler, err := newBuilderHTTPHandler(service, authenticateBuilderRequest)
-			return builderRuntime{handler: handler}, err
+			return builderRuntime{handler: handler, authHandler: authHandler}, err
 		},
 		listen: func(server *http.Server) error {
 			request := httptest.NewRequest(http.MethodGet, "/api/builder/documents/bdoc_api", nil)
-			request.Header.Set("Authorization", "Bearer "+session.Token)
+			request.AddCookie(&http.Cookie{Name: authSessionCookieName, Value: "cookie-secret"})
 			response := httptest.NewRecorder()
 			server.Handler.ServeHTTP(response, request)
 			if response.Code != http.StatusOK {
-				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+				listenerErr = fmt.Errorf("status=%d body=%s", response.Code, response.Body.String())
+				return listenerErr
 			}
 			return http.ErrServerClosed
 		},
@@ -171,7 +205,10 @@ func TestBuilderPersistenceInjectedHandlerMountsAndBearerSessionBecomesActor(t *
 	if err := runServer(t.Context(), testLogger(), getenv, dependencies); err != nil {
 		t.Fatal(err)
 	}
-	if service.actor.ID != session.User.ID || !service.actor.HasPermission("builder.read") || !service.actor.HasPermission("builder.edit") || !service.actor.HasPermission("builder.templates.manage") {
+	if listenerErr != nil {
+		t.Fatal(listenerErr)
+	}
+	if service.actor.ID != actor.UserID || !service.actor.HasPermission("builder.read") || !service.actor.HasPermission("builder.edit") || !service.actor.HasPermission("builder.templates.manage") {
 		t.Fatalf("session was not converted to the expected actor: %+v", service.actor)
 	}
 }
@@ -412,6 +449,8 @@ func TestBuilderMutationFlowsThroughServerIntoPlatformAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	authHandler := &serverTestAuthHandler{actor: authn.NewApplicationActor(session.User.ID, "session-audit", authn.RoleSnapshot{ID: "role-admin", Name: "admin"}, permissionSnapshots("builder.read", "builder.edit"))}
+	var listenerErr error
 	err = runServer(t.Context(), testLogger(), func(key string) string {
 		if key == "BUILDER_PERSISTENCE_ENABLED" {
 			return "true"
@@ -419,7 +458,7 @@ func TestBuilderMutationFlowsThroughServerIntoPlatformAudit(t *testing.T) {
 		return ""
 	}, serverDependencies{
 		openBuilder: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
-			return builderRuntime{handler: handler}, nil
+			return builderRuntime{handler: handler, authHandler: authHandler}, nil
 		},
 		listen: func(server *http.Server) error {
 			for _, test := range []struct {
@@ -432,12 +471,15 @@ func TestBuilderMutationFlowsThroughServerIntoPlatformAudit(t *testing.T) {
 			} {
 				store.createErr = test.createErr
 				request := httptest.NewRequest(http.MethodPost, "/api/builder/documents", strings.NewReader(string(body)))
-				request.Header.Set("Authorization", "Bearer "+session.Token)
+				request.AddCookie(&http.Cookie{Name: authSessionCookieName, Value: "cookie-secret"})
+				request.Header.Set("Origin", "http://example.com")
+				request.Header.Set("X-CSRF-Token", "csrf-secret")
 				request.Header.Set("Content-Type", "application/json")
 				response := httptest.NewRecorder()
 				server.Handler.ServeHTTP(response, request)
 				if response.Code != test.want {
-					t.Fatalf("%s status=%d want=%d body=%s", test.name, response.Code, test.want, response.Body.String())
+					listenerErr = fmt.Errorf("%s status=%d want=%d body=%s", test.name, response.Code, test.want, response.Body.String())
+					return listenerErr
 				}
 			}
 			return http.ErrServerClosed
@@ -445,6 +487,9 @@ func TestBuilderMutationFlowsThroughServerIntoPlatformAudit(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if listenerErr != nil {
+		t.Fatal(listenerErr)
 	}
 	if store.created.Document.ID != "bdoc_server_audit" || store.created.CreatedBy != session.User.ID {
 		t.Fatalf("created document=%+v", store.created)
@@ -726,8 +771,7 @@ func TestAuthorizedPrivateMigrationRecordsAudit(t *testing.T) {
 	original := runPrivateMigration
 	t.Cleanup(func() { runPrivateMigration = original })
 	runPrivateMigration = func(context.Context) (int, error) { return 3, nil }
-	request := httptest.NewRequest(http.MethodPost, "/api/private-deployment/migrate", nil)
-	request.Header.Set("Authorization", "Bearer "+session.Token)
+	request := requestWithApplicationActor(httptest.NewRequest(http.MethodPost, "/api/private-deployment/migrate", nil), session.User.ID, "settings.manage")
 	response := httptest.NewRecorder()
 	handlePrivateDeploymentMigration(response, request)
 	if response.Code != http.StatusOK {
@@ -753,9 +797,7 @@ func authorizedMigrationRequest(t *testing.T) *http.Request {
 	}
 	restore := setPlatformServiceForTest(service)
 	t.Cleanup(restore)
-	request := httptest.NewRequest(http.MethodPost, "/api/private-deployment/migrate", nil)
-	request.Header.Set("Authorization", "Bearer "+session.Token)
-	return request
+	return requestWithApplicationActor(httptest.NewRequest(http.MethodPost, "/api/private-deployment/migrate", nil), session.User.ID, "settings.manage")
 }
 
 func withEnabledMigration(t *testing.T) {
@@ -975,76 +1017,14 @@ func (runtime *serverRecordingRuntime) Stop(_ context.Context, _ worker.RuntimeP
 	return nil
 }
 
-func TestAuthLoginReturnsPlatformSession(t *testing.T) {
-	restore := setPlatformServiceForTest(platform.NewService(platform.Config{
-		AdminEmail:    "owner@example.com",
-		AdminName:     "Owner",
-		AdminPassword: "secret",
-	}))
-	t.Cleanup(restore)
-
-	request := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"email":"owner@example.com","password":"secret"}`))
-	response := httptest.NewRecorder()
-
-	handleAuthLogin(response, request)
-
-	if response.Code != http.StatusOK {
-		t.Fatalf("expected ok login response, got %d: %s", response.Code, response.Body.String())
-	}
-	var session platform.Session
-	if err := json.NewDecoder(response.Body).Decode(&session); err != nil {
-		t.Fatalf("decode session: %v", err)
-	}
-	if session.Token == "" || session.User.Email != "owner@example.com" {
-		t.Fatalf("unexpected session response: %+v", session)
-	}
-}
-
-func TestPersistentAuthKeepsLegacyBearerRoutesDuringTransition(t *testing.T) {
-	service := platform.NewService(platform.Config{AdminEmail: "owner@example.com", AdminPassword: "secret"})
-	restore := setPlatformServiceForTest(service)
-	t.Cleanup(restore)
-	persistentCalls := 0
-	persistent := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { persistentCalls++; w.WriteHeader(http.StatusAccepted) })
+func TestPersistentAuthDisablesLegacyBearerRoutesAndReservesExchange(t *testing.T) {
+	persistent := &serverTestAuthHandler{actor: authn.NewApplicationActor("user-1", "session-1", authn.RoleSnapshot{ID: "role", Name: "creator"}, nil)}
 	handler := newServerHTTPHandler(testLogger(), disabledBuilderHandler(), persistent)
 	login := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"email":"owner@example.com","password":"secret"}`))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, login)
-	if response.Code != http.StatusOK || persistentCalls != 0 {
-		t.Fatalf("legacy login status=%d persistent=%d body=%s", response.Code, persistentCalls, response.Body)
-	}
-	var session platform.Session
-	if err := json.Unmarshal(response.Body.Bytes(), &session); err != nil {
-		t.Fatal(err)
-	}
-	me := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
-	me.Header.Set("Authorization", "Bearer "+session.Token)
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, me)
-	if response.Code != http.StatusOK || persistentCalls != 0 {
-		t.Fatalf("legacy me status=%d persistent=%d", response.Code, persistentCalls)
-	}
-	logout := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
-	logout.Header.Set("Authorization", "Bearer "+session.Token)
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, logout)
-	if response.Code != http.StatusOK || persistentCalls != 0 {
-		t.Fatalf("legacy logout status=%d persistent=%d", response.Code, persistentCalls)
-	}
-	secondSession, err := service.Login(platform.LoginRequest{Email: "owner@example.com", Password: "secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mixed := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
-	mixed.Header.Set("Authorization", "Bearer "+secondSession.Token)
-	mixed.AddCookie(&http.Cookie{Name: authSessionCookieName, Value: "cookie-token"})
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, mixed)
-	if response.Code != http.StatusBadRequest || persistentCalls != 0 {
-		t.Fatalf("mixed status=%d persistent=%d body=%s", response.Code, persistentCalls, response.Body)
-	}
-	if _, ok := service.Authenticate(secondSession.Token); !ok {
-		t.Fatal("mixed credentials revoked legacy session")
+	if response.Code != http.StatusUnauthorized || persistent.calls != 0 {
+		t.Fatalf("legacy login status=%d persistent=%d body=%s", response.Code, persistent.calls, response.Body)
 	}
 	for _, path := range []string{"/api/login", "/api/auth/password", "/api/auth/session", "/api/auth/logout"} {
 		method := http.MethodPost
@@ -1058,25 +1038,22 @@ func TestPersistentAuthKeepsLegacyBearerRoutesDuringTransition(t *testing.T) {
 			t.Fatalf("path=%s status=%d", path, response.Code)
 		}
 	}
-	if persistentCalls != 4 {
-		t.Fatalf("persistent calls=%d", persistentCalls)
+	exchange := httptest.NewRequest(http.MethodPost, "/api/auth/exchange", nil)
+	exchange.Header.Set("Authorization", "Bearer legacy-token")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, exchange)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("exchange status=%d body=%s", response.Code, response.Body.String())
 	}
-}
-
-func TestAuthMeRequiresBearerToken(t *testing.T) {
-	restore := setPlatformServiceForTest(platform.NewService(platform.Config{
-		AdminEmail:    "owner@example.com",
-		AdminPassword: "secret",
-	}))
-	t.Cleanup(restore)
-
-	request := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
-	response := httptest.NewRecorder()
-
-	handleAuthMe(response, request)
-
+	business := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
+	business.Header.Set("Authorization", "Bearer legacy-token")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, business)
 	if response.Code != http.StatusUnauthorized {
-		t.Fatalf("expected unauthorized response, got %d", response.Code)
+		t.Fatalf("legacy bearer business status=%d", response.Code)
+	}
+	if persistent.calls != 5 {
+		t.Fatalf("persistent calls=%d", persistent.calls)
 	}
 }
 
@@ -1096,7 +1073,7 @@ func TestAuditEventsRequireAuditPermission(t *testing.T) {
 	t.Cleanup(restore)
 
 	request := httptest.NewRequest(http.MethodGet, "/api/audit-events", nil)
-	request.Header.Set("Authorization", "Bearer "+session.Token)
+	request = requestWithApplicationActor(request, session.User.ID, "audit.read")
 	response := httptest.NewRecorder()
 
 	handleAuditEvents(response, request)
@@ -1106,5 +1083,40 @@ func TestAuditEventsRequireAuditPermission(t *testing.T) {
 	}
 	if !strings.Contains(response.Body.String(), "auth.login") {
 		t.Fatalf("expected login audit event, got %s", response.Body.String())
+	}
+}
+
+func TestServerGovernanceRoutesUseTheSameCookieContextActor(t *testing.T) {
+	service := platform.NewService(platform.Config{AdminEmail: "owner@example.com", AdminPassword: "secret"})
+	restore := setPlatformServiceForTest(service)
+	t.Cleanup(restore)
+	authHandler := &serverTestAuthHandler{actor: authn.NewApplicationActor("admin-user", "session-admin", authn.RoleSnapshot{ID: "admin", Name: "admin"}, permissionSnapshots("users.manage", "roles.manage", "audit.read"))}
+	handler := newServerHTTPHandler(testLogger(), disabledBuilderHandler(), authHandler)
+	for _, path := range []string{"/api/users", "/api/roles", "/api/audit-events"} {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.AddCookie(&http.Cookie{Name: authSessionCookieName, Value: "cookie-secret"})
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("path=%s status=%d body=%s", path, response.Code, response.Body.String())
+		}
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+	request.Header.Set("Authorization", "Bearer legacy-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("legacy bearer governance status=%d", response.Code)
+	}
+
+	limited := &serverTestAuthHandler{actor: authn.NewApplicationActor("limited-user", "session-limited", authn.RoleSnapshot{ID: "creator", Name: "creator"}, nil)}
+	handler = newServerHTTPHandler(testLogger(), disabledBuilderHandler(), limited)
+	request = httptest.NewRequest(http.MethodGet, "/api/users", nil)
+	request.AddCookie(&http.Cookie{Name: authSessionCookieName, Value: "cookie-secret"})
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("permission status=%d body=%s", response.Code, response.Body.String())
 	}
 }

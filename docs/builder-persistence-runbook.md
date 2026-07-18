@@ -6,7 +6,7 @@
 
 ## 1. 交付边界与数据流
 
-Builder persistence 默认关闭。`BUILDER_PERSISTENCE_ENABLED=false` 时，`/api/builder/*` 返回 `503 builder_persistence_disabled`，健康检查和旧 API 保持可用。设为 `true` 后，API 启动顺序为：
+Builder persistence 默认关闭。服务端鉴权默认关闭所有业务入口：未携带 Cookie 的 `/api/builder/*` 和其他业务 API 返回 401；持久化关闭但请求携带 Cookie 时返回 503 `authentication_unavailable`。健康检查和显式认证 bootstrap 路由保持可用，不再回退到旧 Bearer 会话。设为 `true` 后，API 启动顺序为：
 
 ```text
 读取 MySQL 配置
@@ -62,6 +62,8 @@ Phase 2 当前包含持久化 repository、应用服务、HTTP API、乐观并�
 | `MYSQL_PASSWORD` | 必须由部署安全配置 | MySQL 密码；不得写入终端、工单或日志 |
 | `MYSQL_ROOT_PASSWORD` | 验证脚本必需 | 仅在容器内 root processlist gate 使用，以确保能看见所有用户连接；值不进入 argv/输出 |
 | `BUILDER_PERSISTENCE_ENABLED` | `false` | 只有最新 005 已应用且 verify 成功后才设为 `true` |
+| `AUTH_LEGACY_EXCHANGE_ENABLED` | `false` | 仅在旧 Bearer 一次性交换窗口临时启用；业务 API 始终拒绝 Bearer |
+| `AUTH_LEGACY_EXCHANGE_DEADLINE` | unset | 交换启用时必填 RFC3339 截止时间；过期自动返回 410 |
 | `CONFIRM_DESTRUCTIVE_MIGRATION` | unset | migration CLI 执行 `down --to 001` 时必须临时为最新版本 `005` |
 | `CONFIRM_BUILDER_MIGRATION_ROLLBACK` | unset | 回滚验证脚本必须临时为 `1` |
 | `BUILDER_MIGRATION_ENV_FILE` | `deployments/private.env` | 验证脚本的可选 env 文件覆盖；测试/隔离环境使用 |
@@ -293,7 +295,7 @@ Builder conflict 会以 `builder.conflict`、`outcome=rejected` 写入平台审�
 
 ## 12. Builder HTTP API
 
-所有路由使用当前 Bearer session 转换出的 Actor，并按 `builder.read` / `builder.edit` 鉴权：
+所有路由只使用统一认证 middleware 写入 typed request context 的 Cookie session Actor，并按 `builder.read` / `builder.edit` 鉴权；`Authorization: Bearer` 在 Builder 路由会被 middleware 拒绝：
 
 ```text
 POST /api/builder/documents

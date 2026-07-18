@@ -150,7 +150,7 @@ Phase 2 已在该核心之上交付 MySQL repository、应用用例、HTTP API�
 
 ## 个人站点 Builder Phase 2 persistence/API
 
-Builder persistence 兼容默认值为 `BUILDER_PERSISTENCE_ENABLED=false`。关闭时 `/api/builder/*` 返回 503，但健康检查和原有生成/预览/部署 API 不受影响。启用前必须显式执行迁移并通过只读验证；API 启动只验证最新 005 ledger/checksum/live schema，不会自动迁移。005 增加 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表及 23 个认证列：
+Builder persistence 兼容默认值为 `BUILDER_PERSISTENCE_ENABLED=false`。所有业务 API（包括 Builder、生成、预览、部署和治理接口）现在默认要求持久化 Cookie 会话；未携带 Cookie 返回 401，持久化认证未启用但客户端携带 Cookie 时返回 503。健康检查与显式认证 bootstrap 路由保留公开。启用前必须显式执行迁移并通过只读验证；API 启动只验证最新 005 ledger/checksum/live schema，不会自动迁移。005 增加 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表及 23 个认证列：
 
 ```bash
 go run ./backend/cmd/migrate up --to 005
@@ -271,7 +271,7 @@ The frontend dev server proxies `/api` to `http://localhost:8090`.
 - `POST /api/projects/package`
 - `POST /api/projects/write`
 
-Builder persistence 启用后还提供上节列出的 10 个 `/api/builder/*` method/path；这些路由使用当前平台 Bearer session 和 `builder.read` / `builder.edit` 权限。
+Builder persistence 启用后还提供上节列出的 10 个 `/api/builder/*` method/path；这些路由只使用 middleware 注入的 Cookie session actor，并校验 `builder.read` / `builder.edit` 权限。
 
 Example generation request:
 
@@ -341,7 +341,9 @@ To initialize a private MySQL database, copy `deployments/private.env.example` t
 
 ```bash
 curl -X POST http://localhost:8090/api/private-deployment/migrate \
-  -H "Authorization: Bearer <platform-session-token>"
+  --cookie "yk_session=<session-cookie>" \
+  -H "Origin: http://localhost:8090" \
+  -H "X-CSRF-Token: <csrf-token>"
 ```
 
 该接口还要求登录会话具备 `settings.manage` 权限。runner 会在每段 DDL 后使用当前数据库的

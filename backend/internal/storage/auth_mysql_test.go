@@ -16,6 +16,7 @@ func TestAuthMySQLQueriesUseDigestsAndRequiredRowLocks(t *testing.T) {
 	queries := authMySQLQueries()
 	for name, fragment := range map[string]string{
 		"password_gate":  "SELECT password_hash, status FROM yk_users",
+		"user_lock":      "FROM yk_users",
 		"session_lock":   "FROM yk_sessions",
 		"challenge_lock": "FROM yk_auth_challenges",
 	} {

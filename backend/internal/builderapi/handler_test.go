@@ -12,9 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"yk-web-generator/backend/internal/authn"
 	"yk-web-generator/backend/internal/builder"
 	"yk-web-generator/backend/internal/builderapp"
 )
+
+const testApplicationActorMarker = "X-Test-Application-Actor-Context"
 
 const testTemplatePackageVersion = "1.0.0"
 
@@ -114,10 +117,11 @@ func newTestHandler(t *testing.T, service Service, permissions ...string) http.H
 	handler, err := NewHandler(Config{
 		Service: service,
 		Authenticate: func(request *http.Request) (builderapp.Actor, bool) {
-			if request.Header.Get("Authorization") != "Bearer valid" {
+			actor, ok := authn.ApplicationActorFromContext(request.Context())
+			if !ok {
 				return builderapp.Actor{}, false
 			}
-			return builderapp.NewActor("actor_api", permissions), true
+			return builderapp.NewActor(actor.UserID, permissions), true
 		},
 		Limits:       builderapp.DefaultLimits(),
 		NewRequestID: func() (string, error) { return "req_generated", nil },
@@ -131,6 +135,10 @@ func newTestHandler(t *testing.T, service Service, permissions ...string) http.H
 func perform(handler http.Handler, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	for key, value := range headers {
+		if key == testApplicationActorMarker {
+			request = withTestApplicationActor(request)
+			continue
+		}
 		request.Header.Set(key, value)
 	}
 	response := httptest.NewRecorder()
@@ -138,11 +146,18 @@ func perform(handler http.Handler, method, path, body string, headers map[string
 	return response
 }
 
-func authorizedHeaders() map[string]string { return map[string]string{"Authorization": "Bearer valid"} }
+func withTestApplicationActor(request *http.Request) *http.Request {
+	actor := authn.NewApplicationActor("actor_api", "session_api", authn.RoleSnapshot{ID: "role_api", Name: "test"}, nil)
+	return request.WithContext(authn.ContextWithApplicationActor(request.Context(), actor))
+}
+
+func authorizedHeaders() map[string]string {
+	return map[string]string{testApplicationActorMarker: "actor_api"}
+}
 
 func TestCommandsRequireAuthorizationIdempotencyKeyIfMatchAndPermissions(t *testing.T) {
 	body := `{"baseRevision":0,"commands":[{"type":"ApplyTheme","themeId":"theme-midnight"}]}`
-	valid := map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "request-1", "If-Match": `"builder-bdoc_api-r0"`}
+	valid := map[string]string{testApplicationActorMarker: "actor_api", "Idempotency-Key": "request-1", "If-Match": `"builder-bdoc_api-r0"`}
 	for _, test := range []struct {
 		name        string
 		permissions []string
@@ -152,8 +167,8 @@ func TestCommandsRequireAuthorizationIdempotencyKeyIfMatchAndPermissions(t *test
 	}{
 		{name: "session", permissions: []string{"builder.edit"}, headers: map[string]string{"Idempotency-Key": "request-1", "If-Match": `"builder-bdoc_api-r0"`}, status: http.StatusUnauthorized, code: "unauthorized"},
 		{name: "permission", permissions: []string{"builder.read"}, headers: valid, status: http.StatusForbidden, code: "forbidden"},
-		{name: "idempotency", permissions: []string{"builder.edit"}, headers: map[string]string{"Authorization": "Bearer valid", "If-Match": `"builder-bdoc_api-r0"`}, status: http.StatusBadRequest, code: "idempotency_key_required"},
-		{name: "if match", permissions: []string{"builder.edit"}, headers: map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "request-1"}, status: http.StatusBadRequest, code: "precondition_required"},
+		{name: "idempotency", permissions: []string{"builder.edit"}, headers: map[string]string{testApplicationActorMarker: "actor_api", "If-Match": `"builder-bdoc_api-r0"`}, status: http.StatusBadRequest, code: "idempotency_key_required"},
+		{name: "if match", permissions: []string{"builder.edit"}, headers: map[string]string{testApplicationActorMarker: "actor_api", "Idempotency-Key": "request-1"}, status: http.StatusBadRequest, code: "precondition_required"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service := newFakeService()
@@ -218,7 +233,7 @@ func TestConflictErrorsMapTo409AndPreconditionTo412(t *testing.T) {
 	service := newFakeService()
 	service.command = builderapp.CommandBatchResult{}
 	service.errByCall["commands"] = builderapp.ErrDocumentConflict
-	headers := map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "request-1", "If-Match": `"builder-bdoc_api-r0"`}
+	headers := map[string]string{testApplicationActorMarker: "actor_api", "Idempotency-Key": "request-1", "If-Match": `"builder-bdoc_api-r0"`}
 	response := perform(newTestHandler(t, service, "builder.edit"), http.MethodPost, "/api/builder/documents/bdoc_api/commands", body, headers)
 	assertError(t, response, http.StatusConflict, "document_revision_conflict")
 
@@ -248,7 +263,7 @@ func TestCompletedIdempotencyReplayPreservesStatusETagAndBody(t *testing.T) {
 	}{Document: document, Revision: 7, PageRevisions: pageRevisions})
 	raw := string(payload)
 	service.command = builderapp.CommandBatchResult{Replay: true, Response: builderapp.ResponseRecord{Outcome: builderapp.ResponseSucceeded, ETag: "builder-bdoc_api-r7", JSON: json.RawMessage(raw)}}
-	headers := map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "request-1", "If-Match": `"builder-bdoc_api-r0"`}
+	headers := map[string]string{testApplicationActorMarker: "actor_api", "Idempotency-Key": "request-1", "If-Match": `"builder-bdoc_api-r0"`}
 	response := perform(newTestHandler(t, service, "builder.edit"), http.MethodPost, "/api/builder/documents/bdoc_api/commands", `{"baseRevision":0,"commands":[{"type":"ApplyTheme","themeId":"theme-midnight"}]}`, headers)
 	if response.Code != http.StatusOK || response.Header().Get("ETag") != `"builder-bdoc_api-r7"` || response.Body.String() != raw {
 		t.Fatalf("status=%d etag=%q body=%q", response.Code, response.Header().Get("ETag"), response.Body.String())
@@ -259,7 +274,7 @@ func TestRejectedIdempotencyReplayPreservesMappedStatusAndBody(t *testing.T) {
 	service := newFakeService()
 	raw := fmt.Sprintf(`{"error":{"code":"command_scope_invalid","message":%q}}`, builderapp.ErrCommandScope.Error())
 	service.command = builderapp.CommandBatchResult{Replay: true, Response: builderapp.ResponseRecord{Outcome: builderapp.ResponseRejected, ErrorCode: "command_scope_invalid", JSON: json.RawMessage(raw)}}
-	headers := map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "request-rejected", "If-Match": `"builder-bdoc_api-r0"`}
+	headers := map[string]string{testApplicationActorMarker: "actor_api", "Idempotency-Key": "request-rejected", "If-Match": `"builder-bdoc_api-r0"`}
 	response := perform(newTestHandler(t, service, "builder.edit"), http.MethodPost, "/api/builder/documents/bdoc_api/commands", `{"baseRevision":0,"commands":[{"type":"ApplyTheme","themeId":"theme-midnight"}]}`, headers)
 	if response.Code != http.StatusUnprocessableEntity || response.Header().Get("ETag") != "" || response.Body.String() != raw {
 		t.Fatalf("status=%d etag=%q body=%q", response.Code, response.Header().Get("ETag"), response.Body.String())
@@ -319,7 +334,7 @@ func TestRequestIDGenerationFailureAndInvalidCanonicalReplayFailClosed(t *testin
 
 	service = newFakeService()
 	service.command = builderapp.CommandBatchResult{Response: builderapp.ResponseRecord{Outcome: builderapp.ResponseRejected, ErrorCode: "validation_failed", JSON: json.RawMessage(`{"error":{"code":"validation_failed","message":"password=secret"}}`)}}
-	headers := map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "bad-replay", "If-Match": `"builder-bdoc_api-r0"`}
+	headers := map[string]string{testApplicationActorMarker: "actor_api", "Idempotency-Key": "bad-replay", "If-Match": `"builder-bdoc_api-r0"`}
 	response = perform(newTestHandler(t, service, "builder.edit"), http.MethodPost, "/api/builder/documents/bdoc_api/commands", `{"baseRevision":0,"commands":[{"type":"ApplyTheme","themeId":"theme-midnight"}]}`, headers)
 	assertError(t, response, http.StatusServiceUnavailable, "internal_error")
 	if strings.Contains(response.Body.String(), "password") || strings.Contains(response.Body.String(), "secret") {
@@ -555,7 +570,7 @@ func TestCloneTemplateRequiresExactlyOneIdempotencyKey(t *testing.T) {
 			service := newFakeService()
 			handler := newTestHandler(t, service, "builder.edit")
 			request := httptest.NewRequest(http.MethodPost, "/api/builder/templates/btpl_api/clone", strings.NewReader(`{"versionNumber":1,"projectName":"Clone"}`))
-			request.Header.Set("Authorization", "Bearer valid")
+			request = withTestApplicationActor(request)
 			for _, value := range test.values {
 				request.Header.Add("Idempotency-Key", value)
 			}
@@ -573,7 +588,7 @@ func TestCloneTemplateExactReplayPreservesStatusBodyAndETag(t *testing.T) {
 	service := newFakeService()
 	handler := newTestHandler(t, service, "builder.edit")
 	call := func() *httptest.ResponseRecorder {
-		return perform(handler, http.MethodPost, "/api/builder/templates/btpl_api/clone", `{"versionNumber":1,"projectName":"Clone","projectDescription":"copy"}`, map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "clone-exact"})
+		return perform(handler, http.MethodPost, "/api/builder/templates/btpl_api/clone", `{"versionNumber":1,"projectName":"Clone","projectDescription":"copy"}`, map[string]string{testApplicationActorMarker: "actor_api", "Idempotency-Key": "clone-exact"})
 	}
 	first, replay := call(), call()
 	if first.Code != replay.Code || first.Body.String() != replay.Body.String() || first.Header().Get("ETag") != replay.Header().Get("ETag") {
@@ -601,7 +616,7 @@ func TestCloneTemplateStableFailurePreservesOriginalRequestIDBodyAndNoETag(t *te
 	service.errByCall["cloneTemplate"] = fmt.Errorf("wrapped clone failure: %w", builderapp.ErrNotFound)
 	handler := newTestHandler(t, service, "builder.edit")
 	call := func(requestID string) *httptest.ResponseRecorder {
-		return perform(handler, http.MethodPost, "/api/builder/templates/btpl_api/clone", `{"versionNumber":1,"projectName":"Clone"}`, map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "clone-failed", "X-Request-ID": requestID})
+		return perform(handler, http.MethodPost, "/api/builder/templates/btpl_api/clone", `{"versionNumber":1,"projectName":"Clone"}`, map[string]string{testApplicationActorMarker: "actor_api", "Idempotency-Key": "clone-failed", "X-Request-ID": requestID})
 	}
 	first, replay := call("req_original"), call("req_retry")
 	if first.Code != http.StatusNotFound || replay.Code != first.Code || first.Body.String() != string(body) || replay.Body.String() != first.Body.String() || first.Header().Get("ETag") != "" || replay.Header().Get("ETag") != "" {
@@ -628,7 +643,7 @@ func TestCloneTemplateFailureResponseCodeMustMatchReturnedError(t *testing.T) {
 			service.clone = builderapp.CloneTemplateResult{Response: builderapp.ResponseRecord{Outcome: builderapp.ResponseRejected, ErrorCode: test.responseCode, JSON: body}}
 			service.errByCall["cloneTemplate"] = test.returnedErr
 			handler := newTestHandler(t, service, "builder.edit")
-			response := perform(handler, http.MethodPost, "/api/builder/templates/btpl_api/clone", `{"versionNumber":1,"projectName":"Clone"}`, map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "clone-mismatch", "X-Request-ID": "req_mismatch"})
+			response := perform(handler, http.MethodPost, "/api/builder/templates/btpl_api/clone", `{"versionNumber":1,"projectName":"Clone"}`, map[string]string{testApplicationActorMarker: "actor_api", "Idempotency-Key": "clone-mismatch", "X-Request-ID": "req_mismatch"})
 			assertError(t, response, http.StatusServiceUnavailable, "internal_error")
 			if response.Body.String() == string(body) {
 				t.Fatalf("mismatched clone failure was raw-written: %s", response.Body.String())

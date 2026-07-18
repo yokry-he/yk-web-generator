@@ -244,6 +244,130 @@ func (s *Service) Authenticate(ctx context.Context, sessionToken string) (Issued
 	return issued, nil
 }
 
+// AuthorizeApplicationRequest validates one ordinary application request under
+// the session row lock. Unlike Authenticate (the explicit session-restore
+// endpoint), it never rotates session or CSRF credentials.
+func (s *Service) AuthorizeApplicationRequest(ctx context.Context, sessionToken, csrfToken string, mutation bool) (AuthorizedApplicationRequest, error) {
+	if sessionToken == "" {
+		return AuthorizedApplicationRequest{}, ErrUnauthorized
+	}
+	now := s.clock.Now()
+	tokenHash := DigestSecret(sessionToken)
+	snapshot, err := s.repository.FindSessionByTokenHash(ctx, tokenHash)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnauthorized) {
+			return AuthorizedApplicationRequest{}, ErrUnauthorized
+		}
+		return AuthorizedApplicationRequest{}, fmt.Errorf("look up application session: %w", err)
+	}
+	if snapshot.UserID == "" {
+		return AuthorizedApplicationRequest{}, ErrUnauthorized
+	}
+	var authorized AuthorizedApplicationRequest
+	err = s.repository.WithinTransaction(ctx, func(store RepositoryStore) error {
+		// Account status transitions lock user before sessions. Use the same order
+		// here to make disable win safely without a user/session lock inversion.
+		user, err := store.FindUserForUpdate(ctx, snapshot.UserID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnauthorized) {
+				return ErrUnauthorized
+			}
+			return err
+		}
+		if user.ID != snapshot.UserID || user.Status != UserStatusActive {
+			return ErrUnauthorized
+		}
+		locked, err := store.FindSessionForUpdate(ctx, tokenHash)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnauthorized) {
+				return ErrUnauthorized
+			}
+			return err
+		}
+		if locked.UserID != user.ID || !s.sessionActive(locked, now) || subtle.ConstantTimeCompare([]byte(tokenHash), []byte(locked.TokenHash)) != 1 {
+			return ErrUnauthorized
+		}
+		if mutation {
+			candidate := DigestSecret(csrfToken)
+			if csrfToken == "" || subtle.ConstantTimeCompare([]byte(candidate), []byte(locked.CSRFHash)) != 1 {
+				return ErrCSRFRejected
+			}
+		}
+		role, permissions, err := store.RoleForUser(ctx, locked.UserID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnauthorized) {
+				return ErrUnauthorized
+			}
+			return err
+		}
+		locked.LastActivityAt = now
+		locked.ExpiresAt = minTime(now.Add(s.policy.IdleTTL), locked.AbsoluteExpiresAt)
+		if err := store.UpdateSession(ctx, locked); err != nil {
+			return err
+		}
+		authorized = AuthorizedApplicationRequest{Actor: NewApplicationActor(user.ID, locked.ID, role, permissions), ExpiresAt: locked.ExpiresAt}
+		return nil
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrUnauthorized):
+			return AuthorizedApplicationRequest{}, ErrUnauthorized
+		case errors.Is(err, ErrCSRFRejected):
+			return AuthorizedApplicationRequest{}, ErrCSRFRejected
+		default:
+			return AuthorizedApplicationRequest{}, fmt.Errorf("authorize application request: %w", err)
+		}
+	}
+	return authorized, nil
+}
+
+// ExchangeLegacySession turns an already-validated migration principal into a
+// persistent Cookie session. The caller supplies only the legacy user ID; the
+// current user status, role and permissions are re-read under the database lock
+// so legacy role claims can never grant application access.
+func (s *Service) ExchangeLegacySession(ctx context.Context, userID string) (IssuedSession, error) {
+	if userID == "" {
+		return IssuedSession{}, ErrUnauthorized
+	}
+	now := s.clock.Now()
+	issued, persisted, err := s.newSession(ctx, userID, "", now, time.Time{})
+	if err != nil {
+		return IssuedSession{}, fmt.Errorf("prepare exchanged session: %w", err)
+	}
+	var user User
+	var role RoleSnapshot
+	var permissions []PermissionSnapshot
+	err = s.repository.WithinTransaction(ctx, func(store RepositoryStore) error {
+		var err error
+		user, err = store.FindUserForUpdate(ctx, userID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnauthorized) {
+				return ErrUnauthorized
+			}
+			return err
+		}
+		if user.ID != userID || user.Status != UserStatusActive {
+			return ErrUnauthorized
+		}
+		role, permissions, err = store.RoleForUser(ctx, userID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnauthorized) {
+				return ErrUnauthorized
+			}
+			return err
+		}
+		return store.CreateSession(ctx, persisted)
+	})
+	if err != nil {
+		if errors.Is(err, ErrUnauthorized) {
+			return IssuedSession{}, ErrUnauthorized
+		}
+		return IssuedSession{}, fmt.Errorf("exchange legacy session: %w", err)
+	}
+	issued.Session.User, issued.Session.Role, issued.Session.Permissions = user, role, permissions
+	return issued, nil
+}
+
 func (s *Service) Logout(ctx context.Context, sessionToken, csrfToken string) error {
 	if sessionToken == "" || csrfToken == "" {
 		return ErrCSRFRejected

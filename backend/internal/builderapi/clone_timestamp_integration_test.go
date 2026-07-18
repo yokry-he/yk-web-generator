@@ -37,7 +37,7 @@ func TestCloneTemplateRealNanosecondClockCommitsAndReturnsExactReplay(t *testing
 	}
 	handler := newTestHandler(t, service, "builder.edit")
 	call := func() responseSnapshot {
-		response := perform(handler, http.MethodPost, "/api/builder/templates/btpl_api_clock/clone", `{"versionNumber":1,"projectName":"Clock clone"}`, map[string]string{"Authorization": "Bearer valid", "Idempotency-Key": "clone-clock"})
+		response := perform(handler, http.MethodPost, "/api/builder/templates/btpl_api_clock/clone", `{"versionNumber":1,"projectName":"Clock clone"}`, map[string]string{testApplicationActorMarker: "actor_api", "Idempotency-Key": "clone-clock"})
 		return responseSnapshot{status: response.Code, body: response.Body.String(), etag: response.Header().Get("ETag")}
 	}
 

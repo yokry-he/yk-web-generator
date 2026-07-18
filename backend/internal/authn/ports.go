@@ -35,6 +35,10 @@ type RepositoryReader interface {
 // to the domain package.
 type RepositoryStore interface {
 	RepositoryReader
+	// FindUserForUpdate revalidates a user under the transaction lock before a
+	// credential from a different authentication system can become a Cookie
+	// session. Adapters must use SELECT ... FOR UPDATE or an equivalent lock.
+	FindUserForUpdate(context.Context, string) (User, error)
 	CreateUser(context.Context, User) error
 	CreateIdentity(context.Context, Identity) error
 	// PasswordCredentialIsCurrentForUpdate is the mandatory gate for both ordinary

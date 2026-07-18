@@ -83,6 +83,8 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - `AUTH_ALLOW_INSECURE_LOOPBACK`：默认不启用，认证 Cookie 始终设置 `Secure`；仅本机 HTTP 开发且请求主机明确为 `localhost` 或 loopback IP 时可设为 `true`。生产环境禁止启用。
 - `AUTH_PUBLIC_ORIGIN`：反向代理部署时显式配置浏览器可见的绝对 `http/https` origin（不得含路径、查询、用户信息）；直连部署可留空并使用实际 TLS 与 Host。
 - `AUTH_TRUSTED_PROXY_CIDRS`：以逗号分隔、允许提供 `X-Forwarded-For` 的反向代理网段（例如 `10.20.0.0/16,2001:db8:1234::/48`）。仅当直连对端位于受信网段时才解析转发链，并从右向左选择首个不受信地址；直连部署留空，生产环境不得配置全网段。
+- `AUTH_LEGACY_EXCHANGE_ENABLED`：默认 `false`。仅在旧 Bearer 会话迁移窗口中临时设为 `true`；可立即改回 `false` 紧急关闭交换入口。
+- `AUTH_LEGACY_EXCHANGE_DEADLINE`：交换开启时必填的 RFC3339 截止时间。超过该时间后 `POST /api/auth/exchange` 返回 410；完成迁移后应同时清空截止时间并关闭开关。
 - `ALLOW_PRIVATE_DB_MIGRATION`：只有设置为 `true` 时，`POST /api/private-deployment/migrate` 才会执行数据库迁移。
 - `PREVIEW_WORKSPACE_DIR`、`PREVIEW_BASE_URL`、`PREVIEW_TTL_MINUTES`、`PREVIEW_BIND_HOST`、`PREVIEW_PYTHON_PATH`：预览 worker 配置。
 - `DEPLOYMENT_WORKSPACE_DIR`、`DEPLOYMENT_BIND_HOST`、`DEPLOYMENT_PYTHON_PATH`：部署 worker 配置。
@@ -90,7 +92,8 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 ## 关键 API 分组
 
 - 健康检查：`GET /api/health`
-- 平台登录：持久化 Cookie 会话使用 `GET /api/auth/config`、`POST /api/auth/password`（兼容别名为 `/api/login`）、`GET /api/auth/session` 和 `POST /api/auth/logout`；迁移期的 `/api/auth/login` 与 `/api/auth/me` 仍是旧版 Bearer 路由。Cookie 会话令牌只通过 HttpOnly Cookie 传输，登出需 `X-CSRF-Token`，并要求同源 `Origin`（优先）或 `Referer`。
+- 平台登录：持久化 Cookie 会话使用 `GET /api/auth/config`、`POST /api/auth/password`（兼容别名为 `/api/login`）、`GET /api/auth/session` 和 `POST /api/auth/logout`。旧 `/api/auth/login`、`/api/auth/me` 不再签发或接受 Bearer；迁移窗口内只允许旧 Bearer 调用一次性 `POST /api/auth/exchange` 换取 HttpOnly Cookie。Cookie 状态变更必须携带 `X-CSRF-Token`，并通过 `AUTH_PUBLIC_ORIGIN` 或当前 Host 的同源校验。
+- 默认鉴权：除健康检查、认证 bootstrap、已声明的 OAuth/OTP 路由及公开品牌资产外，所有 API 和未知路径均先验证 Cookie。Bearer 出现在任何非 exchange 路由都会被拒绝；业务 handler 只从 typed request context 读取 actor。
 - 平台治理：`GET /api/users`、`GET /api/roles`、`GET /api/audit-events`
 - 模板目录：`GET /api/template-families`、`GET /api/templates`、`GET /api/templates/{id}/versions`
 - 私有化资产：`GET /api/private-deployment/schema`、`POST /api/private-deployment/migrate`
@@ -174,7 +177,9 @@ existing official 的 package、kind、空 owner、slug、name、description 和
 ```bash
 ALLOW_PRIVATE_DB_MIGRATION=true ./scripts/dev-backend-docker-mysql.sh
 curl -X POST http://localhost:8090/api/private-deployment/migrate \
-  -H "Authorization: Bearer <platform-session-token>"
+  --cookie "yk_session=<session-cookie>" \
+  -H "Origin: http://localhost:8090" \
+  -H "X-CSRF-Token: <csrf-token>"
 ```
 
 调用会话必须具备 `settings.manage`。每个版本的 DDL 完成后，runner 会按生成器中的受版本控制

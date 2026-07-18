@@ -256,7 +256,13 @@ func runServer(ctx context.Context, logger *slog.Logger, getenv func(string) str
 	server := &http.Server{Addr: ":" + config.port, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	logger.Info("api server listening", "addr", server.Addr)
 	listenResult := make(chan error, 1)
-	go func() { listenResult <- dependencies.listen(server) }()
+	go func() {
+		var listenErr error
+		// Always notify the coordinator, even when a test listener terminates its
+		// goroutine with runtime.Goexit (for example through testing.FailNow).
+		defer func() { listenResult <- listenErr }()
+		listenErr = dependencies.listen(server)
+	}()
 
 	select {
 	case err := <-listenResult:
@@ -331,10 +337,24 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 	if err != nil {
 		return closeOnError(err)
 	}
+	legacyExchangeEnabled, legacyExchangeDeadline, err := legacyExchangeConfigFromEnv(os.Getenv)
+	if err != nil {
+		return closeOnError(err)
+	}
 	authHandler, err := NewAuthHTTP(authService, AuthHTTPConfig{
-		AllowInsecureLoopback: strings.EqualFold(strings.TrimSpace(os.Getenv("AUTH_ALLOW_INSECURE_LOOPBACK")), "true"),
-		PublicOrigin:          strings.TrimSpace(os.Getenv("AUTH_PUBLIC_ORIGIN")),
-		TrustedProxyCIDRs:     strings.TrimSpace(os.Getenv("AUTH_TRUSTED_PROXY_CIDRS")),
+		AllowInsecureLoopback:  strings.EqualFold(strings.TrimSpace(os.Getenv("AUTH_ALLOW_INSECURE_LOOPBACK")), "true"),
+		PublicOrigin:           strings.TrimSpace(os.Getenv("AUTH_PUBLIC_ORIGIN")),
+		TrustedProxyCIDRs:      strings.TrimSpace(os.Getenv("AUTH_TRUSTED_PROXY_CIDRS")),
+		LegacyExchangeEnabled:  legacyExchangeEnabled,
+		LegacyExchangeDeadline: legacyExchangeDeadline,
+		LegacyAuthenticate: func(token string) (string, bool) {
+			session, ok := currentPlatformService().Authenticate(token)
+			if !ok {
+				return "", false
+			}
+			return session.User.ID, true
+		},
+		LegacyRevoke: func(token string) bool { return currentPlatformService().Logout(token) },
 	})
 	if err != nil {
 		return closeOnError(err)
@@ -351,15 +371,11 @@ func newBuilderHTTPHandler(service builderapi.Service, authenticate builderapi.A
 }
 
 func authenticateBuilderRequest(request *http.Request) (builderapp.Actor, bool) {
-	session, ok := currentPlatformService().Authenticate(bearerToken(request))
+	actor, ok := authn.ApplicationActorFromContext(request.Context())
 	if !ok {
 		return builderapp.Actor{}, false
 	}
-	permissions := make([]string, 0, len(session.Permissions))
-	for _, permission := range session.Permissions {
-		permissions = append(permissions, permission.Code)
-	}
-	return builderapp.NewActor(session.User.ID, permissions), true
+	return builderapp.NewActor(actor.UserID, actor.PermissionCodes()), true
 }
 
 type systemClock struct{}
@@ -408,35 +424,35 @@ func disabledBuilderHandler() http.Handler {
 func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, persistentAuth ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/api/builder/", builderHandler)
+	authConfig := applicationSessionConfig{CookieName: authSessionCookieName}
 
 	mux.HandleFunc("GET /api/health", handleHealth)
 	if len(persistentAuth) > 0 && persistentAuth[0] != nil {
 		cookieAuth := persistentAuth[0]
+		if source, ok := cookieAuth.(interface {
+			applicationSessionConfig() applicationSessionConfig
+		}); ok {
+			authConfig = source.applicationSessionConfig()
+		}
 		mux.Handle("GET /api/auth/config", cookieAuth)
 		mux.Handle("POST /api/auth/password", cookieAuth)
 		mux.Handle("POST /api/login", cookieAuth)
 		mux.Handle("GET /api/auth/session", cookieAuth)
-		mux.HandleFunc("POST /api/auth/login", handleAuthLogin)
-		mux.HandleFunc("GET /api/auth/me", handleAuthMe)
-		mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
-			hasBearer := bearerToken(r) != ""
-			cookie, cookieErr := r.Cookie(authSessionCookieName)
-			hasCookie := cookieErr == nil && cookie.Value != ""
-			if hasBearer && hasCookie {
-				writeError(w, http.StatusBadRequest, "mixed_authentication_credentials", "Use either the legacy Bearer session or the Cookie session, not both.")
-				return
-			}
-			if hasBearer {
-				handleAuthLogout(w, r)
-				return
-			}
-			cookieAuth.ServeHTTP(w, r)
-		})
+		mux.Handle("POST /api/auth/logout", cookieAuth)
+		mux.Handle("POST /api/auth/exchange", cookieAuth)
+		mux.HandleFunc("POST /api/auth/login", legacyBearerDisabled)
+		mux.HandleFunc("GET /api/auth/me", legacyBearerDisabled)
 	} else {
-		// 未启用 MySQL 时保留现有内存认证，便于迁移期间本地开发。
-		mux.HandleFunc("POST /api/auth/login", handleAuthLogin)
-		mux.HandleFunc("GET /api/auth/me", handleAuthMe)
-		mux.HandleFunc("POST /api/auth/logout", handleAuthLogout)
+		// Persistence-disabled mode keeps bootstrap endpoints reachable but never
+		// falls back to issuing or accepting a legacy Bearer session.
+		mux.HandleFunc("GET /api/auth/config", authenticationUnavailable)
+		mux.HandleFunc("POST /api/auth/password", authenticationUnavailable)
+		mux.HandleFunc("POST /api/login", authenticationUnavailable)
+		mux.HandleFunc("GET /api/auth/session", authenticationUnavailable)
+		mux.HandleFunc("POST /api/auth/logout", authenticationUnavailable)
+		mux.HandleFunc("POST /api/auth/exchange", authenticationUnavailable)
+		mux.HandleFunc("POST /api/auth/login", legacyBearerDisabled)
+		mux.HandleFunc("GET /api/auth/me", legacyBearerDisabled)
 	}
 	mux.HandleFunc("GET /api/users", handleUsers)
 	mux.HandleFunc("GET /api/roles", handleRoles)
@@ -474,7 +490,16 @@ func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, pers
 	mux.HandleFunc("POST /api/projects/package", handlePackage)
 	mux.HandleFunc("POST /api/projects/write", handleWriteProject)
 
-	return requestLog(logger, cors(mux))
+	protected := requireApplicationSession(mux, authConfig)
+	return requestLog(logger, cors(protected))
+}
+
+func authenticationUnavailable(w http.ResponseWriter, _ *http.Request) {
+	writeError(w, http.StatusServiceUnavailable, "authentication_unavailable", "Authentication persistence is not configured.")
+}
+
+func legacyBearerDisabled(w http.ResponseWriter, _ *http.Request) {
+	writeError(w, http.StatusGone, "legacy_bearer_disabled", "Legacy Bearer authentication is disabled.")
 }
 
 func handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -1101,49 +1126,6 @@ func previewPythonPath() string {
 	return "python3"
 }
 
-func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
-	var req platform.LoginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", "Request body must be valid JSON.")
-		return
-	}
-
-	// 登录失败统一返回 invalid_credentials，避免泄露邮箱是否存在、账号是否禁用。
-	// 具体失败原因只进入平台审计，不暴露给调用方。
-	session, err := currentPlatformService().Login(req)
-	if errors.Is(err, platform.ErrInvalidCredentials) {
-		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Email or password is incorrect.")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "login_failed", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, session)
-}
-
-func handleAuthMe(w http.ResponseWriter, r *http.Request) {
-	// /api/auth/me 是前端恢复登录态的入口。
-	// 当前实现读取 Bearer token；目标生产方案会改为读取 HttpOnly Cookie。
-	session, ok := requirePlatformSession(w, r)
-	if !ok {
-		return
-	}
-	writeJSON(w, http.StatusOK, session)
-}
-
-func handleAuthLogout(w http.ResponseWriter, r *http.Request) {
-	// 登出接口要求调用方带上当前会话令牌。服务端会删除会话，
-	// 前端无论服务端令牌是否已经失效，都应清理本地登录状态。
-	token := bearerToken(r)
-	if token == "" {
-		writeError(w, http.StatusUnauthorized, "missing_token", "Bearer token is required.")
-		return
-	}
-	currentPlatformService().Logout(token)
-	writeJSON(w, http.StatusOK, map[string]string{"status": "signed_out"})
-}
-
 func handleUsers(w http.ResponseWriter, r *http.Request) {
 	// 用户列表包含账号状态和角色归属，只允许具备 users.manage 的平台管理员查看。
 	if _, ok := requirePlatformSession(w, r, "users.manage"); !ok {
@@ -1193,24 +1175,24 @@ func setPlatformServiceForTest(service *platform.Service) func() {
 	}
 }
 
-func requirePlatformSession(w http.ResponseWriter, r *http.Request, permissionCodes ...string) (platform.Session, bool) {
-	session, ok := currentPlatformService().Authenticate(bearerToken(r))
+func requirePlatformSession(w http.ResponseWriter, r *http.Request, permissionCodes ...string) (authn.ApplicationActor, bool) {
+	actor, ok := authn.ApplicationActorFromContext(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Valid Bearer token is required.")
-		return platform.Session{}, false
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication is required.")
+		return authn.ApplicationActor{}, false
 	}
 	// 权限检查全部放在后端执行。前端的导航隐藏只能改善体验，不能替代这里的强制授权。
 	for _, code := range permissionCodes {
-		if !session.HasPermission(code) {
+		if !actor.HasPermission(code) {
 			writeError(w, http.StatusForbidden, "permission_denied", "Required permission: "+code)
-			return platform.Session{}, false
+			return authn.ApplicationActor{}, false
 		}
 	}
-	return session, true
+	return actor, true
 }
 
-func optionalPlatformSession(r *http.Request) (platform.Session, bool) {
-	return currentPlatformService().Authenticate(bearerToken(r))
+func optionalPlatformSession(r *http.Request) (authn.ApplicationActor, bool) {
+	return authn.ApplicationActorFromContext(r.Context())
 }
 
 func recordRequestAudit(r *http.Request, action string, resourceType string, resourceID string, outcome string, detail map[string]string) {
@@ -1220,7 +1202,7 @@ func recordRequestAudit(r *http.Request, action string, resourceType string, res
 	if !ok {
 		return
 	}
-	currentPlatformService().RecordAudit(session.User, action, resourceType, resourceID, outcome, detail)
+	currentPlatformService().RecordActorAuditAt(session.UserID, action, resourceType, resourceID, outcome, detail, time.Now().UTC())
 }
 
 func bearerToken(r *http.Request) string {

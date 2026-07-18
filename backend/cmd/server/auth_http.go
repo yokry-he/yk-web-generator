@@ -32,14 +32,18 @@ type authService interface {
 }
 
 type AuthHTTPConfig struct {
-	CookieName            string
-	CookieMaxAge          time.Duration
-	AllowInsecureLoopback bool
-	PublicOrigin          string
-	LoginIPCapacity       int
-	LoginIPWindow         time.Duration
-	Now                   func() time.Time
-	TrustedProxyCIDRs     string
+	CookieName             string
+	CookieMaxAge           time.Duration
+	AllowInsecureLoopback  bool
+	PublicOrigin           string
+	LoginIPCapacity        int
+	LoginIPWindow          time.Duration
+	Now                    func() time.Time
+	TrustedProxyCIDRs      string
+	LegacyExchangeEnabled  bool
+	LegacyExchangeDeadline time.Time
+	LegacyAuthenticate     func(string) (string, bool)
+	LegacyRevoke           func(string) bool
 }
 
 type AuthHTTP struct {
@@ -48,6 +52,36 @@ type AuthHTTP struct {
 	publicOrigin   string
 	ipLimiter      *httpAttemptLimiter
 	trustedProxies []netip.Prefix
+}
+
+func legacyExchangeConfigFromEnv(getenv func(string) string) (bool, time.Time, error) {
+	if getenv == nil {
+		return false, time.Time{}, errors.New("legacy exchange environment reader is not configured")
+	}
+	switch strings.ToLower(strings.TrimSpace(getenv("AUTH_LEGACY_EXCHANGE_ENABLED"))) {
+	case "", "false":
+		return false, time.Time{}, nil
+	case "true":
+		deadline, err := time.Parse(time.RFC3339, strings.TrimSpace(getenv("AUTH_LEGACY_EXCHANGE_DEADLINE")))
+		if err != nil || deadline.IsZero() {
+			return false, time.Time{}, errors.New("AUTH_LEGACY_EXCHANGE_DEADLINE must be RFC3339 when legacy exchange is enabled")
+		}
+		return true, deadline, nil
+	default:
+		return false, time.Time{}, errors.New("AUTH_LEGACY_EXCHANGE_ENABLED must be true or false")
+	}
+}
+
+func (h *AuthHTTP) AuthorizeApplicationRequest(ctx context.Context, token, csrf string, mutation bool) (authn.AuthorizedApplicationRequest, error) {
+	authorizer, ok := h.service.(applicationRequestAuthorizer)
+	if !ok {
+		return authn.AuthorizedApplicationRequest{}, authn.ErrPersistence
+	}
+	return authorizer.AuthorizeApplicationRequest(ctx, token, csrf, mutation)
+}
+
+func (h *AuthHTTP) applicationSessionConfig() applicationSessionConfig {
+	return applicationSessionConfig{Authorizer: h, CookieName: h.config.CookieName, SameOrigin: h.strictSameOrigin}
 }
 
 func NewAuthHTTP(service authService, config AuthHTTPConfig) (*AuthHTTP, error) {
@@ -85,6 +119,9 @@ func NewAuthHTTP(service authService, config AuthHTTPConfig) (*AuthHTTP, error) 
 	if config.Now == nil {
 		config.Now = time.Now
 	}
+	if config.LegacyExchangeEnabled && (config.LegacyExchangeDeadline.IsZero() || config.LegacyAuthenticate == nil || config.LegacyRevoke == nil) {
+		return nil, errors.New("legacy exchange requires a deadline and legacy session callbacks")
+	}
 	return &AuthHTTP{service: service, config: config, publicOrigin: publicOrigin, ipLimiter: newHTTPAttemptLimiter(config.LoginIPCapacity, config.LoginIPWindow, config.Now), trustedProxies: trustedProxies}, nil
 }
 
@@ -98,9 +135,65 @@ func (h *AuthHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Session(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/auth/logout":
 		h.Logout(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/auth/exchange":
+		h.Exchange(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "not_found", "Authentication endpoint was not found.")
 	}
+}
+
+type legacySessionExchanger interface {
+	ExchangeLegacySession(context.Context, string) (authn.IssuedSession, error)
+}
+
+func (h *AuthHTTP) Exchange(w http.ResponseWriter, r *http.Request) {
+	if !h.strictSameOrigin(r) {
+		writeError(w, http.StatusForbidden, "csrf_rejected", "Request authenticity could not be verified.")
+		return
+	}
+	if !h.config.LegacyExchangeEnabled || !h.config.Now().Before(h.config.LegacyExchangeDeadline) {
+		writeError(w, http.StatusGone, "legacy_exchange_disabled", "The legacy session exchange window is closed.")
+		return
+	}
+	if len(r.CookiesNamed(h.config.CookieName)) != 0 || len(r.Header.Values("Authorization")) != 1 {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "A valid legacy session is required.")
+		return
+	}
+	legacyToken := bearerToken(r)
+	if legacyToken == "" {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "A valid legacy session is required.")
+		return
+	}
+	userID, ok := h.config.LegacyAuthenticate(legacyToken)
+	if !ok || userID == "" {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "A valid legacy session is required.")
+		return
+	}
+	exchanger, ok := h.service.(legacySessionExchanger)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "authentication_failed", "Authentication could not be completed.")
+		return
+	}
+	issued, err := exchanger.ExchangeLegacySession(r.Context(), userID)
+	if err != nil {
+		if errors.Is(err, authn.ErrUnauthorized) || errors.Is(err, authn.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "A valid legacy session is required.")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "authentication_failed", "Authentication could not be completed.")
+		return
+	}
+	// Revocation happens only after the persistent transaction succeeds. The
+	// legacy service owns atomic one-time validation; a second exchange fails.
+	if !h.config.LegacyRevoke(legacyToken) {
+		// Cross-store exchange cannot be one database transaction. Compensate the
+		// just-created Cookie session when the legacy owner cannot revoke its token.
+		_ = h.service.Logout(r.Context(), issued.SessionToken, issued.Session.CSRFToken)
+		writeError(w, http.StatusInternalServerError, "authentication_failed", "Authentication could not be completed.")
+		return
+	}
+	h.setSessionCookie(w, r, issued.SessionToken, issued.Session.ExpiresAt)
+	writeJSON(w, http.StatusOK, issued.Session)
 }
 
 func (h *AuthHTTP) Config(w http.ResponseWriter, _ *http.Request) {
@@ -114,7 +207,7 @@ type passwordLoginRequest struct {
 }
 
 func (h *AuthHTTP) Password(w http.ResponseWriter, r *http.Request) {
-	if !h.sameOrigin(r) {
+	if !h.strictSameOrigin(r) {
 		writeError(w, http.StatusForbidden, "csrf_rejected", "Request authenticity could not be verified.")
 		return
 	}
@@ -193,7 +286,7 @@ func (h *AuthHTTP) Session(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHTTP) Logout(w http.ResponseWriter, r *http.Request) {
-	if !h.sameOrigin(r) {
+	if !h.strictSameOrigin(r) {
 		writeError(w, http.StatusForbidden, "csrf_rejected", "Request authenticity could not be verified.")
 		return
 	}
@@ -333,6 +426,10 @@ func (h *AuthHTTP) sameOrigin(r *http.Request) bool {
 	}
 	requestOrigin, ok := canonicalAuthOrigin(scheme+"://"+authority, false)
 	return ok && sourceOrigin == requestOrigin
+}
+
+func (h *AuthHTTP) strictSameOrigin(r *http.Request) bool {
+	return len(r.Header.Values("Origin")) == 1 && h.sameOrigin(r)
 }
 
 func canonicalAuthOrigin(raw string, allowPath bool) (string, bool) {

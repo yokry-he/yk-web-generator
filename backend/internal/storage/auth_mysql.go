@@ -218,6 +218,7 @@ type mysqlAuthReader struct{ queryer authSQLQueryer }
 
 var authQueries = map[string]string{
 	"find_user_id":               `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE id = ?`,
+	"user_lock":                  `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE id = ? FOR UPDATE`,
 	"find_user_email":            `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE normalized_email = ?`,
 	"find_user_email_legacy":     `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE normalized_email IS NULL AND LOWER(email) COLLATE utf8mb4_0900_ai_ci = LOWER(?) COLLATE utf8mb4_0900_ai_ci LIMIT 2`,
 	"find_user_phone":            `SELECT id, display_name, status, created_at, updated_at FROM yk_users WHERE normalized_phone = ?`,
@@ -559,6 +560,9 @@ func (s *mysqlAuthStore) ReplacePasswordHash(ctx context.Context, userID, replac
 func (s *mysqlAuthStore) CreateSession(ctx context.Context, session authn.Session) error {
 	_, err := s.queryer.ExecContext(ctx, authQueries["create_session"], session.ID, session.UserID, session.TokenHash, session.CSRFHash, "active", session.ExpiresAt, session.AbsoluteExpiresAt, session.LastActivityAt, session.CreatedAt, nullString(session.RotatedFromID), session.RotatedAt, session.RevokedAt, nullString(session.RevocationReason), nullString(session.ClientIPHash), nullString(session.DeviceIDHash), nullString(session.UserAgentSummary))
 	return authExecError("create session", err)
+}
+func (s *mysqlAuthStore) FindUserForUpdate(ctx context.Context, id string) (authn.User, error) {
+	return scanAuthUser(s.queryer.QueryRowContext(ctx, authQueries["user_lock"], id))
 }
 func (s *mysqlAuthStore) FindSessionForUpdate(ctx context.Context, hash string) (authn.Session, error) {
 	return scanAuthSession(s.queryer.QueryRowContext(ctx, authQueries["session_lock"], hash))
