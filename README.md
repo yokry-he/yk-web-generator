@@ -235,6 +235,17 @@ During the time-limited migration window, startup reads the legacy `yk-platform-
 `/login` is a standalone responsive page and never renders the application shell. Password sign-in posts to `POST /api/login`; configured email/SMS channels use `POST /api/auth/otp/request` and `POST /api/auth/otp/verify`, while disabled channels remain visible with an administrator-setup state. Both flows clear secret state immediately after constructing the request and use abortable bounded attempts so unmounts, timeouts, and newer sessions reject late responses. A successful first OTP verification creates a Basic Creator account and accepts the returned Cookie-session snapshot before returning only to a validated internal path. Empty fields and stable server errors receive localized summaries, associations, countdown status, and focus handling. Google/GitHub remain fail-closed until their backend adapters are delivered. The standalone Naive UI language selector persists only the validated `zh-CN`, `en`, or `ja` identifier and synchronizes the document language. The three built-in ImageGen visuals can be switched immediately on the page and always retain a CSS gradient fallback. Their responsive derivatives, provenance, metadata policy, verification command, and future branding-management boundary are documented in [Login brand asset runbook](docs/auth-login-brand-assets.md).
 
 ```bash
+# 一键启动完整开发栈（推荐）：Docker MySQL + 迁移 + 管理员引导 + API + 前端
+npm run dev
+
+# 停止
+npm run stop          # 或 ./scripts/stop.sh
+```
+
+`npm run dev` 执行 `scripts/dev-docker.sh`：自动拉起 Docker Compose 中的 MySQL、应用迁移到 005、调用 `go run ./backend/cmd/seed-admin` 幂等引导平台管理员，然后同时启动 API（:8090）与前端（:5173，附加参数透传给 Vite）。首次从 `deployments/private.env.example` 生成 `deployments/private.env` 时，脚本会自动把示例里的弱口令替换为随机强密码；登录账号与密码见该文件的 `PLATFORM_ADMIN_EMAIL` / `PLATFORM_ADMIN_PASSWORD`。
+
+```bash
+# 或者分开手动启动
 # API
 cd backend
 go run ./cmd/server
@@ -246,6 +257,20 @@ npm run dev
 ```
 
 The frontend dev server proxies `/api` to `http://localhost:8090`.
+
+### 管理员引导（seed-admin）
+
+phase-3 的认证体系不提供注册端点（常规账号由 OTP 验证流程创建）。首次需要密码管理员时：
+
+```bash
+export MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_DATABASE=yk_web_generator \
+       MYSQL_USER=yk_admin MYSQL_PASSWORD=... \
+       PLATFORM_ADMIN_EMAIL=admin@example.local \
+       PLATFORM_ADMIN_PASSWORD='<至少 12 位的强密码>'
+go run ./backend/cmd/seed-admin
+```
+
+该工具幂等：重复执行会重置密码哈希、恢复 `platform-admin` 角色与 active 状态；执行前会同步内置 RBAC 角色/权限（`yk_roles` / `yk_permissions`），要求迁移 005 已应用。它永远不会在输出中打印密码。
 
 ### Backend + MySQL for Local Development
 

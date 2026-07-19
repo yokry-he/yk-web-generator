@@ -17,6 +17,7 @@ bin/
 .worktrees/
 docs/superpowers/
 previews/
+deployment-runs/
 template-examples/
 deployments/private.env
 div

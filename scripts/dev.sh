@@ -30,9 +30,11 @@ ensure_frontend_deps
 cleanup() {
   local exit_code=$?
   if [[ -n "${API_PID:-}" ]] && kill -0 "${API_PID}" >/dev/null 2>&1; then
+    pkill -P "${API_PID}" >/dev/null 2>&1 || true
     kill "${API_PID}" >/dev/null 2>&1 || true
   fi
   if [[ -n "${FRONTEND_PID:-}" ]] && kill -0 "${FRONTEND_PID}" >/dev/null 2>&1; then
+    pkill -P "${FRONTEND_PID}" >/dev/null 2>&1 || true
     kill "${FRONTEND_PID}" >/dev/null 2>&1 || true
   fi
   rm -f "${PID_FILE}"

@@ -67,6 +67,9 @@ stop_dev_processes() {
     local pid="${label_pid##*:}"
     if [[ -n "${pid}" ]] && kill -0 "${pid}" >/dev/null 2>&1; then
       echo "停止 ${label} (PID ${pid})..."
+      # go run / npm 会把真正的工作进程派生为子进程，只杀包装进程会遗留
+      # 编译产物或 Vite 占用端口；先杀子进程树再杀包装进程。
+      pkill -P "${pid}" >/dev/null 2>&1 || true
       kill "${pid}" >/dev/null 2>&1 || true
     fi
   done

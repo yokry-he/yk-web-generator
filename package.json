@@ -1,0 +1,13 @@
+{
+  "name": "yk-web-generator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Full-stack workbench for template-driven frontend project generation",
+  "scripts": {
+    "dev": "bash scripts/dev-docker.sh",
+    "dev:api": "bash scripts/start-api.sh --mysql=docker",
+    "dev:web": "npm run dev --prefix frontend",
+    "stop": "bash scripts/stop.sh",
+    "test": "go test ./backend/... && npm --prefix frontend run test"
+  }
+}
