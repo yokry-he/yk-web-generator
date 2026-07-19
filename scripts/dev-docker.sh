@@ -101,10 +101,9 @@ for arg in "$@"; do
   esac
   PREV_ARG="${arg}"
 done
-export AUTH_PUBLIC_ORIGIN="$(env_value AUTH_PUBLIC_ORIGIN "http://localhost:${FRONTEND_PORT}")"
-if [[ "${AUTH_PUBLIC_ORIGIN}" == "http://localhost:5173" && "${FRONTEND_PORT}" != "5173" ]]; then
-  export AUTH_PUBLIC_ORIGIN="http://localhost:${FRONTEND_PORT}"
-fi
+# 浏览器可见源始终跟随本脚本实际启动的前端端口（含 --port 覆盖），
+# 保证同源/CSRF 校验与实际访问地址一致，不再依赖 private.env 的静态值。
+export AUTH_PUBLIC_ORIGIN="http://localhost:${FRONTEND_PORT}"
 
 compose_mysql() {
   (

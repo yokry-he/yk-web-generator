@@ -62,13 +62,22 @@ const errorMessage = computed(() => {
   }
 })
 
+// reason 提示只展示一次：捕获后从 URL 剥掉，避免刷新页面时陈旧错误反复出现
+const routeReason = ref('')
 const routeNotice = computed(() => {
-  if (route.query.reason === 'session_unavailable') return t('loginSessionUnavailable')
-  if (route.query.reason === 'logout_unconfirmed') return t('loginLogoutUnconfirmed')
+  if (routeReason.value === 'session_unavailable') return t('loginSessionUnavailable')
+  if (routeReason.value === 'logout_unconfirmed') return t('loginLogoutUnconfirmed')
   return ''
 })
 
 onMounted(async () => {
+  const initialReason = route.query.reason
+  if (typeof initialReason === 'string' && initialReason !== '') {
+    routeReason.value = initialReason
+    const query = { ...route.query }
+    delete query.reason
+    void router.replace({ query })
+  }
   try {
     authConfig.value = await fetchAuthConfig(undefined, configController.signal)
   } catch {

@@ -8,8 +8,12 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const contact = ref('admin@example.local')
-const password = ref('YkEJS3BHaCX2j5bB#')
+// 本地开发预填的管理员凭证（由 seed-admin 生成，仅开发环境注入；生产构建中输入框为空）
+const DEV_PREFILL_CONTACT = import.meta.env.DEV ? 'admin@example.local' : ''
+const DEV_PREFILL_PASSWORD = import.meta.env.DEV ? 'YkEJS3BHaCX2j5bB#' : ''
+const contact = ref(DEV_PREFILL_CONTACT)
+const password = ref(DEV_PREFILL_PASSWORD)
+const passwordEdited = ref(false)
 const passwordVisible = ref(false)
 const errorSummary = ref<HTMLElement | null>(null)
 const contactInput = ref<{ focus: () => void } | null>(null)
@@ -25,7 +29,8 @@ const props = defineProps<{
 
 watch(() => props.errorMessage, async (message) => {
   if (message === '') return
-  password.value = ''
+  // 用户手动改过密码时，失败后清空；否则恢复开发预填值，避免一次失败就丢失预填、无法重试
+  password.value = passwordEdited.value ? '' : DEV_PREFILL_PASSWORD
   await nextTick()
   errorSummary.value?.focus()
 })
@@ -54,7 +59,8 @@ function submit() {
 }
 
 function clearSecret() {
-  password.value = ''
+  // 同上：未手动修改时恢复开发预填值，保证本地一键登录始终可用
+  password.value = passwordEdited.value ? '' : DEV_PREFILL_PASSWORD
 }
 
 defineExpose({ clearSecret })
@@ -126,7 +132,7 @@ defineExpose({ clearSecret })
           'aria-invalid': passwordInvalid ? 'true' : 'false',
           'aria-describedby': passwordInvalid ? 'login-password-error' : undefined,
         }"
-        @update:value="passwordInvalid = false"
+        @update:value="passwordInvalid = false; passwordEdited = true"
       >
         <template #suffix>
           <NButton
