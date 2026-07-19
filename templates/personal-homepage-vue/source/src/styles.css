@@ -73,7 +73,8 @@ a {
   background: var(--ink);
   color: var(--bg);
   padding: 10px 14px;
-  transition: transform 160ms ease;
+  /* theme/v2 增量键：生成产物会注入 --motion-fast，独立开发回退 160ms */
+  transition: transform var(--motion-fast, 160ms) ease;
 }
 
 .skip-link:focus {
@@ -118,7 +119,8 @@ a {
 .site-nav {
   gap: 8px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  /* theme/v2 增量键：生成产物会注入 --radius-pill，独立开发回退 999px */
+  border-radius: var(--radius-pill, 999px);
   background: color-mix(in srgb, var(--surface) 82%, transparent);
   padding: 5px;
 }
@@ -271,7 +273,8 @@ h3 {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--surface) 92%, transparent);
-  box-shadow: var(--shadow);
+  /* theme/v2 增量键：生成产物会注入 --elevation-2，独立开发回退卡片阴影 */
+  box-shadow: var(--elevation-2, var(--shadow));
   padding: 18px;
 }
 

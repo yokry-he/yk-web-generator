@@ -374,6 +374,9 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 	if err != nil {
 		return closeOnError(err)
 	}
+	// 生成链路的 DB 主题解析与 Theme API 共用同一个存储实例；
+	// persistence 关闭时全局保持 nil，生成侧整体回退内置 catalog。
+	setThemeStoreForGenerate(themeStore)
 	limits := builderapp.DefaultLimits()
 	registry := personalSiteRegistryProvider{}
 	transactions := storage.NewMySQLTransactions(db, registry, limits)
@@ -690,7 +693,9 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 
 	// Generate 只负责构建 blueprint，不直接写磁盘。
 	// 保存内存记录是为了让前端 Projects、Preview、Deployment 页面能继续引用这次生成结果。
-	blueprint, err := generator.Generate(req)
+	// ThemeIDs 中的 DB 主题 id 在边界解析（拍平 v1 + 保留 v2 元数据），
+	// 查不到的 id 由 generator 回退内置 catalog。
+	blueprint, err := generateWithResolvedThemes(r, req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -898,7 +903,7 @@ func handlePackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	blueprint, err := generator.Generate(req)
+	blueprint, err := generateWithResolvedThemes(r, req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -946,7 +951,7 @@ func handleWriteProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	blueprint, err := generator.Generate(req)
+	blueprint, err := generateWithResolvedThemes(r, req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return

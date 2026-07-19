@@ -2,6 +2,7 @@ package generator
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -164,6 +165,9 @@ type ThemeOption struct {
 	ComponentThemes    []ComponentThemeOutput `json:"componentThemes,omitempty"`
 	Tokens             map[string]string      `json:"tokens"`
 	Tags               []string               `json:"tags"`
+	// TokensV2 承载 API 边界解析来的 theme/v2 原始文档，仅供 writer 输出增量键
+	// 与 dark 变体；不参与序列化，纯 v1 主题（空值）产物保持 byte 级不变。
+	TokensV2 json.RawMessage `json:"-"`
 }
 
 type ComponentThemeOutput struct {
@@ -303,6 +307,17 @@ func TemplateVersions(id string) []TemplateVersion {
 }
 
 func Generate(req ProjectRequest) (Blueprint, error) {
+	return generateWithResolved(req, nil)
+}
+
+// GenerateWithResolvedThemes 与 Generate 相同，但允许 API 边界把已从主题库
+// 解析好的 DB 主题（tokens 拍平 v1、TokensV2 保留原文）并入选择目录。
+// generator 保持纯函数：解析入参从边界传入，本包不感知任何存储。
+func GenerateWithResolvedThemes(req ProjectRequest, resolved []ThemeOption) (Blueprint, error) {
+	return generateWithResolved(req, resolved)
+}
+
+func generateWithResolved(req ProjectRequest, resolved []ThemeOption) (Blueprint, error) {
 	name := normalizeName(req.Name)
 	if name == "" {
 		return Blueprint{}, errors.New("project name is required")
@@ -324,7 +339,7 @@ func Generate(req ProjectRequest) (Blueprint, error) {
 		presetIDs = mergeIDs(presetIDs, industryPack.Presets)
 	}
 	presets := selectPresets(presetIDs)
-	themes := selectThemes(req.ThemeIDs, req.CustomThemes)
+	themes := selectThemes(req.ThemeIDs, req.CustomThemes, resolved)
 	variableInput := req.Variables
 	if hasIndustryPack {
 		variableInput = mergeVariables(industryPack.DefaultVariables, req.Variables)
@@ -971,8 +986,13 @@ func selectPresets(ids []string) []PresetOption {
 	return selected
 }
 
-func selectThemes(ids []string, customThemes []ThemeOption) []ThemeOption {
-	catalog := append([]ThemeOption{}, themeCatalog()...)
+// selectThemes 生成主题选择目录：DB 已解析主题优先（P0 双读的 DB 侧），
+// 代码内置 catalog 作离线回退，内联 CustomThemes 最后（保持既有覆盖语义）。
+// 选择按 id 首个命中生效，因此同 id 时 DB 主题赢过代码 catalog。
+func selectThemes(ids []string, customThemes []ThemeOption, resolved []ThemeOption) []ThemeOption {
+	catalog := make([]ThemeOption, 0, len(resolved)+len(customThemes)+len(themeCatalog()))
+	catalog = append(catalog, resolved...)
+	catalog = append(catalog, themeCatalog()...)
 	generatedThemeIDs := []string{}
 	for _, theme := range customThemes {
 		theme.ID = normalizeName(theme.ID)
@@ -1603,52 +1623,16 @@ func presetContent(presets []PresetOption) string {
 	return "export const enabledPresets = [\n" + strings.Join(lines, "\n") + "\n]\n"
 }
 
+// themeCSSContent 是 v1 契约入口：内联骨架管线与离线调用保持 byte 级不变。
+// 磁盘模板按 manifest themeContract 走 themeCSSContentForContract。
 func themeCSSContent(themes []ThemeOption) string {
-	if len(themes) == 0 {
-		themes = []ThemeOption{themeCatalog()[2]}
-	}
-	var blocks []string
-	for index, theme := range themes {
-		selector := `.theme-` + theme.ID
-		if index == 0 {
-			selector = ":root"
-		}
-		scale := derivePrimaryScale(themeToken(theme, "accent"))
-		blocks = append(blocks, fmt.Sprintf(`%s {
-  --bg: %s;
-  --surface: %s;
-  --ink: %s;
-  --muted: %s;
-  --line: %s;
-  --accent: %s;
-  --accent-2: %s;
-  --radius: %s;
-  --shadow: %s;
-  --focus: %s;
-  --danger: %s;
-  --font-body: %s;
-  --primary-50: %s;
-  --primary-100: %s;
-  --primary-200: %s;
-  --primary-300: %s;
-  --primary-400: %s;
-  --primary-500: %s;
-  --primary-600: %s;
-  --primary-700: %s;
-  --primary-800: %s;
-  --primary-900: %s;
-}`, selector, themeToken(theme, "bg"), themeToken(theme, "surface"), themeToken(theme, "ink"), themeToken(theme, "muted"), themeToken(theme, "line"), themeToken(theme, "accent"), themeToken(theme, "accent2"), themeToken(theme, "radius"), themeToken(theme, "shadow"), themeTokenOr(theme, "focus", scale["600"]), themeToken(theme, "danger"), themeToken(theme, "fontBody"),
-			themeTokenOr(theme, "primary50", scale["50"]), themeTokenOr(theme, "primary100", scale["100"]), themeTokenOr(theme, "primary200", scale["200"]), themeTokenOr(theme, "primary300", scale["300"]), themeTokenOr(theme, "primary400", scale["400"]), themeTokenOr(theme, "primary500", scale["500"]), themeTokenOr(theme, "primary600", scale["600"]), themeTokenOr(theme, "primary700", scale["700"]), themeTokenOr(theme, "primary800", scale["800"]), themeTokenOr(theme, "primary900", scale["900"])))
-	}
-	return strings.Join(blocks, "\n\n") + "\n"
+	return themeCSSContentForContract(themes, ThemeContractV1)
 }
 
+// themeTSContent 是 v1 契约入口；v2 契约下携带 theme/v2 数据的主题
+// 会追加 variants 字段，纯 v1 主题行格式不变。
 func themeTSContent(themes []ThemeOption) string {
-	var lines []string
-	for _, theme := range themes {
-		lines = append(lines, fmt.Sprintf("  { id: %q, label: %q, mode: %q, type: %q, seedColor: %q, frontendStack: %q, componentLibrary: %q, componentLibraries: [%s] },", theme.ID, theme.Label, theme.Mode, theme.Type, theme.SeedColor, theme.FrontendStack, theme.ComponentLibrary, quotedStringArray(theme.ComponentLibraries)))
-	}
-	return "export const generatedThemes = [\n" + strings.Join(lines, "\n") + "\n]\n"
+	return themeTSContentForContract(themes, ThemeContractV1)
 }
 
 func quotedStringArray(values []string) string {

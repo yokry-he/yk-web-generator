@@ -21,6 +21,8 @@ type ThemeInjection struct {
 // TemplateManifest 是 templates/<id>/manifest.json 的服务端视图。
 // requiredVariables/optionalVariables 是当前的声明形式；legacy 的
 // variables 字段在读取时归一为 requiredVariables。
+// themeContract 缺省按 v1 处理（只注入老键，产物 byte 级不变）；
+// 声明 "v2" 后，携带 theme/v2 数据的主题会注入增量键与 dark 变体块。
 type TemplateManifest struct {
 	ID                string          `json:"id"`
 	Type              string          `json:"type"`
@@ -31,6 +33,7 @@ type TemplateManifest struct {
 	OptionalVariables []string        `json:"optionalVariables"`
 	Variables         []string        `json:"variables"`
 	ThemeInjection    *ThemeInjection `json:"themeInjection"`
+	ThemeContract     string          `json:"themeContract"`
 }
 
 // TemplateSource 描述一个已解析的磁盘模板：manifest 所在根目录和
@@ -260,6 +263,9 @@ func filesFromTemplateSource(source TemplateSource, values map[string]string, th
 	if injection == nil {
 		return files, nil
 	}
+	// 主题注入按 manifest 的 themeContract 决定输出契约：v1 模板只收老键
+	// （产物与历史逐字节一致），v2 模板为 theme/v2 主题追加增量键与 dark 块。
+	contract := source.Manifest.ThemeContract
 	if path := strings.TrimSpace(injection.TokensPath); path != "" {
 		if !isSafeRelativePath(path) {
 			return nil, fmt.Errorf("template %s theme injection tokens path %q must stay inside the template", source.ID, path)
@@ -267,7 +273,7 @@ func filesFromTemplateSource(source TemplateSource, values map[string]string, th
 		files = upsertFilePlan(files, FilePlan{
 			Path:    filepath.ToSlash(filepath.Clean(path)),
 			Purpose: "Selected theme CSS tokens injected into the template.",
-			Content: themeCSSContent(themes),
+			Content: themeCSSContentForContract(themes, contract),
 		})
 	}
 	if path := strings.TrimSpace(injection.TSPath); path != "" {
@@ -277,7 +283,7 @@ func filesFromTemplateSource(source TemplateSource, values map[string]string, th
 		files = upsertFilePlan(files, FilePlan{
 			Path:    filepath.ToSlash(filepath.Clean(path)),
 			Purpose: "Selected theme metadata injected into the template.",
-			Content: themeTSContent(themes),
+			Content: themeTSContentForContract(themes, contract),
 		})
 	}
 	return files, nil

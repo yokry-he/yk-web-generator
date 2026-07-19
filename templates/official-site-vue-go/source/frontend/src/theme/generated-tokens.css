@@ -1,6 +1,11 @@
 /* 生成器主题注入占位文件。
    模板独立开发（npm run dev / build）时使用这里的默认 token；
-   通过 yk-web-generator 生成项目时，该文件会被所选主题的 token 覆盖。 */
+   通过 yk-web-generator 生成项目时，该文件会被所选主题的 token 覆盖。
+   本模板声明 themeContract: "v2"：所选主题携带 theme/v2 数据时，
+   生成产物还会包含下方增量键默认值对应的 --font-display、--space-*、
+   --radius-{sm,lg,pill}、--elevation-{1,2,3}、--motion-{fast,base}
+   以及 [data-theme="dark"] 变体块（占位不含 dark 块，独立开发时的
+   暗色样式仍以 styles.css 为准）。 */
 :root {
   --bg: #f6f8fb;
   --surface: #ffffff;
@@ -14,4 +19,26 @@
   --focus: #7c3aed;
   --danger: #b42318;
   --font-body: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  /* theme/v2 增量键默认值（生成时被所选主题覆盖） */
+  --font-display: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-9: 36px;
+  --space-10: 40px;
+  --space-11: 44px;
+  --space-12: 48px;
+  --radius-sm: 6px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --elevation-1: 0 1px 3px rgb(16 24 40 / 10%);
+  --elevation-2: 0 8px 24px rgb(16 24 40 / 12%);
+  --elevation-3: 10px 12px 0 rgb(203 215 227 / 48%);
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
 }

@@ -25,6 +25,7 @@
     "tokensPath": "frontend/src/theme/generated-tokens.css",
     "tsPath": "frontend/src/theme/generatedThemes.ts"
   },
+  "themeContract": "v2",
   "supportedPresets": [
     "theme-switch",
     "i18n",
