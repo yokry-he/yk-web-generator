@@ -255,6 +255,10 @@ func runServer(ctx context.Context, logger *slog.Logger, getenv func(string) str
 	}
 
 	handler := newServerHTTPHandler(logger, runtime.handler, runtime.authHandler)
+	// worker 生命周期：启动时清空历史预览/部署工作区残留，周期清理过期会话，
+	// 并在进程退出前停掉所有活跃会话，避免留下孤儿进程和端口占用。
+	lifecycle := startWorkerLifecycle(logger)
+	defer lifecycle.stop()
 	server := &http.Server{Addr: ":" + config.port, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	logger.Info("api server listening", "addr", server.Addr)
 	listenResult := make(chan error, 1)
@@ -301,6 +305,46 @@ func safeBuilderStartupError(err error) error {
 		return errors.New("Builder persistence MySQL is unavailable")
 	default:
 		return errors.New("Builder persistence initialization failed")
+	}
+}
+
+// workerLifecycle 管理预览与部署 worker 的进程级生命周期：
+// 启动时清理工作区残留、每分钟清理过期会话、退出前停止全部活跃会话与部署。
+type workerLifecycle struct {
+	logger     *slog.Logger
+	cancel     context.CancelFunc
+	preview    *worker.PreviewWorker
+	deployment *worker.DeploymentWorker
+}
+
+func startWorkerLifecycle(logger *slog.Logger) *workerLifecycle {
+	preview := currentPreviewWorker()
+	deployment := currentDeploymentWorker()
+	// 预览与部署进程不可能跨主进程重启存活，历史工作区目录直接清空。
+	if err := preview.PurgeWorkspace(); err != nil {
+		logger.Error("purge preview workspace failed", "error", err)
+	}
+	if err := deployment.PurgeWorkspace(); err != nil {
+		logger.Error("purge deployment workspace failed", "error", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go preview.StartMaintenance(ctx, time.Minute)
+	return &workerLifecycle{
+		logger:     logger,
+		cancel:     cancel,
+		preview:    preview,
+		deployment: deployment,
+	}
+}
+
+func (lifecycle *workerLifecycle) stop() {
+	lifecycle.cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stoppedPreviews := lifecycle.preview.StopAll(ctx)
+	stoppedDeployments := lifecycle.deployment.StopAll(ctx)
+	if stoppedPreviews > 0 || stoppedDeployments > 0 {
+		lifecycle.logger.Info("worker sessions stopped", "previews", stoppedPreviews, "deployments", stoppedDeployments)
 	}
 }
 
@@ -806,7 +850,17 @@ func handleScanTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 目录模式：只传 templateId 时扫描 templates/<id>/source 下的真实文件，
+	// 并与磁盘 manifest 声明的 required/optional 变量比对覆盖率。
+	if strings.TrimSpace(req.Content) == "" && strings.TrimSpace(req.TemplateID) != "" {
+		if report, ok := generator.ScanTemplateDirectory(req.TemplateID); ok {
+			writeJSON(w, http.StatusOK, report)
+			return
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
+		"source":            "content",
 		"syntax":            generator.MacroSyntax,
 		"variables":         generator.ScanTemplateVariables(req.Content),
 		"requiredVariables": generator.RequiredVariablesForTemplate(req.TemplateID),
@@ -827,6 +881,21 @@ func handlePackage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
+	}
+
+	// 质量门禁：任一检查 fail 时默认拒绝交付，除非请求显式 force:true。
+	if !req.Force {
+		if failed := failedQualityChecks(blueprint.Quality); len(failed) > 0 {
+			recordRequestAudit(r, "projects.package", "project", blueprint.ID, "failure", map[string]string{
+				"reason": "quality_gate",
+				"failed": strconv.Itoa(len(failed)),
+			})
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":  "quality_gate",
+				"checks": blueprint.Quality,
+			})
+			return
+		}
 	}
 
 	payload, err := zipBlueprint(blueprint)
@@ -862,6 +931,21 @@ func handleWriteProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 质量门禁：任一检查 fail 时默认拒绝交付，除非请求显式 force:true。
+	if !req.Force {
+		if failed := failedQualityChecks(blueprint.Quality); len(failed) > 0 {
+			recordRequestAudit(r, "projects.write", "project", blueprint.ID, "failure", map[string]string{
+				"reason": "quality_gate",
+				"failed": strconv.Itoa(len(failed)),
+			})
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":  "quality_gate",
+				"checks": blueprint.Quality,
+			})
+			return
+		}
+	}
+
 	target, err := safeTargetDir(blueprint.Delivery.TargetDir, blueprint.ID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_target_dir", err.Error())
@@ -882,6 +966,16 @@ func handleWriteProject(w http.ResponseWriter, r *http.Request) {
 		"path":  target,
 		"files": len(blueprint.Files),
 	})
+}
+
+func failedQualityChecks(checks []generator.QualityCheck) []generator.QualityCheck {
+	failed := []generator.QualityCheck{}
+	for _, check := range checks {
+		if check.Status == "fail" {
+			failed = append(failed, check)
+		}
+	}
+	return failed
 }
 
 func addGenerationRecord(blueprint generator.Blueprint, mode string, status string) {
@@ -1003,13 +1097,38 @@ func currentPreviewWorker() *worker.PreviewWorker {
 			RootDir: previewWorkspaceDir(),
 			BaseURL: previewBaseURL(),
 			TTL:     previewTTL(),
-			Runtime: worker.StaticHTTPRuntime{
-				BindHost:   previewBindHost(),
-				PythonPath: previewPythonPath(),
-			},
+			Runtime: previewRuntimeFromEnv(os.Getenv),
 		})
 	}
 	return previewWorker
+}
+
+// previewRuntimeFromEnv 默认使用 Go 原生静态文件服务；只有显式设置
+// PREVIEW_RUNTIME=python 时才回退到 python3 -m http.server 子进程。
+func previewRuntimeFromEnv(getenv func(string) string) worker.PreviewRuntime {
+	if strings.EqualFold(strings.TrimSpace(getenv("PREVIEW_RUNTIME")), "python") {
+		return worker.StaticHTTPRuntime{
+			BindHost:   previewBindHost(),
+			PythonPath: previewPythonPath(),
+		}
+	}
+	return worker.GoStaticRuntime{BindHost: previewBindHost()}
+}
+
+// deploymentRuntimeFromEnv 与预览共用同一套运行时选择语义：
+// DEPLOYMENT_RUNTIME 优先，缺省回落到 PREVIEW_RUNTIME，默认 Go 原生。
+func deploymentRuntimeFromEnv(getenv func(string) string) worker.DeploymentRuntime {
+	choice := strings.ToLower(strings.TrimSpace(getenv("DEPLOYMENT_RUNTIME")))
+	if choice == "" {
+		choice = strings.ToLower(strings.TrimSpace(getenv("PREVIEW_RUNTIME")))
+	}
+	if choice == "python" {
+		return worker.StaticDeploymentRuntime{
+			BindHost:   deploymentBindHost(),
+			PythonPath: deploymentPythonPath(),
+		}
+	}
+	return worker.GoStaticRuntime{BindHost: deploymentBindHost(), Name: "go-static-deployment"}
 }
 
 func resetPreviewWorkerForTest(rootDir string, runtime ...worker.PreviewRuntime) func() {
@@ -1043,6 +1162,7 @@ func currentDeploymentWorker() *worker.DeploymentWorker {
 			RootDir:    deploymentWorkspaceDir(),
 			BindHost:   deploymentBindHost(),
 			PythonPath: deploymentPythonPath(),
+			Runtime:    deploymentRuntimeFromEnv(os.Getenv),
 		})
 	}
 	return deploymentWorker

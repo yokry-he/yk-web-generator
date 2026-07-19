@@ -19,30 +19,48 @@ templates/     Template project sources and package manifests
 
 ## Template Project Workspace
 
-The first real template-source project is available at:
+真实磁盘模板位于 `templates/` 下，生成时由后端模板目录管线直接读取：
 
 ```text
-templates/official-site-vue-go/
+templates/official-site-vue-go/    Vue 3 + Go 官网模板（type: official-site）
+templates/personal-homepage-vue/   Vue 3 个人主页模板（type: personal-homepage）
 ```
 
-It contains a draft `manifest.json`, a standalone Vue official-site frontend, a minimal Go health API, and development notes. This project is intended to be polished first, then extracted into an importable official-site template zip.
+每个模板包含 `manifest.json`（声明 `entryDir`、`requiredVariables`、`optionalVariables`、
+`themeInjection`）和 `source/` 源码树。品牌与个人信息已完成变量抽取：官网模板使用
+`brand.*` 宏，个人主页模板使用 `profile.*` 宏；生成请求未提供变量时使用后端默认值。
+
+生成行为：
+
+- 模板 ID 命中磁盘模板（catalog `sourceDir`、`templates/<templateId>/source` 同名目录，或
+  manifest `id`/`type` 匹配）时，遍历 `source/` 生成产物：文本文件执行 `$M{}` 宏替换
+  （缺变量严格报错并指出文件与缺失变量），二进制原样拷贝；`node_modules/`、`dist/`、
+  `.git/`、`.DS_Store`、`*.log` 不进入产物。
+- manifest 声明 `themeInjection` 时，按所选主题写出 tokens CSS 与主题元数据 TS；两个
+  内置模板的 `src/main.ts` 都会在 `styles.css` 之后引入生成的 tokens 文件（模板独立
+  开发时使用仓库内的默认占位文件）。
+- 未命中磁盘模板的模板保持内置骨架管线不变；预设与组件库适配对磁盘模板不注入代码，
+  只记录在 blueprint 元数据中。
+- 模板根目录通过 `TEMPLATES_DIR` 解析：默认取 cwd 下 `templates/`（从仓库根启动），
+  其次 `../templates/`（从 `backend/` 启动）；私有化镜像内为 `/app/templates`。
 
 ## Commercial Workspace Capabilities
 
-- Template library: built-in project types for official sites, personal homepages, admin systems, tool sites, and playful sites.
+- Template library: built-in project types for official sites, personal homepages, admin systems, tool sites, and playful sites. `official-site` and `personal-homepage` are backed by real template sources under `templates/` (see Template Project Workspace); the rest use the built-in skeleton pipeline.
 - Template families and industry packs: commercial template governance now groups generation by template prototype, industry kit, feature presets, and theme tokens.
 - Industry-aware generation: requests can include `industryPack`; compatible industry packs inject default variables, preview sections, and recommended presets.
 - Template governance: templates expose version, owner, source, license, risk level, compatible stacks, required variables, optional variables, file manifests, and governance checks.
-- Template variable governance: templates declare required variables, and `/api/templates/scan` can auto-detect `$M{...}` macros from template snippets.
+- Template variable governance: templates declare required variables, and `/api/templates/scan` can auto-detect `$M{...}` macros from template snippets (content mode) or from the real files under `templates/<id>/source/` (directory mode, compared against the manifest's required/optional variables).
 - Preset library: reusable feature presets such as theme switching, i18n, responsive navigation, auth shell, data tables, and analytics cards.
-- Theme library: built-in light monochrome themes plus custom theme creation in the UI. Custom themes can be generated from one or more seed colors and can target multiple component libraries in the same frontend stack.
+- Theme library: built-in light monochrome themes plus custom theme creation in the UI. Each theme derives a full `primary50`–`primary900` color scale from its accent color (deterministic white/black mixing; `focus` defaults to the 600 step), so component-library adapters never collapse the scale into a single color.
 - Component theme adapters: templates can declare `defaultComponentLibraries` and `supportedComponentLibraries`. Generated projects receive universal CSS tokens plus component-library adapter files for every selected library that matches the generated frontend stack.
 - Runtime theme switcher: generated Vue and React apps import `generatedThemes`, render a theme selector, update the root `theme-*` class, and persist the selected theme in `localStorage`.
-- Generation quality checks: macro rendering, variable coverage, selected theme count, and generated file count are returned with every blueprint.
+- Generation quality checks: macro rendering, variable coverage, selected theme count, and generated file count are returned with every blueprint. `POST /api/projects/package` and `/api/projects/write` enforce them as a quality gate: any check with status `fail` returns `409 {"error":"quality_gate","checks":[...]}` unless the request sets `"force": true`. `POST /api/projects/generate` stays informational.
+- Reproducible dependencies: generated `package.json` pins caret versions aligned with the workbench frontend (for example `vue ^3.5.25`, `vite ^7.2.4`, `vue-router ^5.1.0`, `typescript ^5.9.3`, `react ^19.2.7`) instead of `latest`.
 - Delivery modes: download a generated zip or write the project into a workspace-relative local directory.
 - Platform access: private deployments use persistent HttpOnly Cookie sessions, in-memory CSRF credentials, centralized route protection, role/permission catalogs, and audit events.
 - Project library: generated blueprints are saved in the platform workspace and can be reopened through project, blueprint, and artifact APIs.
-- Preview worker: saved projects can create temporary preview sessions with a source workspace, generated preview HTML, and job logs.
+- Preview worker: saved projects can create temporary preview sessions with a source workspace, generated preview HTML, and job logs. Previews and deployments are served by a Go-native static file server (in-process `net/http` listener, no `python3` requirement); session/run IDs are collision-proof, total active sessions are capped, and the server purges stale workspaces at boot, sweeps expired previews every minute, and stops everything on shutdown.
 - Audit trail: recent generation/export records are available from `/api/generations`; platform security and governance events are available from `/api/audit-events` after login.
 
 ## Template Macro Syntax
@@ -61,7 +79,7 @@ $M{preset.i18n.enabled}
 
 The backend scanner only treats `$M{...}` as generator macros. Vue syntax such as `{{ title }}` remains untouched.
 
-`POST /api/templates/scan` accepts an optional `templateId` and returns detected variables, required variables, missing variables, extra variables, and a percentage coverage score.
+`POST /api/templates/scan` accepts an optional `templateId`. Content mode scans the request body snippet and compares it against the catalog's required variables; directory mode (only `templateId`, no `content`) scans the real files under `templates/<id>/source/` and compares against the disk manifest's `requiredVariables`/`optionalVariables`, returning `coverage`, `missingVariables`, `extraVariables`, and `scannedFiles`.
 
 ## 个人站点 Builder Phase 1 领域核心
 
@@ -286,6 +304,8 @@ The frontend dev server proxies `/api` to `http://localhost:8090`.
 
 Builder persistence 启用后还提供上节列出的 10 个 `/api/builder/*` method/path；这些路由只使用 middleware 注入的 Cookie session actor，并校验 `builder.read` / `builder.edit` 权限。
 
+`POST /api/projects/package` 与 `POST /api/projects/write` 执行质量门禁：blueprint 的任一质量检查为 `fail` 时返回 `409 {"error":"quality_gate","checks":[...]}`；在请求 JSON 中设置 `"force": true` 可强制交付。`POST /api/projects/generate` 不做门禁，始终返回检查信息。
+
 Example generation request:
 
 ```json
@@ -369,6 +389,6 @@ Set `ALLOW_PRIVATE_DB_MIGRATION=false` again after migration.
 
 The local bootstrap platform account defaults to `admin@example.local` / `admin123` if the platform admin environment variables are not set. Change these values before using a private deployment beyond local development.
 
-Preview workspaces default to `previews/` and expire after 30 minutes. The first runtime starts a local static preview process with `python3 -m http.server`, then records port, PID, command, URL, and logs. Override with `PREVIEW_WORKSPACE_DIR`, `PREVIEW_BASE_URL`, `PREVIEW_TTL_MINUTES`, `PREVIEW_BIND_HOST`, and `PREVIEW_PYTHON_PATH` in private deployments.
+Preview workspaces default to `previews/` and expire after 30 minutes. The preview and local deployment runtimes are Go-native static file servers: the server binds a loopback listener inside the process and serves the workspace with `net/http`, so no `python3` (or any external process) is required, including in the distroless private image. Set `PREVIEW_RUNTIME=python` (or `DEPLOYMENT_RUNTIME=python`) to explicitly fall back to the legacy `python3 -m http.server` child process. Session and deployment run IDs use `项目ID-UnixNano-随机6位后缀`, so concurrent starts never collide. The total number of active previews plus deployment runs is capped at 10 by default (`WORKER_MAX_ACTIVE` to override); exceeding requests fail with a clear error instead of queueing processes. At startup the server purges leftover directories under the preview/deployment workspaces, sweeps expired previews every minute, and on SIGINT/SIGTERM stops every active session before exiting. `/api/jobs/{id}/logs` returns at most the last 64 KB of a log file. Override with `PREVIEW_WORKSPACE_DIR`, `PREVIEW_BASE_URL`, `PREVIEW_TTL_MINUTES`, `PREVIEW_BIND_HOST`, and (python fallback only) `PREVIEW_PYTHON_PATH` in private deployments.
 
-Deployment runs default to `deployment-runs/`. The first executable target is `local-static`, which serves generated artifacts from a local static process and records port, PID, command, artifact path, URL, and logs. `local-docker` and `ssh-customer` are listed as planned targets so compatibility and UI flows are visible before wiring Docker/SSH commands. Override with `DEPLOYMENT_WORKSPACE_DIR`, `DEPLOYMENT_BIND_HOST`, and `DEPLOYMENT_PYTHON_PATH`.
+Deployment runs default to `deployment-runs/`. The first executable target is `local-static`, which serves generated artifacts from the same Go-native runtime and records port, PID, command, artifact path, URL, and logs. `local-docker` and `ssh-customer` are listed as planned targets so compatibility and UI flows are visible before wiring Docker/SSH commands. Override with `DEPLOYMENT_WORKSPACE_DIR`, `DEPLOYMENT_BIND_HOST`, and (python fallback only) `DEPLOYMENT_PYTHON_PATH`.

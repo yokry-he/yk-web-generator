@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -1125,5 +1126,211 @@ func TestServerGovernanceRoutesUseTheSameCookieContextActor(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("permission status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestPackageQualityGateBlocksFailedChecks(t *testing.T) {
+	restore := resetProjectsForTest()
+	t.Cleanup(restore)
+
+	body := `{"name":"gate-app","template":"tool-site","variables":{"brand.name":"$M{unresolved.deep}"}}`
+	request := httptest.NewRequest(http.MethodPost, "/api/projects/package", strings.NewReader(body))
+	response := httptest.NewRecorder()
+	handlePackage(response, request)
+
+	if response.Code != http.StatusConflict {
+		t.Fatalf("expected 409 quality gate, got %d: %s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Error  string `json:"error"`
+		Checks []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"checks"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode quality gate body: %v", err)
+	}
+	if payload.Error != "quality_gate" {
+		t.Fatalf("expected quality_gate error, got %+v", payload)
+	}
+	foundFail := false
+	for _, check := range payload.Checks {
+		if check.ID == "macro-render" && check.Status == "fail" {
+			foundFail = true
+		}
+	}
+	if !foundFail {
+		t.Fatalf("expected macro-render fail check in payload, got %+v", payload.Checks)
+	}
+}
+
+func TestPackageQualityGateForceBypasses(t *testing.T) {
+	restore := resetProjectsForTest()
+	t.Cleanup(restore)
+
+	body := `{"name":"gate-app","template":"tool-site","force":true,"variables":{"brand.name":"$M{unresolved.deep}"}}`
+	request := httptest.NewRequest(http.MethodPost, "/api/projects/package", strings.NewReader(body))
+	response := httptest.NewRecorder()
+	handlePackage(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected forced package to succeed, got %d: %s", response.Code, response.Body.String())
+	}
+	if contentType := response.Header().Get("Content-Type"); contentType != "application/zip" {
+		t.Fatalf("expected zip response, got %q", contentType)
+	}
+}
+
+func TestWriteQualityGateBlocksFailedChecks(t *testing.T) {
+	restore := resetProjectsForTest()
+	t.Cleanup(restore)
+	t.Chdir(t.TempDir())
+
+	body := `{"name":"gate-app","template":"tool-site","variables":{"brand.name":"$M{unresolved.deep}"}}`
+	request := httptest.NewRequest(http.MethodPost, "/api/projects/write", strings.NewReader(body))
+	response := httptest.NewRecorder()
+	handleWriteProject(response, request)
+
+	if response.Code != http.StatusConflict {
+		t.Fatalf("expected 409 quality gate, got %d: %s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode quality gate body: %v", err)
+	}
+	if payload.Error != "quality_gate" {
+		t.Fatalf("expected quality_gate error, got %+v", payload)
+	}
+	if _, err := os.Stat("generated/gate-app"); !os.IsNotExist(err) {
+		t.Fatalf("expected no project directory written, got %v", err)
+	}
+}
+
+func TestWriteQualityGateForceWritesProject(t *testing.T) {
+	restore := resetProjectsForTest()
+	t.Cleanup(restore)
+	t.Chdir(t.TempDir())
+
+	body := `{"name":"gate-app","template":"tool-site","force":true,"variables":{"brand.name":"$M{unresolved.deep}"}}`
+	request := httptest.NewRequest(http.MethodPost, "/api/projects/write", strings.NewReader(body))
+	response := httptest.NewRecorder()
+	handleWriteProject(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected forced write to succeed, got %d: %s", response.Code, response.Body.String())
+	}
+	if _, err := os.Stat("generated/gate-app/README.md"); err != nil {
+		t.Fatalf("expected written project files, got %v", err)
+	}
+}
+
+func TestGenerateKeepsQualityChecksInformational(t *testing.T) {
+	restore := resetProjectsForTest()
+	t.Cleanup(restore)
+
+	body := `{"name":"gate-app","template":"tool-site","variables":{"brand.name":"$M{unresolved.deep}"}}`
+	request := httptest.NewRequest(http.MethodPost, "/api/projects/generate", strings.NewReader(body))
+	response := httptest.NewRecorder()
+	handleGenerate(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected generate to stay informational, got %d: %s", response.Code, response.Body.String())
+	}
+	var blueprint struct {
+		Quality []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"quality"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&blueprint); err != nil {
+		t.Fatalf("decode blueprint: %v", err)
+	}
+	foundFail := false
+	for _, check := range blueprint.Quality {
+		if check.ID == "macro-render" && check.Status == "fail" {
+			foundFail = true
+		}
+	}
+	if !foundFail {
+		t.Fatalf("expected generate response to carry the fail check, got %+v", blueprint.Quality)
+	}
+}
+
+func TestScanTemplateDirectoryMode(t *testing.T) {
+	root := t.TempDir()
+	manifest := `{
+  "id": "fixture-site",
+  "requiredVariables": ["brand.name"],
+  "optionalVariables": ["brand.headline"]
+}`
+	for rel, content := range map[string]string{
+		"fixture-site/manifest.json":     manifest,
+		"fixture-site/source/index.html": "<title>$M{brand.name}</title>$M{unknown.var}",
+		"fixture-site/source/src/app.ts": "export const h = \"$M{brand.headline}\"\n",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TEMPLATES_DIR", root)
+
+	request := httptest.NewRequest(http.MethodPost, "/api/templates/scan", strings.NewReader(`{"templateId":"fixture-site"}`))
+	response := httptest.NewRecorder()
+	handleScanTemplate(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected ok scan response, got %d: %s", response.Code, response.Body.String())
+	}
+	var report struct {
+		Source           string   `json:"source"`
+		Variables        []string `json:"variables"`
+		MissingVariables []string `json:"missingVariables"`
+		ExtraVariables   []string `json:"extraVariables"`
+		Coverage         int      `json:"coverage"`
+		ScannedFiles     int      `json:"scannedFiles"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
+		t.Fatalf("decode scan report: %v", err)
+	}
+	if report.Source != "directory" || report.ScannedFiles != 2 {
+		t.Fatalf("expected directory scan of 2 files, got %+v", report)
+	}
+	if report.Coverage != 100 || len(report.MissingVariables) != 0 {
+		t.Fatalf("expected full coverage, got %+v", report)
+	}
+	if len(report.ExtraVariables) != 1 || report.ExtraVariables[0] != "unknown.var" {
+		t.Fatalf("expected unknown.var extra, got %+v", report.ExtraVariables)
+	}
+	if len(report.Variables) != 3 {
+		t.Fatalf("expected three scanned variables, got %+v", report.Variables)
+	}
+}
+
+func TestScanTemplateContentModeStillWorks(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/api/templates/scan", strings.NewReader(`{"templateId":"official-site","content":"$M{brand.name} $M{brand.headline}"}`))
+	response := httptest.NewRecorder()
+	handleScanTemplate(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected ok scan response, got %d: %s", response.Code, response.Body.String())
+	}
+	var report struct {
+		Source           string   `json:"source"`
+		MissingVariables []string `json:"missingVariables"`
+		Coverage         int      `json:"coverage"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
+		t.Fatalf("decode scan report: %v", err)
+	}
+	if report.Source != "content" {
+		t.Fatalf("expected content mode, got %+v", report)
+	}
+	if report.Coverage != 40 || len(report.MissingVariables) != 3 {
+		t.Fatalf("expected catalog-based coverage for content mode, got %+v", report)
 	}
 }

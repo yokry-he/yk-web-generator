@@ -24,6 +24,8 @@ type ProjectRequest struct {
 	Variables    map[string]string `json:"variables"`
 	DeliveryMode string            `json:"deliveryMode"`
 	TargetDir    string            `json:"targetDir"`
+	// Force 允许调用方在质量检查失败（quality gate 409）时强制打包或写盘。
+	Force bool `json:"force,omitempty"`
 }
 
 type Blueprint struct {
@@ -71,33 +73,36 @@ type FilePlan struct {
 }
 
 type TemplateOption struct {
-	ID                          string           `json:"id"`
-	FamilyID                    string           `json:"familyId"`
-	Prototype                   string           `json:"prototype"`
-	Label                       string           `json:"label"`
-	Description                 string           `json:"description"`
-	Category                    string           `json:"category"`
-	Tags                        []string         `json:"tags"`
-	Status                      string           `json:"status"`
-	Version                     string           `json:"version"`
-	Owner                       string           `json:"owner"`
-	Source                      string           `json:"source"`
-	License                     string           `json:"license"`
-	RiskLevel                   string           `json:"riskLevel"`
-	UpdatedAt                   string           `json:"updatedAt"`
-	Compatibility               []string         `json:"compatibility"`
-	CompatibleIndustries        []string         `json:"compatibleIndustries"`
-	Variables                   []string         `json:"variables"`
-	OptionalVars                []string         `json:"optionalVariables"`
-	Presets                     []string         `json:"presets"`
-	RequiredPresets             []string         `json:"requiredPresets"`
-	Themes                      []string         `json:"themes"`
-	DefaultComponentLibrary     string           `json:"defaultComponentLibrary,omitempty"`
-	DefaultComponentLibraries   []string         `json:"defaultComponentLibraries,omitempty"`
-	SupportedComponentLibraries []string         `json:"supportedComponentLibraries,omitempty"`
-	Example                     *TemplateExample `json:"example,omitempty"`
-	Files                       []TemplateFile   `json:"files"`
-	Quality                     []QualityCheck   `json:"quality"`
+	ID                          string   `json:"id"`
+	FamilyID                    string   `json:"familyId"`
+	Prototype                   string   `json:"prototype"`
+	Label                       string   `json:"label"`
+	Description                 string   `json:"description"`
+	Category                    string   `json:"category"`
+	Tags                        []string `json:"tags"`
+	Status                      string   `json:"status"`
+	Version                     string   `json:"version"`
+	Owner                       string   `json:"owner"`
+	Source                      string   `json:"source"`
+	License                     string   `json:"license"`
+	RiskLevel                   string   `json:"riskLevel"`
+	UpdatedAt                   string   `json:"updatedAt"`
+	Compatibility               []string `json:"compatibility"`
+	CompatibleIndustries        []string `json:"compatibleIndustries"`
+	Variables                   []string `json:"variables"`
+	OptionalVars                []string `json:"optionalVariables"`
+	Presets                     []string `json:"presets"`
+	RequiredPresets             []string `json:"requiredPresets"`
+	Themes                      []string `json:"themes"`
+	DefaultComponentLibrary     string   `json:"defaultComponentLibrary,omitempty"`
+	DefaultComponentLibraries   []string `json:"defaultComponentLibraries,omitempty"`
+	SupportedComponentLibraries []string `json:"supportedComponentLibraries,omitempty"`
+	// SourceDir 指向 templates/ 下的磁盘模板目录（内含 source/ 源码树）。
+	// 设置后生成走真实模板管线；未设置时回退到内置骨架管线。
+	SourceDir string           `json:"sourceDir,omitempty"`
+	Example   *TemplateExample `json:"example,omitempty"`
+	Files     []TemplateFile   `json:"files"`
+	Quality   []QualityCheck   `json:"quality"`
 }
 
 type TemplateExample struct {
@@ -506,6 +511,12 @@ func modulesFor(template, frontend, backend string, features []string, presets [
 
 func filesFor(projectID, template, frontend, backend string, features []string, presets []PresetOption, themes []ThemeOption, variables []Variable) ([]FilePlan, error) {
 	values := variablesByKey(variables)
+	// 磁盘模板管线：templates/<id>/source 存在时直接遍历真实模板源码树，
+	// 文本文件做 $M{} 宏替换、二进制原样保留。预设与组件库适配对磁盘模板
+	// 不注入代码，只记录在 blueprint 元数据（Presets/Themes 字段）中。
+	if source, ok := resolveTemplateSource(template); ok {
+		return filesFromTemplateSource(source, values, themes)
+	}
 	files := []FilePlan{
 		{Path: "README.md", Purpose: "Run instructions and project conventions.", Content: readmeContent(projectID, template, frontend, backend, presets)},
 		{Path: "frontend/package.json", Purpose: "Generated frontend package manifest.", Content: packageContent(projectID, frontend)},
@@ -607,6 +618,17 @@ func templateCatalog() []TemplateOption {
 				PreviewURL: "/template-examples/admin-system/preview/",
 				OpenLabel:  "Admin Bloom",
 			}
+		}
+		// 打通磁盘模板：这两个模板在 templates/ 下有真实源码树，
+		// 生成时优先走模板目录管线，其余 metadata-only 模板保持骨架 fallback。
+		switch templates[index].ID {
+		case "official-site":
+			templates[index].SourceDir = "official-site-vue-go"
+			templates[index].OptionalVars = mergeIDs(templates[index].OptionalVars, []string{"brand.secondaryCta", "brand.websiteUrl"})
+		case "personal-homepage":
+			templates[index].SourceDir = "personal-homepage-vue"
+			templates[index].Variables = []string{"profile.name", "profile.title", "profile.bio", "profile.email"}
+			templates[index].OptionalVars = []string{"profile.location", "profile.headline", "profile.availability", "profile.social.github", "profile.social.x", "profile.social.linkedin"}
 		}
 		templates[index].Files = templateFilesFor(templates[index].ID, templates[index].FamilyID)
 		templates[index].Files = normalizeTemplateFiles(templates[index].Files)
@@ -776,7 +798,8 @@ func themeCatalog() []ThemeOption {
 }
 
 func themeTokens(bg, surface, ink, muted, line, accent, accent2 string) map[string]string {
-	return map[string]string{
+	scale := derivePrimaryScale(accent)
+	tokens := map[string]string{
 		"bg":       bg,
 		"surface":  surface,
 		"ink":      ink,
@@ -786,20 +809,36 @@ func themeTokens(bg, surface, ink, muted, line, accent, accent2 string) map[stri
 		"accent2":  accent2,
 		"radius":   "8px",
 		"shadow":   "0 18px 50px rgb(24 33 29 / 10%)",
-		"focus":    "#2563eb",
+		"focus":    scale["600"],
 		"danger":   "#b42318",
 		"fontBody": "Inter, ui-sans-serif, system-ui, sans-serif",
 	}
+	for step, value := range scale {
+		tokens["primary"+step] = value
+	}
+	return tokens
 }
 
 func defaultVariables(input map[string]string) []Variable {
 	input = normalizeVariableInput(input)
 	values := map[string]string{
-		"brand.name":         "Yokry Studio",
-		"brand.headline":     "Launch useful web experiences faster",
-		"brand.tagline":      "A generated project with thoughtful defaults.",
-		"brand.primaryCta":   "Get started",
-		"brand.contactEmail": "hello@example.com",
+		"brand.name":              "Yokry Studio",
+		"brand.headline":          "Launch useful web experiences faster",
+		"brand.tagline":           "A generated project with thoughtful defaults.",
+		"brand.primaryCta":        "Get started",
+		"brand.secondaryCta":      "Learn more",
+		"brand.contactEmail":      "hello@example.com",
+		"brand.websiteUrl":        "https://example.com",
+		"profile.name":            "Yokry",
+		"profile.title":           "Frontend Engineer / Product Builder",
+		"profile.location":        "Shanghai, China",
+		"profile.headline":        "Building clear, maintainable web experiences people enjoy using.",
+		"profile.bio":             "I focus on Vue, TypeScript, design systems, and AI workflows, turning product problems into deliverable interfaces.",
+		"profile.email":           "hello@example.com",
+		"profile.availability":    "Available for select product and frontend engagements.",
+		"profile.social.github":   "https://github.com/",
+		"profile.social.x":        "https://x.com/",
+		"profile.social.linkedin": "https://www.linkedin.com/",
 	}
 	for key, value := range input {
 		if strings.TrimSpace(value) != "" {
@@ -1295,9 +1334,9 @@ Install dependencies and start the generated project with your preferred package
 
 func packageContent(projectID, frontend string) string {
 	if frontend == "react" {
-		return fmt.Sprintf(`{"name":%q,"private":true,"type":"module","scripts":{"dev":"vite","build":"vite build"},"dependencies":{"@vitejs/plugin-react":"latest","vite":"latest","react":"latest","react-dom":"latest","typescript":"latest"}}`, projectID)
+		return fmt.Sprintf(`{"name":%q,"private":true,"type":"module","scripts":{"dev":"vite","build":"vite build"},"dependencies":{"@vitejs/plugin-react":"^6.0.3","vite":"^7.2.4","react":"^19.2.7","react-dom":"^19.2.7","typescript":"^5.9.3"}}`, projectID)
 	}
-	return fmt.Sprintf(`{"name":%q,"private":true,"type":"module","scripts":{"dev":"vite","build":"vue-tsc -b && vite build"},"dependencies":{"@vitejs/plugin-vue":"latest","vite":"latest","vue":"latest","typescript":"latest","vue-tsc":"latest"}}`, projectID)
+	return fmt.Sprintf(`{"name":%q,"private":true,"type":"module","scripts":{"dev":"vite","build":"vue-tsc -b && vite build"},"dependencies":{"@vitejs/plugin-vue":"^6.0.1","vite":"^7.2.4","vue":"^3.5.25","vue-router":"^5.1.0","typescript":"^5.9.3","vue-tsc":"^3.1.5"}}`, projectID)
 }
 
 func backendContent(backend string) string {
@@ -1574,6 +1613,7 @@ func themeCSSContent(themes []ThemeOption) string {
 		if index == 0 {
 			selector = ":root"
 		}
+		scale := derivePrimaryScale(themeToken(theme, "accent"))
 		blocks = append(blocks, fmt.Sprintf(`%s {
   --bg: %s;
   --surface: %s;
@@ -1587,7 +1627,18 @@ func themeCSSContent(themes []ThemeOption) string {
   --focus: %s;
   --danger: %s;
   --font-body: %s;
-}`, selector, themeToken(theme, "bg"), themeToken(theme, "surface"), themeToken(theme, "ink"), themeToken(theme, "muted"), themeToken(theme, "line"), themeToken(theme, "accent"), themeToken(theme, "accent2"), themeToken(theme, "radius"), themeToken(theme, "shadow"), themeToken(theme, "focus"), themeToken(theme, "danger"), themeToken(theme, "fontBody")))
+  --primary-50: %s;
+  --primary-100: %s;
+  --primary-200: %s;
+  --primary-300: %s;
+  --primary-400: %s;
+  --primary-500: %s;
+  --primary-600: %s;
+  --primary-700: %s;
+  --primary-800: %s;
+  --primary-900: %s;
+}`, selector, themeToken(theme, "bg"), themeToken(theme, "surface"), themeToken(theme, "ink"), themeToken(theme, "muted"), themeToken(theme, "line"), themeToken(theme, "accent"), themeToken(theme, "accent2"), themeToken(theme, "radius"), themeToken(theme, "shadow"), themeTokenOr(theme, "focus", scale["600"]), themeToken(theme, "danger"), themeToken(theme, "fontBody"),
+			themeTokenOr(theme, "primary50", scale["50"]), themeTokenOr(theme, "primary100", scale["100"]), themeTokenOr(theme, "primary200", scale["200"]), themeTokenOr(theme, "primary300", scale["300"]), themeTokenOr(theme, "primary400", scale["400"]), themeTokenOr(theme, "primary500", scale["500"]), themeTokenOr(theme, "primary600", scale["600"]), themeTokenOr(theme, "primary700", scale["700"]), themeTokenOr(theme, "primary800", scale["800"]), themeTokenOr(theme, "primary900", scale["900"])))
 	}
 	return strings.Join(blocks, "\n\n") + "\n"
 }
@@ -1621,12 +1672,14 @@ func componentThemeContent(theme ThemeOption, libraryID string) string {
 	danger := themeToken(theme, "danger")
 	info := themeTokenOr(theme, "info", "#0284c7")
 	onPrimary := themeTokenOr(theme, "onPrimary", "#ffffff")
-	primary50 := themeTokenOr(theme, "primary50", accent)
-	primary100 := themeTokenOr(theme, "primary100", accent)
-	primary200 := themeTokenOr(theme, "primary200", accent)
-	primary300 := themeTokenOr(theme, "primary300", accent)
-	primary400 := themeTokenOr(theme, "primary400", accent)
-	primary500 := themeTokenOr(theme, "primary500", accent)
+	// accent 缺失的色阶档不再塌缩为 accent 本身，而是从 accent 混合推导。
+	scale := derivePrimaryScale(accent)
+	primary50 := themeTokenOr(theme, "primary50", scale["50"])
+	primary100 := themeTokenOr(theme, "primary100", scale["100"])
+	primary200 := themeTokenOr(theme, "primary200", scale["200"])
+	primary300 := themeTokenOr(theme, "primary300", scale["300"])
+	primary400 := themeTokenOr(theme, "primary400", scale["400"])
+	primary500 := themeTokenOr(theme, "primary500", scale["500"])
 	neutral50 := themeTokenOr(theme, "neutral50", surface)
 	neutral100 := themeTokenOr(theme, "neutral100", surface)
 	neutral200 := themeTokenOr(theme, "neutral200", line)
@@ -1634,7 +1687,7 @@ func componentThemeContent(theme ThemeOption, libraryID string) string {
 	neutral400 := themeTokenOr(theme, "neutral400", muted)
 	neutral500 := themeTokenOr(theme, "neutral500", muted)
 	neutral600 := themeTokenOr(theme, "neutral600", muted)
-	focus := themeTokenOr(theme, "focus", accent)
+	focus := themeTokenOr(theme, "focus", scale["600"])
 	link := themeTokenOr(theme, "link", accent)
 	surfaceElevated := themeTokenOr(theme, "surfaceElevated", surface)
 
@@ -1910,17 +1963,27 @@ export const mantineTheme = createTheme({
 }
 
 func chakraScale(theme ThemeOption) string {
+	scale := derivePrimaryScale(themeToken(theme, "accent"))
 	var lines []string
 	for _, step := range []string{"50", "100", "200", "300", "400", "500", "600", "700", "800", "900", "950"} {
-		lines = append(lines, fmt.Sprintf("          %q: { value: %q },", step, themeTokenOr(theme, "primary"+step, themeToken(theme, "accent"))))
+		fallback := scale[step]
+		if fallback == "" {
+			fallback = themeToken(theme, "accent")
+		}
+		lines = append(lines, fmt.Sprintf("          %q: { value: %q },", step, themeTokenOr(theme, "primary"+step, fallback)))
 	}
 	return strings.Join(lines, "\n")
 }
 
 func colorArray(theme ThemeOption, prefix string, steps []string) string {
+	scale := derivePrimaryScale(themeToken(theme, "accent"))
 	var values []string
 	for _, step := range steps {
-		values = append(values, fmt.Sprintf("%q", themeTokenOr(theme, prefix+step, themeToken(theme, "accent"))))
+		fallback := scale[step]
+		if fallback == "" {
+			fallback = themeToken(theme, "accent")
+		}
+		values = append(values, fmt.Sprintf("%q", themeTokenOr(theme, prefix+step, fallback)))
 	}
 	return strings.Join(values, ", ")
 }
