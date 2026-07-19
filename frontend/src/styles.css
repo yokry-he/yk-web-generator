@@ -5271,15 +5271,40 @@ select:focus {
     grid-template-columns: 1fr;
   }
 
+  /* 移动端顶栏：紧凑单行 —— 汉堡 + 页面标题 + 语言/主题，不再纵向堆叠 */
   .workspace-breadcrumb {
     top: 0;
-    align-items: flex-start;
-    flex-direction: column;
+    align-items: center;
+    flex-direction: row;
+    gap: var(--space-3);
+    padding-block: 10px;
+  }
+
+  /* 面包屑与 h2 重复（如「生成器 / 生成器」），移动端只保留标题 */
+  .breadcrumb-trail {
+    display: none;
+  }
+
+  .breadcrumb-copy {
+    flex: 1 1 auto;
+  }
+
+  .workspace-breadcrumb h2 {
+    overflow: hidden;
+    font-size: 1.05rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .workspace-breadcrumb .toolbar-actions {
-    width: 100%;
-    justify-content: flex-start;
+    width: auto;
+    justify-content: flex-end;
+    gap: var(--space-2);
+  }
+
+  .workspace-breadcrumb .icon-trigger {
+    width: 40px;
+    height: 40px;
   }
 
   .workspace-hero {
