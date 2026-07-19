@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import 'antd/dist/reset.css'
 import '@arco-design/web-react/dist/css/arco.css'
 import '@mantine/core/styles.css'
@@ -106,6 +107,8 @@ const props = defineProps<{
 const host = ref<HTMLElement | null>(null)
 let root: Root | null = null
 
+const { t, locale } = useI18n()
+
 const h = React.createElement as (...args: unknown[]) => React.ReactElement
 const tableRows = [
   { key: '1', name: 'Theme tokens', status: 'Ready', value: '18' },
@@ -144,7 +147,7 @@ onMounted(() => {
   renderReactPreview()
 })
 
-watch(() => [props.libraryId, props.themeName, props.mode, props.colors], renderReactPreview, { deep: true })
+watch(() => [props.libraryId, props.themeName, props.mode, props.colors, locale.value], renderReactPreview, { deep: true })
 
 onBeforeUnmount(() => {
   root?.unmount()
@@ -179,7 +182,7 @@ function renderPreview() {
       h(
         'header',
         { className: 'real-preview-header' },
-        h('div', null, h('span', { className: 'real-preview-kicker' }, props.libraryLabel), h('h3', { className: 'real-preview-title' }, '真实组件预览')),
+        h('div', null, h('span', { className: 'real-preview-kicker' }, props.libraryLabel), h('h3', { className: 'real-preview-title' }, t('themePreview.title'))),
         h('strong', { className: 'real-preview-live-badge', style: { backgroundColor: props.colors.info, color: props.colors.onPrimary } }, 'Live'),
       ),
       children,
@@ -225,7 +228,7 @@ function renderFullCatalog() {
       'article',
       { className: 'real-preview-catalog-card' },
       h('span', { className: 'real-preview-catalog-kicker' }, 'Actions'),
-      h('h4', { className: 'real-preview-catalog-title' }, '按钮、标签、状态'),
+      h('h4', { className: 'real-preview-catalog-title' }, t('themePreview.sections.buttonsTagsStatus')),
       h(
         'div',
         { className: 'real-preview-controls' },
@@ -240,7 +243,7 @@ function renderFullCatalog() {
       'article',
       { className: 'real-preview-catalog-card' },
       h('span', { className: 'real-preview-catalog-kicker' }, 'Inputs'),
-      h('h4', { className: 'real-preview-catalog-title' }, '输入、选择、开关'),
+      h('h4', { className: 'real-preview-catalog-title' }, t('themePreview.sections.inputsSelectsSwitches')),
       h(
         'div',
         { className: 'real-preview-form-grid' },
@@ -253,7 +256,7 @@ function renderFullCatalog() {
       'article',
       { className: 'real-preview-catalog-card' },
       h('span', { className: 'real-preview-catalog-kicker' }, 'Data'),
-      h('h4', { className: 'real-preview-catalog-title' }, '表格、分页、指标'),
+      h('h4', { className: 'real-preview-catalog-title' }, t('themePreview.sections.tablesPaginationMetrics')),
       h(
         'div',
         { className: 'real-preview-mini-table' },
@@ -272,7 +275,7 @@ function renderFullCatalog() {
       'article',
       { className: 'real-preview-catalog-card' },
       h('span', { className: 'real-preview-catalog-kicker' }, 'Feedback'),
-      h('h4', { className: 'real-preview-catalog-title' }, '提示、卡片、边界'),
+      h('h4', { className: 'real-preview-catalog-title' }, t('themePreview.sections.alertsCardsBorders')),
       h(
         'p',
         {
@@ -289,7 +292,7 @@ function renderFullCatalog() {
       'article',
       { className: 'real-preview-catalog-card real-preview-catalog-card--wide' },
       h('span', { className: 'real-preview-catalog-kicker' }, 'Theme token coverage'),
-      h('h4', { className: 'real-preview-catalog-title' }, '语义色、表面、文本、边框'),
+      h('h4', { className: 'real-preview-catalog-title' }, t('themePreview.sections.semanticColors')),
       h(
         'div',
         { className: 'real-preview-token-grid' },
@@ -308,7 +311,7 @@ function renderFullCatalog() {
       'article',
       { className: 'real-preview-catalog-card real-preview-catalog-card--wide' },
       h('span', { className: 'real-preview-catalog-kicker' }, 'Component coverage'),
-      h('h4', { className: 'real-preview-catalog-title' }, '完整预览页覆盖的组件类别'),
+      h('h4', { className: 'real-preview-catalog-title' }, t('themePreview.sections.coveredCategories')),
       h(
         'div',
         { className: 'real-preview-coverage-grid' },

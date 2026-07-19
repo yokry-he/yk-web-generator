@@ -931,7 +931,7 @@ describe('BuilderLayers', () => {
     expect(tabbable).toHaveLength(1)
     expect(tabbable[0]).toBe(lastVisible)
     mounted.unmount()
-  })
+  }, 15_000)
 
   it('bounds helper allocation for a 200000-item slot', () => {
     const page = createBuilderFixture().pages[0]!

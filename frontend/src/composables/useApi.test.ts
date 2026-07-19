@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { useApi } from './useApi'
+import { QualityGateError, useApi } from './useApi'
 import { apiPathSegment } from '../features/auth/session'
 
 function jsonResponse(body: unknown, init: ResponseInit = {}) {
@@ -103,5 +103,77 @@ describe('workspace API transport', () => {
       '/api/deployment-runs/run_1/stop',
       '/api/jobs/job-1/logs',
     ])
+  })
+})
+
+describe('quality gate mutation contract', () => {
+  it('omits the force flag on the first write attempt', async () => {
+    const request = vi.fn(async (_path: string, _init?: RequestInit) => jsonResponse({ path: '/tmp/out' }))
+    const api = useApi({ request })
+
+    await api.writeProject({ name: 'Test' } as never)
+
+    const [, init] = request.mock.calls[0]
+    expect(JSON.parse(String(init?.body))).not.toHaveProperty('force')
+  })
+
+  it('marks forced retries in the write payload', async () => {
+    const request = vi.fn(async (_path: string, _init?: RequestInit) => jsonResponse({ path: '/tmp/out' }))
+    const api = useApi({ request })
+
+    await api.writeProject({ name: 'Test' } as never, { force: true })
+
+    const [, init] = request.mock.calls[0]
+    expect(JSON.parse(String(init?.body))).toMatchObject({ name: 'Test', force: true })
+  })
+
+  it('marks forced retries in the package payload', async () => {
+    const request = vi.fn(async (_path: string, _init?: RequestInit) => new Response(new Blob(['zip'])))
+    const api = useApi({ request })
+
+    await api.packageProject({ name: 'Test' } as never, { force: true })
+
+    const [, init] = request.mock.calls[0]
+    expect(JSON.parse(String(init?.body))).toMatchObject({ name: 'Test', force: true })
+  })
+
+  it('raises QualityGateError with the backend checks on a 409 quality_gate response', async () => {
+    const checks = [{ id: 'lint', severity: 'error', message: 'lint failed' }]
+    const request = vi.fn(async (_path: string, _init?: RequestInit) =>
+      jsonResponse(
+        { error: 'quality_gate', message: 'Quality checks failed.', checks },
+        { status: 409 },
+      ),
+    )
+    const api = useApi({ request })
+
+    const failure = await api.writeProject({ name: 'Test' } as never).catch((err: unknown) => err)
+
+    expect(failure).toBeInstanceOf(QualityGateError)
+    expect((failure as QualityGateError).checks).toEqual(checks)
+    expect((failure as QualityGateError).message).toBe('Quality checks failed.')
+  })
+
+  it('raises QualityGateError from the package endpoint as well', async () => {
+    const request = vi.fn(async (_path: string, _init?: RequestInit) =>
+      jsonResponse({ error: 'quality_gate', checks: [] }, { status: 409 }),
+    )
+    const api = useApi({ request })
+
+    await expect(api.packageProject({ name: 'Test' } as never)).rejects.toBeInstanceOf(QualityGateError)
+  })
+
+  it('keeps ordinary error responses as plain errors with the backend message', async () => {
+    const request = vi.fn(async (_path: string, _init?: RequestInit) => jsonResponse({ message: 'boom' }, { status: 500 }))
+    const api = useApi({ request })
+
+    await expect(api.writeProject({ name: 'Test' } as never)).rejects.toThrow('boom')
+  })
+
+  it('falls back to a generic message when the error body is not JSON', async () => {
+    const request = vi.fn(async (_path: string, _init?: RequestInit) => new Response('nope', { status: 500 }))
+    const api = useApi({ request })
+
+    await expect(api.getProjects()).rejects.toThrow('Request failed.')
   })
 })

@@ -6,7 +6,6 @@ import {
   type RouteRecordRaw,
 } from 'vue-router'
 import RoutedWorkspaceView from '../views/RoutedWorkspaceView.vue'
-import ThemeComponentPreviewView from '../views/ThemeComponentPreviewView.vue'
 import LoginView from '../features/auth/views/LoginView.vue'
 import { appRouteMeta, routePathForView } from './routes'
 import { authSession } from '../features/auth/session'
@@ -26,7 +25,7 @@ const routes = [
   {
     path: '/themes/preview',
     name: 'theme-preview',
-    component: ThemeComponentPreviewView,
+    component: () => import('../views/ThemeComponentPreviewView.vue'),
     meta: {
       activeView: 'themes',
       labelKey: 'themeComponentPreviewPage',

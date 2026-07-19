@@ -22,6 +22,46 @@ import type {
 import { apiPathSegment, authSession } from '../features/auth/session'
 import type { ApplicationRequestSource } from '../features/auth/session'
 
+export interface QualityGateCheck {
+  id?: string
+  label?: string
+  status?: string
+  detail?: string
+  severity?: string
+}
+
+/**
+ * Raised when package/write endpoints reject a request with the
+ * 409 {"error":"quality_gate","checks":[...]} contract. Callers may retry the
+ * same operation with { force: true } after explicit user confirmation.
+ */
+export class QualityGateError extends Error {
+  readonly checks: QualityGateCheck[]
+
+  constructor(checks: QualityGateCheck[], message?: string) {
+    super(message ?? 'Quality checks failed.')
+    this.name = 'QualityGateError'
+    this.checks = checks
+  }
+}
+
+export interface MutationOptions {
+  force?: boolean
+}
+
+async function parseErrorResponse(response: Response, fallback: string): Promise<Error> {
+  const body = await response.json().catch(() => null) as { error?: unknown; message?: unknown; checks?: unknown } | null
+  if (
+    response.status === 409 &&
+    body !== null &&
+    body.error === 'quality_gate'
+  ) {
+    const checks = Array.isArray(body.checks) ? body.checks as QualityGateCheck[] : []
+    return new QualityGateError(checks, typeof body.message === 'string' ? body.message : undefined)
+  }
+  return new Error(typeof body?.message === 'string' ? body.message : fallback)
+}
+
 async function request<T>(source: ApplicationRequestSource, url: string, init?: RequestInit): Promise<T> {
   const response = await source.request(url, init === undefined ? undefined : {
     ...init,
@@ -32,8 +72,7 @@ async function request<T>(source: ApplicationRequestSource, url: string, init?: 
   })
 
   if (!response.ok) {
-    const error = await response.json().catch(() => ({ message: 'Request failed.' }))
-    throw new Error(error.message ?? 'Request failed.')
+    throw await parseErrorResponse(response, 'Request failed.')
   }
 
   return response.json() as Promise<T>
@@ -42,8 +81,7 @@ async function request<T>(source: ApplicationRequestSource, url: string, init?: 
 async function requestText(source: ApplicationRequestSource, url: string, init?: RequestInit): Promise<string> {
   const response = await source.request(url, init)
   if (!response.ok) {
-    const error = await response.json().catch(() => ({ message: 'Request failed.' }))
-    throw new Error(error.message ?? 'Request failed.')
+    throw await parseErrorResponse(response, 'Request failed.')
   }
   return response.text()
 }
@@ -96,22 +134,21 @@ export function useApi(source: ApplicationRequestSource = authSession) {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
-    packageProject: async (payload: ProjectRequest) => {
+    packageProject: async (payload: ProjectRequest, options?: MutationOptions) => {
       const response = await source.request('/api/projects/package', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(options?.force ? { ...payload, force: true } : payload),
       })
       if (!response.ok) {
-        const error = await response.json().catch(() => ({ message: 'Package failed.' }))
-        throw new Error(error.message ?? 'Package failed.')
+        throw await parseErrorResponse(response, 'Package failed.')
       }
       return response.blob()
     },
-    writeProject: (payload: ProjectRequest) =>
+    writeProject: (payload: ProjectRequest, options?: MutationOptions) =>
       request<WriteProjectResponse>(source, '/api/projects/write', {
         method: 'POST',
-        body: JSON.stringify(payload),
+        body: JSON.stringify(options?.force ? { ...payload, force: true } : payload),
       }),
   }
 }

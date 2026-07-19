@@ -1,13 +1,15 @@
 <script setup lang="ts">
+import { defineAsyncComponent } from "vue";
 import { useWorkspaceContext } from "../features/workspace/workspaceContext";
-import DeploymentView from "./DeploymentView.vue";
-import GeneratorView from "./GeneratorView.vue";
-import PresetsView from "./PresetsView.vue";
-import ProjectsView from "./ProjectsView.vue";
-import RunsView from "./RunsView.vue";
-import SettingsView from "./SettingsView.vue";
-import TemplatesView from "./TemplatesView.vue";
-import ThemesView from "./ThemesView.vue";
+
+const DeploymentView = defineAsyncComponent(() => import("./DeploymentView.vue"));
+const GeneratorView = defineAsyncComponent(() => import("./GeneratorView.vue"));
+const PresetsView = defineAsyncComponent(() => import("./PresetsView.vue"));
+const ProjectsView = defineAsyncComponent(() => import("./ProjectsView.vue"));
+const RunsView = defineAsyncComponent(() => import("./RunsView.vue"));
+const SettingsView = defineAsyncComponent(() => import("./SettingsView.vue"));
+const TemplatesView = defineAsyncComponent(() => import("./TemplatesView.vue"));
+const ThemesView = defineAsyncComponent(() => import("./ThemesView.vue"));
 
 const { activeView } = useWorkspaceContext();
 </script>

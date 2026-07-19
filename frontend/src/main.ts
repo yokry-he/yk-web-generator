@@ -5,7 +5,6 @@ import { bootstrapI18nLanguage, i18n } from "./i18n";
 import { router } from "./router";
 import { authSession } from './features/auth/session'
 import "./styles.css";
-import "./naive-ui-cus.css";
 
 const app = createApp(App);
 const vuetify = createVuetify();

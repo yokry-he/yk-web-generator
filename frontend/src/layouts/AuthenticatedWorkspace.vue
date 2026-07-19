@@ -4,6 +4,7 @@ import { RouterView, useRoute } from 'vue-router'
 
 import { useWorkspace } from '../features/workspace/useWorkspace'
 import { workspaceContextKey } from '../features/workspace/workspaceContext'
+import QualityGateDialog from '../features/workspace/QualityGateDialog.vue'
 import AppShell from './AppShell.vue'
 
 const workspace = useWorkspace()
@@ -20,8 +21,10 @@ provide(workspaceContextKey, workspace)
     :data-theme="workspace.activeTheme"
   >
     <RouterView />
+    <QualityGateDialog />
   </main>
   <AppShell v-else>
     <RouterView />
+    <QualityGateDialog />
   </AppShell>
 </template>

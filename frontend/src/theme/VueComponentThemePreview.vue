@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import 'element-plus/dist/index.css'
 import 'ant-design-vue/dist/reset.css'
 import 'vuetify/styles'
@@ -184,6 +185,8 @@ import {
   Tabs as TTabs,
   Tag as TTag,
 } from 'tdesign-vue-next'
+
+const { t } = useI18n()
 
 const props = defineProps<{
   libraryId: string
@@ -734,7 +737,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
     <header class="real-preview-header">
       <div>
         <span class="real-preview-kicker">{{ libraryLabel }}</span>
-        <h3 class="real-preview-title">真实组件预览</h3>
+        <h3 class="real-preview-title">{{ t('themePreview.title') }}</h3>
       </div>
       <strong class="real-preview-live-badge" :style="{ backgroundColor: colors.info, color: colors.onPrimary }">Live</strong>
     </header>
@@ -763,12 +766,12 @@ onBeforeUnmount(clearGlobalOverlayTheme)
           <section class="library-doc-category">
             <header class="library-doc-category-header">
               <span>Category 1</span>
-              <h4>交互与表单组件</h4>
+              <h4>{{ t('themePreview.sections.interactiveForms') }}</h4>
             </header>
             <div class="library-doc-flow">
               <article class="component-example-card">
                 <span class="real-preview-catalog-kicker">Button</span>
-                <h5>按钮组、状态按钮、文本按钮</h5>
+                <h5>{{ t('themePreview.categories.buttonVariants') }}</h5>
                 <div class="real-preview-controls">
                   <NButton type="primary">Primary</NButton>
                   <NButton type="info">Info</NButton>
@@ -780,7 +783,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
               </article>
               <article class="component-example-card">
                 <span class="real-preview-catalog-kicker">Icon color</span>
-                <h5>图标色与强调色</h5>
+                <h5>{{ t('themePreview.categories.iconAccent') }}</h5>
                 <div class="component-icon-row">
                   <span class="component-icon-dot" :style="{ backgroundColor: colors.primary }" />
                   <span class="component-icon-dot" :style="{ backgroundColor: colors.success }" />
@@ -790,14 +793,14 @@ onBeforeUnmount(clearGlobalOverlayTheme)
               </article>
               <article class="component-example-card">
                 <span class="real-preview-catalog-kicker">Typography / Link / Divider</span>
-                <h5>文字、链接、分割线</h5>
+                <h5>{{ t('themePreview.categories.textLinksDividers') }}</h5>
                 <NText strong>{{ themeName }}</NText>
                 <NButton text type="primary">Open theme tokens</NButton>
                 <NDivider title-placement="left">Themed divider</NDivider>
               </article>
               <article class="component-example-card">
                 <span class="real-preview-catalog-kicker">Input / Select / Date picker</span>
-                <h5>输入、选择、日期</h5>
+                <h5>{{ t('themePreview.categories.inputsSelectsDates') }}</h5>
                 <div class="real-preview-form-grid">
                   <NInput :value="themeName" />
                   <NSelect :value="'vue'" :options="selectOptions" />
@@ -806,7 +809,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
               </article>
               <article class="component-example-card">
                 <span class="real-preview-catalog-kicker">Checkbox / Radio / Switch / Slider / Rate</span>
-                <h5>选择与数值控件</h5>
+                <h5>{{ t('themePreview.categories.selectionNumeric') }}</h5>
                 <div class="real-preview-controls">
                   <NCheckbox :checked="true">Checked</NCheckbox>
                   <NRadioGroup value="a"><NRadio value="a">Option A</NRadio><NRadio value="b">Option B</NRadio></NRadioGroup>
@@ -823,18 +826,18 @@ onBeforeUnmount(clearGlobalOverlayTheme)
           <section class="library-doc-category">
             <header class="library-doc-category-header">
               <span>Category 2</span>
-              <h4>数据、导航与反馈组件</h4>
+              <h4>{{ t('themePreview.sections.dataNavFeedback') }}</h4>
             </header>
             <div class="library-doc-flow">
               <article class="component-example-card">
                 <span class="real-preview-catalog-kicker">DataTable / Pagination</span>
-                <h5>表格与分页</h5>
+                <h5>{{ t('themePreview.categories.tablePagination') }}</h5>
                 <NDataTable size="small" :columns="tableColumns" :data="tableRows" />
                 <NPagination class="component-pagination" :page="1" :page-count="4" />
               </article>
               <article class="component-example-card">
                 <span class="real-preview-catalog-kicker">Tag / Badge / Progress</span>
-                <h5>标签、徽标、进度</h5>
+                <h5>{{ t('themePreview.categories.tagsBadgesProgress') }}</h5>
                 <div class="real-preview-controls">
                   <NTag type="success">Ready</NTag>
                   <NTag type="warning">Review</NTag>
@@ -844,7 +847,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
               </article>
               <article class="component-example-card">
                 <span class="real-preview-catalog-kicker">Descriptions</span>
-                <h5>描述列表</h5>
+                <h5>{{ t('themePreview.categories.descriptions') }}</h5>
                 <NDescriptions label-placement="left" bordered :column="1">
                   <NDescriptionsItem label="Library">Naive UI</NDescriptionsItem>
                   <NDescriptionsItem label="Theme">{{ themeName }}</NDescriptionsItem>
@@ -852,7 +855,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
               </article>
               <article class="component-example-card">
                 <span class="real-preview-catalog-kicker">Tabs / Breadcrumb / Steps / Dropdown</span>
-                <h5>标签页、面包屑、步骤、下拉</h5>
+                <h5>{{ t('themePreview.categories.tabsBreadcrumbsStepsDropdown') }}</h5>
                 <NTabs type="segment"><NTabPane name="tokens" tab="Tokens" /><NTabPane name="components" tab="Components" /></NTabs>
                 <NBreadcrumb>
                   <NBreadcrumbItem>Theme</NBreadcrumbItem>
@@ -870,7 +873,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
               </article>
               <article class="component-example-card">
                 <span class="real-preview-catalog-kicker">Alert / Popover / Result / Empty / Skeleton / Timeline</span>
-                <h5>反馈、空状态、骨架屏、时间线</h5>
+                <h5>{{ t('themePreview.categories.feedbackEmptySkeletonTimeline') }}</h5>
                 <NAlert type="success" title="Theme ready" />
                 <NPopover trigger="hover">
                   <template #trigger>
@@ -929,12 +932,12 @@ onBeforeUnmount(clearGlobalOverlayTheme)
         <section class="library-doc-category">
           <header class="library-doc-category-header">
             <span>Category 1</span>
-            <h4>交互与表单组件</h4>
+            <h4>{{ t('themePreview.sections.interactiveForms') }}</h4>
           </header>
           <div class="library-doc-flow">
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Button</span>
-              <h5>常用按钮、语义按钮、链接按钮</h5>
+              <h5>{{ t('themePreview.categories.commonSemanticLinkButtons') }}</h5>
               <div class="real-preview-controls">
                 <ElButton type="primary">Primary</ElButton>
                 <ElButton type="success">Success</ElButton>
@@ -946,7 +949,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Icon color</span>
-              <h5>图标色与状态色</h5>
+              <h5>{{ t('themePreview.categories.iconState') }}</h5>
               <div class="component-icon-row">
                 <span class="component-icon-dot" :style="{ backgroundColor: colors.primary }" />
                 <span class="component-icon-dot" :style="{ backgroundColor: colors.success }" />
@@ -956,14 +959,14 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Typography / Link / Divider</span>
-              <h5>文字、链接、分割线</h5>
+              <h5>{{ t('themePreview.categories.textLinksDividers') }}</h5>
               <ElText tag="p" size="large">{{ themeName }}</ElText>
               <ElButton link type="primary">Open theme tokens</ElButton>
               <ElDivider content-position="left">Element Plus themed divider</ElDivider>
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Input / Select / Date picker</span>
-              <h5>输入、选择、日期</h5>
+              <h5>{{ t('themePreview.categories.inputsSelectsDates') }}</h5>
               <div class="real-preview-form-grid">
                 <ElInput model-value="Theme field" />
                 <ElSelect model-value="vue"><ElOption label="Vue" value="vue" /><ElOption label="React" value="react" /></ElSelect>
@@ -972,7 +975,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Checkbox / Radio / Switch / Slider / Rate</span>
-              <h5>选择与数值控件</h5>
+              <h5>{{ t('themePreview.categories.selectionNumeric') }}</h5>
               <div class="real-preview-controls">
                 <ElCheckbox :model-value="true">Checked</ElCheckbox>
                 <ElRadioGroup model-value="a"><ElRadio value="a">Option A</ElRadio><ElRadio value="b">Option B</ElRadio></ElRadioGroup>
@@ -985,7 +988,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Cascader / Color Picker / Input Number</span>
-              <h5>级联选择、主题取色、数字输入</h5>
+              <h5>{{ t('themePreview.categories.cascadeColorNumber') }}</h5>
               <div class="real-preview-form-grid real-preview-form-grid--single">
                 <ElCascader :options="cascaderOptions" placeholder="Choose stack" />
                 <ElColorPicker :model-value="colors.primary" show-alpha />
@@ -994,7 +997,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Autocomplete / Mention</span>
-              <h5>远程建议、提及输入</h5>
+              <h5>{{ t('themePreview.categories.remoteMention') }}</h5>
               <div class="real-preview-form-grid real-preview-form-grid--single">
                 <ElAutocomplete
                   model-value="Element"
@@ -1010,7 +1013,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Select V2 / Tree Select</span>
-              <h5>虚拟选择、树选择</h5>
+              <h5>{{ t('themePreview.categories.virtualTreeSelect') }}</h5>
               <div class="real-preview-form-grid real-preview-form-grid--single">
                 <ElSelectV2
                   model-value="element-plus"
@@ -1029,7 +1032,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Time Picker / Time Select</span>
-              <h5>时间选择、快捷时间段</h5>
+              <h5>{{ t('themePreview.categories.timeQuickRange') }}</h5>
               <div class="real-preview-form-grid real-preview-form-grid--single">
                 <ElTimePicker v-model="timePickerValue" placeholder="Pick a time" />
                 <ElTimeSelect
@@ -1043,25 +1046,25 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Form / Validation Layout</span>
-              <h5>复杂表单布局</h5>
+              <h5>{{ t('themePreview.categories.complexFormLayout') }}</h5>
               <ElForm :model="complexForm" label-width="82px" size="small">
-                <ElFormItem label="名称">
+                <ElFormItem :label="t('themePreview.form.name')">
                   <ElInput :model-value="complexForm.name" />
                 </ElFormItem>
-                <ElFormItem label="组件库">
+                <ElFormItem :label="t('themePreview.form.library')">
                   <ElSelect :model-value="complexForm.region">
                     <ElOption label="Vue" value="vue" />
                     <ElOption label="React" value="react" />
                   </ElSelect>
                 </ElFormItem>
-                <ElFormItem label="数量">
+                <ElFormItem :label="t('themePreview.form.quantity')">
                   <ElInputNumber :model-value="complexForm.count" :min="1" :max="8" />
                 </ElFormItem>
               </ElForm>
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Upload / Transfer</span>
-              <h5>拖拽上传、穿梭框</h5>
+              <h5>{{ t('themePreview.categories.dragUploadTransfer') }}</h5>
               <ElUpload drag action="#" :file-list="uploadFileList" :auto-upload="false">
                 <div class="component-upload-drop">Drop theme files here</div>
               </ElUpload>
@@ -1069,7 +1072,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Container / Space / Scrollbar</span>
-              <h5>布局容器、间距、滚动条</h5>
+              <h5>{{ t('themePreview.categories.layoutSpacingScrollbar') }}</h5>
               <ElContainer class="component-layout-shell">
                 <ElHeader class="component-layout-header">Header</ElHeader>
                 <ElContainer>
@@ -1090,12 +1093,12 @@ onBeforeUnmount(clearGlobalOverlayTheme)
         <section class="library-doc-category">
           <header class="library-doc-category-header">
             <span>Category 2</span>
-            <h4>数据、导航与反馈组件</h4>
+            <h4>{{ t('themePreview.sections.dataNavFeedback') }}</h4>
           </header>
           <div class="library-doc-flow">
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Table / Pagination</span>
-              <h5>树形表格、固定列、完整分页</h5>
+              <h5>{{ t('themePreview.categories.treeTableFixedFullPagination') }}</h5>
               <ElTable class="component-data-table" :data="complexTableRows" row-key="key" size="small" border default-expand-all>
                 <ElTableColumn prop="name" label="Name" />
                 <ElTableColumn prop="status" label="Status" />
@@ -1124,7 +1127,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Tree / Collapse</span>
-              <h5>勾选树、折叠面板</h5>
+              <h5>{{ t('themePreview.categories.checkTreeCollapse') }}</h5>
               <ElTree :data="treeData" show-checkbox default-expand-all node-key="id" :default-checked-keys="[11, 21]" />
               <ElCollapse v-model="activeCollapse">
                 <ElCollapseItem title="Theme brief" name="brief">Seed color generates semantic tokens.</ElCollapseItem>
@@ -1133,7 +1136,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Tag / Badge / Progress</span>
-              <h5>标签、徽标、进度</h5>
+              <h5>{{ t('themePreview.categories.tagsBadgesProgress') }}</h5>
               <div class="real-preview-controls">
                 <ElTag type="success">Ready</ElTag>
                 <ElTag type="warning">Review</ElTag>
@@ -1145,7 +1148,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Card / Watermark / Segmented</span>
-              <h5>卡片水印、分段控制</h5>
+              <h5>{{ t('themePreview.categories.cardWatermarkSegmented') }}</h5>
               <ElWatermark content="Theme">
                 <ElCard shadow="hover" class="component-watermark-card">
                   <template #header>{{ themeName }}</template>
@@ -1155,7 +1158,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Descriptions</span>
-              <h5>描述列表</h5>
+              <h5>{{ t('themePreview.categories.descriptions') }}</h5>
               <ElDescriptions :column="1" border>
                 <ElDescriptionsItem label="Library">Element Plus</ElDescriptionsItem>
                 <ElDescriptionsItem label="Theme">{{ themeName }}</ElDescriptionsItem>
@@ -1163,7 +1166,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Menu / Page Header</span>
-              <h5>导航菜单、页头</h5>
+              <h5>{{ t('themePreview.categories.navMenuPageHeader') }}</h5>
               <ElMenu mode="horizontal" default-active="tokens" class="component-preview-menu">
                 <ElMenuItem index="tokens">Tokens</ElMenuItem>
                 <ElSubMenu index="adapters">
@@ -1176,7 +1179,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Tabs / Breadcrumb / Steps / Dropdown</span>
-              <h5>标签页、面包屑、步骤、下拉</h5>
+              <h5>{{ t('themePreview.categories.tabsBreadcrumbsStepsDropdown') }}</h5>
               <ElTabs model-value="tokens"><ElTabPane label="Tokens" name="tokens" /><ElTabPane label="Components" name="components" /></ElTabs>
               <ElBreadcrumb separator="/">
                 <ElBreadcrumbItem>Theme</ElBreadcrumbItem>
@@ -1200,7 +1203,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Dialog / Drawer</span>
-              <h5>嵌套表格弹窗、嵌套表单抽屉</h5>
+              <h5>{{ t('themePreview.categories.nestedTableForm') }}</h5>
               <div class="real-preview-controls">
                 <ElButton type="primary" plain @click="elementDialogVisible = true">Open table dialog</ElButton>
                 <ElButton plain @click="elementDrawerVisible = true">Open form drawer</ElButton>
@@ -1241,7 +1244,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Image / Carousel / Tooltip</span>
-              <h5>图片预览、轮播、提示</h5>
+              <h5>{{ t('themePreview.categories.imageCarouselTooltip') }}</h5>
               <ElTooltip content="Theme image preview">
                 <ElImage class="component-preview-image" :src="previewImage" fit="cover" />
               </ElTooltip>
@@ -1257,14 +1260,14 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Calendar</span>
-              <h5>日期面板</h5>
+              <h5>{{ t('themePreview.categories.datePanel') }}</h5>
               <div class="component-calendar-shell">
                 <ElCalendar />
               </div>
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Affix / Backtop</span>
-              <h5>固钉、返回顶部</h5>
+              <h5>{{ t('themePreview.categories.affixBackTop') }}</h5>
               <ElAffix :offset="0">
                 <ElButton type="primary" plain>Sticky token toolbar</ElButton>
               </ElAffix>
@@ -1273,7 +1276,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
             </article>
             <article class="component-example-card">
               <span class="real-preview-catalog-kicker">Alert / Popover / Result / Empty / Skeleton / Timeline</span>
-              <h5>反馈、空状态、骨架屏、时间线</h5>
+              <h5>{{ t('themePreview.categories.feedbackEmptySkeletonTimeline') }}</h5>
               <ElAlert title="Theme ready" type="success" show-icon :closable="false" />
               <ElPopover content="Theme token driven popover" trigger="hover">
                 <template #reference>
@@ -1396,7 +1399,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
     >
       <article class="real-preview-catalog-card">
         <span class="real-preview-catalog-kicker">Actions</span>
-        <h4 class="real-preview-catalog-title">按钮、标签、状态</h4>
+        <h4 class="real-preview-catalog-title">{{ t('themePreview.sections.buttonsTagsStatus') }}</h4>
         <div class="real-preview-controls">
           <button
             class="real-preview-action-button real-preview-action-button--primary"
@@ -1419,7 +1422,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
       </article>
       <article class="real-preview-catalog-card">
         <span class="real-preview-catalog-kicker">Inputs</span>
-        <h4 class="real-preview-catalog-title">输入、选择、开关</h4>
+        <h4 class="real-preview-catalog-title">{{ t('themePreview.sections.inputsSelectsSwitches') }}</h4>
         <div class="real-preview-form-grid">
           <label class="real-preview-field-label">
             <small class="real-preview-field-caption">Theme name</small>
@@ -1440,7 +1443,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
       </article>
       <article class="real-preview-catalog-card">
         <span class="real-preview-catalog-kicker">Data</span>
-        <h4 class="real-preview-catalog-title">表格、分页、指标</h4>
+        <h4 class="real-preview-catalog-title">{{ t('themePreview.sections.tablesPaginationMetrics') }}</h4>
         <div class="real-preview-mini-table">
           <div class="real-preview-mini-table-head">Name</div>
           <div class="real-preview-mini-table-head">Status</div>
@@ -1464,7 +1467,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
       </article>
       <article class="real-preview-catalog-card">
         <span class="real-preview-catalog-kicker">Feedback</span>
-        <h4 class="real-preview-catalog-title">提示、卡片、边界</h4>
+        <h4 class="real-preview-catalog-title">{{ t('themePreview.sections.alertsCardsBorders') }}</h4>
         <p
           class="real-preview-feedback-note"
           :style="{
@@ -1478,7 +1481,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
       </article>
       <article class="real-preview-catalog-card real-preview-catalog-card--wide">
         <span class="real-preview-catalog-kicker">Theme token coverage</span>
-        <h4 class="real-preview-catalog-title">语义色、表面、文本、边框</h4>
+        <h4 class="real-preview-catalog-title">{{ t('themePreview.sections.semanticColors') }}</h4>
         <div class="real-preview-token-grid">
           <div
             v-for="token in coverageTokens"
@@ -1496,7 +1499,7 @@ onBeforeUnmount(clearGlobalOverlayTheme)
       </article>
       <article class="real-preview-catalog-card real-preview-catalog-card--wide">
         <span class="real-preview-catalog-kicker">Component coverage</span>
-        <h4 class="real-preview-catalog-title">完整预览页覆盖的组件类别</h4>
+        <h4 class="real-preview-catalog-title">{{ t('themePreview.sections.coveredCategories') }}</h4>
         <div class="real-preview-coverage-grid">
           <section
             v-for="group in componentCoverageGroups"
