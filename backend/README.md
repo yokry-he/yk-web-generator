@@ -107,6 +107,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - 项目管理：`GET /api/projects`、`GET /api/projects/{id}/blueprint`、`GET /api/projects/{id}/artifacts`
 - 预览和部署：`POST /api/projects/{id}/preview`、`POST /api/projects/{id}/deployments`、`GET /api/jobs/{id}/logs`
 - Builder persistence：`POST /api/builder/documents`、`GET /api/builder/documents/{id}`、`POST /api/builder/documents/{id}/commands`、`GET|POST /api/builder/documents/{id}/versions`、`GET /api/builder/documents/{id}/versions/{versionId}`、`POST /api/builder/documents/{id}/versions/{versionId}/restore`、`POST /api/builder/documents/{id}/templates`、`GET /api/builder/templates`、`POST /api/builder/templates/{id}/clone`
+- Theme Studio：`GET|POST /api/themes`、`GET|PATCH|DELETE /api/themes/{id}`、`GET /api/themes/{id}/export`、`GET /api/themes/{id}/versions`
 
 ## 数据库迁移说明
 
@@ -122,19 +123,21 @@ deployments/mysql/004_builder_package_versions.up.sql
 deployments/mysql/004_builder_package_versions.down.sql
 deployments/mysql/005_authentication_and_login_branding.up.sql
 deployments/mysql/005_authentication_and_login_branding.down.sql
+deployments/mysql/006_theme_studio.up.sql
+deployments/mysql/006_theme_studio.down.sql
 ```
 
-后端执行的 schema 由 `internal/generator/asset_schema.go`、`builder_schema.go`、`builder_creation_receipt_schema.go`、`builder_package_version_schema.go` 和 `backend/internal/generator/auth_schema.go` 的静态契约生成；测试锁定生成 SQL 与 `deployments/mysql` 审计副本逐字一致，禁止只修改其中一份。
+后端执行的 schema 由 `internal/generator/asset_schema.go`、`builder_schema.go`、`builder_creation_receipt_schema.go`、`builder_package_version_schema.go`、`auth_schema.go` 和 `theme_schema.go` 的静态契约生成；测试锁定生成 SQL 与 `deployments/mysql` 审计副本逐字一致，禁止只修改其中一份。
 
 Builder API 启用前的标准命令是：
 
 ```bash
-go run ./backend/cmd/migrate up --to 005
-go run ./backend/cmd/migrate verify --to 005
+go run ./backend/cmd/migrate up --to 006
+go run ./backend/cmd/migrate verify --to 006
 go run ./backend/cmd/migrate status
 ```
 
-`verify` 不执行 DDL，也不创建 ledger；它只检查截至 005 的版本已记账、checksum 未漂移且 live schema 符合契约。005 新增 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表，并在账号、会话和媒体表增加 23 个认证列。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空数据库中运行：
+`verify` 不执行 DDL，也不创建 ledger；它只检查截至 006 的版本已记账、checksum 未漂移且 live schema 符合契约。006 新增 `themes`、`theme_versions` 两张 Theme Studio 表；005 新增 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表，并在账号、会话和媒体表增加 23 个认证列。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空数据库中运行：
 
 ```bash
 CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 ./scripts/verify-builder-migration.sh

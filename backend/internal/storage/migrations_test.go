@@ -422,7 +422,7 @@ func TestMigrationRunnerStatusSortedAndExecutionMSClamped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(statuses) != 5 || statuses[0].Version != "001" || statuses[1].Version != "002" || statuses[2].Version != "003" || statuses[3].Version != "004" || statuses[4].Version != "005" || !statuses[0].Applied || statuses[1].Applied || statuses[2].Applied || statuses[3].Applied || statuses[4].Applied {
+	if len(statuses) != 6 || statuses[0].Version != "001" || statuses[1].Version != "002" || statuses[2].Version != "003" || statuses[3].Version != "004" || statuses[4].Version != "005" || statuses[5].Version != "006" || !statuses[0].Applied || statuses[1].Applied || statuses[2].Applied || statuses[3].Applied || statuses[4].Applied || statuses[5].Applied {
 		t.Fatalf("unexpected sorted statuses: %+v", statuses)
 	}
 	fake.assertDone(t)
@@ -455,9 +455,9 @@ func TestMigrationRunnerStatusSortedAndExecutionMSClamped(t *testing.T) {
 	}
 }
 
-func TestDefaultMigrationsIncludesAuthenticationAsLatest(t *testing.T) {
+func TestDefaultMigrationsIncludesThemeStudioAsLatest(t *testing.T) {
 	migrations := DefaultMigrations()
-	wantVersions := []string{"001", "002", "003", "004", "005"}
+	wantVersions := []string{"001", "002", "003", "004", "005", "006"}
 	gotVersions := make([]string, 0, len(migrations))
 	for _, migration := range migrations {
 		gotVersions = append(gotVersions, migration.Version)
@@ -469,7 +469,7 @@ func TestDefaultMigrationsIncludesAuthenticationAsLatest(t *testing.T) {
 		t.Fatalf("migration versions=%v want=%v", gotVersions, wantVersions)
 	}
 	latest := migrations[len(migrations)-1]
-	if latest.Name != "authentication_and_login_branding" || len(latest.schemaTables) != 7 {
+	if latest.Name != "theme_studio" || len(latest.schemaTables) != 2 {
 		t.Fatalf("unexpected latest migration: version=%s name=%s tables=%d", latest.Version, latest.Name, len(latest.schemaTables))
 	}
 }

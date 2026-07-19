@@ -102,7 +102,7 @@ type deploymentRunRequest struct {
 
 // builderMigrationTarget is the single server-side compatibility target for
 // explicit migration, startup verification, audit metadata, and responses.
-const builderMigrationTarget = "005"
+const builderMigrationTarget = "006"
 
 var (
 	// generationRecords 和 projectRecords 是当前本地开发版的内存运行记录。
@@ -185,6 +185,7 @@ type serverConfig struct {
 type builderRuntime struct {
 	handler     http.Handler
 	authHandler http.Handler
+	themeStore  storage.ThemeStore
 	close       func() error
 }
 
@@ -254,7 +255,7 @@ func runServer(ctx context.Context, logger *slog.Logger, getenv func(string) str
 		}
 	}
 
-	handler := newServerHTTPHandler(logger, runtime.handler, runtime.authHandler)
+	handler := newServerHTTPHandler(logger, runtime.handler, runtime.themeStore, runtime.authHandler)
 	// worker 生命周期：启动时清空历史预览/部署工作区残留，周期清理过期会话，
 	// 并在进程退出前停掉所有活跃会话，避免留下孤儿进程和端口占用。
 	lifecycle := startWorkerLifecycle(logger)
@@ -364,6 +365,15 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 	if err := verifyBuilderMigrations(ctx, db); err != nil {
 		return closeOnError(err)
 	}
+	// 主题内置目录与迁移台账同为启动前置条件：006 结构验收通过后幂等确保
+	// mist/sage/sky/rose/sand 五个内置主题存在，失败时拒绝启动（可安全重试）。
+	if err := storage.EnsureBuiltInThemes(ctx, db); err != nil {
+		return closeOnError(err)
+	}
+	themeStore, err := storage.NewMySQLThemeStore(db)
+	if err != nil {
+		return closeOnError(err)
+	}
 	limits := builderapp.DefaultLimits()
 	registry := personalSiteRegistryProvider{}
 	transactions := storage.NewMySQLTransactions(db, registry, limits)
@@ -420,7 +430,7 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 	if err != nil {
 		return closeOnError(err)
 	}
-	return builderRuntime{handler: handler, authHandler: authHandler, close: db.Close}, nil
+	return builderRuntime{handler: handler, authHandler: authHandler, themeStore: themeStore, close: db.Close}, nil
 }
 
 func newBuilderHTTPHandler(service builderapi.Service, authenticate builderapi.Authenticator) (http.Handler, error) {
@@ -482,7 +492,7 @@ func disabledBuilderHandler() http.Handler {
 	})
 }
 
-func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, persistentAuth ...http.Handler) http.Handler {
+func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, themeStore storage.ThemeStore, persistentAuth ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/api/builder/", builderHandler)
 	authConfig := applicationSessionConfig{CookieName: authSessionCookieName}
@@ -524,6 +534,17 @@ func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, pers
 	mux.HandleFunc("GET /api/users", handleUsers)
 	mux.HandleFunc("GET /api/roles", handleRoles)
 	mux.HandleFunc("GET /api/audit-events", handleAuditEvents)
+
+	// Theme Studio API：内置/公开/本人主题的读取走 theme.read，
+	// 创建、克隆、更新、删除走 theme.write；变更类请求由外层中间件统一校验 CSRF。
+	themes := themeAPI{store: themeStore}
+	mux.HandleFunc("GET /api/themes", themes.handleList)
+	mux.HandleFunc("POST /api/themes", themes.handleCreate)
+	mux.HandleFunc("GET /api/themes/{id}", themes.handleGet)
+	mux.HandleFunc("PATCH /api/themes/{id}", themes.handlePatch)
+	mux.HandleFunc("DELETE /api/themes/{id}", themes.handleDelete)
+	mux.HandleFunc("GET /api/themes/{id}/export", themes.handleExport)
+	mux.HandleFunc("GET /api/themes/{id}/versions", themes.handleVersions)
 
 	// 生成器目录接口：向前端暴露技术栈、模板、行业包、主题和预设等只读目录。
 	mux.HandleFunc("GET /api/stacks", handleStacks)
@@ -645,7 +666,7 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	migration := generator.AuthenticationMigration()
+	migration := generator.ThemeStudioMigration()
 	tableCount := len(migration.Tables)
 	recordRequestAudit(r, "private_deployment.migrate", "migration", builderMigrationTarget, "success", map[string]string{
 		"tables":         strconv.Itoa(tableCount),

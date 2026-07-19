@@ -94,7 +94,7 @@ func TestPrivateAssetSeedPlanIncludesIdempotentBasicCreatorRole(t *testing.T) {
 		if !strings.Contains(statement.SQL, "ON DUPLICATE KEY UPDATE") {
 			t.Fatalf("basic-creator seed is not idempotent: %s", statement.SQL)
 		}
-		if got, ok := statement.Args[4].(string); !ok || got != `["templates.read","projects.generate","builder.read","builder.edit"]` {
+		if got, ok := statement.Args[4].(string); !ok || got != `["templates.read","theme.read","theme.write","projects.generate","builder.read","builder.edit"]` {
 			t.Fatalf("basic-creator seed permissions=%v", statement.Args[4])
 		}
 		return

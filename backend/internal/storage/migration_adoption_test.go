@@ -12,7 +12,7 @@ import (
 
 func TestDefaultMigrationSchemaAdoptionSafetyMatchesDataSideEffects(t *testing.T) {
 	for _, migration := range DefaultMigrations() {
-		wantSafe := migration.Version == "002" || migration.Version == "003" || migration.Version == "005"
+		wantSafe := migration.Version == "002" || migration.Version == "003" || migration.Version == "005" || migration.Version == "006"
 		if migration.schemaAdoptionSafe != wantSafe {
 			t.Errorf("migration %s schemaAdoptionSafe=%v want=%v", migration.Version, migration.schemaAdoptionSafe, wantSafe)
 		}

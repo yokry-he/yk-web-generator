@@ -108,12 +108,14 @@ func DefaultMigrations() []Migration {
 	creationReceipts := generator.BuilderCreationReceiptMigration()
 	packageVersions := generator.BuilderPackageVersionMigration()
 	authentication := generator.AuthenticationMigration()
+	themeStudio := generator.ThemeStudioMigration()
 	return []Migration{
 		{Version: baseline.Version, Name: "private_asset_model", Checksum: checksum(baseline.SQL), UpSQL: baseline.SQL, DownSQL: "", schemaTables: assetSchemaTables()},
 		{Version: builder.Version, Name: builder.Name, Checksum: builder.UpChecksum, UpSQL: builder.UpSQL, DownSQL: builder.DownSQL, schemaTables: builder.Tables, schemaAdoptionSafe: true},
 		{Version: creationReceipts.Version, Name: creationReceipts.Name, Checksum: creationReceipts.UpChecksum, UpSQL: creationReceipts.UpSQL, DownSQL: creationReceipts.DownSQL, schemaTables: creationReceipts.Tables, schemaAdoptionSafe: true},
 		{Version: packageVersions.Version, Name: packageVersions.Name, Checksum: packageVersions.UpChecksum, UpSQL: packageVersions.UpSQL, DownSQL: packageVersions.DownSQL, schemaTables: packageVersions.Tables},
 		{Version: authentication.Version, Name: authentication.Name, Checksum: authentication.UpChecksum, UpSQL: authentication.UpSQL, DownSQL: authentication.DownSQL, schemaTables: authentication.Tables, schemaAdoptionSafe: true},
+		{Version: themeStudio.Version, Name: themeStudio.Name, Checksum: themeStudio.UpChecksum, UpSQL: themeStudio.UpSQL, DownSQL: themeStudio.DownSQL, schemaTables: themeStudio.Tables, schemaAdoptionSafe: true},
 	}
 }
 

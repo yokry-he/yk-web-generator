@@ -83,7 +83,7 @@ func TestDefaultCatalogProvidesBasicCreatorWithoutAdministrativePermissions(t *t
 	if role.ID == "" {
 		t.Fatal("expected stable basic-creator role")
 	}
-	want := []string{"templates.read", "projects.generate", "builder.read", "builder.edit"}
+	want := []string{"templates.read", "theme.read", "theme.write", "projects.generate", "builder.read", "builder.edit"}
 	if !reflect.DeepEqual(role.PermissionCodes, want) {
 		t.Fatalf("basic-creator permissions=%v want=%v", role.PermissionCodes, want)
 	}

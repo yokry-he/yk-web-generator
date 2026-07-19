@@ -142,7 +142,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("outdated deployment detail: %w", storage.ErrMigrationTargetNotApplied)
 			},
-			wantError: "Builder persistence requires applied migration 005",
+			wantError: "Builder persistence requires applied migration 006",
 		},
 		{
 			name: "schema outdated",
@@ -155,7 +155,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("unsafe table detail: %w", storage.ErrMigrationSchemaMismatch)
 			},
-			wantError: "Builder persistence migration 005 verification failed",
+			wantError: "Builder persistence migration 006 verification failed",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -223,7 +223,7 @@ func TestBuilderCORSAllowsConditionalHeadersAndExposesResponseMetadata(t *testin
 		w.WriteHeader(http.StatusOK)
 	})
 	authHandler := &serverTestAuthHandler{actor: authn.NewApplicationActor("cors-user", "cors-session", authn.RoleSnapshot{ID: "cors-role", Name: "creator"}, nil), publicOrigin: "http://localhost:5173"}
-	handler := newServerHTTPHandler(testLogger(), builderHandler, authHandler)
+	handler := newServerHTTPHandler(testLogger(), builderHandler, nil, authHandler)
 
 	preflight := httptest.NewRequest(http.MethodOptions, "/api/builder/documents/bdoc_api/commands", nil)
 	preflight.Header.Set("Origin", "http://localhost:5173")
@@ -649,10 +649,10 @@ func TestPrivateDeploymentMigrationUsesVersionedRunner(t *testing.T) {
 	if response.Code != http.StatusOK || !called {
 		t.Fatalf("expected runner success, code=%d called=%v body=%s", response.Code, called, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"version":"005"`) {
-		t.Fatalf("expected 005 response, got %s", response.Body.String())
+	if !strings.Contains(response.Body.String(), `"version":"006"`) {
+		t.Fatalf("expected 006 response, got %s", response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/005_authentication_and_login_branding.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":7`) {
+	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/006_theme_studio.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":2`) {
 		t.Fatalf("expected latest migration response metadata, got %s", response.Body.String())
 	}
 	wantSeedCount := fmt.Sprintf(`"seedStatements":%d`, len(storage.PrivateAssetSeedPlan().Statements))
@@ -673,7 +673,7 @@ func TestServerUsesLatestBuilderMigrationForApplyAndStartupVerify(t *testing.T) 
 	if err := verifyBuilderMigrations(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if upTarget != "005" || verifyTarget != "005" || builderMigrationTarget != "005" {
+	if upTarget != "006" || verifyTarget != "006" || builderMigrationTarget != "006" {
 		t.Fatalf("migration targets apply=%q verify=%q server=%q", upTarget, verifyTarget, builderMigrationTarget)
 	}
 }
@@ -1027,7 +1027,7 @@ func (runtime *serverRecordingRuntime) Stop(_ context.Context, _ worker.RuntimeP
 
 func TestPersistentAuthDisablesLegacyBearerRoutesAndReservesExchange(t *testing.T) {
 	persistent := &serverTestAuthHandler{actor: authn.NewApplicationActor("user-1", "session-1", authn.RoleSnapshot{ID: "role", Name: "creator"}, nil)}
-	handler := newServerHTTPHandler(testLogger(), disabledBuilderHandler(), persistent)
+	handler := newServerHTTPHandler(testLogger(), disabledBuilderHandler(), nil, persistent)
 	login := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"email":"owner@example.com","password":"secret"}`))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, login)
@@ -1099,7 +1099,7 @@ func TestServerGovernanceRoutesUseTheSameCookieContextActor(t *testing.T) {
 	restore := setPlatformServiceForTest(service)
 	t.Cleanup(restore)
 	authHandler := &serverTestAuthHandler{actor: authn.NewApplicationActor("admin-user", "session-admin", authn.RoleSnapshot{ID: "admin", Name: "admin"}, permissionSnapshots("users.manage", "roles.manage", "audit.read"))}
-	handler := newServerHTTPHandler(testLogger(), disabledBuilderHandler(), authHandler)
+	handler := newServerHTTPHandler(testLogger(), disabledBuilderHandler(), nil, authHandler)
 	for _, path := range []string{"/api/users", "/api/roles", "/api/audit-events"} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
 		request.AddCookie(&http.Cookie{Name: authSessionCookieName, Value: "cookie-secret"})
@@ -1119,7 +1119,7 @@ func TestServerGovernanceRoutesUseTheSameCookieContextActor(t *testing.T) {
 	}
 
 	limited := &serverTestAuthHandler{actor: authn.NewApplicationActor("limited-user", "session-limited", authn.RoleSnapshot{ID: "creator", Name: "creator"}, nil)}
-	handler = newServerHTTPHandler(testLogger(), disabledBuilderHandler(), limited)
+	handler = newServerHTTPHandler(testLogger(), disabledBuilderHandler(), nil, limited)
 	request = httptest.NewRequest(http.MethodGet, "/api/users", nil)
 	request.AddCookie(&http.Cookie{Name: authSessionCookieName, Value: "cookie-secret"})
 	response = httptest.NewRecorder()
