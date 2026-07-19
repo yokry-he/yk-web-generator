@@ -226,3 +226,60 @@ func TestAuthMySQLAdapterRoundTripOnPreapplied005(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestAuthMySQLUpdateSessionNoOpRefresh 回归测试：MySQL 默认的 CLIENT_FOUND_ROWS=0
+// 行为下，值完全相同的 UPDATE 返回 0 行受影响。空闲会话刷新的时间戳列为秒级
+// 精度，同一秒内的连续授权会写入相同值——UpdateSession 不得把这种 no-op 误判
+// 为会话丢失（曾导致同一秒内的第二个请求收到 401）。
+func TestAuthMySQLUpdateSessionNoOpRefresh(t *testing.T) {
+	dsn := os.Getenv("YK_AUTH_TEST_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("YK_AUTH_TEST_MYSQL_DSN is not configured; refusing to use a development database")
+	}
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	repository, err := NewMySQLAuthRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	suffix := fmt.Sprintf("%d", now.UnixNano())
+	userID, sessionID := "auth_noop_user_"+suffix, "auth_noop_session_"+suffix
+	session := authn.Session{ID: sessionID, UserID: userID, TokenHash: authn.DigestSecret("noop-session-secret-" + suffix), CSRFHash: authn.DigestSecret("noop-csrf-secret-" + suffix), CreatedAt: now, LastActivityAt: now, ExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(2 * time.Hour)}
+
+	if err := repository.WithinTransaction(ctx, func(store authn.RepositoryStore) error {
+		user := authn.User{ID: userID, DisplayName: "No-Op Refresh", Status: authn.UserStatusActive, CreatedAt: now, UpdatedAt: now}
+		if err := store.CreateUser(ctx, user); err != nil {
+			return err
+		}
+		return store.CreateSession(ctx, session)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := db.ExecContext(ctx, `DELETE FROM yk_sessions WHERE id = ?`, sessionID); err != nil {
+			t.Errorf("cleanup session: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, `DELETE FROM yk_users WHERE id = ?`, userID); err != nil {
+			t.Errorf("cleanup user: %v", err)
+		}
+	}()
+
+	// 两次写入完全相同的会话快照：第二次必然是 no-op 更新，两次都必须成功。
+	for i := 1; i <= 2; i++ {
+		if err := repository.WithinTransaction(ctx, func(store authn.RepositoryStore) error {
+			return store.UpdateSession(ctx, session)
+		}); err != nil {
+			t.Fatalf("no-op session refresh call %d must not fail closed: %v", i, err)
+		}
+	}
+}

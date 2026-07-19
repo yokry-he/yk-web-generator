@@ -686,7 +686,20 @@ func (s *mysqlAuthStore) UpdateSession(ctx context.Context, session authn.Sessio
 		return authStorageError("read session update result", err)
 	}
 	if affected != 1 {
-		return authn.ErrUnauthorized
+		// MySQL 在 CLIENT_FOUND_ROWS 默认行为下，对值完全相同的 no-op 更新返回
+		// 0 行受影响。空闲期刷新（expires_at/last_seen_at 为秒级精度）在同一秒
+		// 内的连续请求会写入相同值，这不是会话丢失。显式确认行仍存在且
+		// token_hash 匹配后才允许失败关闭，避免同秒并发请求被误判为未认证。
+		var matching int
+		if err := s.queryer.QueryRowContext(ctx, `SELECT 1 FROM yk_sessions WHERE id=? AND token_hash=?`, session.ID, session.TokenHash).Scan(&matching); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return authn.ErrUnauthorized
+			}
+			return authStorageError("confirm session update", err)
+		}
+		if matching != 1 {
+			return authn.ErrUnauthorized
+		}
 	}
 	return nil
 }
