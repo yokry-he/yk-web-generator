@@ -2,21 +2,29 @@
   "id": "official-site-vue-go",
   "type": "official-site",
   "name": "Official Site Vue + Go",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "frontend": "vue",
   "backend": "go",
-  "status": "draft",
+  "status": "published",
   "entryDir": "source",
   "previewImage": "source/frontend/src/assets/product-preview.svg",
-  "variables": [
+  "requiredVariables": [
     "brand.name",
     "brand.headline",
     "brand.tagline",
     "brand.primaryCta",
-    "brand.secondaryCta",
-    "brand.contactEmail",
-    "brand.websiteUrl"
+    "brand.contactEmail"
   ],
+  "optionalVariables": [
+    "brand.secondaryCta",
+    "brand.websiteUrl",
+    "seo.title",
+    "seo.description"
+  ],
+  "themeInjection": {
+    "tokensPath": "frontend/src/theme/generated-tokens.css",
+    "tsPath": "frontend/src/theme/generatedThemes.ts"
+  },
   "supportedPresets": [
     "theme-switch",
     "i18n",

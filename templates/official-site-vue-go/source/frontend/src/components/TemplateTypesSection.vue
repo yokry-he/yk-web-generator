@@ -40,7 +40,7 @@ defineProps<{
           <strong>Vue + Go</strong>
         </div>
         <ol>
-          <li><span>01</span> 扫描 $M{brand.*} 与页面区块变量</li>
+          <li><span>01</span> 扫描 $M 品牌与页面区块变量</li>
           <li><span>02</span> 绑定浅色主题 token 和导航预设</li>
           <li><span>03</span> 生成前执行 manifest 与路径检查</li>
         </ol>

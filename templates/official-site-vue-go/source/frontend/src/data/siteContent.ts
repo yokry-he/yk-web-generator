@@ -74,11 +74,11 @@ export const heroSlides: HeroSlide[] = [
   {
     eyebrow: '模板优先 · 生成可落地项目',
     visualEyebrow: 'Blueprint',
-    title: '从产品意图生成可商用 Web 项目',
-    body: 'Yokry Studio 帮助团队把官网、后台、工具站等常见项目沉淀为可治理模板包，并用主题、变量和预设快速生成项目源码。',
-    primaryCta: '开始制作官网模板',
+    title: '$M{brand.headline}',
+    body: '$M{brand.tagline}',
+    primaryCta: '$M{brand.primaryCta}',
     primaryHref: '#workflow',
-    secondaryCta: '查看模板类型',
+    secondaryCta: '$M{brand.secondaryCta}',
     secondaryHref: '#templates',
     stat: '11 files',
     visualTitle: '模板蓝图',
@@ -139,7 +139,7 @@ export const capabilities: ImageCard[] = [
   },
   {
     title: '变量安全替换',
-    body: '统一使用 $M{namespace.key}，避开 Vue、React 和 JavaScript 原生语法冲突。',
+    body: '统一使用 $M 宏（namespace.key 形式），避开 Vue、React 和 JavaScript 原生语法冲突。',
     image: variableSafetyImage,
     alt: '变量安全替换扫描面板',
   },
@@ -159,7 +159,7 @@ export const steps: WorkflowStep[] = [
   },
   {
     label: '配置品牌变量、主题和预设',
-    description: '填写 $M{...} 变量，选择主题、语言切换、导航和展示预设。',
+    description: '填写模板变量，选择主题、语言切换、导航和展示预设。',
     visual: 'tokens',
   },
   {
@@ -192,7 +192,7 @@ export const proofPoints: IconLabel[] = [
 export const faqs: FaqItem[] = [
   {
     question: '这个官网项目后续如何抽成模板？',
-    answer: '先稳定页面结构和代码质量，再把品牌文案、CTA、联系方式、主题 token 等替换为 $M{...} 变量。',
+    answer: '先稳定页面结构和代码质量，再把品牌文案、CTA、联系方式、主题 token 等替换为模板变量。',
   },
   {
     question: '为什么先做真实项目？',
@@ -201,7 +201,7 @@ export const faqs: FaqItem[] = [
 ]
 
 export const footerStats: FooterStat[] = [
-  { value: '$M{...}', label: '模板变量协议', icon: '⌬' },
+  { value: '$M 宏', label: '模板变量协议', icon: '⌬' },
   { value: 'ZIP', label: '模板包导入', icon: '⇩' },
   { value: 'Local', label: '本地目录生成', icon: '⌘' },
 ]

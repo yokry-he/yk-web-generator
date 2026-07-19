@@ -24,7 +24,7 @@ const solutionCards = [
       <p class="eyebrow">Solutions</p>
       <h1 id="solutions-title">从一次性交付升级为模板化生产线</h1>
       <p>
-        Yokry Studio 的解决方案面向需要持续生成 Web 项目的团队，把模板资产、生成流程和质量检查连接成可治理体系。
+        $M{brand.name} 的解决方案面向需要持续生成 Web 项目的团队，把模板资产、生成流程和质量检查连接成可治理体系。
       </p>
     </div>
     <div class="route-panel">

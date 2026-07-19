@@ -12,7 +12,7 @@ func main() {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"status": "ok",
-			"app":    "Yokry Studio Official Site",
+			"app":    "$M{brand.name}",
 			"time":   time.Now().Format(time.RFC3339),
 		})
 	})

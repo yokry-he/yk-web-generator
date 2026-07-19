@@ -1,6 +1,6 @@
 # Personal Homepage Vue
 
-一个用于后续抽取成模板的个人主页项目。当前版本先作为真实项目运行，内容适合前端开发者、独立开发者和技术创作者。
+个人主页模板源码。姓名、头衔、简介、邮箱与社交链接已抽取为 `$M` 模板变量（`profile.*`），生成时由后端模板管线注入真实值；项目、文章、时间线等内容数组保留为模板默认内容。
 
 ## Stack
 
@@ -21,10 +21,12 @@ npm run dev
 
 > 本目录保留为可独立运行的 legacy Vue 示例，用于兼容性构建检查；Builder 的 canonical `personal-site@1.0.0` 模板、8 路由文档、主题、组件和资产清单位于主项目 package/catalog，不应从本示例反向同步或覆盖。
 
-- 个人信息、项目、文章、技术栈和时间线集中在 `src/data/profileContent.ts`。
+- 个人信息、项目、文章、技术栈和时间线集中在 `src/data/profileContent.ts`，其中 `profile.*` 字段已宏化。
 - 路由集中在 `src/router/index.ts`，当前包含首页、简历页、项目页和照片墙页。
 - 样式 token 集中在 `src/styles.css` 的 `:root` 和 `[data-theme='dark']`。
-- 后续模板变量可以从 `person.*`、`projects`、`writing`、`timeline`、`experiences`、`gallery`、`theme.*` 开始抽取。
+- Required variables: `profile.name`, `profile.title`, `profile.bio`, `profile.email`。
+- Optional variables: `profile.location`, `profile.headline`, `profile.availability`, `profile.social.github`, `profile.social.x`, `profile.social.linkedin`。
+- Theme injection: 生成器按所选主题写出 `src/theme/generated-tokens.css` 与 `src/theme/generatedThemes.ts`；`src/main.ts` 在 `styles.css` 之后引入 `generated-tokens.css`，模板独立开发时使用仓库内的默认占位文件。
 
 ## Pages
 

@@ -34,8 +34,8 @@ defineProps<{
       </div>
     </div>
     <div class="footer-bottom" data-animate>
-      <span>Yokry Studio</span>
-      <span>Template-first web generation</span>
+      <span>$M{brand.name}</span>
+      <span>$M{brand.websiteUrl}</span>
     </div>
   </section>
 </template>

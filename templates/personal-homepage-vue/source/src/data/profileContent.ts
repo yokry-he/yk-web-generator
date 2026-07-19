@@ -60,18 +60,18 @@ export interface GalleryItem {
 }
 
 export const profile = {
-  name: 'yokry',
-  role: 'Frontend Engineer / Product Builder',
-  location: 'Shanghai, China',
-  headline: '把复杂产品做成清晰、可维护、让人愿意反复使用的网页体验。',
+  name: '$M{profile.name}',
+  role: '$M{profile.title}',
+  location: '$M{profile.location}',
+  headline: '$M{profile.headline}',
   intro:
-    '我专注 Vue、TypeScript、设计系统和 AI 工作流，习惯从产品问题开始，把信息结构、交互细节和工程质量一起打磨到可交付状态。',
-  email: 'hello@linzy.dev',
-  availability: '2026 Q3 可接少量产品原型、前端架构和设计系统顾问项目。',
+    '$M{profile.bio}',
+  email: '$M{profile.email}',
+  availability: '$M{profile.availability}',
   socials: [
-    { label: 'GitHub', href: 'https://github.com/' },
-    { label: 'X / Twitter', href: 'https://x.com/' },
-    { label: 'LinkedIn', href: 'https://www.linkedin.com/' },
+    { label: 'GitHub', href: '$M{profile.social.github}' },
+    { label: 'X / Twitter', href: '$M{profile.social.x}' },
+    { label: 'LinkedIn', href: '$M{profile.social.linkedin}' },
   ] satisfies SocialLink[],
 }
 
@@ -280,7 +280,7 @@ export const gallery: GalleryItem[] = [
 ]
 
 export const templateNotes = [
-  '所有个人信息集中在 profileContent.ts，后续可替换成模板变量。',
+  '所有个人信息集中在 profileContent.ts，通过 $M 模板变量注入。',
   '首屏、项目、文章、技术栈、时间线和联系区都已具备默认内容。',
   '样式使用 CSS 变量，适合继续扩展主题预设和暗色模式。',
 ]
