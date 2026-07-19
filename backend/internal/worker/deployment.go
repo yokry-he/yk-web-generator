@@ -21,6 +21,8 @@ type DeploymentConfig struct {
 	BindHost   string
 	PythonPath string
 	Runtime    DeploymentRuntime
+	// Limiter 限制活跃预览与部署的合计进程数；nil 时使用进程级共享上限。
+	Limiter *ActiveSlotLimiter
 }
 
 type DeployTarget struct {
@@ -66,6 +68,7 @@ type DeploymentWorker struct {
 	mu        sync.Mutex
 	config    DeploymentConfig
 	runtime   DeploymentRuntime
+	limiter   *ActiveSlotLimiter
 	targets   map[string]DeployTarget
 	runs      map[string]DeploymentRun
 	processes map[string]RuntimeProcess
@@ -87,10 +90,14 @@ func NewDeploymentWorker(config DeploymentConfig) *DeploymentWorker {
 	}
 	runtime := config.Runtime
 	if runtime == nil {
-		runtime = StaticDeploymentRuntime{
-			BindHost:   config.BindHost,
-			PythonPath: config.PythonPath,
+		runtime = GoStaticRuntime{
+			BindHost: config.BindHost,
+			Name:     "go-static-deployment",
 		}
+	}
+	limiter := config.Limiter
+	if limiter == nil {
+		limiter = defaultActiveSlotLimiter()
 	}
 	now := time.Now().UTC()
 	targets := map[string]DeployTarget{}
@@ -100,6 +107,7 @@ func NewDeploymentWorker(config DeploymentConfig) *DeploymentWorker {
 	return &DeploymentWorker{
 		config:    config,
 		runtime:   runtime,
+		limiter:   limiter,
 		targets:   targets,
 		runs:      map[string]DeploymentRun{},
 		processes: map[string]RuntimeProcess{},
@@ -150,8 +158,19 @@ func (worker *DeploymentWorker) Run(ctx context.Context, targetID string, bluepr
 		return DeploymentRun{}, fmt.Errorf("deploy target %s is not executable yet", target.Type)
 	}
 
+	// 活跃预览与部署共享同一个并发上限，超限直接失败而不是排队起进程。
+	if err := worker.limiter.Acquire(); err != nil {
+		return DeploymentRun{}, err
+	}
+	releaseSlot := true
+	defer func() {
+		if releaseSlot {
+			worker.limiter.Release()
+		}
+	}()
+
 	now := worker.clock()
-	runID := blueprint.ID + "-" + now.Format("20060102150405")
+	runID := newRunID(blueprint.ID)
 	workspaceDir := filepath.Join(worker.config.RootDir, runID)
 	sourceDir := filepath.Join(workspaceDir, "source")
 	artifactDir := filepath.Join(workspaceDir, "artifact")
@@ -206,6 +225,7 @@ func (worker *DeploymentWorker) Run(ctx context.Context, targetID string, bluepr
 	worker.runs[run.ID] = run
 	worker.processes[run.ID] = process
 	worker.mu.Unlock()
+	releaseSlot = false
 	return run, nil
 }
 
@@ -233,6 +253,9 @@ func (worker *DeploymentWorker) Stop(ctx context.Context, id string) (Deployment
 	run.UpdatedAt = worker.clock()
 	worker.runs[run.ID] = run
 	delete(worker.processes, run.ID)
+	if hasProcess {
+		worker.limiter.Release()
+	}
 	return cloneDeploymentRun(run), nil
 }
 
@@ -243,11 +266,30 @@ func (worker *DeploymentWorker) Logs(id string) (string, error) {
 	if !ok {
 		return "", errors.New("deployment run was not found")
 	}
-	payload, err := os.ReadFile(run.LogPath)
-	if err != nil {
-		return "", err
+	return readLogTail(run.LogPath, maxJobLogBytes)
+}
+
+// StopAll 停止全部活跃部署，用于主进程优雅关停。
+func (worker *DeploymentWorker) StopAll(ctx context.Context) int {
+	worker.mu.Lock()
+	ids := make([]string, 0, len(worker.processes))
+	for id := range worker.processes {
+		ids = append(ids, id)
 	}
-	return string(payload), nil
+	worker.mu.Unlock()
+
+	stopped := 0
+	for _, id := range ids {
+		if _, err := worker.Stop(ctx, id); err == nil {
+			stopped++
+		}
+	}
+	return stopped
+}
+
+// PurgeWorkspace 清空部署工作区根目录下的历史残留目录。
+func (worker *DeploymentWorker) PurgeWorkspace() error {
+	return PurgeWorkspaceDir(worker.config.RootDir)
 }
 
 type StaticDeploymentRuntime struct {
@@ -332,10 +374,10 @@ func defaultDeployTargets(host string, now time.Time) []DeployTarget {
 			Name:        "Local static deployment",
 			Type:        "local-static",
 			Status:      "active",
-			Description: "Serves generated artifacts from a local static process for private deployment validation.",
+			Description: "Serves generated artifacts from a local Go static file server for private deployment validation.",
 			Host:        host,
 			Settings: map[string]string{
-				"runtime": "python-http-server",
+				"runtime": "go-static",
 			},
 			CreatedAt: now,
 			UpdatedAt: now,

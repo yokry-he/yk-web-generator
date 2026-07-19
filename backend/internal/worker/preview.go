@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,8 @@ type PreviewConfig struct {
 	BaseURL string
 	TTL     time.Duration
 	Runtime PreviewRuntime
+	// Limiter 限制活跃预览与部署的合计进程数；nil 时使用进程级共享上限。
+	Limiter *ActiveSlotLimiter
 }
 
 type PreviewSession struct {
@@ -52,6 +55,7 @@ type RuntimeProcess struct {
 	URL     string
 	Command []string
 	process *os.Process
+	server  *http.Server
 	done    <-chan error
 }
 
@@ -59,6 +63,7 @@ type PreviewWorker struct {
 	mu        sync.Mutex
 	config    PreviewConfig
 	runtime   PreviewRuntime
+	limiter   *ActiveSlotLimiter
 	sessions  map[string]PreviewSession
 	processes map[string]RuntimeProcess
 	clock     func() time.Time
@@ -78,11 +83,16 @@ func NewPreviewWorker(config PreviewConfig) *PreviewWorker {
 	}
 	runtime := config.Runtime
 	if runtime == nil {
-		runtime = StaticHTTPRuntime{}
+		runtime = GoStaticRuntime{}
+	}
+	limiter := config.Limiter
+	if limiter == nil {
+		limiter = defaultActiveSlotLimiter()
 	}
 	return &PreviewWorker{
 		config:    config,
 		runtime:   runtime,
+		limiter:   limiter,
 		sessions:  map[string]PreviewSession{},
 		processes: map[string]RuntimeProcess{},
 		clock:     func() time.Time { return time.Now().UTC() },
@@ -97,8 +107,19 @@ func (worker *PreviewWorker) StartPreview(ctx context.Context, blueprint generat
 	worker.mu.Lock()
 	defer worker.mu.Unlock()
 
+	// 活跃预览与部署共享同一个并发上限，超限直接失败而不是排队起进程。
+	if err := worker.limiter.Acquire(); err != nil {
+		return PreviewSession{}, err
+	}
+	releaseSlot := true
+	defer func() {
+		if releaseSlot {
+			worker.limiter.Release()
+		}
+	}()
+
 	now := worker.clock()
-	sessionID := blueprint.ID + "-" + now.Format("20060102150405")
+	sessionID := newRunID(blueprint.ID)
 	workspaceDir := filepath.Join(worker.config.RootDir, sessionID)
 	sourceDir := filepath.Join(workspaceDir, "source")
 	previewDir := filepath.Join(workspaceDir, "preview")
@@ -145,6 +166,7 @@ func (worker *PreviewWorker) StartPreview(ctx context.Context, blueprint generat
 	}
 	worker.sessions[sessionID] = session
 	worker.processes[sessionID] = process
+	releaseSlot = false
 	return session, nil
 }
 
@@ -161,11 +183,7 @@ func (worker *PreviewWorker) Logs(id string) (string, error) {
 	if !ok {
 		return "", errors.New("preview session was not found")
 	}
-	payload, err := os.ReadFile(session.LogPath)
-	if err != nil {
-		return "", err
-	}
-	return string(payload), nil
+	return readLogTail(session.LogPath, maxJobLogBytes)
 }
 
 func (worker *PreviewWorker) StopPreview(ctx context.Context, id string) (PreviewSession, error) {
@@ -191,6 +209,9 @@ func (worker *PreviewWorker) StopPreview(ctx context.Context, id string) (Previe
 	session.Status = "stopped"
 	worker.sessions[session.ID] = session
 	delete(worker.processes, session.ID)
+	if hasProcess {
+		worker.limiter.Release()
+	}
 	return session, nil
 }
 
@@ -219,12 +240,54 @@ func (worker *PreviewWorker) CleanupExpired(_ context.Context) int {
 		if process, ok := worker.processes[id]; ok {
 			_ = worker.runtime.Stop(context.Background(), process)
 			delete(worker.processes, id)
+			worker.limiter.Release()
 		}
 		_ = os.RemoveAll(session.WorkspaceDir)
 		delete(worker.sessions, id)
 		removed++
 	}
 	return removed
+}
+
+// StartMaintenance 周期性清理过期会话，直到 ctx 取消。生产服务在启动时
+// 以一分钟为间隔调用，替代之前从未被触发的 CleanupExpired。
+func (worker *PreviewWorker) StartMaintenance(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			worker.CleanupExpired(ctx)
+		}
+	}
+}
+
+// StopAll 停止全部活跃会话，用于主进程优雅关停。
+func (worker *PreviewWorker) StopAll(ctx context.Context) int {
+	worker.mu.Lock()
+	ids := make([]string, 0, len(worker.processes))
+	for id := range worker.processes {
+		ids = append(ids, id)
+	}
+	worker.mu.Unlock()
+
+	stopped := 0
+	for _, id := range ids {
+		if _, err := worker.StopPreview(ctx, id); err == nil {
+			stopped++
+		}
+	}
+	return stopped
+}
+
+// PurgeWorkspace 清空预览工作区根目录下的历史残留目录。
+func (worker *PreviewWorker) PurgeWorkspace() error {
+	return PurgeWorkspaceDir(worker.config.RootDir)
 }
 
 type StaticHTTPRuntime struct {
