@@ -8,8 +8,8 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const contact = ref('')
-const password = ref('')
+const contact = ref('admin@example.local')
+const password = ref('YkEJS3BHaCX2j5bB#')
 const passwordVisible = ref(false)
 const errorSummary = ref<HTMLElement | null>(null)
 const contactInput = ref<{ focus: () => void } | null>(null)

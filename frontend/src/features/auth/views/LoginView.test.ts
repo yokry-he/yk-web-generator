@@ -325,6 +325,9 @@ describe('standalone login view', () => {
 
   it('reports required fields, links errors and focuses the first invalid control', async () => {
     const { wrapper } = await renderLogin()
+    // 登录框默认预填本地开发账号，先清空再验证空提交行为。
+    await wrapper.get('#login-contact').setValue('')
+    await wrapper.get('#login-password').setValue('')
     await wrapper.get('form').trigger('submit')
     await wrapper.vm.$nextTick()
     expect(wrapper.get('[data-testid="login-error"]').text()).toBe('Enter your account and password.')
