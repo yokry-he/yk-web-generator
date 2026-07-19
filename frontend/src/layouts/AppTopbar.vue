@@ -19,10 +19,27 @@ const {
   themes,
   togglePopover,
 } = useWorkspaceContext();
+
+defineProps<{ mobileNavOpen?: boolean }>();
+const emit = defineEmits<{ "toggle-mobile-nav": [] }>();
 </script>
 
 <template>
   <header class="workspace-breadcrumb">
+    <button
+      class="icon-trigger topbar-nav-button"
+      type="button"
+      :aria-label="mobileNavOpen ? t('closeNavigation') : t('openNavigation')"
+      :aria-expanded="mobileNavOpen === true"
+      aria-controls="app-sidebar"
+      @click="emit('toggle-mobile-nav')"
+    >
+      <span class="menu-glyph" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </span>
+    </button>
     <div class="breadcrumb-copy">
       <nav class="breadcrumb-trail" :aria-label="t('breadcrumbNav')">
         <span

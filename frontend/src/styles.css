@@ -409,6 +409,32 @@ a:focus-visible {
   display: none;
 }
 
+/* 移动端顶栏汉堡：桌面端隐藏，≤980px 的媒体查询再显示 */
+.icon-trigger.topbar-nav-button {
+  display: none;
+}
+
+/* 移动端抽屉遮罩：默认隐藏，抽屉打开时由 v-if 挂载，≤980px 显示 */
+.sidebar-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: rgb(18 32 44 / 44%);
+  backdrop-filter: blur(2px);
+  cursor: pointer;
+}
+
+@keyframes sidebar-scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+
 .collapse-glyph {
   position: relative;
   width: 14px;
@@ -5155,33 +5181,46 @@ select:focus {
 }
 
 @media (max-width: 980px) {
-  .app-shell {
-    --sidebar-width: 100%;
-    flex-direction: column;
-  }
-
-  .app-shell.is-sidebar-collapsed {
-    --sidebar-width: 100%;
-  }
-
+  /* 移动端导航：固定定位的左侧滑入抽屉，脱离文档流，不再挤压/溢出内容 */
   .sidebar {
-    position: sticky;
-    z-index: 8;
-    flex: 0 0 auto;
-    height: auto;
-    max-height: 42vh;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-    padding: var(--space-3) var(--space-4);
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 80;
+    flex: none;
+    width: min(320px, 86vw);
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-right: 1px solid var(--line);
+    border-bottom: 0;
+    box-shadow: 0 24px 64px rgb(24 50 42 / 26%);
+    transform: translateX(-110%);
+    visibility: hidden;
+    transition:
+      transform 260ms ease,
+      visibility 0s linear 260ms;
+  }
+
+  .app-shell.is-mobile-nav-open .sidebar {
+    transform: translateX(0);
+    visibility: visible;
+    transition: transform 260ms ease;
+  }
+
+  .sidebar-scrim {
+    display: block;
+    animation: sidebar-scrim-in 200ms ease;
   }
 
   .workspace {
     width: 100%;
   }
 
+  /* 抽屉内始终展示完整导航，忽略桌面端折叠态 */
   .app-shell.is-sidebar-collapsed .sidebar {
     align-items: stretch;
-    padding: var(--space-3) var(--space-4);
   }
 
   .sidebar-header,
@@ -5216,28 +5255,8 @@ select:focus {
     display: grid;
   }
 
-  .nav-list {
-    display: none;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    padding-top: var(--space-3);
-  }
-
-  .app-shell.is-mobile-nav-open .nav-list {
+  .icon-trigger.topbar-nav-button {
     display: grid;
-  }
-
-  .app-shell.is-mobile-nav-open .sidebar-panel {
-    display: block;
-    margin-top: var(--space-2);
-    padding-top: var(--space-3);
-  }
-
-  .sidebar-panel {
-    display: none;
-  }
-
-  .nav-item {
-    text-align: center;
   }
 
   .work-grid,

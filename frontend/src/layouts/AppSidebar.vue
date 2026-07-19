@@ -34,7 +34,7 @@ function closeMobileNavigation() {
 </script>
 
 <template>
-  <aside class="sidebar" :aria-label="t('globalNavigation')">
+  <aside class="sidebar" id="app-sidebar" :aria-label="t('globalNavigation')">
     <div class="sidebar-header">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">YK</span>
