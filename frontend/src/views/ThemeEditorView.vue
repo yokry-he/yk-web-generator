@@ -8,8 +8,10 @@
  * 右：导出目标 + 导出内容、保存、服务端 warnings、对比度检查、冲突/只读引导。
  * 全部逻辑在 features/themes/editorModel.ts，本组件只做接线与渲染。
  */
-import { computed, onMounted, watch } from "vue";
-import { NButton, NInput, NSelect } from "naive-ui";
+import { computed, onMounted, ref, watch } from "vue";
+import { NButton, NInput, NPopover, NSelect } from "naive-ui";
+import { ColorPicker } from "vue3-colorpicker";
+import "vue3-colorpicker/style.css";
 import ComponentThemePreview from "../theme/ComponentThemePreview.vue";
 import { componentLibraries, type ContrastCheck } from "../theme/colorTheme";
 import { authSession } from "../features/auth/session";
@@ -92,6 +94,19 @@ function colorInputValue(key: string): string {
 function primaryAnchorValue(step: string): string {
   const value = model.draft.value?.color.primary[step] ?? "";
   return /^#[0-9a-fA-F]{6}$/.test(value) ? value : "#000000";
+}
+
+function seedColorValue(): string {
+  return /^#[0-9a-fA-F]{6}$/.test(model.meta.seedColor)
+    ? model.meta.seedColor
+    : "#2563eb";
+}
+
+/** 与颜色主题构建器一致的拾色器交互：手动弹层，单开单关。 */
+const openPickerKey = ref<string | null>(null);
+
+function togglePicker(key: string) {
+  openPickerKey.value = openPickerKey.value === key ? null : key;
 }
 
 const OTHER_TOKEN_GROUPS = ["typography", "space", "radius", "elevation", "motion"] as const;
@@ -186,17 +201,60 @@ function contrastClass(check: ContrastCheck): string {
           <div class="theme-editor-field">
             <span>{{ t("themeEditorSeedColor") }}</span>
             <div class="theme-editor-seed">
-              <input
-                type="color"
-                :value="/^#[0-9a-fA-F]{6}$/.test(model.meta.seedColor) ? model.meta.seedColor : '#2563eb'"
+              <NInput
+                :value="model.meta.seedColor"
                 :disabled="model.readonly.value"
-                @input="(event) => (model.meta.seedColor = (event.target as HTMLInputElement).value)"
-              />
+                class="hex-input"
+                inputmode="text"
+                autocomplete="off"
+                @update:value="(value: string) => (model.meta.seedColor = value)"
+              >
+                <template #suffix>
+                  <NPopover
+                    trigger="manual"
+                    placement="bottom-end"
+                    :show="openPickerKey === 'seed'"
+                    :show-arrow="false"
+                    :disabled="model.readonly.value"
+                    @clickoutside="openPickerKey = null"
+                  >
+                    <template #trigger>
+                      <button
+                        class="color-picker-trigger"
+                        type="button"
+                        :disabled="model.readonly.value"
+                        :aria-label="t('openColorPicker')"
+                        @mousedown.stop
+                        @click.stop="togglePicker('seed')"
+                      >
+                        <span
+                          class="color-picker-trigger__swatch"
+                          :style="{ backgroundColor: seedColorValue() }"
+                        />
+                      </button>
+                    </template>
+                    <div class="color-picker-popover">
+                      <ColorPicker
+                        :pure-color="seedColorValue()"
+                        format="hex6"
+                        picker-type="chrome"
+                        shape="square"
+                        theme="white"
+                        lang="ZH-cn"
+                        :is-widget="true"
+                        :disable-alpha="true"
+                        :disable-history="true"
+                        @update:pure-color="(value: string) => (model.meta.seedColor = value)"
+                      />
+                    </div>
+                  </NPopover>
+                </template>
+              </NInput>
               <button
-                class="ghost-action"
+                class="primary-action"
                 type="button"
                 :disabled="model.readonly.value"
-                @click="model.applySeedColor(model.meta.seedColor)"
+                @click="model.applySeedColor(seedColorValue())"
               >
                 {{ t("themeEditorApplySeed") }}
               </button>
@@ -206,14 +264,56 @@ function contrastClass(check: ContrastCheck): string {
           <h3>{{ t("themeEditorSemanticColors") }}</h3>
           <div class="theme-editor-colors">
             <label v-for="key in THEME_V2_COLOR_KEYS" :key="key" class="theme-editor-color">
-              <input
-                type="color"
-                :value="colorInputValue(key)"
+              <span class="theme-editor-color__label">{{ t(SEMANTIC_COLOR_LABEL_KEYS[key]) }}</span>
+              <NInput
+                :value="model.draft.value?.semantic.light[key] ?? ''"
                 :disabled="model.readonly.value"
-                @input="(event) => model.setSemanticValue(key, (event.target as HTMLInputElement).value)"
-              />
-              <span>{{ t(SEMANTIC_COLOR_LABEL_KEYS[key]) }}</span>
-              <code>{{ model.draft.value?.semantic.light[key] }}</code>
+                class="hex-input"
+                inputmode="text"
+                autocomplete="off"
+                @update:value="(value: string) => model.setSemanticValue(key, value)"
+              >
+                <template #suffix>
+                  <NPopover
+                    trigger="manual"
+                    placement="bottom-end"
+                    :show="openPickerKey === `semantic.${key}`"
+                    :show-arrow="false"
+                    :disabled="model.readonly.value"
+                    @clickoutside="openPickerKey = null"
+                  >
+                    <template #trigger>
+                      <button
+                        class="color-picker-trigger"
+                        type="button"
+                        :disabled="model.readonly.value"
+                        :aria-label="t('openColorPicker')"
+                        @mousedown.stop
+                        @click.stop="togglePicker(`semantic.${key}`)"
+                      >
+                        <span
+                          class="color-picker-trigger__swatch"
+                          :style="{ backgroundColor: colorInputValue(key) }"
+                        />
+                      </button>
+                    </template>
+                    <div class="color-picker-popover">
+                      <ColorPicker
+                        :pure-color="colorInputValue(key)"
+                        format="hex6"
+                        picker-type="chrome"
+                        shape="square"
+                        theme="white"
+                        lang="ZH-cn"
+                        :is-widget="true"
+                        :disable-alpha="true"
+                        :disable-history="true"
+                        @update:pure-color="(value: string) => model.setSemanticValue(key, value)"
+                      />
+                    </div>
+                  </NPopover>
+                </template>
+              </NInput>
             </label>
           </div>
 
@@ -245,14 +345,56 @@ function contrastClass(check: ContrastCheck): string {
           <h3>{{ t("themeEditorPrimaryAnchors") }}</h3>
           <div class="theme-editor-colors">
             <label v-for="step in ['500', '600']" :key="step" class="theme-editor-color">
-              <input
-                type="color"
-                :value="primaryAnchorValue(step)"
+              <span class="theme-editor-color__label">primary{{ step }}</span>
+              <NInput
+                :value="model.draft.value?.color.primary[step] ?? ''"
                 :disabled="model.readonly.value"
-                @input="(event) => model.setPrimaryAnchor(step, (event.target as HTMLInputElement).value)"
-              />
-              <span>primary{{ step }}</span>
-              <code>{{ model.draft.value?.color.primary[step] ?? "—" }}</code>
+                class="hex-input"
+                inputmode="text"
+                autocomplete="off"
+                @update:value="(value: string) => model.setPrimaryAnchor(step, value)"
+              >
+                <template #suffix>
+                  <NPopover
+                    trigger="manual"
+                    placement="bottom-end"
+                    :show="openPickerKey === `primary.${step}`"
+                    :show-arrow="false"
+                    :disabled="model.readonly.value"
+                    @clickoutside="openPickerKey = null"
+                  >
+                    <template #trigger>
+                      <button
+                        class="color-picker-trigger"
+                        type="button"
+                        :disabled="model.readonly.value"
+                        :aria-label="t('openColorPicker')"
+                        @mousedown.stop
+                        @click.stop="togglePicker(`primary.${step}`)"
+                      >
+                        <span
+                          class="color-picker-trigger__swatch"
+                          :style="{ backgroundColor: primaryAnchorValue(step) }"
+                        />
+                      </button>
+                    </template>
+                    <div class="color-picker-popover">
+                      <ColorPicker
+                        :pure-color="primaryAnchorValue(step)"
+                        format="hex6"
+                        picker-type="chrome"
+                        shape="square"
+                        theme="white"
+                        lang="ZH-cn"
+                        :is-widget="true"
+                        :disable-alpha="true"
+                        :disable-history="true"
+                        @update:pure-color="(value: string) => model.setPrimaryAnchor(step, value)"
+                      />
+                    </div>
+                  </NPopover>
+                </template>
+              </NInput>
             </label>
           </div>
 
@@ -441,20 +583,29 @@ function contrastClass(check: ContrastCheck): string {
 }
 
 .theme-editor-colors {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
 }
 
 .theme-editor-color {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  font-size: 0.8125rem;
+  gap: 0.75rem;
+  font-size: 0.875rem;
 }
 
-.theme-editor-color code {
-  color: var(--yk-text-muted, #64748b);
+.theme-editor-color__label {
+  flex: 0 0 4.5rem;
+  overflow: hidden;
+  color: var(--yk-text-muted, #475569);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.theme-editor-color :deep(.n-input),
+.theme-editor-seed :deep(.n-input) {
+  flex: 1 1 auto;
 }
 
 .theme-editor-scale {
