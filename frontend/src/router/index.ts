@@ -34,6 +34,17 @@ const routes = [
     },
   },
   {
+    path: '/themes/:id/edit',
+    name: 'theme-editor',
+    component: () => import('../views/ThemeEditorView.vue'),
+    meta: {
+      activeView: 'themes',
+      labelKey: 'themeEditorPage',
+      sectionKey: 'assetManagement',
+      standalone: true,
+    },
+  },
+  {
     path: '/builder/:documentId',
     name: 'builder-editor',
     component: () => import('../features/builder/views/BuilderEditorView.vue'),

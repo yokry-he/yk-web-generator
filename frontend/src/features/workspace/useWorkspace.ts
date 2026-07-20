@@ -18,6 +18,7 @@ import { createWorkspaceOperations } from "./operations";
 import { createWorkspaceGeneration } from "./generation";
 import { createWorkspaceAuth } from "./auth";
 import { createWorkspaceShell } from "./shell";
+import { useThemeLibrary } from "../themes/library";
 
 /**
  * Workspace composition root. Domain state and behavior live in dedicated
@@ -82,6 +83,9 @@ export function useWorkspace() {
     lc,
   });
 
+  // Theme Studio P0-3：服务器主题库（含 localStorage 一次性迁移）。
+  const themeLibrary = useThemeLibrary({ source: authentication });
+
   const themes = createWorkspaceThemes({
     form,
     router,
@@ -91,6 +95,7 @@ export function useWorkspace() {
     themeTypeLabel: localization.themeTypeLabel,
     activeTemplate: catalog.activeTemplate,
     catalogThemes: catalog.catalogThemes,
+    libraryThemeOptions: themeLibrary.themeOptions,
     colorThemeStackSelectOptions: catalog.colorThemeStackSelectOptions,
   });
 
@@ -168,7 +173,10 @@ export function useWorkspace() {
       case "themes":
       case "presets":
       default:
-        return catalog.ensureCatalogLoaded().catch(() => undefined);
+        return Promise.all([
+          catalog.ensureCatalogLoaded(),
+          themeLibrary.refresh(),
+        ]).catch(() => undefined);
     }
   }
 
@@ -198,6 +206,7 @@ export function useWorkspace() {
     closeColorThemeDialog: themes.closeColorThemeDialog,
     closePopover: shell.closePopover,
     closePopoverAfterFocusLeaves: shell.closePopoverAfterFocusLeaves,
+    cloneTheme: themeLibrary.cloneTheme,
     colorComponentLibraries: themes.colorComponentLibraries,
     colorComponentLibraryOptions: themes.colorComponentLibraryOptions,
     colorThemeDialogTitle: themes.colorThemeDialogTitle,
@@ -214,6 +223,7 @@ export function useWorkspace() {
     componentThemeVariableOverrides: themes.componentThemeVariableOverrides,
     componentThemeVariableValue: themes.componentThemeVariableValue,
     customThemes: themes.customThemes,
+    deleteTheme: themeLibrary.deleteTheme,
     deploySelectedProject: operations.deploySelectedProject,
     deployTargets: operations.deployTargets,
     deploymentLogs: operations.deploymentLogs,
@@ -302,6 +312,7 @@ export function useWorkspace() {
     refreshPlatformConsole: auth.refreshPlatformConsole,
     refreshPreviewLogs: operations.refreshPreviewLogs,
     refreshProjects: operations.refreshProjects,
+    refreshThemeLibrary: themeLibrary.refresh,
     removeCustomTheme: themes.removeCustomTheme,
     removeEditingColorTheme: themes.removeEditingColorTheme,
     resetColorThemeForm: themes.resetColorThemeForm,
@@ -343,6 +354,11 @@ export function useWorkspace() {
     themeGenerationModeFromTheme: themes.themeGenerationModeFromTheme,
     themeGenerationModeOptions: themes.themeGenerationModeOptions,
     themeGenerationSelectOptions: themes.themeGenerationSelectOptions,
+    themeLibraryError: themeLibrary.error,
+    themeLibraryMigration: themeLibrary.migration,
+    themeLibraryOptions: themeLibrary.themeOptions,
+    themeLibraryRecords: themeLibrary.records,
+    themeLibraryStatus: themeLibrary.status,
     themeStackFromTheme: themes.themeStackFromTheme,
     themeTypeLabel: localization.themeTypeLabel,
     themes: shell.themes,

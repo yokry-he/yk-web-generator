@@ -45,6 +45,8 @@ export interface WorkspaceThemesDeps {
   themeTypeLabel: (type: string) => string;
   activeTemplate: ComputedRef<TemplateOption | undefined>;
   catalogThemes: ComputedRef<ThemeOption[]>;
+  /** Theme Studio P0-3：/api/themes 驱动的主题库选项；非空时优先于本地目录。 */
+  libraryThemeOptions?: ComputedRef<ThemeOption[]>;
   colorThemeStackSelectOptions: ComputedRef<
     Array<{ label: string; value: string; description: string }>
   >;
@@ -66,6 +68,7 @@ export function createWorkspaceThemes(deps: WorkspaceThemesDeps) {
     themeTypeLabel,
     activeTemplate,
     catalogThemes,
+    libraryThemeOptions,
     colorThemeStackSelectOptions,
   } = deps;
 
@@ -89,10 +92,13 @@ export function createWorkspaceThemes(deps: WorkspaceThemesDeps) {
   const editingColorThemeId = ref<string | null>(null);
   const colorThemeDrawerMode = ref<"create" | "edit" | "view">("create");
 
-  const availableThemes = computed(() => [
-    ...catalogThemes.value,
-    ...customThemes.value,
-  ]);
+  // Theme Studio P0-3：主题库（/api/themes）就绪后优先使用 DB 记录；
+  // 未加载或失败时回退到内置目录 + localStorage 自定义主题，保证离线可用。
+  const availableThemes = computed(() =>
+    libraryThemeOptions?.value.length
+      ? libraryThemeOptions.value
+      : [...catalogThemes.value, ...customThemes.value]
+  );
   const selectedThemeText = computed(() => {
     if (!form.themeIds.length) return t("noneSelected");
     return form.themeIds

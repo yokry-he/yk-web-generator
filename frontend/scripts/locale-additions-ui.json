@@ -1,50 +1,472 @@
 {
-  "backendText.readyToRun": { "zh-CN": "提供可直接运行的{template}项目结构。", "en": "Provide a ready-to-run {template} project structure.", "ja": "すぐに実行できる{template}プロジェクト構成。" },
-  "backendText.filesPlanned": { "zh-CN": "计划生成 {count} 个文件。", "en": "{count} files planned.", "ja": "{count} 個のファイルを生成予定。" },
-  "backendText.themesSelected": { "zh-CN": "已选择 {count} 个主题。", "en": "{count} theme(s) selected.", "ja": "{count} 件のテーマを選択済み。" },
-  "backendText.blueprintSummary": { "zh-CN": "{lead}，使用 {frontend} 前端、{backend} 后端和 {template} 模板。", "en": "{lead}. Built with {frontend} frontend, {backend} backend, and the {template} template.", "ja": "{lead}。{frontend} フロントエンド、{backend} バックエンド、{template} テンプレートを使用。" },
-  "backendText.templateModule": { "zh-CN": "{label}模板", "en": "{label} template", "ja": "{label}テンプレート" },
-  "themePreview.title": { "zh-CN": "真实组件预览", "en": "Real component preview", "ja": "実コンポーネントプレビュー" },
-  "themePreview.sections.buttonsTagsStatus": { "zh-CN": "按钮、标签、状态", "en": "Buttons, tags, status", "ja": "ボタン、タグ、ステータス" },
-  "themePreview.sections.inputsSelectsSwitches": { "zh-CN": "输入、选择、开关", "en": "Inputs, selects, switches", "ja": "入力、選択、スイッチ" },
-  "themePreview.sections.tablesPaginationMetrics": { "zh-CN": "表格、分页、指标", "en": "Tables, pagination, metrics", "ja": "テーブル、ページネーション、指標" },
-  "themePreview.sections.alertsCardsBorders": { "zh-CN": "提示、卡片、边界", "en": "Alerts, cards, borders", "ja": "アラート、カード、境界" },
-  "themePreview.sections.semanticColors": { "zh-CN": "语义色、表面、文本、边框", "en": "Semantic colors, surfaces, text, borders", "ja": "セマンティックカラー、サーフェス、テキスト、境界" },
-  "themePreview.sections.coveredCategories": { "zh-CN": "完整预览页覆盖的组件类别", "en": "Component categories covered by the full preview page", "ja": "フルプレビューページでカバーするコンポーネントカテゴリ" },
-  "themePreview.sections.interactiveForms": { "zh-CN": "交互与表单组件", "en": "Interactive and form components", "ja": "インタラクティブ・フォームコンポーネント" },
-  "themePreview.sections.dataNavFeedback": { "zh-CN": "数据、导航与反馈组件", "en": "Data, navigation, and feedback components", "ja": "データ・ナビゲーション・フィードバックコンポーネント" },
-  "themePreview.categories.buttonVariants": { "zh-CN": "按钮组、状态按钮、文本按钮", "en": "Button groups, state buttons, text buttons", "ja": "ボタングループ、ステータスボタン、テキストボタン" },
-  "themePreview.categories.iconAccent": { "zh-CN": "图标色与强调色", "en": "Icon and accent colors", "ja": "アイコンカラーとアクセントカラー" },
-  "themePreview.categories.iconState": { "zh-CN": "图标色与状态色", "en": "Icon and status colors", "ja": "アイコンカラーとステータスカラー" },
-  "themePreview.categories.textLinksDividers": { "zh-CN": "文字、链接、分割线", "en": "Text, links, dividers", "ja": "テキスト、リンク、ディバイダー" },
-  "themePreview.categories.inputsSelectsDates": { "zh-CN": "输入、选择、日期", "en": "Inputs, selects, dates", "ja": "入力、選択、日付" },
-  "themePreview.categories.selectionNumeric": { "zh-CN": "选择与数值控件", "en": "Selection and numeric controls", "ja": "選択・数値コントロール" },
-  "themePreview.categories.tablePagination": { "zh-CN": "表格与分页", "en": "Table and pagination", "ja": "テーブルとページネーション" },
-  "themePreview.categories.tagsBadgesProgress": { "zh-CN": "标签、徽标、进度", "en": "Tags, badges, progress", "ja": "タグ、バッジ、プログレス" },
-  "themePreview.categories.descriptions": { "zh-CN": "描述列表", "en": "Description lists", "ja": "ディスクリプションリスト" },
-  "themePreview.categories.tabsBreadcrumbsStepsDropdown": { "zh-CN": "标签页、面包屑、步骤、下拉", "en": "Tabs, breadcrumbs, steps, dropdowns", "ja": "タブ、パンくず、ステップ、ドロップダウン" },
-  "themePreview.categories.feedbackEmptySkeletonTimeline": { "zh-CN": "反馈、空状态、骨架屏、时间线", "en": "Feedback, empty states, skeletons, timelines", "ja": "フィードバック、空状態、スケルトン、タイムライン" },
-  "themePreview.categories.commonSemanticLinkButtons": { "zh-CN": "常用按钮、语义按钮、链接按钮", "en": "Common buttons, semantic buttons, link buttons", "ja": "標準ボタン、セマンティックボタン、リンクボタン" },
-  "themePreview.categories.cascadeColorNumber": { "zh-CN": "级联选择、主题取色、数字输入", "en": "Cascaders, theme color pickers, number inputs", "ja": "カスケード選択、テーマカラーピッカー、数値入力" },
-  "themePreview.categories.remoteMention": { "zh-CN": "远程建议、提及输入", "en": "Remote suggestions and mention inputs", "ja": "リモートサジェスト、メンション入力" },
-  "themePreview.categories.virtualTreeSelect": { "zh-CN": "虚拟选择、树选择", "en": "Virtual selects and tree selects", "ja": "仮想選択、ツリー選択" },
-  "themePreview.categories.timeQuickRange": { "zh-CN": "时间选择、快捷时间段", "en": "Time pickers and quick ranges", "ja": "時間選択、クイックレンジ" },
-  "themePreview.categories.complexFormLayout": { "zh-CN": "复杂表单布局", "en": "Complex form layouts", "ja": "複雑なフォームレイアウト" },
-  "themePreview.categories.dragUploadTransfer": { "zh-CN": "拖拽上传、穿梭框", "en": "Drag upload and transfers", "ja": "ドラッグアップロード、トランスファー" },
-  "themePreview.categories.layoutSpacingScrollbar": { "zh-CN": "布局容器、间距、滚动条", "en": "Layout containers, spacing, scrollbars", "ja": "レイアウトコンテナ、スペーシング、スクロールバー" },
-  "themePreview.categories.treeTableFixedFullPagination": { "zh-CN": "树形表格、固定列、完整分页", "en": "Tree tables, fixed columns, full pagination", "ja": "ツリーテーブル、固定列、フルページネーション" },
-  "themePreview.categories.checkTreeCollapse": { "zh-CN": "勾选树、折叠面板", "en": "Check trees and collapse panels", "ja": "チェックツリー、折りたたみパネル" },
-  "themePreview.categories.cardWatermarkSegmented": { "zh-CN": "卡片水印、分段控制", "en": "Cards, watermarks, segmented controls", "ja": "カード、ウォーターマーク、セグメントコントロール" },
-  "themePreview.categories.navMenuPageHeader": { "zh-CN": "导航菜单、页头", "en": "Navigation menus and page headers", "ja": "ナビゲーションメニュー、ページヘッダー" },
-  "themePreview.categories.nestedTableForm": { "zh-CN": "嵌套表格弹窗、嵌套表单抽屉", "en": "Nested table modals and nested form drawers", "ja": "ネストテーブルモーダル、ネストフォームドロワー" },
-  "themePreview.categories.imageCarouselTooltip": { "zh-CN": "图片预览、轮播、提示", "en": "Image previews, carousels, tooltips", "ja": "画像プレビュー、カルーセル、ツールチップ" },
-  "themePreview.categories.datePanel": { "zh-CN": "日期面板", "en": "Date panels", "ja": "日付パネル" },
-  "themePreview.categories.affixBackTop": { "zh-CN": "固钉、返回顶部", "en": "Affixes and back-to-top", "ja": "アフィックス、トップへ戻る" },
-  "themePreview.form.name": { "zh-CN": "名称", "en": "Name", "ja": "名前" },
-  "themePreview.form.library": { "zh-CN": "组件库", "en": "Component library", "ja": "コンポーネントライブラリ" },
-  "themePreview.form.quantity": { "zh-CN": "数量", "en": "Quantity", "ja": "数量" },
-  "qualityGate.title": { "zh-CN": "质量检查未通过", "en": "Quality checks failed", "ja": "品質チェックに失敗しました" },
-  "qualityGate.description": { "zh-CN": "以下质量检查未通过。你可以修复后重试，或强制继续。", "en": "The following quality checks failed. Fix the issues and retry, or continue anyway.", "ja": "以下の品質チェックに失敗しました。修正して再試行するか、そのまま続行できます。" },
-  "qualityGate.confirm": { "zh-CN": "强制继续", "en": "Continue anyway", "ja": "それでも続行" },
-  "qualityGate.cancel": { "zh-CN": "返回修改", "en": "Go back", "ja": "戻る" }
+  "backendText.readyToRun": {
+    "zh-CN": "提供可直接运行的{template}项目结构。",
+    "en": "Provide a ready-to-run {template} project structure.",
+    "ja": "すぐに実行できる{template}プロジェクト構成。"
+  },
+  "backendText.filesPlanned": {
+    "zh-CN": "计划生成 {count} 个文件。",
+    "en": "{count} files planned.",
+    "ja": "{count} 個のファイルを生成予定。"
+  },
+  "backendText.themesSelected": {
+    "zh-CN": "已选择 {count} 个主题。",
+    "en": "{count} theme(s) selected.",
+    "ja": "{count} 件のテーマを選択済み。"
+  },
+  "backendText.blueprintSummary": {
+    "zh-CN": "{lead}，使用 {frontend} 前端、{backend} 后端和 {template} 模板。",
+    "en": "{lead}. Built with {frontend} frontend, {backend} backend, and the {template} template.",
+    "ja": "{lead}。{frontend} フロントエンド、{backend} バックエンド、{template} テンプレートを使用。"
+  },
+  "backendText.templateModule": {
+    "zh-CN": "{label}模板",
+    "en": "{label} template",
+    "ja": "{label}テンプレート"
+  },
+  "themePreview.title": {
+    "zh-CN": "真实组件预览",
+    "en": "Real component preview",
+    "ja": "実コンポーネントプレビュー"
+  },
+  "themePreview.sections.buttonsTagsStatus": {
+    "zh-CN": "按钮、标签、状态",
+    "en": "Buttons, tags, status",
+    "ja": "ボタン、タグ、ステータス"
+  },
+  "themePreview.sections.inputsSelectsSwitches": {
+    "zh-CN": "输入、选择、开关",
+    "en": "Inputs, selects, switches",
+    "ja": "入力、選択、スイッチ"
+  },
+  "themePreview.sections.tablesPaginationMetrics": {
+    "zh-CN": "表格、分页、指标",
+    "en": "Tables, pagination, metrics",
+    "ja": "テーブル、ページネーション、指標"
+  },
+  "themePreview.sections.alertsCardsBorders": {
+    "zh-CN": "提示、卡片、边界",
+    "en": "Alerts, cards, borders",
+    "ja": "アラート、カード、境界"
+  },
+  "themePreview.sections.semanticColors": {
+    "zh-CN": "语义色、表面、文本、边框",
+    "en": "Semantic colors, surfaces, text, borders",
+    "ja": "セマンティックカラー、サーフェス、テキスト、境界"
+  },
+  "themePreview.sections.coveredCategories": {
+    "zh-CN": "完整预览页覆盖的组件类别",
+    "en": "Component categories covered by the full preview page",
+    "ja": "フルプレビューページでカバーするコンポーネントカテゴリ"
+  },
+  "themePreview.sections.interactiveForms": {
+    "zh-CN": "交互与表单组件",
+    "en": "Interactive and form components",
+    "ja": "インタラクティブ・フォームコンポーネント"
+  },
+  "themePreview.sections.dataNavFeedback": {
+    "zh-CN": "数据、导航与反馈组件",
+    "en": "Data, navigation, and feedback components",
+    "ja": "データ・ナビゲーション・フィードバックコンポーネント"
+  },
+  "themePreview.categories.buttonVariants": {
+    "zh-CN": "按钮组、状态按钮、文本按钮",
+    "en": "Button groups, state buttons, text buttons",
+    "ja": "ボタングループ、ステータスボタン、テキストボタン"
+  },
+  "themePreview.categories.iconAccent": {
+    "zh-CN": "图标色与强调色",
+    "en": "Icon and accent colors",
+    "ja": "アイコンカラーとアクセントカラー"
+  },
+  "themePreview.categories.iconState": {
+    "zh-CN": "图标色与状态色",
+    "en": "Icon and status colors",
+    "ja": "アイコンカラーとステータスカラー"
+  },
+  "themePreview.categories.textLinksDividers": {
+    "zh-CN": "文字、链接、分割线",
+    "en": "Text, links, dividers",
+    "ja": "テキスト、リンク、ディバイダー"
+  },
+  "themePreview.categories.inputsSelectsDates": {
+    "zh-CN": "输入、选择、日期",
+    "en": "Inputs, selects, dates",
+    "ja": "入力、選択、日付"
+  },
+  "themePreview.categories.selectionNumeric": {
+    "zh-CN": "选择与数值控件",
+    "en": "Selection and numeric controls",
+    "ja": "選択・数値コントロール"
+  },
+  "themePreview.categories.tablePagination": {
+    "zh-CN": "表格与分页",
+    "en": "Table and pagination",
+    "ja": "テーブルとページネーション"
+  },
+  "themePreview.categories.tagsBadgesProgress": {
+    "zh-CN": "标签、徽标、进度",
+    "en": "Tags, badges, progress",
+    "ja": "タグ、バッジ、プログレス"
+  },
+  "themePreview.categories.descriptions": {
+    "zh-CN": "描述列表",
+    "en": "Description lists",
+    "ja": "ディスクリプションリスト"
+  },
+  "themePreview.categories.tabsBreadcrumbsStepsDropdown": {
+    "zh-CN": "标签页、面包屑、步骤、下拉",
+    "en": "Tabs, breadcrumbs, steps, dropdowns",
+    "ja": "タブ、パンくず、ステップ、ドロップダウン"
+  },
+  "themePreview.categories.feedbackEmptySkeletonTimeline": {
+    "zh-CN": "反馈、空状态、骨架屏、时间线",
+    "en": "Feedback, empty states, skeletons, timelines",
+    "ja": "フィードバック、空状態、スケルトン、タイムライン"
+  },
+  "themePreview.categories.commonSemanticLinkButtons": {
+    "zh-CN": "常用按钮、语义按钮、链接按钮",
+    "en": "Common buttons, semantic buttons, link buttons",
+    "ja": "標準ボタン、セマンティックボタン、リンクボタン"
+  },
+  "themePreview.categories.cascadeColorNumber": {
+    "zh-CN": "级联选择、主题取色、数字输入",
+    "en": "Cascaders, theme color pickers, number inputs",
+    "ja": "カスケード選択、テーマカラーピッカー、数値入力"
+  },
+  "themePreview.categories.remoteMention": {
+    "zh-CN": "远程建议、提及输入",
+    "en": "Remote suggestions and mention inputs",
+    "ja": "リモートサジェスト、メンション入力"
+  },
+  "themePreview.categories.virtualTreeSelect": {
+    "zh-CN": "虚拟选择、树选择",
+    "en": "Virtual selects and tree selects",
+    "ja": "仮想選択、ツリー選択"
+  },
+  "themePreview.categories.timeQuickRange": {
+    "zh-CN": "时间选择、快捷时间段",
+    "en": "Time pickers and quick ranges",
+    "ja": "時間選択、クイックレンジ"
+  },
+  "themePreview.categories.complexFormLayout": {
+    "zh-CN": "复杂表单布局",
+    "en": "Complex form layouts",
+    "ja": "複雑なフォームレイアウト"
+  },
+  "themePreview.categories.dragUploadTransfer": {
+    "zh-CN": "拖拽上传、穿梭框",
+    "en": "Drag upload and transfers",
+    "ja": "ドラッグアップロード、トランスファー"
+  },
+  "themePreview.categories.layoutSpacingScrollbar": {
+    "zh-CN": "布局容器、间距、滚动条",
+    "en": "Layout containers, spacing, scrollbars",
+    "ja": "レイアウトコンテナ、スペーシング、スクロールバー"
+  },
+  "themePreview.categories.treeTableFixedFullPagination": {
+    "zh-CN": "树形表格、固定列、完整分页",
+    "en": "Tree tables, fixed columns, full pagination",
+    "ja": "ツリーテーブル、固定列、フルページネーション"
+  },
+  "themePreview.categories.checkTreeCollapse": {
+    "zh-CN": "勾选树、折叠面板",
+    "en": "Check trees and collapse panels",
+    "ja": "チェックツリー、折りたたみパネル"
+  },
+  "themePreview.categories.cardWatermarkSegmented": {
+    "zh-CN": "卡片水印、分段控制",
+    "en": "Cards, watermarks, segmented controls",
+    "ja": "カード、ウォーターマーク、セグメントコントロール"
+  },
+  "themePreview.categories.navMenuPageHeader": {
+    "zh-CN": "导航菜单、页头",
+    "en": "Navigation menus and page headers",
+    "ja": "ナビゲーションメニュー、ページヘッダー"
+  },
+  "themePreview.categories.nestedTableForm": {
+    "zh-CN": "嵌套表格弹窗、嵌套表单抽屉",
+    "en": "Nested table modals and nested form drawers",
+    "ja": "ネストテーブルモーダル、ネストフォームドロワー"
+  },
+  "themePreview.categories.imageCarouselTooltip": {
+    "zh-CN": "图片预览、轮播、提示",
+    "en": "Image previews, carousels, tooltips",
+    "ja": "画像プレビュー、カルーセル、ツールチップ"
+  },
+  "themePreview.categories.datePanel": {
+    "zh-CN": "日期面板",
+    "en": "Date panels",
+    "ja": "日付パネル"
+  },
+  "themePreview.categories.affixBackTop": {
+    "zh-CN": "固钉、返回顶部",
+    "en": "Affixes and back-to-top",
+    "ja": "アフィックス、トップへ戻る"
+  },
+  "themePreview.form.name": {
+    "zh-CN": "名称",
+    "en": "Name",
+    "ja": "名前"
+  },
+  "themePreview.form.library": {
+    "zh-CN": "组件库",
+    "en": "Component library",
+    "ja": "コンポーネントライブラリ"
+  },
+  "themePreview.form.quantity": {
+    "zh-CN": "数量",
+    "en": "Quantity",
+    "ja": "数量"
+  },
+  "qualityGate.title": {
+    "zh-CN": "质量检查未通过",
+    "en": "Quality checks failed",
+    "ja": "品質チェックに失敗しました"
+  },
+  "qualityGate.description": {
+    "zh-CN": "以下质量检查未通过。你可以修复后重试，或强制继续。",
+    "en": "The following quality checks failed. Fix the issues and retry, or continue anyway.",
+    "ja": "以下の品質チェックに失敗しました。修正して再試行するか、そのまま続行できます。"
+  },
+  "qualityGate.confirm": {
+    "zh-CN": "强制继续",
+    "en": "Continue anyway",
+    "ja": "それでも続行"
+  },
+  "qualityGate.cancel": {
+    "zh-CN": "返回修改",
+    "en": "Go back",
+    "ja": "戻る"
+  },
+  "cloneThemeAction": {
+    "zh-CN": "克隆",
+    "en": "Clone",
+    "ja": "クローン"
+  },
+  "editThemeAction": {
+    "zh-CN": "编辑",
+    "en": "Edit",
+    "ja": "編集"
+  },
+  "retryAction": {
+    "zh-CN": "重试",
+    "en": "Retry",
+    "ja": "再試行"
+  },
+  "createTheme": {
+    "zh-CN": "新建主题",
+    "en": "New theme",
+    "ja": "新規テーマ"
+  },
+  "themeLibraryLoading": {
+    "zh-CN": "正在加载主题库…",
+    "en": "Loading theme library…",
+    "ja": "テーマライブラリを読み込み中…"
+  },
+  "themeLibraryEmpty": {
+    "zh-CN": "暂无主题，点击「新建主题」开始。",
+    "en": "No themes yet — create one to get started.",
+    "ja": "テーマがまだありません。「新規テーマ」から作成できます。"
+  },
+  "themeLibraryLoadError": {
+    "zh-CN": "主题库加载失败，已回退到本地目录。",
+    "en": "Theme library failed to load; showing the local catalog instead.",
+    "ja": "テーマライブラリの読み込みに失敗したため、ローカルカタログを表示しています。"
+  },
+  "themeMigrationDone": {
+    "zh-CN": "本地自定义主题已迁移到你的账号。",
+    "en": "Your local custom themes were migrated to your account.",
+    "ja": "ローカルのカスタムテーマをアカウントに移行しました。"
+  },
+  "themeCloned": {
+    "zh-CN": "已克隆主题。",
+    "en": "Theme cloned.",
+    "ja": "テーマを複製しました。"
+  },
+  "themeDeleted": {
+    "zh-CN": "已删除主题。",
+    "en": "Theme deleted.",
+    "ja": "テーマを削除しました。"
+  },
+  "themeActionFailed": {
+    "zh-CN": "操作失败，请重试。",
+    "en": "The action failed. Please try again.",
+    "ja": "操作に失敗しました。もう一度お試しください。"
+  },
+  "confirmDeleteLibraryTheme": {
+    "zh-CN": "确认删除该主题？此操作不可撤销。",
+    "en": "Delete this theme? This cannot be undone.",
+    "ja": "このテーマを削除しますか？この操作は元に戻せません。"
+  },
+  "themeEditorPage": {
+    "zh-CN": "主题编辑器",
+    "en": "Theme editor",
+    "ja": "テーマエディター"
+  },
+  "themeEditorCreateTitle": {
+    "zh-CN": "新建主题",
+    "en": "Create theme",
+    "ja": "テーマを作成"
+  },
+  "themeEditorEditTitle": {
+    "zh-CN": "编辑主题",
+    "en": "Edit theme",
+    "ja": "テーマを編集"
+  },
+  "themeEditorBack": {
+    "zh-CN": "返回主题库",
+    "en": "Back to theme library",
+    "ja": "テーマライブラリに戻る"
+  },
+  "themeEditorName": {
+    "zh-CN": "名称",
+    "en": "Name",
+    "ja": "名前"
+  },
+  "themeEditorDescription": {
+    "zh-CN": "描述",
+    "en": "Description",
+    "ja": "説明"
+  },
+  "themeEditorSeedColor": {
+    "zh-CN": "种子色",
+    "en": "Seed color",
+    "ja": "シードカラー"
+  },
+  "themeEditorApplySeed": {
+    "zh-CN": "从种子色生成",
+    "en": "Generate from seed",
+    "ja": "シードカラーから生成"
+  },
+  "themeEditorSemanticColors": {
+    "zh-CN": "语义颜色",
+    "en": "Semantic colors",
+    "ja": "セマンティックカラー"
+  },
+  "themeEditorPrimaryAnchors": {
+    "zh-CN": "Primary 锚点（500 / 600）",
+    "en": "Primary anchors (500 / 600)",
+    "ja": "プライマリーアンカー（500 / 600）"
+  },
+  "themeEditorScalePreview": {
+    "zh-CN": "色阶预览",
+    "en": "Scale preview",
+    "ja": "スケールプレビュー"
+  },
+  "themeEditorRadius": {
+    "zh-CN": "圆角",
+    "en": "Radius",
+    "ja": "角丸"
+  },
+  "themeEditorShadow": {
+    "zh-CN": "阴影",
+    "en": "Shadow",
+    "ja": "シャドウ"
+  },
+  "themeEditorFontBody": {
+    "zh-CN": "正文字体",
+    "en": "Body font",
+    "ja": "本文フォント"
+  },
+  "themeEditorOtherTokens": {
+    "zh-CN": "其他设计令牌",
+    "en": "Other design tokens",
+    "ja": "その他のデザイントークン"
+  },
+  "themeEditorPreview": {
+    "zh-CN": "组件预览",
+    "en": "Component preview",
+    "ja": "コンポーネントプレビュー"
+  },
+  "themeEditorExport": {
+    "zh-CN": "导出",
+    "en": "Export",
+    "ja": "エクスポート"
+  },
+  "themeEditorExportTarget": {
+    "zh-CN": "导出目标",
+    "en": "Export target",
+    "ja": "エクスポート先"
+  },
+  "themeEditorSaveFirst": {
+    "zh-CN": "保存后即可导出。",
+    "en": "Save the theme to enable export.",
+    "ja": "保存するとエクスポートできます。"
+  },
+  "themeEditorSaved": {
+    "zh-CN": "已保存。",
+    "en": "Saved.",
+    "ja": "保存しました。"
+  },
+  "themeEditorConflict": {
+    "zh-CN": "该主题已在别处被修改，请重新加载最新版本后再保存。",
+    "en": "This theme was modified elsewhere. Reload the latest version before saving.",
+    "ja": "このテーマは別の場所で変更されています。最新バージョンを再読み込みしてから保存してください。"
+  },
+  "themeEditorReload": {
+    "zh-CN": "重新加载",
+    "en": "Reload",
+    "ja": "再読み込み"
+  },
+  "themeEditorReadonly": {
+    "zh-CN": "内置或他人创建的主题为只读，请克隆副本后编辑。",
+    "en": "Built-in themes and themes owned by others are read-only. Clone a copy to edit.",
+    "ja": "組み込みテーマや他のユーザーが作成したテーマは読み取り専用です。コピーを作成して編集してください。"
+  },
+  "themeEditorCloneAction": {
+    "zh-CN": "克隆副本",
+    "en": "Clone a copy",
+    "ja": "コピーを作成"
+  },
+  "themeEditorWarnings": {
+    "zh-CN": "服务端校验提示",
+    "en": "Server validation warnings",
+    "ja": "サーバー検証警告"
+  },
+  "themeEditorContrast": {
+    "zh-CN": "对比度检查",
+    "en": "Contrast checks",
+    "ja": "コントラストチェック"
+  },
+  "themeEditorLoadFailed": {
+    "zh-CN": "主题加载失败。",
+    "en": "Failed to load the theme.",
+    "ja": "テーマの読み込みに失敗しました。"
+  },
+  "themeEditorNameRequired": {
+    "zh-CN": "请输入主题名称。",
+    "en": "Please enter a theme name.",
+    "ja": "テーマ名を入力してください。"
+  },
+  "themeTokenMuted": {
+    "zh-CN": "次级文字",
+    "en": "Muted text",
+    "ja": "弱化テキスト"
+  },
+  "themeTokenLine": {
+    "zh-CN": "边框线",
+    "en": "Border",
+    "ja": "ボーダー"
+  },
+  "themeTokenAccent2": {
+    "zh-CN": "强调色 2",
+    "en": "Accent 2",
+    "ja": "アクセント 2"
+  },
+  "themeTokenFocus": {
+    "zh-CN": "焦点色",
+    "en": "Focus",
+    "ja": "フォーカス"
+  },
+  "themeTokenDanger": {
+    "zh-CN": "危险色",
+    "en": "Danger",
+    "ja": "危険色"
+  },
+  "themeEditorUnsavedChanges": {
+    "zh-CN": "有未保存的修改",
+    "en": "Unsaved changes",
+    "ja": "未保存の変更があります"
+  }
 }

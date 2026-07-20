@@ -1,182 +1,66 @@
 <script setup lang="ts">
-import PaginatedDataTable from "../components/PaginatedDataTable.vue";
-import ColorThemeSwitcherBuilder from "../theme/ColorThemeSwitcherBuilder.vue";
-import { NButton, NDrawer, NDrawerContent, NSpace } from "naive-ui";
+import { computed } from "vue";
+import ThemeLibraryPanel from "../features/themes/ThemeLibraryPanel.vue";
 import { useWorkspaceContext } from "../features/workspace/workspaceContext";
 import { PERSONAL_THEMES } from "../features/builder/packages/personal-site/catalog/themes";
 
 const {
-  activeLanguage,
-  activeLanguageOption,
-  activeProjectId,
-  activeRouteMeta,
-  activeSectionRoute,
-  activeTemplate,
-  activeTheme,
-  activeThemeName,
-  activeView,
-  api,
-  applyTemplate,
-  assetSchema,
-  auditEvents,
-  authMessage,
-  availableThemes,
-  blueprint,
-  breadcrumbItems,
-  canGenerate,
-  catalog,
-  catalogThemes,
-  clearComponentThemeVariableOverrides,
-  closeColorThemeDialog,
-  closePopover,
-  closePopoverAfterFocusLeaves,
-  colorComponentLibraries,
-  colorComponentLibraryOptions,
-  colorThemeDialogTitle,
-  colorThemeDrawerMode,
-  colorThemeForm,
-  colorThemeStackOptions,
-  colorThemeStackSelectOptions,
-  colorThemeTableColumns,
-  componentLibraryDescription,
-  componentThemeColorSwatch,
-  componentThemeExampleColors,
-  componentThemeVariableOverrideKey,
-  componentThemeVariableOverrides,
-  componentThemeVariableValue,
-  customThemes,
-  deploySelectedProject,
-  deployTargets,
-  deploymentLogs,
-  deploymentMessage,
-  deploymentRun,
-  deploymentRuns,
-  detailText,
-  downloadBlueprint,
-  editingColorThemeId,
-  error,
-  exportProject,
-  fallbackColorThemeStacks,
-  familyLabel,
-  fillColorThemeForm,
+  cloneTheme,
+  componentLibraryLabel,
+  deleteTheme,
   form,
-  formatRecordDate,
-  generate,
-  generatedColorTheme,
-  generatedColorThemes,
-  generatedColorTokens,
-  generatedComponentFiles,
-  generatedComponentThemeBaseVariables,
-  generatedComponentThemeCode,
-  generatedComponentThemeCodeLines,
-  generatedComponentThemeVariableOverrides,
-  generatedComponentThemeVariables,
-  generatedContrastChecks,
-  generatedJson,
-  generationRecords,
-  generationStats,
-  handleComponentThemeColorInput,
-  handleGlobalKeydown,
-  handleThemeTableAction,
-  industryPacks,
-  isAuthLoading,
-  isColorThemeDialogOpen,
-  isDeploying,
-  isEditingColorTheme,
-  isIndustryCompatible,
-  isLoading,
-  isMigrating,
-  isPreviewing,
-  isViewingColorTheme,
-  labelStack,
-  languages,
   lc,
-  listPreview,
   liveMessage,
-  localizeExact,
-  localizedModuleName,
-  localizedSummary,
-  logoutPlatform,
-  macroLabel,
-  migrationMessage,
-  modeLabel,
-  navigationSections,
-  normalizeComponentThemeVariable,
-  normalizeHexColor,
-  normalizeSeedColorInput,
-  openCreateColorThemeDialog,
-  openEditColorThemeDialog,
-  openPopover,
-  openThemePreviewPage,
-  openProject,
-  openViewColorThemeDialog,
-  platformRoles,
   platformSession,
-  platformStats,
-  platformUsers,
-  previewLogs,
-  previewSession,
-  projectArtifacts,
-  projectRecords,
-  projectStats,
-  refreshDeploymentConsole,
-  refreshDeploymentLogs,
-  refreshGenerationRecords,
-  refreshPlatformConsole,
-  refreshPreviewLogs,
-  refreshProjects,
-  removeCustomTheme,
-  removeEditingColorTheme,
-  resetColorThemeForm,
-  riskLabel,
-  route,
-  routePathForView,
+  refreshThemeLibrary,
   router,
-  runPrivateMigration,
-  saveColorTheme,
-  savedRequests,
-  scanResult,
-  scanSample,
-  scanTemplateContent,
-  selectLanguage,
-  selectTheme,
-  selectedColorThemeStackOption,
-  selectedComponentLibrary,
-  selectedComponentLibraries,
-  selectedDeployProjectId,
-  selectedDeployTargetId,
-  selectedFeatureText,
-  selectedIndustryPack,
-  selectedPresetText,
-  selectedTemplateFamily,
-  selectedTemplateVariableText,
   selectedThemeText,
-  showPopover,
-  sourceLabel,
-  startPreview,
-  statusLabel,
-  stopDeployment,
-  stopPreview,
   t,
-  templateFamilies,
-  templateFamilyById,
-  templateGovernanceStats,
   themeAssetTab,
   themeAssetTabOptions,
-  themeGenerationModeFromTheme,
-  themeGenerationModeOptions,
-  themeGenerationSelectOptions,
-  themeStackFromTheme,
+  themeLibraryError,
+  themeLibraryMigration,
+  themeLibraryOptions,
+  themeLibraryStatus,
   themeTypeLabel,
-  toggleFeature,
-  toggleManagedPreset,
-  toggleManagedTheme,
-  togglePopover,
-  togglePreset,
   toggleProjectTheme,
-  updateColorThemeDialogOpen,
-  updateComponentThemeVariable,
 } = useWorkspaceContext();
+
+const currentUserId = computed(() => platformSession.value?.user.id ?? "");
+const migrationNoticeVisible = computed(
+  () => (themeLibraryMigration.value?.migrated.length ?? 0) > 0
+);
+
+function reportThemeActionFailure() {
+  liveMessage.value = t("themeActionFailed");
+}
+
+async function handleCloneTheme(id: string) {
+  try {
+    const created = await cloneTheme(id);
+    liveMessage.value = t("themeCloned");
+    void router.push(`/themes/${created.id}/edit`);
+  } catch {
+    reportThemeActionFailure();
+  }
+}
+
+async function handleDeleteTheme(id: string) {
+  try {
+    await deleteTheme(id);
+    liveMessage.value = t("themeDeleted");
+  } catch {
+    reportThemeActionFailure();
+  }
+}
+
+function handleEditTheme(id: string) {
+  void router.push(`/themes/${id}/edit`);
+}
+
+function handleCreateTheme() {
+  void router.push("/themes/new/edit");
+}
 </script>
 
 <template>
@@ -235,92 +119,32 @@ const {
           <button
             class="primary-action"
             type="button"
-            @click="openCreateColorThemeDialog"
+            @click="handleCreateTheme"
           >
-            {{ t("createColorTheme") }}
+            {{ t("createTheme") }}
           </button>
         </div>
       </div>
 
-      <div class="theme-list-table">
-        <PaginatedDataTable
-          :columns="colorThemeTableColumns"
-          :data="availableThemes"
-          :scroll-x="1220"
-          :row-key="(theme) => theme.id"
-          :item-label="t('items')"
-        />
-      </div>
+      <ThemeLibraryPanel
+        :themes="themeLibraryOptions"
+        :status="themeLibraryStatus"
+        :error="themeLibraryError"
+        :current-user-id="currentUserId"
+        :form-theme-ids="form.themeIds"
+        :migration-notice-visible="migrationNoticeVisible"
+        :t="t"
+        :lc="lc"
+        :theme-type-label="themeTypeLabel"
+        :component-library-label="componentLibraryLabel"
+        @clone="handleCloneTheme"
+        @edit="handleEditTheme"
+        @remove="handleDeleteTheme"
+        @toggle-project="toggleProjectTheme"
+        @create-new="handleCreateTheme"
+        @retry="refreshThemeLibrary"
+      />
     </section>
-
-    <NDrawer
-      :show="isColorThemeDialogOpen"
-      class="theme-editor-dialog"
-      placement="right"
-      :width="'min(1180px, calc(100vw - 72px))'"
-      :mask-closable="true"
-      @update:show="updateColorThemeDialogOpen"
-    >
-      <NDrawerContent
-        class="theme-editor-drawer"
-        :title="colorThemeDialogTitle"
-        :native-scrollbar="false"
-        closable
-      >
-        <ColorThemeSwitcherBuilder
-          :color-theme-form="colorThemeForm"
-          :disabled="isViewingColorTheme"
-          :t="t"
-          :selected-color-theme-stack-option="selectedColorThemeStackOption"
-          :color-theme-stack-select-options="colorThemeStackSelectOptions"
-          :theme-generation-select-options="themeGenerationSelectOptions"
-          :color-component-library-options="colorComponentLibraryOptions"
-          :selected-component-library="selectedComponentLibrary"
-          :selected-component-libraries="selectedComponentLibraries"
-          :component-library-description="componentLibraryDescription"
-          :generated-color-theme="generatedColorTheme"
-          :generated-color-themes="generatedColorThemes"
-          :generated-color-tokens="generatedColorTokens"
-          :component-theme-example-colors="componentThemeExampleColors"
-          :generated-component-files="generatedComponentFiles"
-          :generated-component-theme-variables="generatedComponentThemeVariables"
-          :generated-component-theme-code-lines="generatedComponentThemeCodeLines"
-          :generated-contrast-checks="generatedContrastChecks"
-          :component-theme-color-swatch="componentThemeColorSwatch"
-          :normalize-seed-color-input="normalizeSeedColorInput"
-          :handle-component-theme-color-input="handleComponentThemeColorInput"
-          :update-component-theme-variable="updateComponentThemeVariable"
-          :normalize-component-theme-variable="normalizeComponentThemeVariable"
-          :open-theme-preview-page="openThemePreviewPage"
-        />
-        <template #footer>
-          <NSpace class="modal-actions">
-            <NButton secondary @click="closeColorThemeDialog">{{
-              isViewingColorTheme ? t("close") : t("cancel")
-            }}</NButton>
-            <NButton
-              v-if="isEditingColorTheme"
-              secondary
-              type="error"
-              @click="removeEditingColorTheme"
-            >
-              {{ t("removeTheme") }}
-            </NButton>
-            <NButton
-              v-if="!isViewingColorTheme"
-              type="primary"
-              @click="saveColorTheme"
-            >
-              {{
-                isEditingColorTheme
-                  ? t("saveTheme")
-                  : t("createColorTheme")
-              }}
-            </NButton>
-          </NSpace>
-        </template>
-      </NDrawerContent>
-    </NDrawer>
   </template>
 
   <section
