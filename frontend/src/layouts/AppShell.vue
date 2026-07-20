@@ -77,7 +77,7 @@ watch(isMobileNavOpen, async (open) => {
       v-model:mobile-open="isMobileNavOpen"
     />
 
-    <section class="workspace" :inert="isMobileNavOpen ? '' : undefined">
+    <section class="workspace" :inert="isMobileNavOpen || undefined">
       <AppTopbar
         :mobile-nav-open="isMobileNavOpen"
         @toggle-mobile-nav="toggleMobileNav"
