@@ -1,6 +1,6 @@
 import type { ProjectRequest, ThemeOption } from '../types'
 
-export type ThemeAssetTab = 'color' | 'layout' | 'style'
+export type ThemeAssetTab = 'library' | 'color' | 'layout' | 'style'
 export type ThemeGenerationMode = 'standard' | 'soft' | 'contrast' | 'dark'
 
 export interface ComponentLibraryOption {
@@ -51,6 +51,7 @@ const scaleSteps = ['50', '100', '200', '300', '400', '500', '600', '700', '800'
 type ColorScale = Record<(typeof scaleSteps)[number], string>
 
 export const themeAssetTabs: Array<{ id: ThemeAssetTab; labelKey: string }> = [
+  { id: 'library', labelKey: 'themeLibrary' },
   { id: 'color', labelKey: 'colorThemeTab' },
   { id: 'layout', labelKey: 'layoutThemeTab' },
   { id: 'style', labelKey: 'styleThemeTab' },
