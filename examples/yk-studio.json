@@ -1,0 +1,22 @@
+{
+  "name": "yk-studio",
+  "template": "official-site",
+  "frontend": "vue",
+  "backend": "go",
+  "themeIds": ["sage", "rose"],
+  "variables": {
+    "brand.name": "YK Studio",
+    "brand.headline": "给每个项目，一个可独立运行的起点",
+    "brand.tagline": "YK Web Generator 把企业官网、个人作品集和管理后台整理成可配置、可预览、可交付的项目。",
+    "brand.primaryCta": "阅读项目案例",
+    "brand.primaryHref": "/cases",
+    "brand.secondaryCta": "浏览模板类型",
+    "brand.contactEmail": "studio@example.com",
+    "brand.websiteUrl": "https://example.com",
+    "case.title": "从模板到上线文件的交付工作台",
+    "case.summary": "以 YK Web Generator 自身为案例，展示品牌配置如何进入真实预览、源码和独立站点。",
+    "case.challenge": "官网与后台需要继续开发，个人作品集则希望可以直接发送给访客。不同交付物都要保留作者选择的内容与主题。",
+    "case.approach": "由模板清单描述路由、变量和技术栈。官网复用同一份品牌配置进行预览和打包，个人站从已保存版本生成独立网页。",
+    "case.result": "企业官网交付 Vue 和 Go 源码，管理后台交付 Vue、NestJS 与数据库迁移，个人站交付可保存到本机的单文件 HTML。"
+  }
+}

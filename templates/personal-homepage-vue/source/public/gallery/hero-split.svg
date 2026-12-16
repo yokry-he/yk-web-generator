@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="title desc">
+  <title id="title">Split workflow composition</title>
+  <desc id="desc">A calm blue planning grid meets an energetic coral delivery field.</desc>
+  <rect width="800" height="1000" fill="#dbeafe"/>
+  <rect x="800" width="800" height="1000" fill="#ff715b"/>
+  <rect x="112" y="104" width="600" height="792" rx="36" fill="#f8fbff" stroke="#17345f" stroke-width="5"/>
+  <path d="M208 252h408M208 352h408M208 452h408M208 552h408M208 652h408M208 752h408" stroke="#93b4df" stroke-width="4"/>
+  <path d="M284 190v628M412 190v628M540 190v628" stroke="#c4d8f3" stroke-width="4"/>
+  <rect x="894" y="104" width="594" height="792" rx="36" fill="#19253d"/>
+  <circle cx="1191" cy="372" r="168" fill="#fef08a"/>
+  <path d="m1000 730 190-228 194 228Z" fill="#f8fafc"/>
+  <circle cx="1396" cy="212" r="42" fill="#7dd3fc"/>
+  <circle cx="984" cy="798" r="42" fill="#86efac"/>
+</svg>

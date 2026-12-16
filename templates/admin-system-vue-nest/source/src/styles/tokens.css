@@ -1,0 +1,18 @@
+:root {
+  --bg: #f8fbfa;
+  --surface: #ffffff;
+  --surface-soft: #fbfdfb;
+  --ink: #27352f;
+  --muted: #789089;
+  --line: #dfeee7;
+  --line-soft: #edf5f2;
+  --mint: var(--accent, #41c98f);
+  --mint-soft: #e8f8ef;
+  --sky: #8fc7ff;
+  --sky-soft: #eef4ff;
+  --butter: #f6d77b;
+  --butter-soft: #fff4d6;
+  --rose: #ffb9ca;
+  --rose-soft: #fff0f4;
+  --shadow: 0 14px 34px rgba(89, 125, 110, 0.08);
+}

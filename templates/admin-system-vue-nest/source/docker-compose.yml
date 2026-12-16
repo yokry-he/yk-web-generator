@@ -1,0 +1,23 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: admin-bloom-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: admin_bloom_root_password
+      MYSQL_DATABASE: admin_bloom
+      MYSQL_USER: admin_bloom
+      MYSQL_PASSWORD: admin_bloom_password
+      TZ: Asia/Shanghai
+    ports:
+      - "3307:3306"
+    volumes:
+      - admin_bloom_mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uadmin_bloom -padmin_bloom_password --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  admin_bloom_mysql:

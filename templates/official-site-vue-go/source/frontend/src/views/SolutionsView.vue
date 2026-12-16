@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { values } from '../settings'
 const solutionCards = [
   {
     title: '模板资产治理',
@@ -24,7 +25,7 @@ const solutionCards = [
       <p class="eyebrow">Solutions</p>
       <h1 id="solutions-title">从一次性交付升级为模板化生产线</h1>
       <p>
-        $M{brand.name} 的解决方案面向需要持续生成 Web 项目的团队，把模板资产、生成流程和质量检查连接成可治理体系。
+        {{ values['brand.name'] }} 的解决方案面向需要持续生成 Web 项目的团队，把模板资产、生成流程和质量检查连接成可治理体系。
       </p>
     </div>
     <div class="route-panel">
@@ -42,4 +43,8 @@ const solutionCards = [
       </ul>
     </article>
   </section>
+  <nav class="route-page route-actions" aria-label="继续了解">
+    <RouterLink class="primary-link" to="/cases">查看交付案例</RouterLink>
+    <RouterLink to="/docs">阅读实施指南</RouterLink>
+  </nav>
 </template>

@@ -1,6 +1,14 @@
 <script setup lang="ts">
+import { watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { values } from './settings'
 import SiteHeader from './components/SiteHeader.vue'
 import { pageNavItems } from './data/siteContent.ts'
+const route = useRoute()
+watch(() => route.path, path => {
+  const label = route.name === 'case' ? values['case.title'] : pageNavItems.find(item => item.href === path)?.label
+  document.title = path === '/' || !label ? values['brand.name'] : label + ' · ' + values['brand.name']
+}, { immediate: true })
 </script>
 
 <template>

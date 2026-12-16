@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="1200" viewBox="0 0 960 1200" role="img" aria-labelledby="title desc">
+  <title id="title">High fidelity interface prototype</title>
+  <desc id="desc">A mobile product prototype shows clear cards, navigation, and a focused action.</desc>
+  <rect width="960" height="1200" rx="56" fill="#e7e5e4"/>
+  <rect x="126" y="70" width="708" height="1060" rx="72" fill="#171717"/>
+  <rect x="154" y="98" width="652" height="1004" rx="50" fill="#fafaf9"/>
+  <rect x="390" y="122" width="180" height="28" rx="14" fill="#292524"/>
+  <rect x="206" y="202" width="318" height="42" rx="12" fill="#1c1917"/>
+  <circle cx="718" cy="224" r="30" fill="#ff715b"/>
+  <rect x="206" y="300" width="548" height="294" rx="30" fill="#dbeafe"/>
+  <circle cx="480" cy="432" r="92" fill="#2563eb"/>
+  <path d="m416 484 64-112 64 112Z" fill="#f8fafc"/>
+  <rect x="206" y="642" width="258" height="222" rx="26" fill="#fef08a"/>
+  <rect x="496" y="642" width="258" height="222" rx="26" fill="#dcfce7"/>
+  <rect x="206" y="916" width="548" height="92" rx="28" fill="#ff715b"/>
+  <rect x="370" y="946" width="220" height="30" rx="10" fill="#fff7ed"/>
+  <path d="M298 1082h364" stroke="#78716c" stroke-width="12" stroke-linecap="round"/>
+</svg>

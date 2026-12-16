@@ -1,3 +1,4 @@
+import { publicLink, values } from '../settings'
 export interface SocialLink {
   label: string
   href: string
@@ -51,6 +52,7 @@ export interface Education {
 }
 
 export interface GalleryItem {
+  image: string
   id: string
   title: string
   location: string
@@ -60,19 +62,19 @@ export interface GalleryItem {
 }
 
 export const profile = {
-  name: '$M{profile.name}',
-  role: '$M{profile.title}',
-  location: '$M{profile.location}',
-  headline: '$M{profile.headline}',
+  name: values['profile.name'],
+  role: values['profile.title'],
+  location: values['profile.location'],
+  headline: values['profile.headline'],
   intro:
-    '$M{profile.bio}',
-  email: '$M{profile.email}',
-  availability: '$M{profile.availability}',
+    values['profile.bio'],
+  email: values['profile.email'],
+  availability: values['profile.availability'],
   socials: [
-    { label: 'GitHub', href: '$M{profile.social.github}' },
-    { label: 'X / Twitter', href: '$M{profile.social.x}' },
-    { label: 'LinkedIn', href: '$M{profile.social.linkedin}' },
-  ] satisfies SocialLink[],
+    { label: 'GitHub', href: values['profile.social.github'] },
+    { label: 'X / Twitter', href: values['profile.social.x'] },
+    { label: 'LinkedIn', href: values['profile.social.linkedin'] },
+  ].map(link => ({ ...link, href: publicLink(link.href) })).filter(link => link.href),
 }
 
 export const snapshot = {
@@ -229,54 +231,12 @@ export const resumeStats = [
 ]
 
 export const gallery: GalleryItem[] = [
-  {
-    id: 'desk',
-    title: 'Morning desk',
-    location: 'Shanghai',
-    caption: '咖啡、草稿本、一个正在变清楚的导航结构。',
-    tone: 'sage',
-    span: 'wide',
-  },
-  {
-    id: 'workshop',
-    title: 'Design workshop',
-    location: 'Hangzhou',
-    caption: '把便利贴里的混乱翻译成用户真正会走的路径。',
-    tone: 'coral',
-    span: 'tall',
-  },
-  {
-    id: 'terminal',
-    title: 'Late build',
-    location: 'Home studio',
-    caption: '凌晨的构建日志有时比会议纪要诚实。',
-    tone: 'ink',
-    span: 'standard',
-  },
-  {
-    id: 'walk',
-    title: 'City walk notes',
-    location: 'Suzhou Creek',
-    caption: '散步时想清楚的组件边界，通常比坐着硬想更干净。',
-    tone: 'blue',
-    span: 'standard',
-  },
-  {
-    id: 'talk',
-    title: 'Small talk',
-    location: 'Community meetup',
-    caption: '讲复杂度预算，也讲如何在团队里保留判断。',
-    tone: 'amber',
-    span: 'wide',
-  },
-  {
-    id: 'board',
-    title: 'System map',
-    location: 'Studio wall',
-    caption: '当页面开始像地图，团队就更容易讨论路线。',
-    tone: 'violet',
-    span: 'standard',
-  },
+  { id: 'desk', title: '编辑版式', location: '排版研究', caption: '用标题、留白和色块建立阅读顺序。', image: '/gallery/hero-editorial.svg', tone: 'sage', span: 'wide' },
+  { id: 'workshop', title: '交互原型', location: '交互设计', caption: '界面草图和操作反馈的组合实验。', image: '/gallery/gallery-prototype.svg', tone: 'coral', span: 'tall' },
+  { id: 'terminal', title: '信号面板', location: '数据展示', caption: '用不同密度的图形表达数据变化。', image: '/gallery/project-signal.svg', tone: 'ink', span: 'standard' },
+  { id: 'walk', title: '系统地图', location: '信息架构', caption: '记录模块之间的关系和路径。', image: '/gallery/gallery-map.svg', tone: 'blue', span: 'standard' },
+  { id: 'talk', title: '分栏构图', location: '视觉实验', caption: '并排对照图形和内容的比例。', image: '/gallery/hero-split.svg', tone: 'amber', span: 'wide' },
+  { id: 'board', title: '项目图谱', location: '产品研究', caption: '把多条工作路径整理进同一张图。', image: '/gallery/project-atlas.svg', tone: 'violet', span: 'standard' },
 ]
 
 export const templateNotes = [

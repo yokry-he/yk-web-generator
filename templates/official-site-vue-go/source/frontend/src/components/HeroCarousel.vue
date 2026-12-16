@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Swiper, SwiperSlide } from 'swiper/vue'
-import { A11y, Autoplay, EffectCreative, Keyboard, Pagination } from 'swiper/modules'
+import { A11y, EffectCreative, Keyboard, Pagination } from 'swiper/modules'
 import type { HeroSlide } from '../data/siteContent.ts'
 import 'swiper/css'
 import 'swiper/css/pagination'
@@ -10,7 +10,7 @@ defineProps<{
   slides: HeroSlide[]
 }>()
 
-const swiperModules = [A11y, Autoplay, EffectCreative, Keyboard, Pagination]
+const swiperModules = [A11y, EffectCreative, Keyboard, Pagination]
 
 const getHeadingLevel = (index: number) => (index === 0 ? 'h1' : 'h2')
 </script>
@@ -26,7 +26,7 @@ const getHeadingLevel = (index: number) => (index === 0 ? 'h1' : 'h2')
         :speed="1200"
         :keyboard="{ enabled: true }"
         :pagination="{ clickable: true }"
-        :autoplay="{ delay: 5200, disableOnInteraction: false, pauseOnMouseEnter: true }"
+        :autoplay="false"
         :effect="'creative'"
         :creative-effect="{
           limitProgress: 1,

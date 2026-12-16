@@ -2,7 +2,7 @@
   "id": "personal-homepage-vue",
   "type": "personal-homepage",
   "name": "Personal Homepage Vue",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "frontend": "vue",
   "backend": "none",
   "status": "published",
@@ -29,10 +29,7 @@
   "themeContract": "v2",
   "supportedPresets": [
     "theme-switch",
-    "multi-page",
-    "resume-page",
-    "project-case-studies",
-    "gallery-wall"
+    "responsive-nav"
   ],
   "supportedThemes": [
     "fresh-blue",
@@ -53,5 +50,36 @@
     "wcag": "2.1 AA",
     "responsive": true,
     "templateSyntax": "$M{namespace.key}"
-  }
+  },
+  "routes": [
+    {
+      "path": "/",
+      "purpose": "首页",
+      "accessLevel": "public"
+    },
+    {
+      "path": "/resume",
+      "purpose": "简历",
+      "accessLevel": "public"
+    },
+    {
+      "path": "/projects",
+      "purpose": "项目",
+      "accessLevel": "public"
+    },
+    {
+      "path": "/gallery",
+      "purpose": "相册",
+      "accessLevel": "public"
+    }
+  ],
+  "webRoot": ".",
+  "entryFiles": [
+    "README.md",
+    "package.json",
+    "index.html",
+    "src/main.ts",
+    "public/site-settings.js",
+    "src/theme/generated-tokens.css"
+  ]
 }

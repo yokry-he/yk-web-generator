@@ -1,0 +1,16 @@
+<svg width="236" height="74" viewBox="0 0 236 74" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc">
+  <title id="title">Admin Bloom</title>
+  <desc id="desc">Admin Bloom 运营管理套件品牌标识</desc>
+  <rect x="2" y="10" width="54" height="54" rx="18" fill="url(#markGradient)" />
+  <path d="M24.2 45L29.1 27.8H34.3L39.2 45H34.9L34 41.5H29.4L28.5 45H24.2ZM30.2 38.2H33.2L31.7 32.2L30.2 38.2Z" fill="#0F5136" />
+  <path d="M39.5 22.5C44.7 23.2 48.1 26.8 48.6 31.9C43.2 31.3 39.9 27.8 39.5 22.5Z" fill="white" fill-opacity="0.72" />
+  <path d="M16.2 31.8C16.8 26.8 20.1 23.3 25.1 22.5C24.7 27.7 21.3 31.3 16.2 31.8Z" fill="white" fill-opacity="0.46" />
+  <text x="70" y="36" fill="#24352F" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="900">Admin Bloom</text>
+  <text x="70" y="56" fill="#6F8580" font-family="'PingFang SC', 'Microsoft YaHei', Inter, sans-serif" font-size="14" font-weight="700">运营管理套件</text>
+  <defs>
+    <linearGradient id="markGradient" x1="8" y1="14" x2="52" y2="62" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#70DFAF" />
+      <stop offset="1" stop-color="#8FC7FF" />
+    </linearGradient>
+  </defs>
+</svg>

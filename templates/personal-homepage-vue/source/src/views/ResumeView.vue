@@ -6,9 +6,9 @@ import { education, experiences, profile, resumeStats, stack } from '../data/pro
 <template>
   <section class="page-hero compact" aria-labelledby="resume-title">
     <p class="eyebrow">Resume</p>
-    <h1 id="resume-title">产品工程、前端架构和设计系统之间的实战履历。</h1>
+    <h1 id="resume-title">经历与专长</h1>
     <p class="hero-intro">
-      这页不是传统简历表格，而是把能力、项目环境和交付方式组织成可快速判断的职业档案。
+      我在产品工程、前端架构和设计系统团队里的工作经历。
     </p>
   </section>
 

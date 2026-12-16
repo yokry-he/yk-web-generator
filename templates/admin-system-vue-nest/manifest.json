@@ -1,0 +1,92 @@
+{
+  "id": "admin-system-vue-nest",
+  "type": "admin-system",
+  "name": "Admin Bloom",
+  "version": "0.1.0",
+  "frontend": "vue",
+  "backend": "nestjs",
+  "entryDir": "source",
+  "webRoot": ".",
+  "routes": [
+    {
+      "path": "/",
+      "purpose": "首页",
+      "accessLevel": "member"
+    },
+    {
+      "path": "/login",
+      "purpose": "登录",
+      "accessLevel": "public"
+    },
+    {
+      "path": "/dashboard",
+      "purpose": "运营概览",
+      "accessLevel": "member"
+    },
+    {
+      "path": "/orders",
+      "purpose": "订单",
+      "accessLevel": "member"
+    },
+    {
+      "path": "/customers",
+      "purpose": "客户",
+      "accessLevel": "member"
+    },
+    {
+      "path": "/access-control",
+      "purpose": "权限",
+      "accessLevel": "member"
+    },
+    {
+      "path": "/users",
+      "purpose": "用户",
+      "accessLevel": "member"
+    },
+    {
+      "path": "/roles",
+      "purpose": "角色",
+      "accessLevel": "member"
+    },
+    {
+      "path": "/resources",
+      "purpose": "菜单资源",
+      "accessLevel": "member"
+    },
+    {
+      "path": "/organization",
+      "purpose": "组织",
+      "accessLevel": "member"
+    },
+    {
+      "path": "/settings",
+      "purpose": "设置",
+      "accessLevel": "member"
+    }
+  ],
+  "requiredVariables": [
+    "brand.name"
+  ],
+  "optionalVariables": [],
+  "supportedPresets": [
+    "theme-switch",
+    "responsive-nav",
+    "auth-shell",
+    "data-table"
+  ],
+  "themeContract": "v2",
+  "themeInjection": {
+    "tokensPath": "src/theme/generated-tokens.css"
+  },
+  "entryFiles": [
+    "README.md",
+    "package.json",
+    "index.html",
+    "src/main.ts",
+    "public/site-settings.js",
+    "src/theme/generated-tokens.css",
+    "backend/src/main.ts",
+    "prisma/schema.prisma",
+    "docker-compose.yml"
+  ]
+}

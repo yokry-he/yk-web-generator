@@ -1,0 +1,571 @@
+{
+  "dashboard": {
+    "metrics": [
+      {
+        "key": "revenue",
+        "label": "今日收入",
+        "value": "¥128k",
+        "delta": "+12.4%",
+        "tone": "mint",
+        "chartType": "area",
+        "chartValue": 128,
+        "series": [
+          92,
+          101,
+          96,
+          112,
+          118,
+          123,
+          128
+        ]
+      },
+      {
+        "key": "customers",
+        "label": "活跃客户",
+        "value": "8,426",
+        "delta": "分层运营中",
+        "tone": "sky",
+        "chartType": "area",
+        "chartValue": 8426,
+        "series": [
+          7280,
+          7520,
+          7810,
+          8018,
+          8176,
+          8310,
+          8426
+        ]
+      },
+      {
+        "key": "tasks",
+        "label": "待处理任务",
+        "value": "36",
+        "delta": "高优先级 7",
+        "tone": "butter",
+        "chartType": "progress",
+        "chartValue": 7,
+        "series": [
+          7,
+          12,
+          17
+        ]
+      },
+      {
+        "key": "health",
+        "label": "系统健康",
+        "value": "99.98%",
+        "delta": "服务稳定",
+        "tone": "rose",
+        "chartType": "gauge",
+        "chartValue": 99.98,
+        "series": [
+          99.98
+        ]
+      }
+    ],
+    "trendPoints": [
+      {
+        "label": "Mon",
+        "orders": 820,
+        "revenue": 42,
+        "exceptionRate": 2.6
+      },
+      {
+        "label": "Tue",
+        "orders": 960,
+        "revenue": 58,
+        "exceptionRate": 2.1
+      },
+      {
+        "label": "Wed",
+        "orders": 910,
+        "revenue": 48,
+        "exceptionRate": 2.4
+      },
+      {
+        "label": "Thu",
+        "orders": 1180,
+        "revenue": 76,
+        "exceptionRate": 1.9
+      },
+      {
+        "label": "Fri",
+        "orders": 1090,
+        "revenue": 68,
+        "exceptionRate": 1.8
+      },
+      {
+        "label": "Sat",
+        "orders": 1248,
+        "revenue": 88,
+        "exceptionRate": 1.5
+      },
+      {
+        "label": "Sun",
+        "orders": 1160,
+        "revenue": 74,
+        "exceptionRate": 1.7
+      }
+    ],
+    "queues": [
+      {
+        "label": "订单异常审核",
+        "count": 7,
+        "tone": "warning"
+      },
+      {
+        "label": "客户回访",
+        "count": 12,
+        "tone": "success"
+      },
+      {
+        "label": "内容待发布",
+        "count": 17,
+        "tone": "info"
+      }
+    ]
+  },
+  "orders": [
+    {
+      "id": "YK-2048",
+      "customer": "星河科技",
+      "owner": "林夏",
+      "status": "completed",
+      "amount": "¥12,900",
+      "priority": "中",
+      "channel": "官网线索",
+      "createdAt": "今天 10:24",
+      "note": "客户已确认验收，等待财务回款。"
+    },
+    {
+      "id": "YK-2049",
+      "customer": "青木零售",
+      "owner": "周澄",
+      "status": "review",
+      "amount": "¥6,240",
+      "priority": "高",
+      "channel": "客户转介绍",
+      "createdAt": "今天 09:42",
+      "note": "折扣超过阈值，需要主管审核。"
+    },
+    {
+      "id": "YK-2050",
+      "customer": "云阶教育",
+      "owner": "许明",
+      "status": "processing",
+      "amount": "¥3,880",
+      "priority": "低",
+      "channel": "活动报名",
+      "createdAt": "昨天 16:10",
+      "note": "服务包配置中，预计今日完成。"
+    },
+    {
+      "id": "YK-2051",
+      "customer": "澜舟制造",
+      "owner": "林夏",
+      "status": "review",
+      "amount": "¥21,600",
+      "priority": "高",
+      "channel": "渠道伙伴",
+      "createdAt": "昨天 14:05",
+      "note": "大额订单，需复核交付周期。"
+    },
+    {
+      "id": "YK-2052",
+      "customer": "北辰医疗",
+      "owner": "唐宁",
+      "status": "completed",
+      "amount": "¥9,760",
+      "priority": "中",
+      "channel": "续费",
+      "createdAt": "周二 11:30",
+      "note": "续费成功，已同步客户健康分。"
+    },
+    {
+      "id": "YK-2053",
+      "customer": "深禾餐饮",
+      "owner": "周澄",
+      "status": "processing",
+      "amount": "¥4,580",
+      "priority": "中",
+      "channel": "门店拜访",
+      "createdAt": "周二 09:16",
+      "note": "合同资料补充中。"
+    },
+    {
+      "id": "YK-2054",
+      "customer": "云杉物流",
+      "owner": "唐宁",
+      "status": "review",
+      "amount": "¥18,200",
+      "priority": "高",
+      "channel": "展会线索",
+      "createdAt": "周一 17:48",
+      "note": "客户要求分阶段开票。"
+    },
+    {
+      "id": "YK-2055",
+      "customer": "岚谷咨询",
+      "owner": "许明",
+      "status": "completed",
+      "amount": "¥7,360",
+      "priority": "低",
+      "channel": "内容转化",
+      "createdAt": "周一 13:22",
+      "note": "已完成线上交付。"
+    }
+  ],
+  "customers": [
+    {
+      "id": "C-1024",
+      "name": "星河科技",
+      "tier": "strategic",
+      "contact": "沈越",
+      "health": 92,
+      "lastTouch": "今天 10:24",
+      "owner": "林夏",
+      "contractValue": "¥128,000",
+      "nextAction": "复盘二期扩容方案"
+    },
+    {
+      "id": "C-1025",
+      "name": "青木零售",
+      "tier": "growth",
+      "contact": "陈禾",
+      "health": 78,
+      "lastTouch": "昨天 16:10",
+      "owner": "周澄",
+      "contractValue": "¥64,000",
+      "nextAction": "安排门店运营回访"
+    },
+    {
+      "id": "C-1026",
+      "name": "云阶教育",
+      "tier": "standard",
+      "contact": "罗一",
+      "health": 64,
+      "lastTouch": "周二 09:42",
+      "owner": "许明",
+      "contractValue": "¥38,800",
+      "nextAction": "确认课程包上线时间"
+    },
+    {
+      "id": "C-1027",
+      "name": "澜舟制造",
+      "tier": "strategic",
+      "contact": "赵闻",
+      "health": 88,
+      "lastTouch": "今天 14:05",
+      "owner": "林夏",
+      "contractValue": "¥216,000",
+      "nextAction": "推进交付排期评审"
+    },
+    {
+      "id": "C-1028",
+      "name": "北辰医疗",
+      "tier": "growth",
+      "contact": "许安",
+      "health": 84,
+      "lastTouch": "周一 15:20",
+      "owner": "唐宁",
+      "contractValue": "¥97,600",
+      "nextAction": "同步续费权益"
+    },
+    {
+      "id": "C-1029",
+      "name": "云杉物流",
+      "tier": "standard",
+      "contact": "何川",
+      "health": 71,
+      "lastTouch": "上周五 11:08",
+      "owner": "唐宁",
+      "contractValue": "¥54,200",
+      "nextAction": "补齐发票信息"
+    }
+  ],
+  "roles": [
+    {
+      "id": "system-admin",
+      "name": "系统管理员",
+      "members": 1,
+      "scope": "全系统权限",
+      "status": "active",
+      "permissions": [
+        "用户",
+        "订单",
+        "客户",
+        "审核",
+        "设置",
+        "审计",
+        "报表",
+        "集成"
+      ]
+    },
+    {
+      "id": "owner",
+      "name": "系统所有者",
+      "members": 3,
+      "scope": "全部空间",
+      "status": "active",
+      "permissions": [
+        "用户",
+        "订单",
+        "客户",
+        "审核",
+        "设置",
+        "审计",
+        "报表",
+        "集成"
+      ]
+    },
+    {
+      "id": "operator",
+      "name": "运营管理员",
+      "members": 12,
+      "scope": "业务数据",
+      "status": "active",
+      "permissions": [
+        "订单",
+        "客户",
+        "审核",
+        "报表"
+      ]
+    },
+    {
+      "id": "auditor",
+      "name": "审计员",
+      "members": 4,
+      "scope": "只读审计",
+      "status": "active",
+      "permissions": [
+        "审计",
+        "报表"
+      ]
+    },
+    {
+      "id": "finance",
+      "name": "财务专员",
+      "members": 6,
+      "scope": "订单与回款",
+      "status": "active",
+      "permissions": [
+        "订单",
+        "报表",
+        "审计"
+      ]
+    },
+    {
+      "id": "support",
+      "name": "客户成功",
+      "members": 18,
+      "scope": "客户服务",
+      "status": "active",
+      "permissions": [
+        "客户",
+        "订单",
+        "报表"
+      ]
+    },
+    {
+      "id": "risk",
+      "name": "风控主管",
+      "members": 5,
+      "scope": "高风险业务",
+      "status": "active",
+      "permissions": [
+        "订单",
+        "审核",
+        "审计",
+        "报表"
+      ]
+    },
+    {
+      "id": "channel",
+      "name": "渠道经理",
+      "members": 9,
+      "scope": "渠道客户",
+      "status": "active",
+      "permissions": [
+        "客户",
+        "订单",
+        "报表"
+      ]
+    },
+    {
+      "id": "content",
+      "name": "内容运营",
+      "members": 7,
+      "scope": "内容审核",
+      "status": "active",
+      "permissions": [
+        "审核",
+        "客户"
+      ]
+    },
+    {
+      "id": "integration",
+      "name": "集成管理员",
+      "members": 2,
+      "scope": "系统集成",
+      "status": "active",
+      "permissions": [
+        "设置",
+        "集成",
+        "审计"
+      ]
+    },
+    {
+      "id": "readonly",
+      "name": "只读观察员",
+      "members": 15,
+      "scope": "经营看板",
+      "status": "active",
+      "permissions": [
+        "报表"
+      ]
+    }
+  ],
+  "auditLogs": [
+    {
+      "id": "A-1781622587979",
+      "actor": "林夏",
+      "action": "保存设置",
+      "target": "系统偏好",
+      "time": "刚刚"
+    },
+    {
+      "id": "A-901",
+      "actor": "林夏",
+      "action": "审核订单",
+      "target": "YK-2049",
+      "time": "2 分钟前"
+    },
+    {
+      "id": "A-902",
+      "actor": "唐宁",
+      "action": "更新角色",
+      "target": "运营管理员",
+      "time": "18 分钟前"
+    },
+    {
+      "id": "A-903",
+      "actor": "系统",
+      "action": "同步数据",
+      "target": "客户健康分",
+      "time": "42 分钟前"
+    },
+    {
+      "id": "A-904",
+      "actor": "周澄",
+      "action": "导出报表",
+      "target": "渠道订单月报",
+      "time": "今天 11:32"
+    },
+    {
+      "id": "A-905",
+      "actor": "许明",
+      "action": "调整权限",
+      "target": "客户成功",
+      "time": "今天 10:48"
+    },
+    {
+      "id": "A-906",
+      "actor": "系统",
+      "action": "触发风控",
+      "target": "YK-2054",
+      "time": "今天 10:21"
+    },
+    {
+      "id": "A-907",
+      "actor": "林夏",
+      "action": "新增成员",
+      "target": "内容运营",
+      "time": "今天 09:56"
+    },
+    {
+      "id": "A-908",
+      "actor": "唐宁",
+      "action": "配置集成",
+      "target": "支付网关",
+      "time": "昨天 17:44"
+    },
+    {
+      "id": "A-909",
+      "actor": "周澄",
+      "action": "回访客户",
+      "target": "青木零售",
+      "time": "昨天 16:18"
+    },
+    {
+      "id": "A-910",
+      "actor": "系统",
+      "action": "同步权限",
+      "target": "企业通讯录",
+      "time": "昨天 15:06"
+    },
+    {
+      "id": "A-911",
+      "actor": "许明",
+      "action": "驳回审核",
+      "target": "内容发布 #C-318",
+      "time": "昨天 14:22"
+    },
+    {
+      "id": "A-912",
+      "actor": "林夏",
+      "action": "更新策略",
+      "target": "高风险订单复核",
+      "time": "昨天 11:37"
+    },
+    {
+      "id": "A-913",
+      "actor": "系统",
+      "action": "归档审计",
+      "target": "五月权限记录",
+      "time": "周二 18:00"
+    },
+    {
+      "id": "A-914",
+      "actor": "唐宁",
+      "action": "恢复默认",
+      "target": "消息通知配置",
+      "time": "周二 16:12"
+    },
+    {
+      "id": "A-915",
+      "actor": "周澄",
+      "action": "批量分配",
+      "target": "展会线索",
+      "time": "周二 14:35"
+    }
+  ],
+  "settings": {
+    "pageSize": 20,
+    "auditRetention": 180,
+    "notifyEmail": "ops@example.com",
+    "riskMode": "balanced",
+    "autoSync": true,
+    "requireReview": true
+  },
+  "integrations": [
+    {
+      "name": "支付网关",
+      "status": "已连接",
+      "tone": "success",
+      "detail": "昨日同步 128 笔订单"
+    },
+    {
+      "name": "消息通知",
+      "status": "待配置",
+      "tone": "warning",
+      "detail": "缺少短信签名"
+    },
+    {
+      "name": "数据仓库",
+      "status": "同步中",
+      "tone": "info",
+      "detail": "最近同步 6 分钟前"
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+name: Admin System Release Verification
+
+on: [pull_request, push]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-admin-system:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install exact dependencies
+        run: npm ci
+
+      - name: Verify checked-in tenant model metadata
+        run: npm run db:metadata:check
+
+      - name: Generate Prisma Client
+        run: npm run db:generate
+
+      - name: Verify MySQL 8.4 migration chain
+        run: npm run test:migrations
+        env:
+          MIGRATION_TEST_COMMAND_TIMEOUT_MS: "900000"
+          MIGRATION_TEST_STARTUP_TIMEOUT_MS: "600000"
+
+      - name: Verify tenant-scoped Prisma access
+        run: npm run test:tenant-prisma-scope
+        env:
+          TENANT_SCOPE_TEST_COMMAND_TIMEOUT_MS: "900000"
+          TENANT_SCOPE_TEST_STARTUP_TIMEOUT_MS: "600000"
+          TENANT_SCOPE_TEST_CLEANUP_TIMEOUT_MS: "60000"
+          TENANT_SCOPE_TEST_LATE_CREATE_WINDOW_MS: "5000"
+
+      - name: Verify atomic tenant demo seed
+        run: npm run test:seed
+
+      - name: Verify runtime tenant isolation API E2E
+        run: npm run test:api:e2e
+
+      - run: npx playwright install --with-deps chromium
+
+      - name: Verify browser tenant switching E2E
+        run: npm run test:e2e
+
+      - name: Build application and release package
+        run: npm run build

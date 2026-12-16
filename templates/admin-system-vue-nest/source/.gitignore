@@ -1,0 +1,10 @@
+node_modules/
+dist/
+backend/generated/
+!backend/src/database/generated/
+backend/src/database/generated/*
+!backend/src/database/generated/tenant-model-metadata.ts
+release/
+.codex/
+.env
+tsconfig.tsbuildinfo

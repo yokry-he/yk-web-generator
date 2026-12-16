@@ -137,7 +137,7 @@ a {
   color: var(--ink);
 }
 
-.site-nav a.router-link-active {
+.site-nav a.current {
   background: var(--ink);
   color: var(--bg);
 }
@@ -1102,13 +1102,13 @@ body {
 }
 
 .site-nav a:hover,
-.site-nav a.router-link-active {
+.site-nav a.current {
   background: var(--surface-tint);
   color: var(--ink);
 }
 
 .site-nav a:hover::after,
-.site-nav a.router-link-active::after {
+.site-nav a.current::after {
   transform: scaleX(1);
 }
 
@@ -1526,4 +1526,14 @@ h3 {
   .profile-card::before {
     display: none;
   }
+}
+
+.portfolio-menu-toggle { display:none; }
+@media(max-width:760px) {
+  .site-header { position:sticky; display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; top:0; }
+  .site-header .brand-mark { margin-right:auto; }
+  .portfolio-menu-toggle { display:inline-flex; align-items:center; padding:.45rem .7rem; border-radius:.45rem; border:1px solid var(--line); color:inherit; background:transparent; font:inherit; }
+  .site-header .site-nav { display:none; order:5; flex:0 0 100%; height:auto; max-width:100%; overflow:visible; }
+  .site-header .site-nav.is-open { display:flex; flex-wrap:wrap; }
+  .site-nav a { padding:.5rem .65rem; }
 }

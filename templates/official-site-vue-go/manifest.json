@@ -2,7 +2,7 @@
   "id": "official-site-vue-go",
   "type": "official-site",
   "name": "Official Site Vue + Go",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "frontend": "vue",
   "backend": "go",
   "status": "published",
@@ -18,8 +18,12 @@
   "optionalVariables": [
     "brand.secondaryCta",
     "brand.websiteUrl",
-    "seo.title",
-    "seo.description"
+    "brand.primaryHref",
+    "case.title",
+    "case.summary",
+    "case.challenge",
+    "case.approach",
+    "case.result"
   ],
   "themeInjection": {
     "tokensPath": "frontend/src/theme/generated-tokens.css",
@@ -28,9 +32,7 @@
   "themeContract": "v2",
   "supportedPresets": [
     "theme-switch",
-    "i18n",
-    "responsive-nav",
-    "analytics-cards"
+    "responsive-nav"
   ],
   "supportedThemes": [
     "mist",
@@ -53,5 +55,38 @@
     "wcag": "2.1 AA",
     "responsive": true,
     "templateSyntax": "$M{namespace.key}"
-  }
+  },
+  "routes": [
+    {
+      "path": "/",
+      "purpose": "首页",
+      "accessLevel": "public"
+    },
+    {
+      "path": "/solutions",
+      "purpose": "解决方案",
+      "accessLevel": "public"
+    },
+    {
+      "path": "/cases",
+      "purpose": "项目案例",
+      "accessLevel": "public"
+    },
+    {
+      "path": "/docs",
+      "purpose": "文档",
+      "accessLevel": "public"
+    }
+  ],
+  "webRoot": "frontend",
+  "entryFiles": [
+    "README.md",
+    "frontend/package.json",
+    "frontend/index.html",
+    "frontend/src/main.ts",
+    "frontend/public/site-settings.js",
+    "frontend/src/theme/generated-tokens.css",
+    "backend/go.mod",
+    "backend/cmd/server/main.go"
+  ]
 }

@@ -1,3 +1,4 @@
+import { publicLink, values } from '../settings'
 import templateGovernanceImage from '../assets/template-governance.svg'
 import themePresetsImage from '../assets/theme-presets.svg'
 import variableSafetyImage from '../assets/variable-safety.svg'
@@ -60,6 +61,7 @@ export interface FooterStat {
 export const pageNavItems: NavItem[] = [
   { href: '/', label: '官网首页' },
   { href: '/solutions', label: '解决方案' },
+  { href: '/cases', label: '项目案例' },
   { href: '/docs', label: '文档' },
 ]
 
@@ -74,18 +76,18 @@ export const heroSlides: HeroSlide[] = [
   {
     eyebrow: '模板优先 · 生成可落地项目',
     visualEyebrow: 'Blueprint',
-    title: '$M{brand.headline}',
-    body: '$M{brand.tagline}',
-    primaryCta: '$M{brand.primaryCta}',
-    primaryHref: '#workflow',
-    secondaryCta: '$M{brand.secondaryCta}',
+    title: values['brand.headline'],
+    body: values['brand.tagline'],
+    primaryCta: values['brand.primaryCta'],
+    primaryHref: publicLink(values['brand.primaryHref'], '#workflow'),
+    secondaryCta: values['brand.secondaryCta'],
     secondaryHref: '#templates',
-    stat: '11 files',
+    stat: 'Vue + Go',
     visualTitle: '模板蓝图',
     visualBody: '从官网类型进入，选择 Vue + Go 模板包并立即看到路由、变量和文件计划。',
     metrics: [
       { value: '5+', label: '项目类型' },
-      { value: '12', label: '模板变量' },
+      { value: 'ZIP', label: '源码交付' },
       { value: 'AA', label: '可访问性目标' },
     ],
     tone: 'blue',

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { publicLink, values } from '../settings'
 import type { FooterStat } from '../data/siteContent.ts'
 
 defineProps<{
@@ -10,10 +11,11 @@ defineProps<{
 <template>
   <section class="footer-scene snap-section" aria-labelledby="footer-title" data-effect="reveal">
     <div class="footer-copy" data-animate>
-      <p class="eyebrow">Template Launch</p>
-      <h2 id="footer-title">下一站，把官网项目封装成可复用模板资产</h2>
+      <p class="eyebrow">联系团队</p>
+      <h2 id="footer-title">讨论你的项目</h2>
       <p>
-        这里可以继续承载模板市场、版本更新、生成记录和团队协作入口，让最后一屏不只是结束，而是进入模板体系的控制台。
+        请在邮件中说明项目目标、已有素材及期望上线时间。<br>
+        <a :href="'mailto:' + values['brand.contactEmail']">{{ values['brand.contactEmail'] }}</a>
       </p>
     </div>
     <div class="footer-console" data-animate>
@@ -34,8 +36,8 @@ defineProps<{
       </div>
     </div>
     <div class="footer-bottom" data-animate>
-      <span>$M{brand.name}</span>
-      <span>$M{brand.websiteUrl}</span>
+      <span>{{ values['brand.name'] }}</span>
+      <a v-if="publicLink(values['brand.websiteUrl'])" :href="publicLink(values['brand.websiteUrl'])">{{ values['brand.websiteUrl'] }}</a>
     </div>
   </section>
 </template>

@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": ["node", "vitest"],
+    "noEmit": true
+  },
+  "include": ["backend/src/**/*.ts", "prisma/**/*.ts", "scripts/**/*.ts"]
+}

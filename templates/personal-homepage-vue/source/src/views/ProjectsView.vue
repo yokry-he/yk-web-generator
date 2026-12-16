@@ -6,9 +6,9 @@ import { profile, projects } from '../data/profileContent'
 <template>
   <section class="page-hero" aria-labelledby="projects-page-title">
     <p class="eyebrow">Projects</p>
-    <h1 id="projects-page-title">不只展示卡片，也展示每个项目背后的问题和取舍。</h1>
+    <h1 id="projects-page-title">项目与案例</h1>
     <p class="hero-intro">
-      项目页适合放真实案例、开源项目、客户项目或产品实验。每个项目都预留挑战、结果、指标和技术栈。
+      从最初的问题，到设计和工程决策，再到上线后的结果。
     </p>
   </section>
 
@@ -24,11 +24,11 @@ import { profile, projects } from '../data/profileContent'
         <p class="case-summary">{{ project.summary }}</p>
         <div class="case-columns">
           <div>
-            <h3>Challenge</h3>
+            <h3>遇到的问题</h3>
             <p>{{ project.challenge }}</p>
           </div>
           <div>
-            <h3>Outcome</h3>
+            <h3>交付结果</h3>
             <p>{{ project.outcome }}</p>
           </div>
         </div>

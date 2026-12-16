@@ -7,9 +7,15 @@
       name="description"
       content="$M{brand.tagline}"
     />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:title" content="$M{brand.name}" />
+    <meta property="og:description" content="$M{brand.tagline}" />
+    <meta name="twitter:card" content="summary" />
     <title>$M{brand.name}</title>
   </head>
   <body>
+    <script src="/site-settings.js"></script>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -1,0 +1,598 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../backend/generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+/// 租户是平台业务数据的最高隔离边界。
+/// code 用于域名、日志和运维识别，在整个平台内唯一且创建后不应修改；status 预期取 active、disabled 或 archived。
+/// planCode 保存租户当前套餐编码，具体套餐能力由后续计费/配额模块解释，本表不直接保存密钥或业务数据。
+model Tenant {
+  id                   String                @id @db.VarChar(64)
+  code                 String                @unique @db.VarChar(64)
+  name                 String                @db.VarChar(120)
+  status               String                @default("active") @db.VarChar(32)
+  planCode             String                @map("plan_code") @db.VarChar(64)
+  createdAt            DateTime              @default(now()) @map("created_at")
+  updatedAt            DateTime              @default(now()) @updatedAt @map("updated_at")
+  memberships          TenantMembership[]
+  membershipRoles      MembershipRole[]
+  workspaces           Workspace[]
+  environments         Environment[]
+  secrets              TenantSecret[]
+  sessions             Session[]
+  loginAudits          LoginAudit[]
+  dashboardMetrics     DashboardMetric[]
+  dashboardTrendPoints DashboardTrendPoint[]
+  dashboardQueueItems  DashboardQueueItem[]
+  orders               Order[]
+  customers            Customer[]
+  roles                Role[]
+  resources            SystemResource[]
+  roleResources        RoleResource[]
+  organizations        Organization[]
+  departments          Department[]
+  employees            Employee[]
+  auditLogs            AuditLog[]
+  adminSettings        AdminSetting[]
+  integrations         Integration[]
+
+  @@index([status], map: "idx_tenants_status")
+  @@map("tenants")
+}
+
+/// 全局账号加入租户后的成员关系，是认证会话、员工绑定和租户内角色授权的共同主体。
+/// 同一 user 在同一 tenant 中只能存在一条记录；isDefault 表示账号未显式选择租户时的默认入口。
+/// defaultUserSlot 是 MySQL 缺少部分唯一索引时的冗余约束槽：非默认成员必须为 NULL，默认成员必须逐字节等于 userId；全局唯一键保证每个账号最多一个默认租户。
+/// Prisma 无法表达该 CHECK，数据库迁移中的 ck_memberships_default_user_slot 使用 BINARY 严格比较，拒绝大小写或尾随空格变体。
+/// primaryRoleId 只表示主角色，完整权限集合以 MembershipRole 为准；为阻止跨租户角色错配，关系同时校验 tenantId。
+/// primaryRole 使用 Restrict 而非 SetNull：复合外键包含必填 tenantId，SET NULL 会尝试清空租户边界。角色采用 disabled 软停用；硬删除前服务必须显式清空 primaryRoleId。
+model TenantMembership {
+  id              String           @id @db.VarChar(64)
+  tenantId        String           @map("tenant_id") @db.VarChar(64)
+  userId          String           @map("user_id") @db.VarChar(64)
+  primaryRoleId   String?          @map("primary_role_id") @db.VarChar(64)
+  status          String           @default("active") @db.VarChar(32)
+  isDefault       Boolean          @default(false) @map("is_default")
+  defaultUserSlot String?          @map("default_user_slot") @db.VarChar(64)
+  expiresAt       DateTime?        @map("expires_at")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @default(now()) @updatedAt @map("updated_at")
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user            User             @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  primaryRole     Role?            @relation("MembershipPrimaryRole", fields: [tenantId, primaryRoleId], references: [tenantId, id], onDelete: Restrict)
+  roleAssignments MembershipRole[]
+  employee        Employee?
+  sessions        Session[]
+  loginAudits     LoginAudit[]
+
+  @@unique([tenantId, userId], map: "uk_memberships_tenant_user")
+  @@unique([tenantId, id], map: "uk_memberships_tenant_id")
+  @@unique([tenantId, id, userId], map: "uk_memberships_tenant_id_user")
+  @@unique([defaultUserSlot], map: "uk_memberships_default_user_slot")
+  @@index([userId, status], map: "idx_memberships_user_status")
+  @@index([tenantId, status], map: "idx_memberships_tenant_status")
+  @@map("tenant_memberships")
+}
+
+/// 成员在当前租户内的多角色授权关系。
+/// 三列复合主键既防止重复授权，也把 tenantId 固化到授权事实中；成员和角色关系均使用租户复合外键阻止跨租户拼接。
+model MembershipRole {
+  tenantId     String           @map("tenant_id") @db.VarChar(64)
+  membershipId String           @map("membership_id") @db.VarChar(64)
+  roleId       String           @map("role_id") @db.VarChar(64)
+  assignedAt   DateTime         @default(now()) @map("assigned_at")
+  tenant       Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  membership   TenantMembership @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade)
+  role         Role             @relation(fields: [tenantId, roleId], references: [tenantId, id], onDelete: Cascade)
+
+  @@id([tenantId, membershipId, roleId])
+  @@index([roleId], map: "idx_membership_roles_role_id")
+  @@map("membership_roles")
+}
+
+/// 工作空间是租户内部的应用或团队协作边界，不承担跨租户隔离职责。
+/// code 只要求在租户内唯一；isDefault 标识创建项目或资源时的默认工作空间；复合唯一键供 TenantSecret 校验同租户工作空间。
+/// defaultTenantSlot 是默认工作空间唯一槽：非默认工作空间必须为 NULL，默认工作空间必须逐字节等于 tenantId；唯一键保证每租户最多一个默认工作空间。
+/// Prisma 无法表达该 CHECK，数据库迁移中的 ck_workspaces_default_tenant_slot 使用 BINARY 严格比较；Tenant 使用软归档，硬删除前须先清理工作空间。
+model Workspace {
+  id                String         @id @db.VarChar(64)
+  tenantId          String         @map("tenant_id") @db.VarChar(64)
+  code              String         @db.VarChar(64)
+  name              String         @db.VarChar(120)
+  status            String         @default("active") @db.VarChar(32)
+  isDefault         Boolean        @default(false) @map("is_default")
+  defaultTenantSlot String?        @map("default_tenant_slot") @db.VarChar(64)
+  createdAt         DateTime       @default(now()) @map("created_at")
+  updatedAt         DateTime       @default(now()) @updatedAt @map("updated_at")
+  tenant            Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  secrets           TenantSecret[]
+
+  @@unique([tenantId, code], map: "uk_workspaces_tenant_code")
+  @@unique([tenantId, id], map: "uk_workspaces_tenant_id")
+  @@unique([defaultTenantSlot], map: "uk_workspaces_default_tenant_slot")
+  @@index([tenantId, status], map: "idx_workspaces_tenant_status")
+  @@map("workspaces")
+}
+
+/// 租户环境保存 development、testing、production 等发布目标的元数据。
+/// type 用于表达环境类别，code 是租户内稳定标识；复合唯一键同时作为 TenantSecret 的同租户外键目标。
+model Environment {
+  id        String         @id @db.VarChar(64)
+  tenantId  String         @map("tenant_id") @db.VarChar(64)
+  code      String         @db.VarChar(32)
+  name      String         @db.VarChar(80)
+  type      String         @db.VarChar(32)
+  status    String         @default("active") @db.VarChar(32)
+  createdAt DateTime       @default(now()) @map("created_at")
+  updatedAt DateTime       @default(now()) @updatedAt @map("updated_at")
+  tenant    Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  secrets   TenantSecret[]
+
+  @@unique([tenantId, code], map: "uk_environments_tenant_code")
+  @@unique([tenantId, id], map: "uk_environments_tenant_id")
+  @@map("environments")
+}
+
+/// 租户密钥只保存 AES-256-GCM 密文、12 字节随机 IV 和 16 字节认证标签，严禁保存明文。
+/// workspaceId/environmentId 可分别为空，允许 tenant、workspace、environment、workspace+environment 四类范围；keyVersion 支持后续主密钥轮换。
+/// scopeKey 是持久化规范范围：tenant、workspace:<workspaceId>、environment:<environmentId>、workspace:<workspaceId>:environment:<environmentId>。
+/// Prisma 无法表达 MySQL CHECK；迁移中的 ck_tenant_secrets_scope 使用 BINARY 逐字节比较，强制 scopeKey 与两个可空外键大小写和尾随空格均完全一致，防止应用伪造范围，并解决 MySQL 唯一键中 NULL 可重复的问题。
+/// 迁移中的 ck_tenant_secrets_cipher_shape 进一步要求 cipherText 非空、IV 恰为 12 字节、authTag 恰为 16 字节且 keyVersion >= 1；字段类型上限不能替代这些精确长度和取值约束。
+/// workspace/environment 关系都包含 tenantId，数据库会拒绝引用其他租户的控制面对象；二者使用 Restrict，硬删除范围前必须显式迁移或删除密钥。
+model TenantSecret {
+  id            String       @id @db.VarChar(64)
+  tenantId      String       @map("tenant_id") @db.VarChar(64)
+  workspaceId   String?      @map("workspace_id") @db.VarChar(64)
+  environmentId String?      @map("environment_id") @db.VarChar(64)
+  scopeKey      String       @map("scope_key") @db.VarChar(180)
+  key           String       @db.VarChar(120)
+  cipherText    Bytes        @map("cipher_text") @db.LongBlob
+  iv            Bytes        @db.VarBinary(12)
+  authTag       Bytes        @map("auth_tag") @db.VarBinary(16)
+  keyVersion    Int          @default(1) @map("key_version")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @default(now()) @updatedAt @map("updated_at")
+  tenant        Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  workspace     Workspace?   @relation(fields: [tenantId, workspaceId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  environment   Environment? @relation(fields: [tenantId, environmentId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([tenantId, scopeKey, key], map: "uk_tenant_secrets_scope_key")
+  @@index([tenantId], map: "idx_tenant_secrets_tenant_id")
+  @@map("tenant_secrets")
+}
+
+/// 工作台指标属于单一租户，key 仅在租户内稳定唯一，不再占用平台全局命名空间。
+model DashboardMetric {
+  id         Int      @id @default(autoincrement())
+  tenantId   String   @map("tenant_id") @db.VarChar(64)
+  key        String   @db.VarChar(64)
+  label      String   @db.VarChar(80)
+  value      String   @db.VarChar(80)
+  delta      String   @db.VarChar(120)
+  tone       String   @db.VarChar(32)
+  chartType  String   @map("chart_type") @db.VarChar(32)
+  chartValue Float?   @map("chart_value")
+  series     Json
+  sortOrder  Int      @default(0) @map("sort_order")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, key], map: "uk_dashboard_metrics_tenant_key")
+  @@index([tenantId], map: "idx_dashboard_metrics_tenant_id")
+  @@map("dashboard_metrics")
+}
+
+/// 工作台趋势点按租户隔离；label 和 sortOrder 的组合由业务层决定展示顺序，不声明额外唯一性。
+model DashboardTrendPoint {
+  id            Int      @id @default(autoincrement())
+  tenantId      String   @map("tenant_id") @db.VarChar(64)
+  label         String   @db.VarChar(40)
+  orders        Int
+  revenue       Int
+  exceptionRate Float    @map("exception_rate")
+  sortOrder     Int      @default(0) @map("sort_order")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at")
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId], map: "idx_dashboard_trend_points_tenant_id")
+  @@map("dashboard_trend_points")
+}
+
+/// 工作台待办队列项按租户隔离，count 必须由业务层保证为非负数。
+model DashboardQueueItem {
+  id        Int      @id @default(autoincrement())
+  tenantId  String   @map("tenant_id") @db.VarChar(64)
+  label     String   @db.VarChar(80)
+  count     Int
+  tone      String   @db.VarChar(32)
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId], map: "idx_dashboard_queue_items_tenant_id")
+  @@map("dashboard_queue_items")
+}
+
+/// 订单业务编号仍使用稳定字符串主键，tenantId 是所有查询和删除的强制隔离条件。
+model Order {
+  id        String   @id @db.VarChar(32)
+  tenantId  String   @map("tenant_id") @db.VarChar(64)
+  customer  String   @db.VarChar(120)
+  owner     String   @db.VarChar(80)
+  status    String   @db.VarChar(32)
+  amount    String   @db.VarChar(40)
+  priority  String   @db.VarChar(16)
+  channel   String   @db.VarChar(80)
+  createdAt String   @map("created_at_label") @db.VarChar(80)
+  note      String   @db.Text
+  createdOn DateTime @default(now()) @map("created_on")
+  updatedOn DateTime @default(now()) @updatedAt @map("updated_on")
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId], map: "idx_orders_tenant_id")
+  @@index([status], map: "idx_orders_status")
+  @@index([priority], map: "idx_orders_priority")
+  @@map("orders")
+}
+
+/// 客户记录属于单一租户；健康分预期为 0-100，暂由业务校验保持兼容性。
+model Customer {
+  id            String   @id @db.VarChar(32)
+  tenantId      String   @map("tenant_id") @db.VarChar(64)
+  name          String   @db.VarChar(120)
+  tier          String   @db.VarChar(32)
+  contact       String   @db.VarChar(80)
+  health        Int
+  lastTouch     String   @map("last_touch") @db.VarChar(80)
+  owner         String   @db.VarChar(80)
+  contractValue String   @map("contract_value") @db.VarChar(40)
+  nextAction    String   @map("next_action") @db.VarChar(160)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at")
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId], map: "idx_customers_tenant_id")
+  @@index([tier], map: "idx_customers_tier")
+  @@index([owner], map: "idx_customers_owner")
+  @@map("customers")
+}
+
+/// 角色只在所属租户内生效。code 是 API、种子数据和审计使用的稳定标识，name 是可修改的展示名称。
+/// code 与 name 分别在租户内唯一；tenantId + id 复合唯一键供成员授权和资源授权建立同租户外键。
+model Role {
+  id                    String             @id @db.VarChar(64)
+  tenantId              String             @map("tenant_id") @db.VarChar(64)
+  code                  String             @db.VarChar(64)
+  name                  String             @db.VarChar(120)
+  members               Int
+  scope                 String             @db.VarChar(120)
+  status                String             @db.VarChar(32)
+  createdAt             DateTime           @default(now()) @map("created_at")
+  updatedAt             DateTime           @default(now()) @updatedAt @map("updated_at")
+  tenant                Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  permissions           RolePermission[]
+  resources             RoleResource[]
+  primaryMemberships    TenantMembership[] @relation("MembershipPrimaryRole")
+  membershipAssignments MembershipRole[]
+
+  @@unique([tenantId, id], map: "uk_roles_tenant_id")
+  @@unique([tenantId, code], map: "uk_roles_tenant_code")
+  @@unique([tenantId, name], map: "uk_roles_tenant_name")
+  @@index([tenantId], map: "idx_roles_tenant_id")
+  @@index([status], map: "idx_roles_status")
+  @@map("roles")
+}
+
+/// 权限定义仍是平台级字典；租户通过自己的 Role 选择权限，不复制权限元数据。
+model Permission {
+  id        Int              @id @default(autoincrement())
+  name      String           @unique @db.VarChar(80)
+  code      String           @unique @db.VarChar(120)
+  group     String           @db.VarChar(80)
+  createdAt DateTime         @default(now()) @map("created_at")
+  roles     RolePermission[]
+
+  @@map("permissions")
+}
+
+/// 角色与平台权限字典的关联。角色本身已带 tenantId，因此权限计算必须先按租户解析角色。
+model RolePermission {
+  roleId       String     @map("role_id") @db.VarChar(64)
+  permissionId Int        @map("permission_id")
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+/// 系统资源统一承载目录、菜单、功能组和功能权限点，并严格归属于一个租户。
+/// type 预期为 DIRECTORY、MENU、ACTION_GROUP、ACTION；code/path 只在租户内唯一。
+/// 父子关系同时包含 tenantId，数据库会拒绝把资源挂到其他租户的父节点。
+model SystemResource {
+  id           String           @id @db.VarChar(64)
+  tenantId     String           @map("tenant_id") @db.VarChar(64)
+  parentId     String?          @map("parent_id") @db.VarChar(64)
+  parent       SystemResource?  @relation("SystemResourceTree", fields: [tenantId, parentId], references: [tenantId, id], onDelete: Restrict)
+  children     SystemResource[] @relation("SystemResourceTree")
+  type         String           @db.VarChar(32)
+  name         String           @db.VarChar(120)
+  code         String           @db.VarChar(160)
+  routePath    String?          @map("route_path") @db.VarChar(160)
+  routeName    String?          @map("route_name") @db.VarChar(120)
+  componentKey String?          @map("component_key") @db.VarChar(160)
+  redirect     String?          @db.VarChar(160)
+  icon         String?          @db.VarChar(80)
+  sortOrder    Int              @default(0) @map("sort_order")
+  visible      Boolean          @default(true)
+  enabled      Boolean          @default(true)
+  keepAlive    Boolean          @default(false) @map("keep_alive")
+  externalLink String?          @map("external_link") @db.VarChar(255)
+  path         String           @db.VarChar(512)
+  depth        Int              @default(1)
+  description  String?          @db.Text
+  createdAt    DateTime         @default(now()) @map("created_at")
+  updatedAt    DateTime         @updatedAt @map("updated_at")
+  tenant       Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  roles        RoleResource[]
+
+  @@unique([tenantId, id], map: "uk_resources_tenant_id")
+  @@unique([tenantId, code], map: "uk_resources_tenant_code")
+  @@unique([tenantId, path], map: "uk_resources_tenant_path")
+  @@index([tenantId], map: "idx_system_resources_tenant_id")
+  @@index([parentId, sortOrder], map: "idx_system_resources_parent_sort")
+  @@index([type, enabled], map: "idx_system_resources_type_enabled")
+  @@index([visible, enabled], map: "idx_system_resources_visible_enabled")
+  @@map("system_resources")
+}
+
+/// 角色资源授权关系。三列复合主键防止重复授权，角色与资源外键都包含 tenantId。
+/// 该结构在数据库层拒绝“租户 A 的角色授权租户 B 的资源”，不依赖应用层过滤补救。
+model RoleResource {
+  tenantId   String         @map("tenant_id") @db.VarChar(64)
+  roleId     String         @map("role_id") @db.VarChar(64)
+  resourceId String         @map("resource_id") @db.VarChar(64)
+  grantedAt  DateTime       @default(now()) @map("granted_at")
+  tenant     Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  role       Role           @relation(fields: [tenantId, roleId], references: [tenantId, id], onDelete: Cascade)
+  resource   SystemResource @relation(fields: [tenantId, resourceId], references: [tenantId, id], onDelete: Cascade)
+
+  @@id([tenantId, roleId, resourceId])
+  @@index([tenantId], map: "idx_role_resources_tenant_id")
+  @@index([resourceId], map: "idx_role_resources_resource_id")
+  @@map("role_resources")
+}
+
+/// User 是平台级登录账号，不包含 tenantId；账号通过 TenantMembership 加入一个或多个租户。
+/// email、phone 继续全局唯一，LoginVerificationCode 也继续作为登录前的全局能力。
+model User {
+  id           String             @id @db.VarChar(64)
+  email        String             @unique @db.VarChar(160)
+  phone        String             @unique @db.VarChar(32)
+  name         String             @db.VarChar(80)
+  passwordHash String             @map("password_hash") @db.VarChar(255)
+  status       String             @default("active") @db.VarChar(32)
+  createdAt    DateTime           @default(now()) @map("created_at")
+  updatedAt    DateTime           @default(now()) @updatedAt @map("updated_at")
+  memberships  TenantMembership[]
+  sessions     Session[]
+  loginAudits  LoginAudit[]
+
+  @@index([phone], map: "idx_users_phone")
+  @@map("users")
+}
+
+/// 组织机构是租户内公司、集团、区域或分公司的层级主数据。
+/// code 在租户内唯一；父子复合外键防止组织树跨越租户边界。
+model Organization {
+  id          String         @id @db.VarChar(64)
+  tenantId    String         @map("tenant_id") @db.VarChar(64)
+  code        String         @db.VarChar(32)
+  name        String         @db.VarChar(120)
+  shortName   String?        @map("short_name") @db.VarChar(80)
+  parentId    String?        @map("parent_id") @db.VarChar(64)
+  parent      Organization?  @relation("OrganizationTree", fields: [tenantId, parentId], references: [tenantId, id], onDelete: Restrict)
+  children    Organization[] @relation("OrganizationTree")
+  path        String         @db.VarChar(255)
+  depth       Int            @default(1)
+  sortOrder   Int            @default(0) @map("sort_order")
+  status      String         @default("active") @db.VarChar(32)
+  tenant      Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  departments Department[]
+  employees   Employee[]
+  createdAt   DateTime       @default(now()) @map("created_at")
+  updatedAt   DateTime       @updatedAt @map("updated_at")
+
+  @@unique([tenantId, id], map: "uk_organizations_tenant_id")
+  @@unique([tenantId, code], map: "uk_organizations_tenant_code")
+  @@index([tenantId], map: "idx_organizations_tenant_id")
+  @@index([parentId, sortOrder], map: "idx_organizations_parent_sort")
+  @@index([path], map: "idx_organizations_path")
+  @@index([status], map: "idx_organizations_status")
+  @@map("organizations")
+}
+
+/// 部门属于一个租户和组织，code 在 tenant + organization 范围内唯一。
+/// 组织关系和部门父子关系均包含 tenantId；业务层还需校验父部门属于同一 organizationId。
+model Department {
+  id             String       @id @db.VarChar(64)
+  tenantId       String       @map("tenant_id") @db.VarChar(64)
+  organizationId String       @map("organization_id") @db.VarChar(64)
+  organization   Organization @relation(fields: [tenantId, organizationId], references: [tenantId, id], onDelete: Cascade)
+  code           String       @db.VarChar(48)
+  name           String       @db.VarChar(120)
+  parentId       String?      @map("parent_id") @db.VarChar(64)
+  parent         Department?  @relation("DepartmentTree", fields: [tenantId, parentId], references: [tenantId, id], onDelete: Restrict)
+  children       Department[] @relation("DepartmentTree")
+  path           String       @db.VarChar(255)
+  depth          Int          @default(1)
+  sortOrder      Int          @default(0) @map("sort_order")
+  status         String       @default("active") @db.VarChar(32)
+  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  employees      Employee[]
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+
+  @@unique([tenantId, id], map: "uk_departments_tenant_id")
+  @@unique([tenantId, organizationId, code], map: "uk_departments_tenant_org_code")
+  @@index([tenantId], map: "idx_departments_tenant_id")
+  @@index([organizationId, parentId, sortOrder], map: "idx_departments_org_parent_sort")
+  @@index([path], map: "idx_departments_path")
+  @@index([status], map: "idx_departments_status")
+  @@map("departments")
+}
+
+/// 员工档案属于单一租户，并通过 membershipId 一对一绑定租户成员而不是全局 User。
+/// organization、department、membership 三条关系都校验 tenantId；membership 使用 Restrict 而非复合 SET NULL，成员采用 disabled 软停用，硬删除前服务必须显式清空 membershipId。
+/// departmentId 允许为空，表示直属组织或尚未分配部门；employeeNo 在 tenant + organization 内唯一。
+model Employee {
+  id             String            @id @db.VarChar(64)
+  tenantId       String            @map("tenant_id") @db.VarChar(64)
+  employeeNo     String            @map("employee_no") @db.VarChar(64)
+  name           String            @db.VarChar(80)
+  title          String?           @db.VarChar(120)
+  email          String?           @db.VarChar(160)
+  phone          String?           @db.VarChar(32)
+  status         String            @default("active") @db.VarChar(32)
+  organizationId String            @map("organization_id") @db.VarChar(64)
+  organization   Organization      @relation(fields: [tenantId, organizationId], references: [tenantId, id], onDelete: Cascade)
+  departmentId   String?           @map("department_id") @db.VarChar(64)
+  department     Department?       @relation(fields: [tenantId, departmentId], references: [tenantId, id], onDelete: Restrict)
+  membershipId   String?           @unique @map("membership_id") @db.VarChar(64)
+  membership     TenantMembership? @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Restrict)
+  tenant         Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdAt      DateTime          @default(now()) @map("created_at")
+  updatedAt      DateTime          @updatedAt @map("updated_at")
+
+  @@unique([tenantId, organizationId, employeeNo], map: "uk_employees_tenant_org_no")
+  @@unique([tenantId, membershipId], map: "uk_employees_tenant_membership")
+  @@index([tenantId], map: "idx_employees_tenant_id")
+  @@index([organizationId], map: "idx_employees_org_id")
+  @@index([departmentId], map: "idx_employees_department_id")
+  @@index([status], map: "idx_employees_status")
+  @@map("employees")
+}
+
+/// 登录验证码发生在租户选择之前，继续作为全局能力，不增加 tenantId。
+/// codeHash 保存哈希而非明文；status 预期为 pending、used、expired。
+model LoginVerificationCode {
+  id        String    @id @db.VarChar(80)
+  phone     String    @db.VarChar(32)
+  codeHash  String    @map("code_hash") @db.VarChar(255)
+  purpose   String    @default("login") @db.VarChar(32)
+  status    String    @default("pending") @db.VarChar(32)
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@index([phone, purpose, status, expiresAt], map: "idx_login_codes_lookup")
+  @@map("login_verification_codes")
+}
+
+/// 登录审计允许 tenantId 和 membershipId 同时为空，因为登录前失败可能只识别了全局 user，或连 user 也尚未识别；禁止只填写租户或成员。
+/// Prisma 无法表达 MySQL CHECK；迁移中的 ck_login_audits_tenant_membership_pair 要求 tenantId/membershipId 同空同非空，并要求 membershipId 非空时 userId 也非空。
+/// ck_login_audits_status_enum 使用 BINARY 把 status 严格限制为逐字节等于 success 或 failure，拒绝大小写变体、尾随空格和未知值。
+/// ck_login_audits_success_subject 使用 BINARY 精确识别 status=success，并要求成功审计的 tenantId、membershipId、userId 全部非空；failure 可匿名或仅记录已识别的全局 user。
+/// 一旦记录成员，tenantId + membershipId + userId 三列复合外键同时验证租户、成员与全局账号完全匹配；审计记录会阻止直接删除仍被引用的成员。
+model LoginAudit {
+  id           String            @id @db.VarChar(80)
+  tenantId     String?           @map("tenant_id") @db.VarChar(64)
+  membershipId String?           @map("membership_id") @db.VarChar(64)
+  userId       String?           @map("user_id") @db.VarChar(64)
+  identifier   String            @db.VarChar(160)
+  method       String            @db.VarChar(32)
+  status       String            @db.VarChar(32)
+  reason       String?           @db.VarChar(200)
+  ipAddress    String?           @map("ip_address") @db.VarChar(80)
+  userAgent    String?           @map("user_agent") @db.VarChar(255)
+  createdAt    DateTime          @default(now()) @map("created_at")
+  tenant       Tenant?           @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  membership   TenantMembership? @relation(fields: [tenantId, membershipId, userId], references: [tenantId, id, userId], onDelete: Restrict, onUpdate: Restrict)
+  user         User?             @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([tenantId], map: "idx_login_audits_tenant_id")
+  @@index([membershipId, createdAt], map: "idx_login_audits_membership_created_at")
+  @@index([userId, createdAt], map: "idx_login_audits_user_created_at")
+  @@index([identifier, createdAt], map: "idx_login_audits_identifier_created_at")
+  @@index([status, createdAt], map: "idx_login_audits_status_created_at")
+  @@map("login_audits")
+}
+
+/// 会话必须同时绑定全局 User、租户和该用户在租户内的 TenantMembership。
+/// membership 复合外键包含 tenantId，确保令牌中的租户上下文不能指向其他租户的成员。
+model Session {
+  id           String           @id @db.VarChar(80)
+  tenantId     String           @map("tenant_id") @db.VarChar(64)
+  membershipId String           @map("membership_id") @db.VarChar(64)
+  userId       String           @map("user_id") @db.VarChar(64)
+  refreshToken String           @map("refresh_token") @db.VarChar(255)
+  expiresAt    DateTime         @map("expires_at")
+  createdAt    DateTime         @default(now()) @map("created_at")
+  tenant       Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  membership   TenantMembership @relation(fields: [tenantId, membershipId, userId], references: [tenantId, id, userId], onDelete: Cascade)
+  user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId], map: "idx_sessions_tenant_id")
+  @@index([membershipId], map: "idx_sessions_membership_id")
+  @@index([userId], map: "idx_sessions_user_id")
+  @@map("sessions")
+}
+
+/// 业务操作审计记录按租户隔离；actor/target 当前保留展示文本，后续可扩展结构化主体 ID。
+model AuditLog {
+  id        String   @id @db.VarChar(80)
+  tenantId  String   @map("tenant_id") @db.VarChar(64)
+  actor     String   @db.VarChar(80)
+  action    String   @db.VarChar(120)
+  target    String   @db.VarChar(160)
+  time      String   @db.VarChar(80)
+  createdAt DateTime @default(now()) @map("created_at")
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId], map: "idx_audit_logs_tenant_id")
+  @@index([createdAt], map: "idx_audit_logs_created_at")
+  @@map("audit_logs")
+}
+
+/// 管理设置按 tenantId + key 唯一；key 默认 default，允许未来增加 security、notification 等配置分组。
+/// id 不再默认 default，否则平台只能插入一条记录；调用方必须生成全局唯一设置 ID。
+model AdminSetting {
+  id             String   @id @db.VarChar(64)
+  tenantId       String   @map("tenant_id") @db.VarChar(64)
+  key            String   @default("default") @db.VarChar(32)
+  pageSize       Int      @map("page_size")
+  auditRetention Int      @map("audit_retention")
+  notifyEmail    String   @map("notify_email") @db.VarChar(160)
+  riskMode       String   @map("risk_mode") @db.VarChar(32)
+  autoSync       Boolean  @map("auto_sync")
+  requireReview  Boolean  @map("require_review")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at")
+  tenant         Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, key], map: "uk_admin_settings_tenant_key")
+  @@index([tenantId], map: "idx_admin_settings_tenant_id")
+  @@map("admin_settings")
+}
+
+/// 外部集成状态属于单一租户，detail 只保存状态说明，不应保存访问令牌等秘密数据。
+model Integration {
+  id        Int      @id @default(autoincrement())
+  tenantId  String   @map("tenant_id") @db.VarChar(64)
+  name      String   @db.VarChar(120)
+  status    String   @db.VarChar(80)
+  tone      String   @db.VarChar(32)
+  detail    String   @db.VarChar(200)
+  sortOrder Int      @default(0) @map("sort_order")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId], map: "idx_integrations_tenant_id")
+  @@map("integrations")
+}

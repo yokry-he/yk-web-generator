@@ -4,10 +4,9 @@ import ContactSection from '../components/ContactSection.vue'
 import HeroSection from '../components/HeroSection.vue'
 import ProjectGrid from '../components/ProjectGrid.vue'
 import StackSection from '../components/StackSection.vue'
-import TemplateSection from '../components/TemplateSection.vue'
 import TimelineSection from '../components/TimelineSection.vue'
 import WritingSection from '../components/WritingSection.vue'
-import { profile, projects, snapshot, stack, templateNotes, timeline, writings } from '../data/profileContent'
+import { profile, projects, snapshot, stack, timeline, writings } from '../data/profileContent'
 </script>
 
 <template>
@@ -17,6 +16,5 @@ import { profile, projects, snapshot, stack, templateNotes, timeline, writings }
   <WritingSection :writings="writings" />
   <StackSection :stack="stack" />
   <TimelineSection :timeline="timeline" />
-  <TemplateSection :notes="templateNotes" />
   <ContactSection :profile="profile" />
 </template>
