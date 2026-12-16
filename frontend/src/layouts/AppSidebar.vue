@@ -1,12 +1,29 @@
 <script setup lang="ts">
 import { RouterLink } from "vue-router";
+import IconFolder from "@arco-design/web-vue/es/icon/icon-folder";
+import IconLayout from "@arco-design/web-vue/es/icon/icon-layout";
+import IconCode from "@arco-design/web-vue/es/icon/icon-code";
+import IconPalette from "@arco-design/web-vue/es/icon/icon-palette";
+import IconLayers from "@arco-design/web-vue/es/icon/icon-layers";
+import IconSend from "@arco-design/web-vue/es/icon/icon-send";
+import IconHistory from "@arco-design/web-vue/es/icon/icon-history";
+import IconSettings from "@arco-design/web-vue/es/icon/icon-settings";
+import type { ViewId } from "../router/routes";
+import { ref, type Component } from "vue";
+import { NTooltip } from "naive-ui";
 import { useWorkspaceContext } from "../features/workspace/workspaceContext";
 import type { MessageKey } from "../i18n";
 
 const props = defineProps<{
   collapsed: boolean;
+  collapsible: boolean;
   mobileOpen: boolean;
 }>();
+
+const menuIcons = {
+  projects: IconFolder, templates: IconLayout, generator: IconCode, themes: IconPalette,
+  presets: IconLayers, deployment: IconSend, runs: IconHistory, settings: IconSettings,
+} satisfies Record<ViewId, Component>;
 
 const emit = defineEmits<{
   "update:collapsed": [value: boolean];
@@ -31,16 +48,26 @@ function toggleMobileOpen() {
 function closeMobileNavigation() {
   emit("update:mobileOpen", false);
 }
+
+const hoveredMenu = ref<ViewId | null>(null);
+const focusedMenu = ref<ViewId | null>(null);
+function showFocusedMenu(event: FocusEvent, id: ViewId) {
+  const target = event.currentTarget;
+  focusedMenu.value = target instanceof HTMLElement && target.matches(":focus-visible") ? id : null;
+}
+function dismissTooltip() {
+  hoveredMenu.value = focusedMenu.value = null;
+}
 </script>
 
 <template>
-  <aside class="sidebar" id="app-sidebar" :aria-label="t('globalNavigation')">
+  <aside class="sidebar" id="app-sidebar" :aria-label="t('globalNavigation')"
+    :role="mobileOpen ? 'dialog' : undefined" :aria-modal="mobileOpen || undefined">
     <div class="sidebar-header">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">YK</span>
         <div class="brand-copy">
-          <p class="eyebrow">{{ t("brandEyebrow") }}</p>
-          <h1>{{ t("appTitle") }}</h1>
+          <span class="studio-brand-name">YK Studio</span>
         </div>
       </div>
 
@@ -68,27 +95,37 @@ function closeMobileNavigation() {
         <span class="nav-section-title">{{
           t(section.sectionKey as MessageKey)
         }}</span>
-        <RouterLink
+        <NTooltip
           v-for="item in section.items"
           :key="item.id"
-          class="nav-item"
-          :class="{ active: activeView === item.id }"
-          :to="routePathForView(item.id)"
-          :aria-label="t(item.labelKey as MessageKey)"
-          :data-label="t(item.labelKey as MessageKey)"
-          @click="closeMobileNavigation"
+          placement="right"
+          trigger="manual"
+          :show="collapsed && (hoveredMenu ?? focusedMenu) === item.id"
         >
-          <span
-            class="nav-icon"
-            :class="`nav-icon--${item.id}`"
-            aria-hidden="true"
-          />
-          <span class="nav-label">{{ t(item.labelKey as MessageKey) }}</span>
-        </RouterLink>
+          <template #trigger>
+            <RouterLink
+              class="nav-item"
+              :class="{ active: activeView === item.id }"
+              :to="routePathForView(item.id)"
+              :aria-label="t(item.labelKey as MessageKey)"
+              @mouseenter="hoveredMenu = item.id"
+              @mouseleave="hoveredMenu = null"
+              @focus="showFocusedMenu($event, item.id)"
+              @blur="focusedMenu = null"
+              @keydown.esc="dismissTooltip"
+              @click="dismissTooltip(); closeMobileNavigation()"
+            >
+              <component :is="menuIcons[item.id]" class="workbench-menu-icon" aria-hidden="true" />
+              <span class="nav-label">{{ t(item.labelKey as MessageKey) }}</span>
+            </RouterLink>
+          </template>
+          <span role="tooltip">{{ t(item.labelKey as MessageKey) }}</span>
+        </NTooltip>
       </div>
     </nav>
 
     <button
+      v-if="collapsible"
       class="sidebar-icon-button sidebar-collapse-button"
       type="button"
       :aria-label="collapsed ? t('expandNavigation') : t('collapseNavigation')"

@@ -49,7 +49,7 @@ function jsonResponse(body: unknown, status = 200) {
 let calls: FetchCall[] = [];
 let wrapper: VueWrapper | undefined;
 
-function installFetchMock(options: { failWrites?: number } = {}) {
+function installFetchMock(options: { failWrites?: number; failedProjectRead?: number } = {}) {
   calls = [];
   let writeAttempts = 0;
   const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -60,7 +60,12 @@ function installFetchMock(options: { failWrites?: number } = {}) {
     if (url === "/api/auth/session") {
       return jsonResponse({ ...stubSession, csrfToken: "csrf-token" });
     }
-    if (url === "/api/projects") return jsonResponse([]);
+    if (url === "/api/projects") {
+      if (countUrl(url) === options.failedProjectRead) {
+        return jsonResponse({ message: "项目列表暂不可用" }, 503);
+      }
+      return jsonResponse([]);
+    }
     if (url === "/api/generations") return jsonResponse([]);
     if (url === "/api/deploy-targets") return jsonResponse([]);
     if (url === "/api/deployment-runs") return jsonResponse([]);
@@ -87,7 +92,7 @@ function installFetchMock(options: { failWrites?: number } = {}) {
   return mock;
 }
 
-function mountWorkspace() {
+function mountWorkspace(initialPath = "/generator") {
   const source = {
     state: {
       value: {
@@ -99,7 +104,9 @@ function mountWorkspace() {
     },
     restore: vi.fn(async () => stubSession),
   };
-  const router = createAppRouter(createMemoryHistory(), source);
+  const history = createMemoryHistory();
+  history.push(initialPath);
+  const router = createAppRouter(history, source);
   let workspace: WorkspaceContext | undefined;
   const Harness = defineComponent({
     setup() {
@@ -161,14 +168,62 @@ describe("useWorkspace lazy view loading", () => {
     await flushPromises();
     expect(urls()).not.toContain("/api/projects");
 
-    await router.push("/projects");
+    await router.push("/projects?type=source");
     await flushPromises();
     expect(countUrl("/api/projects")).toBe(1);
 
     await router.push("/");
-    await router.push("/projects");
+    await router.push("/projects?type=source");
     await flushPromises();
     expect(countUrl("/api/projects")).toBe(1);
+  });
+
+  it("源码项目首次加载失败后重访会重试，成功的空列表也会缓存", async () => {
+    installFetchMock({ failedProjectRead: 1 });
+    const { router, workspace } = mountWorkspace();
+    await flushPromises();
+    await router.push("/projects?type=source");
+    await flushPromises();
+    expect(workspace.error.value).toBe("项目列表暂不可用");
+    expect(countUrl("/api/projects")).toBe(1);
+
+    await router.push("/generator");
+    await router.push("/projects?type=source");
+    await flushPromises();
+    expect(countUrl("/api/projects")).toBe(2);
+    expect(workspace.error.value).toBe("");
+    await workspace.ensureProjectsLoaded();
+    expect(countUrl("/api/projects")).toBe(2);
+  });
+
+  it("手动刷新失败后不抛错，后续并发 ensure 只重试一次且不抹掉其他错误", async () => {
+    installFetchMock({ failedProjectRead: 2 });
+    const { workspace } = mountWorkspace();
+    await flushPromises();
+    await workspace.ensureProjectsLoaded();
+    await expect(workspace.refreshProjects()).resolves.toBeUndefined();
+    expect(workspace.error.value).toBe("项目列表暂不可用");
+    workspace.error.value = "项目详情不可用";
+    await Promise.all([workspace.ensureProjectsLoaded(), workspace.ensureProjectsLoaded()]);
+    expect(countUrl("/api/projects")).toBe(3);
+    expect(workspace.error.value).toBe("项目详情不可用");
+  });
+
+  it("显式刷新读取最新列表，不被在先的预加载响应覆盖", async () => {
+    const fetchMock = installFetchMock();
+    const { workspace } = mountWorkspace();
+    await flushPromises();
+    let finishOld!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }));
+    fetchMock.mockResolvedValueOnce(jsonResponse([{ id: "new-project" }]));
+
+    const old = workspace.ensureProjectsLoaded();
+    const refreshed = workspace.refreshProjects();
+    await flushPromises();
+    finishOld(jsonResponse([]));
+    await Promise.all([old, refreshed]);
+    expect(workspace.projectRecords.value.map(project => project.id)).toEqual(["new-project"]);
+    expect(workspace.selectedDeployProjectId.value).toBe("new-project");
   });
 
   it("loads generation records on first activation of the runs view only once", async () => {

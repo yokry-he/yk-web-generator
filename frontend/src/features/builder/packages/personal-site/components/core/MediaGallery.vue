@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { packageImage } from '../../runtime/image'
 import { computed, useId } from 'vue'
 
 interface GalleryItem { id: string; src: string; alt: string; caption: string }
@@ -14,7 +15,7 @@ const titleId = useId()
       <h2 v-if="hasTitle" :id="titleId" class="media-gallery__heading">{{ heading }}</h2>
       <div v-if="items.length > 0" class="media-gallery__grid">
         <figure v-for="item in items" :key="item.id" class="media-gallery__item">
-          <img class="media-gallery__image" :src="item.src" :alt="item.alt" loading="lazy" decoding="async">
+          <img class="media-gallery__image" :src="packageImage(item.src)" :alt="item.alt" loading="lazy" decoding="async">
           <figcaption v-if="item.caption" class="media-gallery__caption">{{ item.caption }}</figcaption>
         </figure>
       </div>

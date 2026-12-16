@@ -1,30 +1,32 @@
 <script setup lang="ts">
-import { computed, h, nextTick, ref, watch, watchEffect } from "vue";
+import ProjectTypeSwitch from "../components/ProjectTypeSwitch.vue";
+import IconEye from "@arco-design/web-vue/es/icon/icon-eye";
+import IconLaunch from "@arco-design/web-vue/es/icon/icon-launch";
+import { computed, nextTick, ref, shallowRef, useId, watch } from "vue";
+import { ElOption, ElSelect } from "element-plus";
+import "element-plus/es/components/select/style/css";
 import {
   NButton,
-  NDataTable,
+  NModal,
   NDrawer,
   NDrawerContent,
   NEmpty,
-  NSelect,
-  NSpace,
+  useThemeVars,
   NSpin,
   NTag,
 } from "naive-ui";
-import type { DataTableColumns } from "naive-ui";
 import { isNavigationFailure } from "vue-router";
-import TableActionGroup, {
-  type TableActionItem,
-} from "../components/TableActionGroup.vue";
 import { useWorkspaceContext } from "../features/workspace/workspaceContext";
 import { createBuilderApiClient } from "../features/builder/api/client";
-import { BuilderApiError } from "../features/builder/api/types";
+import { BUILDER_EDIT_PERMISSION, BuilderApiError } from "../features/builder/api/types";
 import StartTemplateDialog, {
   type StartTemplateDestination,
 } from "../features/builder/views/StartTemplateDialog.vue";
 import { getTrustedOfficialTemplateViewMetadata } from "../features/builder/packages/personal-site";
 import { PERSONAL_PRESETS } from "../features/builder/packages/personal-site/catalog/presets";
 import { PERSONAL_THEMES } from "../features/builder/packages/personal-site/catalog/themes";
+import DraftSitePreview from "../features/builder/visitor/DraftSitePreview.vue";
+import type { BuilderDocument } from "../features/builder/core/types";
 import type { BuilderTemplateSummary, TemplateOption } from "../types";
 
 type TemplateDrawerMode = "detail" | "variables" | "files";
@@ -32,13 +34,13 @@ type TemplateDrawerMode = "detail" | "variables" | "files";
 const {
   applyTemplate,
   catalog,
+  ensureCatalogLoaded,
   familyLabel,
   form,
   lc,
   listPreview,
   macroLabel,
   platformSession,
-  riskLabel,
   route,
   router,
   statusLabel,
@@ -46,7 +48,21 @@ const {
   templateFamilies,
 } = useWorkspaceContext();
 
+const familyFilterId = useId();
 const selectedTemplateFamilyId = ref("");
+const themeVars = useThemeVars();
+// 选项浮层传送到 body，不能依赖模板库页面继承的 CSS 变量。
+const familyFilterColors = computed(() => ({
+  "--el-color-primary": themeVars.value.primaryColor,
+  "--el-text-color-regular": themeVars.value.textColor2,
+  "--el-text-color-placeholder": themeVars.value.placeholderColor,
+  "--el-fill-color-blank": themeVars.value.inputColor,
+  "--el-fill-color-light": themeVars.value.hoverColor,
+  "--el-bg-color-overlay": themeVars.value.popoverColor,
+  "--el-border-color": themeVars.value.borderColor,
+  "--el-border-color-light": themeVars.value.dividerColor,
+  "--el-border-radius-base": themeVars.value.borderRadius,
+}));
 const templateDrawerMode = ref<TemplateDrawerMode>("detail");
 const drawerTemplate = ref<TemplateOption | null>(null);
 type BuilderCatalogTab = "official" | "personal";
@@ -69,18 +85,48 @@ const builderLimitReached = ref(false);
 const builderRetryGeneration = ref(0);
 const startDialogOpen = ref(false);
 const startTemplate = ref<BuilderTemplateSummary | null>(null);
-const startCustomization = computed(() => {
-  const selected = startTemplate.value;
+function templateChoices(selected: BuilderTemplateSummary | null) {
   if (selected === null) return undefined;
   const metadata = trustedOfficialMetadata(selected);
   if (metadata === undefined) return undefined;
   return {
     presets: PERSONAL_PRESETS.map(({ id, name }) => ({ id, name })),
     themes: PERSONAL_THEMES.map(({ id, name }) => ({ id, name })),
-    defaultPresetId: metadata.defaultPreset.id,
-    defaultThemeId: metadata.recommendedThemes[0]?.id,
+    defaultPresetId: PERSONAL_PRESETS.find(p => p.id === route.query.preset)?.id ?? metadata.defaultPreset.id,
+    defaultThemeId: PERSONAL_THEMES.find(th => th.id === route.query.theme)?.id ?? metadata.recommendedThemes[0]?.id,
   };
-});
+}
+const startCustomization = computed(() => templateChoices(startTemplate.value));
+const previewTemplate = shallowRef<BuilderTemplateSummary | null>(null);
+const previewDocument = shallowRef<BuilderDocument | null>(null);
+const previewFailed = ref(false);
+const previewTrigger = shallowRef<HTMLElement>();
+const chosenPreset = computed(() => PERSONAL_PRESETS.find(p => p.id === route.query.preset));
+const chosenTheme = computed(() => PERSONAL_THEMES.find(th => th.id === route.query.theme));
+
+function coverSource(kind: string) {
+  const art = kind === "split-hero" ? "split" : kind === "scene-hero-3d" ? "scene" : "editorial";
+  return `/personal-site/v1/assets/hero-${art}.svg`;
+}
+
+async function previewOfficial(template: BuilderTemplateSummary, event: MouseEvent) {
+  if (!canReadBuilderTemplates.value || !trustedOfficialMetadata(template)) return;
+  previewTrigger.value = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
+  previewTemplate.value = template;
+  previewDocument.value = null;
+  previewFailed.value = false;
+  try {
+    const { loadOfficialTemplates } = await import("../features/builder/packages/personal-site/catalog/templates");
+    if (previewTemplate.value !== template) return;
+    const match = loadOfficialTemplates().find(item => item.id === template.id && item.templateVersion === template.currentVersionNumber);
+    if (!match) throw new Error("Template preview unavailable");
+    const choice = templateChoices(template);
+    const {previewPersonalSite} = await import("../features/builder/packages/personal-site/catalog/preview");
+    if (previewTemplate.value === template) previewDocument.value = previewPersonalSite(match.document, choice?.defaultPresetId, choice?.defaultThemeId);
+  } catch {
+    if (previewTemplate.value === template) previewFailed.value = true;
+  }
+}
 const startSessionIdentity = ref(0);
 const startTrigger = ref<HTMLElement | undefined>(undefined);
 const builderTabList = ref<HTMLElement | null>(null);
@@ -104,11 +150,18 @@ const builderPermissionCodes = computed(
   () => new Set((platformSession.value?.permissions ?? []).map((permission) => permission.code))
 );
 const canReadBuilderTemplates = computed(
-  () => builderPermissionCodes.value.has("builder.read") || builderPermissionCodes.value.has("builder.edit")
+  () => builderPermissionCodes.value.has("builder.read") || builderPermissionCodes.value.has(BUILDER_EDIT_PERMISSION)
 );
 const canEditBuilderTemplates = computed(
-  () => builderPermissionCodes.value.has("builder.edit")
+  () => builderPermissionCodes.value.has(BUILDER_EDIT_PERMISSION)
 );
+watch([builderTab, () => route.query.type, builderActorId, canReadBuilderTemplates], () => {
+  previewTemplate.value = null;
+  previewDocument.value = null;
+});
+const builderCards = computed(() => builderTemplates.value.map(template => ({
+  template, metadata: trustedOfficialMetadata(template),
+})));
 
 function safeBuilderRequestId(value: string) {
   return safeRequestIdPattern.test(value) ? value : "";
@@ -312,13 +365,18 @@ function retryBuilderCatalog() {
   builderRetryGeneration.value += 1;
 }
 
-function openStartDialog(template: BuilderTemplateSummary, event: MouseEvent) {
+function openStartDialog(template: BuilderTemplateSummary, trigger: EventTarget | null | undefined) {
   if (!builderTemplateStartable(template) || !canEditBuilderTemplates.value) return;
-  startTrigger.value = event.currentTarget instanceof HTMLElement
-    ? event.currentTarget
-    : undefined;
+  startTrigger.value = trigger instanceof HTMLElement ? trigger : undefined;
   startTemplate.value = template;
   startDialogOpen.value = true;
+}
+
+function selectPreview() {
+  if (!previewTemplate.value) return;
+  // 预览底栏会随弹窗卸载；取消命名时应返回目录中原来的封面。
+  openStartDialog(previewTemplate.value, previewTrigger.value);
+  previewTemplate.value = null;
 }
 
 function updateStartDialogOpen(show: boolean) {
@@ -369,12 +427,13 @@ watch(
   }
 );
 
-const templateFamilyOptions = computed(() =>
-  templateFamilies.value.map((family) => ({
+const templateFamilyOptions = computed(() => [
+  { value: "", label: t("studio.allFamilies") },
+  ...templateFamilies.value.map((family) => ({
     label: family.category,
     value: family.id,
-  }))
-);
+  })),
+]);
 
 const selectedTemplateFamily = computed(
   () =>
@@ -385,11 +444,30 @@ const selectedTemplateFamily = computed(
 
 const filteredTemplates = computed(() => {
   const templates = catalog.value?.templates ?? [];
-  if (!selectedTemplateFamilyId.value) return [];
+  if (!selectedTemplateFamilyId.value) return templates;
   return templates.filter(
     (template) => template.familyId === selectedTemplateFamilyId.value
   );
 });
+
+const sourceGroups = computed(() => [
+  { label: "sourceProject" as const, items: filteredTemplates.value.filter(template => template.sourceDir) },
+  { label: "starterProject" as const, items: filteredTemplates.value.filter(template => !template.sourceDir) },
+].filter(group => group.items.length));
+
+const sourceLoadFailed = ref(false);
+async function loadSourceCatalog() {
+  sourceLoadFailed.value = false;
+  try {
+    await ensureCatalogLoaded();
+  } catch {
+    sourceLoadFailed.value = true;
+  }
+}
+watch(() => route.query.type, type => {
+  if (type !== "source") closeTemplateDrawer();
+  else if (!catalog.value) void loadSourceCatalog();
+}, { immediate: true });
 
 const drawerTitle = computed(() => {
   if (!drawerTemplate.value) return t("templateLibrary");
@@ -433,152 +511,8 @@ const apiOrigin = computed(() => {
   return "http://localhost:8090";
 });
 
-const templateTableColumns = computed<DataTableColumns<TemplateOption>>(() => [
-  {
-    title: t("templateLibrary"),
-    key: "label",
-    width: 320,
-    render(template) {
-      return h("div", { class: "theme-list-name" }, [
-        h("strong", templateLabel(template)),
-        h("small", [
-          h("code", template.id),
-          h("span", " · "),
-          h("span", lc(`template.${template.id}.description`, template.description)),
-        ]),
-      ]);
-    },
-  },
-  {
-    title: t("status"),
-    key: "status",
-    width: 190,
-    render(template) {
-      return h("div", { class: "theme-table-tags" }, [
-        h(
-          NTag,
-          {
-            size: "small",
-            round: true,
-            type: template.status === "published" ? "success" : "warning",
-          },
-          { default: () => statusLabel(template.status) }
-        ),
-        h(
-          NTag,
-          {
-            size: "small",
-            round: true,
-            type: template.riskLevel === "low" ? "success" : "warning",
-          },
-          { default: () => riskLabel(template.riskLevel) }
-        ),
-      ]);
-    },
-  },
-  {
-    title: t("prototype"),
-    key: "prototype",
-    width: 150,
-    render(template) {
-      return h("span", template.prototype);
-    },
-  },
-  {
-    title: t("variableCoverage"),
-    key: "variables",
-    width: 170,
-    render(template) {
-      return h("div", { class: "template-table-counts" }, [
-        h("strong", String(template.variables.length)),
-        h("span", t("required")),
-        template.optionalVariables.length
-          ? h("small", `${template.optionalVariables.length} ${t("optional")}`)
-          : null,
-      ]);
-    },
-  },
-  {
-    title: t("templateFiles"),
-    key: "files",
-    width: 160,
-    render(template) {
-      const required = template.files.filter((file) => file.required).length;
-      return h("div", { class: "template-table-counts" }, [
-        h("strong", String(template.files.length)),
-        h("span", t("files")),
-        h("small", `${required} ${t("required")}`),
-      ]);
-    },
-  },
-  {
-    title: t("compatibility"),
-    key: "compatibility",
-    width: 180,
-    render(template) {
-      return h(
-        "div",
-        { class: "theme-table-tags" },
-        template.compatibility.map((stack) =>
-          h(
-            NTag,
-            { key: stack, size: "small", round: true },
-            { default: () => stack }
-          )
-        )
-      );
-    },
-  },
-  {
-    title: t("actions"),
-    key: "actions",
-    width: 260,
-    fixed: "right",
-    render(template) {
-      const isCurrent = form.template === template.id;
-      const actions: TableActionItem[] = [
-        template.example
-          ? { key: "example", label: t("viewTemplateExample"), type: "primary" }
-          : { key: "detail", label: t("viewDetail") },
-        {
-          key: "use",
-          label: isCurrent ? t("currentTemplate") : t("useTemplate"),
-          type: template.example ? "default" : isCurrent ? "default" : "primary",
-          disabled: isCurrent,
-        },
-        ...(template.example ? [{ key: "detail", label: t("viewDetail") }] : []),
-        { key: "variables", label: t("templateVariables") },
-        { key: "files", label: t("templateFiles") },
-      ];
-
-      return h(TableActionGroup, {
-        actions,
-        negativeText: t("cancel"),
-        onAction: (key: string) => handleTemplateAction(key, template),
-      });
-    },
-  },
-]);
-
-watchEffect(() => {
-  if (
-    selectedTemplateFamilyId.value &&
-    templateFamilies.value.some(
-      (family) => family.id === selectedTemplateFamilyId.value
-    )
-  ) {
-    return;
-  }
-
-  const activeFamilyId = catalog.value?.templates.find(
-    (template) => template.id === form.template
-  )?.familyId;
-  selectedTemplateFamilyId.value =
-    activeFamilyId ?? templateFamilies.value[0]?.id ?? "";
-});
-
 function templateLabel(template: TemplateOption) {
-  return lc(`template.${template.id}.label`, template.category);
+  return lc(`template.${template.id}.label`, template.label);
 }
 
 function openTemplateDrawer(template: TemplateOption, mode: TemplateDrawerMode) {
@@ -597,48 +531,23 @@ function updateTemplateDrawerOpen(value: boolean) {
   }
 }
 
-function handleTemplateAction(actionKey: string, template: TemplateOption) {
-  if (actionKey === "use") {
-    applyTemplate(template.id);
-    return;
-  }
-  if (actionKey === "example") {
-    openTemplateExample(template);
-    return;
-  }
-  if (actionKey === "variables" || actionKey === "files") {
-    openTemplateDrawer(template, actionKey);
-    return;
-  }
-  openTemplateDrawer(template, "detail");
-}
-
 function templateExampleUrl(template: TemplateOption) {
   if (!template.example) return "";
   return `${apiOrigin.value}${template.example.previewUrl}`;
 }
 
-function openTemplateExample(template: TemplateOption) {
-  const url = templateExampleUrl(template);
-  if (!url) return;
-  window.open(url, "_blank", "noopener,noreferrer");
-}
 </script>
 
 <template>
-  <div class="management-view">
+  <div class="management-view studio-catalog"><header class="studio-page-head"><div><h1>{{ t('studio.newSite') }}</h1><p>{{ t(route.query.type === 'source' ? 'studio.templateBrowse.sourceHint' : 'studio.templateHint') }}</p></div></header>
+    <ProjectTypeSwitch />
     <section
-      class="panel management-panel builder-template-catalog"
+      v-show="route.query.type !== 'source'" class="panel management-panel builder-template-catalog"
       aria-labelledby="builder-templates-title"
     >
-      <div class="panel-heading">
-        <div>
-          <p class="eyebrow">个人站点 Builder</p>
-          <h2 id="builder-templates-title">从模板开始</h2>
-        </div>
-        <span v-if="builderRequestId">请求编号：{{ builderRequestId }}</span>
-      </div>
-
+      <h2 id="builder-templates-title" class="sr-only">{{ t('studio.visual') }}</h2>
+      <p v-if="chosenTheme || chosenPreset" class="studio-choice" role="status">{{ t('studio.selected') }} {{ [chosenPreset?.name, chosenTheme?.name].filter(Boolean).join(' · ') }}</p>
+      <p v-if="builderRequestId && (builderCatalogState === 'error' || builderPageError)" class="studio-diagnostic">请求编号：{{ builderRequestId }}</p>
       <div
         ref="builderTabList"
         class="builder-template-catalog__tabs"
@@ -706,45 +615,60 @@ function openTemplateExample(template: TemplateOption) {
           </NButton>
           <span>{{ builderCatalogMessage }}</span>
         </div>
-        <div v-else class="builder-template-catalog__grid">
+        <p v-if="builderCatalogState === 'ready' && !canEditBuilderTemplates"
+          class="builder-template-catalog__permission" role="status">
+          {{ t('studio.templateBrowse.readOnly') }}
+        </p>
+        <div v-if="builderCatalogState === 'ready'" class="builder-template-catalog__grid">
           <article
-            v-for="template in builderTemplates"
+            v-for="{ template, metadata } in builderCards"
             :key="template.id"
             class="builder-template-card"
             :data-builder-template-id="template.id"
           >
+            <div v-if="metadata" class="studio-template-cover" :data-cover="metadata.slug">
+              <img :src="coverSource(metadata.cover.componentType)" alt="" loading="lazy" />
+              <NButton quaternary class="template-browse-preview"
+                :aria-label="`${t('studio.preview')} · ${template.name}`" aria-haspopup="dialog"
+                @click="previewOfficial(template, $event)">
+                <span class="template-browse-preview__label"><IconEye class="template-browse-glyph" aria-hidden="true" />{{ t('studio.preview') }}</span>
+              </NButton>
+            </div>
             <div class="builder-template-card__copy">
-              <strong class="builder-template-card__name">{{ template.name }}</strong>
+              <h3 class="builder-template-card__name">{{ template.name }}</h3>
               <span class="builder-template-card__description">
-                {{ template.description || '可视化个人站点模板' }}
+                {{ metadata ? lc('studio.description.' + metadata.slug, template.description || template.name) : template.description || t('studio.visual') }}
               </span>
-              <small class="builder-template-card__meta">
-                {{ template.status }} ·
-                {{ template.currentVersionNumber ? `v${template.currentVersionNumber}` : '暂无可用版本' }}
-              </small>
-              <div
-                v-if="trustedOfficialMetadata(template)"
+              <small v-if="metadata" class="builder-template-card__meta">{{ metadata.defaultPreset.name }} · {{ t('studio.pagesCount', {count: String(metadata.pages.length)}) }}</small>
+            </div>
+            <div class="studio-card-actions template-browse-actions">
+              <details
+                v-if="metadata"
                 class="builder-template-card__package-meta"
                 :aria-label="`${template.name} 模板能力`"
                 data-trusted-package-metadata
               >
-                <span class="builder-template-card__package-detail">{{ trustedOfficialMetadata(template)!.packageId }}@{{ trustedOfficialMetadata(template)!.packageVersion }} · 模板 v{{ trustedOfficialMetadata(template)!.templateVersion }}</span>
-                <span class="builder-template-card__package-detail">适合 {{ trustedOfficialMetadata(template)!.audience }}</span>
-                <span class="builder-template-card__package-detail">默认预设：{{ trustedOfficialMetadata(template)!.defaultPreset.name }}</span>
-                <span class="builder-template-card__package-detail">页面预览：{{ trustedOfficialMetadata(template)!.pages.map((page) => page.title).join('、') }}</span>
-                <span class="builder-template-card__package-detail">推荐主题：{{ trustedOfficialMetadata(template)!.recommendedThemes.map((theme) => theme.name).join('、') }}</span>
-                <span class="builder-template-card__package-detail">组件：{{ trustedOfficialMetadata(template)!.componentTypes.join('、') }}</span>
-                <span class="builder-template-card__package-detail">封面：{{ trustedOfficialMetadata(template)!.cover.alt }}</span>
-              </div>
+                <summary class="template-browse-summary">{{ t('studio.details') }}</summary>
+                <span class="builder-template-card__package-detail">{{ metadata.packageId }}@{{ metadata.packageVersion }} · 模板 v{{ metadata.templateVersion }}</span>
+                <span class="builder-template-card__package-detail">适合 {{ metadata.audience }}</span>
+                <span class="builder-template-card__package-detail">默认预设：{{ metadata.defaultPreset.name }}</span>
+                <span class="builder-template-card__package-detail">页面预览：{{ metadata.pages.map((page) => page.title).join('、') }}</span>
+                <span class="builder-template-card__package-detail">推荐主题：{{ metadata.recommendedThemes.map((theme) => theme.name).join('、') }}</span>
+                <span class="builder-template-card__package-detail">组件：{{ metadata.componentTypes.join('、') }}</span>
+                <span class="builder-template-card__package-detail">封面：{{ metadata.cover.alt }}</span>
+              </details>
+              <NButton
+                class="template-browse-select"
+                type="primary"
+                :disabled="!builderTemplateStartable(template) || !canEditBuilderTemplates"
+                :aria-label="`${t('studio.templateBrowse.choose')} · ${template.name}`"
+                aria-haspopup="dialog"
+                @click="openStartDialog(template, $event.currentTarget)"
+              >
+                {{ t('studio.templateBrowse.choose') }}
+              </NButton>
+              <small v-if="!builderTemplateStartable(template)" class="template-browse-note">{{ t('builder.start.noVersion') }}</small>
             </div>
-            <NButton
-              type="primary"
-              :disabled="!builderTemplateStartable(template) || !canEditBuilderTemplates"
-              :aria-label="`开始使用 ${template.name}`"
-              @click="openStartDialog(template, $event)"
-            >
-              开始使用
-            </NButton>
           </article>
         </div>
 
@@ -769,40 +693,43 @@ function openTemplateExample(template: TemplateOption) {
           </NButton>
         </div>
 
-        <p
-          v-if="builderCatalogState === 'ready' && !canEditBuilderTemplates"
-          class="builder-template-catalog__permission"
-          role="status"
-        >
-          当前账号为只读权限，不能创建项目。
-        </p>
       </div>
     </section>
 
+    <NModal :show="!!previewTemplate" preset="card" class="studio-preview-modal" :title="previewTemplate?.name"
+      style="height: min(92dvh, 900px); overflow: hidden"
+      :content-style="{ flex: '1 1 0', minHeight: 0, overflow: 'auto', padding: '0' }"
+      :segmented="{ content: true, footer: true }" @update:show="value => { if (!value) previewTemplate = null }">
+      <DraftSitePreview v-if="previewDocument" class="template-browse-site" :document="previewDocument" :page-id="(previewDocument.pages.find(p => p.routePath === '/') ?? previewDocument.pages[0]).id" />
+      <p v-else role="status">{{ t(previewFailed ? 'studio.previewError' : 'studio.loading') }}</p>
+      <template #footer>
+        <div class="template-browse-footer">
+          <small v-if="!canEditBuilderTemplates" class="template-browse-note" role="status">{{ t('studio.templateBrowse.readOnly') }}</small>
+          <NButton class="template-browse-control" @click="previewTemplate = null">{{ t('studio.templateBrowse.back') }}</NButton>
+          <NButton class="template-browse-select" type="primary" :disabled="!canEditBuilderTemplates" @click="selectPreview">{{ t('studio.templateBrowse.choose') }}</NButton>
+        </div>
+      </template>
+    </NModal>
     <section
       class="panel management-panel"
-      aria-labelledby="templates-title"
+      v-if="route.query.type === 'source'" aria-labelledby="templates-title"
     >
-      <div class="panel-heading">
-        <div>
-          <p class="eyebrow">{{ t("assetManagement") }}</p>
-          <h2 id="templates-title">{{ t("templateLibrary") }}</h2>
-        </div>
-        <span>
-          {{ catalog?.templates.length ?? 0 }} {{ t("items") }} ·
-          {{ templateFamilies.length }} {{ t("templateFamilies") }}
-        </span>
-      </div>
+      <h2 id="templates-title" class="sr-only">{{ t('studio.source') }}</h2>
 
       <div class="template-library-toolbar">
-        <label class="template-family-picker">
-          <span>{{ t("templateFamily") }}</span>
-          <NSelect
-            v-model:value="selectedTemplateFamilyId"
-            :options="templateFamilyOptions"
-            filterable
-          />
-        </label>
+        <div class="template-family-picker">
+          <span><label :for="familyFilterId">{{ t("templateFamily") }}</label></span>
+          <ElSelect
+            :id="familyFilterId" v-model="selectedTemplateFamilyId" :aria-label="t('templateFamily')"
+            filterable default-first-option :clearable="!!selectedTemplateFamilyId"
+            value-on-clear=""
+            :placeholder="t('studio.allFamilies')" :no-match-text="t('studio.noMatchingFamily')"
+            :size="themeVars.heightMedium === '32px' ? 'default' : 'large'"
+            :style="familyFilterColors" :popper-style="familyFilterColors"
+          >
+            <ElOption v-for="family in templateFamilyOptions" :key="family.value" :value="family.value" :label="family.label" />
+          </ElSelect>
+        </div>
         <article v-if="selectedTemplateFamily" class="template-family-summary">
           <strong>{{ selectedTemplateFamily.category }}</strong>
           <span>{{ selectedTemplateFamily.description }}</span>
@@ -818,25 +745,44 @@ function openTemplateExample(template: TemplateOption) {
         </article>
       </div>
 
-      <div class="theme-list-table">
-        <NDataTable
-          class="template-list-table"
-          :columns="templateTableColumns"
-          :data="filteredTemplates"
-          :bordered="false"
-          :single-line="false"
-          :row-key="(template) => template.id"
-          :scroll-x="1440"
-          table-layout="fixed"
-        />
+      <div v-if="!catalog" class="builder-template-catalog__state" :role="sourceLoadFailed ? 'alert' : 'status'">
+        <span>{{ t(sourceLoadFailed ? 'studio.templateBrowse.loadError' : 'studio.loading') }}</span>
+        <NButton v-if="sourceLoadFailed" secondary @click="loadSourceCatalog">{{ t('builder.retry') }}</NButton>
       </div>
+      <NEmpty v-else-if="!filteredTemplates.length" :description="t('studio.noTemplates')" />
+      <section v-for="group in sourceGroups" :key="group.label" class="template-browse-group" :aria-labelledby="`browse-${group.label}`">
+        <h2 :id="`browse-${group.label}`" class="template-browse-group__title">
+          {{ t(group.label) }} <small class="template-browse-count">{{ group.items.length }} {{ t('items') }}</small>
+        </h2>
+        <div class="studio-source-cards">
+          <article v-for="template in group.items" :key="template.id" class="asset-card template-browse-source">
+            <div class="template-browse-meta">
+              <small>{{ template.sourceStack ? [template.sourceStack.frontend, template.sourceStack.backend].join(' / ') : template.compatibility.join(' · ') }}</small>
+              <NTag v-if="form.template === template.id" size="small" type="success">{{ t('studio.templateBrowse.selected') }}</NTag>
+            </div>
+            <div class="template-browse-source-heading">
+              <h3>{{ templateLabel(template) }}</h3>
+              <NButton class="template-browse-control" quaternary aria-haspopup="dialog" @click="openTemplateDrawer(template, 'detail')">{{ t('viewDetail') }}</NButton>
+            </div>
+            <p>{{ lc(`template.${template.id}.description`, template.description) }}</p>
+            <div class="studio-actions template-browse-source-actions">
+              <NButton v-if="template.example" tag="a" :href="templateExampleUrl(template)" target="_blank" rel="noopener noreferrer"
+                class="template-browse-control" secondary>
+                <template #icon><IconLaunch aria-hidden="true" /></template>{{ t('viewTemplateExample') }}
+              </NButton>
+              <NButton class="template-browse-select" type="primary" @click="applyTemplate(template.id)">{{ t('studio.templateBrowse.configure') }}</NButton>
+            </div>
+          </article>
+        </div>
+      </section>
     </section>
 
     <NDrawer
+      to=".studio-shell"
       :show="Boolean(drawerTemplate)"
       class="theme-editor-dialog"
       placement="right"
-      :width="'min(980px, calc(100vw - 72px))'"
+      width="min(980px, calc(100vw - 16px))"
       :mask-closable="true"
       @update:show="updateTemplateDrawerOpen"
     >
@@ -847,6 +793,11 @@ function openTemplateExample(template: TemplateOption) {
         closable
       >
         <div v-if="drawerTemplate" class="theme-editor-scroll template-detail-scroll">
+          <nav class="studio-type-switch template-browse-sections" :aria-label="t('viewDetail')">
+            <button type="button" :aria-pressed="templateDrawerMode === 'detail'" @click="templateDrawerMode='detail'">{{ t('viewDetail') }}</button>
+            <button type="button" :aria-pressed="templateDrawerMode === 'variables'" @click="templateDrawerMode='variables'">{{ t('templateVariables') }}</button>
+            <button type="button" :aria-pressed="templateDrawerMode === 'files'" @click="templateDrawerMode='files'">{{ t('templateFiles') }}</button>
+          </nav>
           <template v-if="templateDrawerMode === 'detail'">
             <p class="eyebrow">{{ drawerTemplate.id }}</p>
             <p class="template-detail-description">
@@ -925,7 +876,7 @@ function openTemplateExample(template: TemplateOption) {
                   <strong>{{ drawerTemplate.example.path }}</strong>
                   <span>{{ t("templateExampleDescription") }}</span>
                 </div>
-                <NButton secondary type="primary" @click="openTemplateExample(drawerTemplate)">
+                <NButton secondary type="primary" tag="a" :href="templateExampleUrl(drawerTemplate)" target="_blank" rel="noopener noreferrer">
                   {{ t("openTemplateExample") }}
                 </NButton>
               </article>
@@ -1000,26 +951,17 @@ function openTemplateExample(template: TemplateOption) {
         </div>
 
         <template #footer>
-          <NSpace class="modal-actions">
-            <NButton secondary @click="closeTemplateDrawer">
+          <div class="template-browse-footer">
+            <NButton class="template-browse-control" secondary @click="closeTemplateDrawer">
               {{ t("close") }}
             </NButton>
             <NButton
-              v-if="drawerTemplate && form.template !== drawerTemplate.id"
-              type="primary"
+              v-if="drawerTemplate" type="primary" class="template-browse-select"
               @click="applyTemplate(drawerTemplate.id)"
             >
-              {{ t("useTemplate") }}
+              {{ t('studio.templateBrowse.configure') }}
             </NButton>
-            <NButton
-              v-if="drawerTemplate?.example"
-              secondary
-              type="primary"
-              @click="openTemplateExample(drawerTemplate)"
-            >
-              {{ t("openTemplateExample") }}
-            </NButton>
-          </NSpace>
+          </div>
         </template>
       </NDrawerContent>
     </NDrawer>
@@ -1059,23 +1001,83 @@ function openTemplateExample(template: TemplateOption) {
   overflow-wrap: anywhere;
 }
 
-.builder-template-catalog__grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
-  gap: 16px;
+.studio-catalog .builder-template-catalog__grid {
+  align-items: stretch;
 }
 
-.builder-template-card {
+.studio-template-cover { position: relative; }
+.studio-template-cover .template-browse-preview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+.template-browse-preview__label {
+  position: absolute;
+  inset-inline-end: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--wb-radius);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: system-ui, sans-serif;
+  font-weight: 600;
+  line-height: 1.4;
+  font-size: 0.875rem;
+}
+.template-browse-preview:is(:focus-visible, :hover) .template-browse-preview__label {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.template-browse-glyph { width: 16px; height: 16px; flex: none; }
+.template-browse-preview:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: -4px;
+}
+.builder-template-card__name { margin: 0; }
+.template-browse-actions {
+  margin-top: auto;
+  justify-content: space-between;
+}
+.template-browse-actions .template-browse-select { margin-inline-start: auto; }
+.builder-template-card__package-meta[open] { flex-basis: 100%; }
+.template-browse-summary {
+  align-content: center;
+  min-height: var(--wb-control);
+}
+.template-browse-summary:focus-visible { outline: 2px solid var(--focus); }
+.template-browse-note { flex-basis: 100%; color: inherit; }
+.studio-preview-modal .template-browse-site {
+  height: 100%;
+  min-height: 0;
+}
+.template-browse-footer, .template-browse-meta, .template-browse-source-heading {
   display: flex;
-  min-width: 0;
+  width: 100%;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 18px;
-  border: 1px solid var(--border-color, #e5e7eb);
-  border-radius: 14px;
-  background: var(--surface-color, #fff);
+  gap: 8px;
 }
+.template-browse-sections { max-width: 100%; flex-wrap: wrap; }
+.template-browse-group { display: grid; gap: 12px; min-width: 0; }
+.template-browse-group__title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  margin: 0;
+  font-size: 1.05rem;
+}
+.template-browse-count { font-size: 0.8rem; font-weight: 500; color: var(--muted); }
+.template-browse-source { min-width: 0; overflow-wrap: anywhere; }
+.studio-actions.template-browse-source-actions { width: 100%; }
+.template-browse-source-actions .template-browse-select { margin-inline-start: auto; }
 
 .builder-template-card__copy {
   display: grid;
@@ -1087,12 +1089,11 @@ function openTemplateExample(template: TemplateOption) {
 .builder-template-card__description,
 .builder-template-card__meta,
 .builder-template-catalog__permission {
-  color: var(--text-secondary, #667085);
+  color: var(--muted);
 }
 
 .builder-template-card__package-meta {
-  display: flex;
-  flex-wrap: wrap;
+  display: block;
   gap: 0.35rem 0.75rem;
   color: var(--text-secondary, #667085);
   font-size: 0.75rem;
@@ -1103,7 +1104,7 @@ function openTemplateExample(template: TemplateOption) {
 }
 
 .builder-template-catalog__permission {
-  margin: 16px 0 0;
+  margin: 0 0 16px;
 }
 
 .builder-template-catalog__pagination {
@@ -1129,9 +1130,9 @@ function openTemplateExample(template: TemplateOption) {
 }
 
 @media (max-width: 560px) {
-  .builder-template-card {
-    align-items: stretch;
-    flex-direction: column;
+  .template-browse-select, .template-browse-control, .template-browse-summary,
+  .builder-template-catalog__tabs [role="tab"] {
+    min-height: 44px;
   }
 }
 </style>

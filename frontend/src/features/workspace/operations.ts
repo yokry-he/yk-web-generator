@@ -55,15 +55,35 @@ export function createWorkspaceOperations(deps: WorkspaceOperationsDeps) {
     };
   });
 
-  async function refreshProjects() {
-    try {
-      projectRecords.value = await api.getProjects();
-      if (!selectedDeployProjectId.value && projectRecords.value.length) {
-        selectedDeployProjectId.value = projectRecords.value[0].id;
-      }
-    } catch (err) {
-      error.value = err instanceof Error ? err.message : t("submitError");
+  let projectCache = createEnsureLoader(loadProjects);
+  let projectListError: string | null = null;
+
+  async function loadProjects(): Promise<void> {
+    const cache = projectCache;
+    const records = await api.getProjects();
+    if (cache !== projectCache) return;
+    projectRecords.value = records;
+    if (!selectedDeployProjectId.value && records.length) {
+      selectedDeployProjectId.value = records[0].id;
     }
+    if (error.value === projectListError) error.value = "";
+    projectListError = null;
+  }
+
+  function ensureProjectsLoaded(): Promise<void> {
+    const cache = projectCache;
+    // 在缓存外报告失败：缓存可以重试，路由监听器无需处理拒绝的 Promise。
+    return cache().catch((err: unknown) => {
+      if (cache !== projectCache) return;
+      projectListError = err instanceof Error ? err.message : t("submitError");
+      error.value = projectListError;
+    });
+  }
+
+  function refreshProjects(): Promise<void> {
+    // 写入项目后的显式刷新必须发起新请求，旧请求的结果不得覆盖本次列表。
+    projectCache = createEnsureLoader(loadProjects);
+    return ensureProjectsLoaded();
   }
 
   async function refreshDeploymentConsole() {
@@ -90,16 +110,18 @@ export function createWorkspaceOperations(deps: WorkspaceOperationsDeps) {
     }
   }
 
-  const ensureProjectsLoaded = createEnsureLoader(refreshProjects);
   const ensureOperationsLoaded = createEnsureLoader(refreshDeploymentConsole);
 
+  let projectRequest = 0;
   async function openProject(projectId: string) {
+    const request = ++projectRequest;
     error.value = "";
     try {
       const [projectBlueprint, artifacts] = await Promise.all([
         api.getProjectBlueprint(projectId),
         api.getProjectArtifacts(projectId),
       ]);
+      if (request !== projectRequest) return;
       blueprint.value = projectBlueprint;
       projectArtifacts.value = artifacts;
       previewSession.value = null;
@@ -108,6 +130,7 @@ export function createWorkspaceOperations(deps: WorkspaceOperationsDeps) {
       selectedDeployProjectId.value = projectId;
       liveMessage.value = t("projectOpened", { name: projectBlueprint.name });
     } catch (err) {
+      if (request !== projectRequest) return;
       error.value = err instanceof Error ? err.message : t("submitError");
       liveMessage.value = error.value;
     }
@@ -154,10 +177,7 @@ export function createWorkspaceOperations(deps: WorkspaceOperationsDeps) {
   }
 
   async function deploySelectedProject() {
-    const projectId =
-      selectedDeployProjectId.value ||
-      activeProjectId.value ||
-      blueprint.value?.id;
+    const projectId = selectedDeployProjectId.value;
     if (!projectId) {
       error.value = t("selectProjectToDeploy");
       liveMessage.value = error.value;

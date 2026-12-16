@@ -1,15 +1,17 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { devLoginCatalog } from './scripts/dev-login-catalog.mjs'
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [devLoginCatalog(import.meta.dirname), vue()],
   build: {
     manifest: true,
   },
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://localhost:8090',
+      '/s/': process.env.YK_DEV_API_ORIGIN || 'http://localhost:8090',
+      '/api': process.env.YK_DEV_API_ORIGIN || 'http://localhost:8090',
     },
   },
 })

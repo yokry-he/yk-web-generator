@@ -61,7 +61,7 @@ const previewColors = computed(
 );
 
 function backToThemes() {
-  void router.push("/themes");
+  void router.push({ name: "themes", query: { type: "source" } });
 }
 </script>
 

@@ -14,17 +14,11 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ activate: [action: BuilderRailAction, trigger: HTMLElement] }>()
 
-const actions = computed<Array<{ id: BuilderRailAction; label: string }>>(() => [
-  { id: 'pages', label: i18n.global.t('builder.panels.pages') },
-  { id: 'components', label: i18n.global.t('builder.panels.components') },
-  { id: 'layers', label: i18n.global.t('builder.panels.layers') },
-  { id: 'assets', label: i18n.global.t('builder.panels.assets') },
-  { id: 'data', label: i18n.global.t('builder.panels.data') },
-  { id: 'themes', label: i18n.global.t('builder.panels.themes') },
-  { id: 'history', label: i18n.global.t('builder.panels.history') },
-  { id: 'inspector', label: i18n.global.t('builder.panels.inspector') },
+const groups = computed(() => [
+  { title: i18n.global.t('studio.pageTools'), items: ['pages','components','layers','inspector'] as const },
+  { title: i18n.global.t('studio.siteTools'), items: ['themes','assets','data'] as const },
+  { title: i18n.global.t('studio.changes'), items: ['history'] as const },
 ])
-
 function activate(action: BuilderRailAction, event: MouseEvent | KeyboardEvent): void {
   emit('activate', action, event.currentTarget as HTMLElement)
 }
@@ -43,19 +37,22 @@ function controls(action: BuilderRailAction): string | undefined {
 
 <template>
   <nav class="builder-tool-rail" :aria-label="i18n.global.t('builder.toolRail')">
+    <div v-for="group in groups" :key="group.title" class="builder-tool-rail__group" role="group" :aria-label="group.title">
+      <span class="builder-tool-rail__group-title">{{ group.title }}</span>
     <NButton
-      v-for="action in actions"
-      :key="action.id"
+      v-for="action in group.items"
+      :key="action"
       class="builder-tool-rail__button"
       quaternary
-      :type="expanded(action.id) ? 'primary' : 'default'"
-      :aria-pressed="expanded(action.id)"
-      :aria-controls="controls(action.id)"
-      @click="activate(action.id, $event)"
-      @keydown.enter.prevent="activate(action.id, $event)"
-      @keydown.space.prevent="activate(action.id, $event)"
+      :type="expanded(action) ? 'primary' : 'default'"
+      :aria-pressed="expanded(action)"
+      :aria-controls="controls(action)"
+      @click="activate(action, $event)"
+      @keydown.enter.prevent="activate(action, $event)"
+      @keydown.space.prevent="activate(action, $event)"
     >
-      {{ action.label }}
+      {{ i18n.global.t(`builder.panels.${action}`) }}
     </NButton>
+    </div>
   </nav>
 </template>

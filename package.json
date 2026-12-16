@@ -8,6 +8,12 @@
     "dev:api": "bash scripts/start-api.sh --mysql=docker",
     "dev:web": "npm run dev --prefix frontend",
     "stop": "bash scripts/stop.sh",
-    "test": "go test ./backend/... && npm --prefix frontend run test"
+    "test": "go test ./backend/... && npm --prefix frontend run test",
+    "test:management": "bash scripts/acceptance/run.sh management",
+    "test:business": "bash scripts/acceptance/run.sh business",
+    "test:components": "bash scripts/acceptance/run.sh components",
+    "test:publication": "bash scripts/acceptance/run.sh publication",
+    "test:acceptance": "bash scripts/acceptance/run.sh",
+    "build:sites": "node scripts/build-sites.mjs"
   }
 }

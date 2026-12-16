@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { markRaw, nextTick } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { NModal } from 'naive-ui'
@@ -18,6 +18,7 @@ import BuilderVersionDrawer from './BuilderVersionDrawer.vue'
 import SavePersonalTemplateDialog from './SavePersonalTemplateDialog.vue'
 import BuilderRecoveryDialog from './BuilderRecoveryDialog.vue'
 import { createBuilderFixture } from '../core/fixtures'
+import { BuilderApiError, type BuilderApiClient, type SitePublication } from '../api/types'
 
 function recovery(overrides: Partial<BuilderRecoveryPayload> = {}): BuilderRecoveryPayload {
   return {
@@ -242,6 +243,89 @@ function personalTemplateResult(name: string, slug: string, revision = 3) {
 }
 
 describe('BuilderVersionDrawer', () => {
+  function mountPublication(publicationClient: Pick<BuilderApiClient, 'getPublication' | 'publishVersion'>, readOnly = false) {
+    return mount(BuilderVersionDrawer, {
+      props: {
+        show: true, documentId: 'builder-fixture-v1', identity: 1, readOnly, publicationClient,
+        listVersions: vi.fn(async () => ({ versions: [version('version2'), version('version1')], requestId: '' })),
+        flush: vi.fn(), snapshot: () => ({ revision: 3, etag: 'builder-builder-fixture-v1-r3', status: 'saved' }),
+        createVersion: vi.fn(), restoreVersion: vi.fn(), reload: vi.fn(),
+      },
+      global: { stubs: { teleport: true } },
+    })
+  }
+
+  const live = (n: number) => ({ versionId: 'version' + n, versionNumber: n })
+
+  it('publishes and switches back to a saved version at the same public URL without touching the draft', async () => {
+    const publishVersion = vi.fn().mockResolvedValueOnce(live(2)).mockResolvedValueOnce(live(1))
+    const wrapper = mountPublication({ getPublication: vi.fn().mockResolvedValue(null), publishVersion })
+    await flushPromises()
+    expect(wrapper.text()).toContain('尚未发布')
+    expect(wrapper.find('[data-published-site]').exists()).toBe(false)
+    const latest = wrapper.get('[data-publish-version="version2"]')
+    await Promise.all([latest.trigger('click'), latest.trigger('click')])
+    await flushPromises()
+    expect(publishVersion).toHaveBeenCalledTimes(1)
+    expect(publishVersion).toHaveBeenCalledWith('builder-fixture-v1', { versionId: 'version2', expectedVersionId: '' })
+    const path = '/s/builder-fixture-v1'
+    expect(wrapper.get('[data-published-site]').attributes('href')).toBe(path)
+    await wrapper.get('[data-publish-version="version1"]').trigger('click')
+    await flushPromises()
+    expect(publishVersion).toHaveBeenLastCalledWith('builder-fixture-v1', { versionId: 'version1', expectedVersionId: 'version2' })
+    expect(wrapper.text()).toContain('线上版本 v1')
+    expect(wrapper.get('[data-published-site]').attributes('href')).toBe(path)
+    expect(wrapper.props('restoreVersion')).not.toHaveBeenCalled()
+    expect(wrapper.props('flush')).not.toHaveBeenCalled()
+  })
+
+  it('reloads the actual live version on a conflict before allowing another explicit publish', async () => {
+    const getPublication = vi.fn().mockResolvedValueOnce(live(2)).mockResolvedValueOnce(live(3))
+    const publishVersion = vi.fn().mockRejectedValueOnce(new BuilderApiError(409, 'publication_conflict', 'internal details', ''))
+      .mockResolvedValueOnce(live(1))
+    const wrapper = mountPublication({ getPublication, publishVersion })
+    await flushPromises()
+    await wrapper.get('[data-publish-version="version1"]').trigger('click')
+    await flushPromises()
+    expect(getPublication).toHaveBeenCalledTimes(2)
+    expect(publishVersion).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('线上版本 v3')
+    expect(wrapper.get('[role="alert"]').text()).toContain('线上版本已变更')
+    expect(wrapper.text()).not.toContain('internal details')
+    await wrapper.get('[data-publish-version="version1"]').trigger('click')
+    await flushPromises()
+    expect(publishVersion).toHaveBeenLastCalledWith('builder-fixture-v1', { versionId: 'version1', expectedVersionId: 'version3' })
+  })
+
+  it('blocks publishing until the live state is available and allows read-only visitors to open the site', async () => {
+    const getPublication = vi.fn().mockRejectedValueOnce(new Error('service down')).mockResolvedValueOnce(live(3))
+    const publishVersion = vi.fn()
+    const wrapper = mountPublication({ getPublication, publishVersion })
+    await flushPromises()
+    expect(wrapper.get('[data-publish-version="version1"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).not.toContain('尚未发布')
+    await wrapper.setProps({ readOnly: true })
+    await wrapper.get('[data-refresh-publication]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-published-site]').attributes('href')).toBe('/s/builder-fixture-v1')
+    await wrapper.get('[data-publish-version="version1"]').trigger('click')
+    expect(publishVersion).not.toHaveBeenCalled()
+  })
+
+  it('ignores a late publish when the drawer reopens for a different identity', async () => {
+    let resolve!: (publication: SitePublication) => void
+    const publishVersion = vi.fn(() => new Promise<SitePublication>(done => { resolve = done }))
+    const wrapper = mountPublication({ getPublication: vi.fn().mockResolvedValue(null), publishVersion })
+    await flushPromises()
+    await wrapper.get('[data-publish-version="version2"]').trigger('click')
+    await wrapper.setProps({ identity: 2 })
+    await flushPromises()
+    resolve(live(2))
+    await flushPromises()
+    expect(wrapper.find('[data-published-site]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('尚未发布')
+  })
+
   it('deduplicates paged versions and fails closed on a cursor cycle', async () => {
     const listVersions = vi.fn()
       .mockResolvedValueOnce({ versions: [version('version1')], nextCursor: 'page-2', requestId: '' })
@@ -258,7 +342,7 @@ describe('BuilderVersionDrawer', () => {
       },
       global: { stubs: { teleport: true } },
     })
-    await vi.waitFor(() => expect(wrapper.text()).toContain('version1'))
+    await vi.waitFor(() => expect(wrapper.find('[data-version-id="version1"]').exists()).toBe(true))
     await wrapper.findAll('button').find((button) => button.text().includes('加载更多'))!.trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('分页游标无效'))
     expect(wrapper.findAll('[data-version-id]')).toHaveLength(1)
@@ -300,8 +384,8 @@ describe('BuilderVersionDrawer', () => {
       },
       global: { stubs: { teleport: true } },
     })
-    await vi.waitFor(() => expect(wrapper.text()).toContain('version1'))
-    await wrapper.findAll('button').find((button) => button.text() === '恢复')!.trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[data-version-id="version1"]').exists()).toBe(true))
+    await wrapper.findAll('button').find((button) => button.text() === '恢复到草稿')!.trigger('click')
     expect(restoreVersion).not.toHaveBeenCalled()
     await wrapper.findAll('button').find((button) => button.text().includes('确认恢复'))!.trigger('click')
     await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1))
@@ -323,8 +407,8 @@ describe('BuilderVersionDrawer', () => {
       },
       global: { stubs: { teleport: true } },
     })
-    await vi.waitFor(() => expect(wrapper.text()).toContain('version1'))
-    await wrapper.findAll('button').find((button) => button.text() === '恢复')!.trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[data-version-id="version1"]').exists()).toBe(true))
+    await wrapper.findAll('button').find((button) => button.text() === '恢复到草稿')!.trigger('click')
     await wrapper.findAll('button').find((button) => button.text().includes('确认恢复'))!.trigger('click')
     await wrapper.setProps({ show: false })
     resolveRestore({} as never)

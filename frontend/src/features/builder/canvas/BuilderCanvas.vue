@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   computed,
+  inject,
   markRaw,
   nextTick,
   onBeforeUnmount,
@@ -8,15 +9,24 @@ import {
   onUpdated,
   reactive,
   ref,
+  toRaw,
   watch,
 } from 'vue'
 
-import type { BuilderNode, BuilderPage } from '../core/types'
+import type { BreakpointId, BuilderDocument, BuilderNode, BuilderPage } from '../core/types'
+import { businessQueryIDs } from '../core/businessRepeat'
+import { businessPreviewKey } from '../business/previewContext'
+import { expandProjectPage } from '../core/projectComponents'
+import { boundPage } from './boundPage'
 import { builderT } from '../builderI18n'
 import type { TemplatePackage } from '../packages/types'
 import BuilderNodeView from './BuilderNodeView.vue'
 
 const props = withDefaults(defineProps<{
+  documentId?: string
+  breakpoint?: BreakpointId
+  dataSources?: BuilderDocument['dataSources']
+  projectComponents?: BuilderDocument['projectComponents']
   page: BuilderPage
   templatePackage: TemplatePackage
   selectedNodeId: string | null
@@ -26,6 +36,7 @@ const props = withDefaults(defineProps<{
   visitorThemeSwitcher?: boolean
   navigationMode?: 'native' | 'host'
 }>(), {
+  breakpoint: 'desktop',
   scale: 1,
   interactive: true,
   themeId: '',
@@ -97,7 +108,27 @@ function createRenderPlan(root: BuilderNode): RenderPlan {
   return markRaw({ allowedNodeIds, truncatedSlots })
 }
 
-const renderPlan = computed(() => createRenderPlan(props.page.root))
+const preview = inject(businessPreviewKey, null)
+const queryIDs = computed(() => preview && props.documentId ? businessQueryIDs(props.page) : [])
+watch([queryIDs, () => props.documentId], ([ids]) => {
+  for (const id of ids) void preview?.load(id)
+}, { immediate: true })
+const queryStates = computed(() => queryIDs.value.map(id => ({ id, state: preview?.states.get(id) })))
+const projection = computed(() => {
+  if (!queryIDs.value.length) return { ...expandProjectPage(props.page, props.projectComponents), failed: false }
+  const rows = Object.fromEntries(queryStates.value.map(({id,state}) => [id, state?.status === 'ready' ? state.rows : []]))
+  const registry = toRaw(props.templatePackage.components)
+  try {
+    return { ...expandProjectPage(props.page, props.projectComponents, rows, registry), failed: false }
+  } catch {
+    const emptyRows = Object.fromEntries(queryIDs.value.map(id => [id, []]))
+    return { ...expandProjectPage(props.page, props.projectComponents, emptyRows, registry), failed: true }
+  }
+})
+const outputPage = computed(() => props.dataSources ? boundPage(projection.value.page, props.dataSources) : projection.value.page)
+const renderPlan = computed(() => ({
+  ...createRenderPlan(outputPage.value.root), owners: projection.value.owners, definitions: props.projectComponents,
+}))
 
 const viewport = ref<HTMLElement | null>(null)
 const output = ref<HTMLElement | null>(null)
@@ -181,7 +212,8 @@ function handleThemeKeydown(event: KeyboardEvent): void {
 function selectedElement(): HTMLElement | undefined {
   if (props.selectedNodeId === null || output.value === null) return undefined
   return [...output.value.querySelectorAll<HTMLElement>('[data-builder-node-id]')].find(
-    (element) => element.dataset.builderNodeId === props.selectedNodeId,
+    (element) => element.dataset.builderNodeId === props.selectedNodeId
+      || projection.value.owners.get(element.dataset.builderNodeId ?? '') === props.selectedNodeId,
   )
 }
 
@@ -283,13 +315,20 @@ onBeforeUnmount(() => {
           <option v-for="theme in themeOptions" :key="theme.id" :value="theme.id">{{ theme.name }}</option>
         </select>
       </label>
+      <div v-for="{ id, state } in queryStates" :key="id" class="builder-canvas__query-state">
+        <p v-if="state?.status === 'error'" role="alert">{{ builderT('builder.canvas.queryError', { id }) }}</p>
+        <p v-else-if="state?.status !== 'ready'" role="status">{{ builderT('builder.canvas.queryLoading', { id }) }}</p>
+        <p v-else-if="!state.rows.length" role="status">{{ builderT('builder.canvas.queryEmpty', { id }) }}</p>
+      </div>
+      <p v-if="projection.failed" role="alert" class="builder-canvas__query-state">{{ builderT('builder.canvas.mappingError') }}</p>
       <BuilderNodeView
-        :node="page.root"
+        :node="outputPage.root"
+        :breakpoint="breakpoint"
         :template-package="templatePackage"
         :render-plan="renderPlan"
         :interactive="interactive"
         :navigation-mode="navigationMode"
-        @select="emit('select', $event)"
+        @select="emit('select', projection.owners.get($event) ?? $event)"
         @navigate="emit('navigate', $event)"
       />
     </main>
@@ -326,6 +365,7 @@ onBeforeUnmount(() => {
 }
 
 .builder-canvas__output {
+  container: site-page / inline-size;
   position: relative;
   min-width: 20rem;
   min-height: 20rem;
@@ -363,6 +403,8 @@ onBeforeUnmount(() => {
   outline: 3px solid var(--personal-color-focus, #246bfd);
   outline-offset: 2px;
 }
+
+.builder-canvas__query-state { color: var(--builder-muted-text, #4c5667); font-size: .85rem; overflow-wrap: anywhere; }
 
 .builder-canvas__selection {
   position: absolute;

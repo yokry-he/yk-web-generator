@@ -575,6 +575,33 @@ describe('builder API client', () => {
     )
   })
 
+  it('reads the live version and publishes using the previously observed version as a precondition', async () => {
+    const publication = { versionId: 'bver_current', versionNumber: 2 }
+    const request = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ publication: null }))
+      .mockResolvedValueOnce(jsonResponse({ publication }))
+    const client = createBuilderApiClient({ request })
+    await expect(client.getPublication('bdoc_api')).resolves.toBeNull()
+    const payload = { versionId: publication.versionId, expectedVersionId: '' }
+    await expect(client.publishVersion('bdoc_api', payload)).resolves.toEqual(publication)
+    const path = '/api/builder/documents/bdoc_api/publication'
+    expect(request).toHaveBeenNthCalledWith(1, path, expect.objectContaining({ method: 'GET' }))
+    expect(request).toHaveBeenNthCalledWith(2, path, expect.objectContaining({ method: 'PUT', body: JSON.stringify(payload) }))
+  })
+
+  it('rejects omitted publication preconditions and mismatched or malformed results', async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ publication: { versionId: 'other', versionNumber: 1 } }))
+      .mockResolvedValueOnce(jsonResponse({ publication: { versionId: 'bad/id', versionNumber: 1 } }))
+    const client = createBuilderApiClient({ request })
+    await expect(client.publishVersion('bdoc_api', { versionId: 'bver_new' } as never))
+      .rejects.toMatchObject({ code: 'invalid_request_body' })
+    expect(request).not.toHaveBeenCalled()
+    await expect(client.publishVersion('bdoc_api', { versionId: 'bver_new', expectedVersionId: 'bver_old' }))
+      .rejects.toMatchObject({ code: 'invalid_success_response' })
+    await expect(client.getPublication('bdoc_api')).rejects.toMatchObject({ code: 'invalid_success_response' })
+  })
+
   it('restores a version with If-Match and returns the next ETag', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse(

@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, toRaw, watch } from 'vue'
 import { NButton, NSelect } from 'naive-ui'
 
 import BuilderComponentBrowser from '../canvas/BuilderComponentBrowser.vue'
+import BusinessDataPanel from '../business/BusinessDataPanel.vue'
+import ProjectComponentsPanel from '../project/ProjectComponentsPanel.vue'
 import { builderT } from '../builderI18n'
 import BuilderLayers from '../canvas/BuilderLayers.vue'
 import BuilderPagesPanel from '../canvas/BuilderPagesPanel.vue'
@@ -11,8 +13,9 @@ import {
   type BuilderLayerAction,
   type BuilderLayerActionPlan,
 } from '../canvas/layerActions'
-import { findBuilderNode, type PublicBuilderCommand } from '../core/commands'
-import type { BreakpointId, BuilderDocument, BuilderPage } from '../core/types'
+import { type PublicBuilderCommand } from '../core/commands'
+import type { BreakpointId, BuilderDocument, BuilderJsonValue, BuilderNode, BuilderPage } from '../core/types'
+import { capabilityFor } from '../session/capabilities'
 import type { TemplatePackage } from '../packages/types'
 
 export type BuilderResourceKind = 'pages' | 'components' | 'layers' | 'assets' | 'data' | 'themes' | 'history'
@@ -23,7 +26,7 @@ const props = withDefaults(defineProps<{
   selectedPageId: string
   selectedNodeId: string | null
   templatePackage: TemplatePackage
-  createPage: (sortOrder: number) => BuilderPage
+  createPage: (sortOrder: number, mode: 'blank' | 'copy') => BuilderPage
   breakpoint?: BreakpointId
   canUndo?: boolean
   canRedo?: boolean
@@ -33,36 +36,82 @@ const emit = defineEmits<{
   dispatch: [command: PublicBuilderCommand]
   'select-page': [pageId: string]
   'select-node': [nodeId: string]
+  inspect: [pageId: string, nodeId: string]
   unavailable: [message: string]
   undo: []
   redo: []
 }>()
 
-const selectedSlot = ref<string | null>(null)
+const chosenTarget = ref("")
 const page = computed(() => props.document.pages.find((candidate) => candidate.id === props.selectedPageId) ?? props.document.pages[0])
 const documentAssetIds = computed(() => new Set(props.document.assetIds))
 const dataSourceEntries = computed(() => Object.keys(props.document.dataSources).sort().map((id) => ({
   id,
   kind: Array.isArray(props.document.dataSources[id]) ? 'list' : typeof props.document.dataSources[id],
 })))
-const selectedNode = computed(() => props.selectedNodeId === null ? undefined : findBuilderNode(props.document, props.selectedNodeId))
-const slotOptions = computed(() => {
-  const node = selectedNode.value
-  if (node === undefined) return []
-  const descriptor = props.templatePackage.components.get(node.componentType, node.componentVersion)
-  if (descriptor === undefined) return []
-  return Object.entries(descriptor.slots)
-    .filter(([slot, rule]) => {
-      const count = node.children[slot]?.length
-      return count !== undefined && (rule.max === undefined || count < rule.max)
-    })
-    .map(([slot]) => ({ label: slot, value: slot }))
+type Usage = { pageId: string; nodeId: string; label: string }
+const references = computed(() => {
+  const assets = new Map<string, Usage[]>()
+  const sources = new Map<string, Usage[]>()
+  const knownPaths = new Set(props.templatePackage.catalog.assets.map(asset => asset.path))
+  function collectPaths(value: BuilderJsonValue, paths: Set<string>) {
+    if (typeof value === 'string') {
+      if (value.startsWith('/') && knownPaths.has(value)) paths.add(value)
+    } else if (value && typeof value === 'object') {
+      Object.values(value).forEach(child => collectPaths(child, paths))
+    }
+  }
+  function visit(node: BuilderNode, page: BuilderPage) {
+    const title = props.templatePackage.editorComponents.get(node.componentType)?.displayName ?? node.componentType
+    const usage = { pageId: page.id, nodeId: node.id, label: page.title + ' · ' + title }
+    const paths = new Set<string>()
+    collectPaths(node.props, paths)
+    for (const path of paths) assets.set(path, [...(assets.get(path) ?? []), usage])
+    for (const id of new Set(Object.values(node.bindings).map(binding => binding.sourceId))) {
+      sources.set(id, [...(sources.get(id) ?? []), usage])
+    }
+    Object.values(node.children).forEach(children => children.forEach(child => visit(child, page)))
+  }
+  props.document.pages.forEach(page => visit(page.root, page))
+  return {assets,sources}
 })
-
-watch([() => props.selectedNodeId, () => props.selectedPageId], () => { selectedSlot.value = null })
-watch(slotOptions, (options) => {
-  if (selectedSlot.value !== null && !options.some((option) => option.value === selectedSlot.value)) selectedSlot.value = null
-})
+// Find insertion targets from the actual page tree and the package's placement rules.
+const targets = computed(() => {
+  if (!page.value) return [];
+  const result: Array<{node: BuilderNode; slot: string; value: string; label: string; containsSelection: boolean; content: boolean}> = [];
+  function visit(node: BuilderNode): boolean {
+    let containsSelection = node.id === props.selectedNodeId;
+    for (const children of Object.values(node.children)) {
+      for (const child of children) if (visit(child)) containsSelection = true;
+    }
+    const descriptor = toRaw(props.templatePackage.components).get(node.componentType, node.componentVersion);
+    if (!descriptor || node.editor.locked) return containsSelection;
+    for (const [slot, rule] of Object.entries(descriptor.slots)) {
+      const items = node.children[slot];
+      if (!items || (rule.max !== undefined && items.length >= rule.max)) continue;
+      const compatible = [...props.templatePackage.editorComponents.values()].filter(item =>
+        rule.accepts.includes(item.type) && item.allowedParents.includes(node.componentType));
+      if (!compatible.length) continue;
+      const name = [...props.templatePackage.editorComponents.values()].find(item =>
+        item.type === node.componentType && item.version === node.componentVersion)?.displayName ?? node.componentType;
+      const label = slot === 'default' ? name : name + ' / ' + slot;
+      result.push({ node, slot, value: JSON.stringify([node.id, slot]), label,
+        containsSelection, content: compatible.some(item => item.category !== 'layout') });
+    }
+    return containsSelection;
+  }
+  visit(page.value.root);
+  return result;
+});
+const target = computed(() => targets.value.find(item => item.value === chosenTarget.value)
+  ?? targets.value.find(item => item.containsSelection)
+  ?? targets.value.find(item => item.content)
+  ?? targets.value[0]);
+const targetOptions = computed(() => targets.value.map((item, index) => ({
+  label: targets.value.some((other, i) => i !== index && other.label === item.label) ? item.label + ' · ' + (index + 1) : item.label,
+  value: item.value,
+})));
+watch([() => props.selectedNodeId, () => props.selectedPageId], () => { chosenTarget.value = ''; });
 
 function layerActionPlan(nodeId: string, action: BuilderLayerAction, allocateIds = false) {
   return planBuilderLayerAction(
@@ -99,28 +148,20 @@ function performLayerAction(nodeId: string, action: BuilderLayerAction): Builder
       @select="emit('select-page', $event)"
     />
     <template v-else-if="kind === 'components'">
-      <label class="builder-resource-panel__label" for="builder-insertion-slot">{{ builderT('builder.resource.slotLabel') }}</label>
-      <NSelect
-        id="builder-insertion-slot"
-        v-model:value="selectedSlot"
-        :options="slotOptions"
-        :disabled="slotOptions.length === 0"
-        :placeholder="builderT('builder.resource.slotPlaceholder')"
-        :aria-label="builderT('builder.resource.slotAria')"
+      <ProjectComponentsPanel
+        v-if="templatePackage.editorComponents.has('project.instance')"
+        :document="document" :template-package="templatePackage" :selected-node-id="selectedNodeId"
+        :can-author="capabilityFor(breakpoint).layout === true"
+        :target-parent-id="target?.node.id" :target-slot="target?.slot" :target-index="target?.node.children[target.slot]?.length"
+        @dispatch="emit('dispatch', $event)" @select-node="emit('select-node', $event)"
       />
-      <p v-if="selectedNode === undefined || slotOptions.length === 0" class="builder-resource-panel__empty" role="status">
-        {{ builderT('builder.resource.selectContainer') }}
-      </p>
-      <p v-else-if="selectedSlot === null" class="builder-resource-panel__empty" role="status">
-        {{ builderT('builder.resource.selectSlot') }}
-      </p>
-      <BuilderComponentBrowser
-        v-else
-        :document="document"
-        :template-package="templatePackage"
-        :parent-id="selectedNode!.id"
-        :slot="selectedSlot"
-        :index="selectedNode!.children[selectedSlot]!.length"
+      <label v-if="target" class="builder-resource-panel__label" for="builder-insertion-slot">{{ builderT('studio.insertInto') }}</label>
+      <NSelect v-if="target" id="builder-insertion-slot" :value="target.value" :options="targetOptions"
+        :aria-label="builderT('studio.insertInto')" @update:value="chosenTarget = $event" />
+      <p v-if="!target" class="builder-resource-panel__empty" role="status">{{ builderT('builder.resource.selectContainer') }}</p>
+      <BuilderComponentBrowser v-else
+        :document="document" :template-package="templatePackage"
+        :parent-id="target.node.id" :slot="target.slot" :index="target.node.children[target.slot].length"
         @dispatch="emit('dispatch', $event)"
       />
     </template>
@@ -128,20 +169,26 @@ function performLayerAction(nodeId: string, action: BuilderLayerAction): Builder
       <h2 class="builder-resource-panel__title">{{ builderT('builder.panels.assets') }}</h2>
       <ul v-if="templatePackage.catalog.assets.length > 0" class="builder-resource-panel__list">
         <li v-for="asset in templatePackage.catalog.assets" :key="asset.id" class="builder-resource-panel__item">
+          <img v-if="asset.path.startsWith('/personal-site/v1/assets/')" class="builder-resource-panel__thumbnail" :src="asset.path" alt="" loading="lazy" />
           <strong class="builder-resource-panel__item-name">{{ asset.id }}</strong>
-          <span class="builder-resource-panel__item-meta">{{ asset.path }}</span>
+          <button v-for="usage in references.assets.get(asset.path) ?? []" :key="usage.nodeId" type="button" class="builder-resource-panel__usage" @click="emit('inspect', usage.pageId, usage.nodeId)">{{ usage.label }}</button>
           <span class="builder-resource-panel__item-meta">{{ documentAssetIds.has(asset.id) ? builderT('builder.resource.assetReferenced') : builderT('builder.resource.packageAsset') }}</span>
         </li>
       </ul>
       <p v-else class="builder-resource-panel__empty" role="status">{{ builderT('builder.resource.noAssets') }}</p>
-      <p class="builder-resource-panel__empty" role="status">{{ builderT('builder.resource.uploadLater') }}</p>
+      <p class="builder-resource-panel__empty" role="status">{{ builderT('studio.mediaHelp') }}</p>
     </template>
     <template v-else-if="kind === 'data'">
       <h2 class="builder-resource-panel__title">{{ builderT('builder.panels.data') }}</h2>
+      <BusinessDataPanel v-if="page && templatePackage.editorComponents.has('project.instance')" :key="document.id"
+        :document="document" :page="page" :selected-node-id="selectedNodeId" :template-package="templatePackage"
+        :create-page="createPage" :can-create="capabilityFor(breakpoint).layout === true" @select-page="emit('select-page', $event)"
+        @dispatch="emit('dispatch', $event)" @select-node="emit('select-node', $event)" />
       <dl v-if="dataSourceEntries.length > 0" class="builder-resource-panel__list">
         <div v-for="source in dataSourceEntries" :key="source.id" class="builder-resource-panel__item">
           <dt class="builder-resource-panel__item-name">{{ source.id }}</dt>
           <dd class="builder-resource-panel__item-meta">{{ source.kind }}</dd>
+          <dd v-for="usage in references.sources.get(source.id) ?? []" :key="usage.nodeId"><button class="builder-resource-panel__usage" type="button" @click="emit('inspect',usage.pageId,usage.nodeId)">{{ usage.label }}</button></dd>
         </div>
       </dl>
       <p v-else class="builder-resource-panel__empty" role="status">{{ builderT('builder.resource.noData') }}</p>
@@ -190,4 +237,6 @@ function performLayerAction(nodeId: string, action: BuilderLayerAction): Builder
 .builder-resource-panel__theme[aria-pressed='true'] { border-color: var(--builder-selection, #246bfd); box-shadow: 0 0 0 2px color-mix(in srgb, var(--builder-selection, #246bfd) 22%, transparent); }
 .builder-resource-panel__theme:focus-visible { outline: 3px solid var(--builder-selection, #246bfd); outline-offset: 2px; }
 .builder-resource-panel__theme-name { font-weight: 650; overflow-wrap: anywhere; }
+.builder-resource-panel__thumbnail { width: 100%; height: 5.5rem; object-fit: cover; border-radius: .35rem; }
+.builder-resource-panel__usage { padding: .25rem 0; border: 0; background: transparent; color: var(--builder-selection); text-align: left; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 </style>

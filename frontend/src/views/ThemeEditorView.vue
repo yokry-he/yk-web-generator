@@ -134,7 +134,7 @@ async function handleClone() {
 }
 
 function handleBack() {
-  void router.push("/themes");
+  void router.push({ name: "themes", query: { type: "source" } });
 }
 
 function contrastClass(check: ContrastCheck): string {

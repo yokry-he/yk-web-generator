@@ -128,7 +128,8 @@ function apiClient(initial = envelope()): BuilderApiClient {
     getDocument: vi.fn(async () => initial),
     applyCommands: vi.fn(async () => initial),
     listTemplates: vi.fn(), cloneTemplate: vi.fn(), createVersion: vi.fn(),
-    listVersions: vi.fn(), restoreVersion: vi.fn(),
+    getVersion: vi.fn(), listVersions: vi.fn(), restoreVersion: vi.fn(),
+    getPublication: vi.fn(), publishVersion: vi.fn(),
   } as unknown as BuilderApiClient
 }
 
@@ -196,7 +197,7 @@ describe('responsive builder workspace', () => {
   })
 
   it.each([
-    [1440, 'desktop', true, false, true],
+    [1440, 'desktop', false, false, true],
     [900, 'tablet', false, true, true],
     [390, 'mobile', false, true, false],
   ] as const)('uses capability layout at %dpx', async (width, mode, permanentInspector, compactNav, dnd) => {
@@ -347,7 +348,7 @@ describe('responsive builder workspace', () => {
     const desktop = mountView({ runtime: runtime(apiClient()) })
     await flushPromises()
     expect(desktop.findAll('button.builder-tool-rail__button').map((button) => button.text())).toEqual([
-      '页面', '组件', '图层', '资产', '数据', '主题', '历史', '属性',
+      '页面', '组件', '图层', '属性', '主题', '资产', '数据', '历史',
     ])
     const pages = desktop.get('button[aria-controls="builder-resource-panel"]')
     await pages.trigger('click')
@@ -387,8 +388,8 @@ describe('responsive builder workspace', () => {
     const templatePackage = () => {
       const value = createTestTemplatePackage()
       value.catalog.assets = [
-        { id: 'used-asset', path: '/package/used.svg', kind: 'image' },
-        { id: 'available-asset', path: '/package/available.svg', kind: 'image' },
+        { id: 'used-asset', path: '/personal-site/v1/assets/used.svg', kind: 'image' },
+        { id: 'available-asset', path: '/personal-site/v1/assets/available.svg', kind: 'image' },
       ]
       return value
     }
@@ -398,11 +399,15 @@ describe('responsive builder workspace', () => {
     await flushPromises()
     await wrapper.findAll('button.builder-tool-rail__button').find((button) => button.text() === '资产')!.trigger('click')
     const panel = wrapper.findComponent(BuilderResourcePanel)
-    expect(panel.text()).toContain('used-asset')
-    expect(panel.text()).toContain('available-asset')
-    expect(panel.text()).toContain('当前文档已引用')
-    expect(panel.text()).toContain('可信包资源')
-    expect(panel.text()).toContain('用户上传将在后续资产里程碑提供')
+    const assets = panel.findAll('li').map((asset) => ({
+      id: asset.get('strong').text(),
+      thumbnail: asset.get('img').attributes('src'),
+      status: asset.get('span').text(),
+    }))
+    expect(assets).toEqual([
+      { id: 'used-asset', thumbnail: '/personal-site/v1/assets/used.svg', status: '当前文档已引用' },
+      { id: 'available-asset', thumbnail: '/personal-site/v1/assets/available.svg', status: '可信包资源' },
+    ])
   })
 
   it('applies a rail theme to the authoritative document and canvas immediately', async () => {
@@ -600,6 +605,8 @@ describe('responsive builder workspace', () => {
   it('rejects desktop direct commands that forge undeclared inspector targets', async () => {
     const wrapper = mountView({ width: 1440, runtime: runtime(apiClient()) })
     await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '属性')!.trigger('click')
+
     wrapper.findComponent(BuilderInspector).vm.$emit('dispatch', {
       type: 'UpdateResponsiveValue', nodeId: 'hero-main', property: 'forged-layout',
       breakpoint: 'desktop', value: 48,
@@ -707,6 +714,8 @@ describe('responsive builder workspace', () => {
     section.children.default.push(targetContainer)
     const wrapper = mountView({ width: 1440, runtime: runtime(apiClient(initial)) })
     await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '属性')!.trigger('click')
+
 
     wrapper.findComponent(BuilderInspector).vm.$emit('dispatch', {
       type: 'MoveNode', nodeId: 'hero-main', parentId: targetContainer.id,
@@ -754,13 +763,29 @@ describe('responsive builder workspace', () => {
     expect(wrapper.findComponent(BuilderCanvas).props('navigationMode')).toBe('host')
   })
 
+  it('creates and selects a blank page with an empty insertion container', async () => {
+    const selectedRuntime = runtime(apiClient(envelope()))
+    const wrapper = mountView({ runtime: selectedRuntime })
+    await flushPromises()
+    await wrapper.get('[data-add-blank-page]').trigger('click')
+    const panel = wrapper.findComponent(BuilderResourcePanel)
+    const updated = panel.props('document')
+    expect(updated.pages).toHaveLength(2)
+    const blank = updated.pages[1]!
+    expect(panel.props('selectedPageId')).toBe(blank.id)
+    const container = blank.root.children.default[0]!.children.default[0]!
+    expect(container.componentType).toBe('layout.container')
+    expect(container.children.default).toEqual([])
+    expect(validateBuilderDocument(updated, selectedRuntime.packageProvider.require('test-package', '1.0.0').components)).toEqual([])
+  })
+
   it('adds a valid cloned page with fresh iterative IDs and no source mutation', async () => {
     const initial = envelope()
     const sourceSnapshot = JSON.stringify(initial.document.pages[0])
     const selectedRuntime = runtime(apiClient(initial))
     const wrapper = mountView({ runtime: selectedRuntime })
     await flushPromises()
-    await wrapper.findComponent(BuilderPagesPanel).findAll('button').find((button) => button.text() === '添加页面')!.trigger('click')
+    await wrapper.findComponent(BuilderPagesPanel).findAll('button').find((button) => button.text() === '复制当前页')!.trigger('click')
     await nextTick()
     const updated = wrapper.findComponent(BuilderResourcePanel).props('document')
     expect(updated.pages).toHaveLength(2)
@@ -831,7 +856,7 @@ describe('responsive builder workspace', () => {
     const randomUuid = vi.spyOn(globalThis.crypto, 'randomUUID')
     randomUuid.mockClear()
 
-    await wrapper.findComponent(BuilderPagesPanel).findAll('button').find((button) => button.text() === '添加页面')!.trigger('click')
+    await wrapper.findComponent(BuilderPagesPanel).findAll('button').find((button) => button.text() === '复制当前页')!.trigger('click')
     await nextTick()
 
     expect(randomUuid).not.toHaveBeenCalled()
@@ -1000,6 +1025,29 @@ describe('responsive builder workspace', () => {
     await nextTick()
     await flushPromises()
     expect(api.createVersion).toHaveBeenCalledWith('bdoc_view_test', { baseRevision: 0 }, 'builder-bdoc_view_test-r0')
+  })
+
+  it('opens the public address for a reader while keeping publication actions disabled', async () => {
+    const initial = envelope()
+    initial.document.templatePackageId = 'personal-site'
+    initial.document.templatePackageVersion = '1.0.0'
+    const api = apiClient(initial)
+    vi.mocked(api.getPublication).mockResolvedValue({ versionId: 'live', versionNumber: 1 })
+    vi.mocked(api.listVersions).mockResolvedValue({ versions: [], requestId: '' })
+    const selectedRuntime = runtime(api)
+    selectedRuntime.packageProvider = new TemplatePackageProvider([
+      () => ({ ...createTestTemplatePackage(), id: 'personal-site', version: '1.0.0' }),
+    ])
+    const context = workspace()
+    context.platformSession.value.permissions = [{ code: 'builder.read' }]
+    const wrapper = mountView({ runtime: selectedRuntime, workspace: context })
+    await flushPromises()
+    await wrapper.get('[data-open-versions]').trigger('click')
+    await flushPromises()
+    expect(api.getPublication).toHaveBeenCalledWith(initial.document.id)
+    expect(document.querySelector('[data-published-site]')?.getAttribute('href')).toBe('/s/' + initial.document.id)
+    expect(wrapper.getComponent(BuilderVersionDrawer).props('readOnly')).toBe(true)
+    expect(api.publishVersion).not.toHaveBeenCalled()
   })
 
   it('maps a post-load version permission error to a sanitized reloadable state', async () => {
@@ -1288,7 +1336,7 @@ describe('responsive builder workspace', () => {
 })
 
 describe('BuilderTopbar', () => {
-  it('emits all available actions, bounds zoom and explains disabled generation', async () => {
+  it('emits all available actions, bounds zoom and opens version exports', async () => {
     const wrapper = mount(BuilderTopbar, { props: {
       pageTitle: '首页', saveStatus: 'error', canUndo: true, canRedo: true,
       breakpoint: 'desktop', zoom: 100, previewing: false,
@@ -1297,15 +1345,12 @@ describe('BuilderTopbar', () => {
     await wrapper.get('button[aria-label="重做"]').trigger('click')
     expect(wrapper.emitted('undo')).toHaveLength(1)
     expect(wrapper.emitted('redo')).toHaveLength(1)
-    const generation = wrapper.get('button[aria-describedby="builder-generation-help"]')
-    expect(generation.attributes('disabled')).toBeDefined()
-    expect(generation.attributes('title')).toBe('暂不可用')
     expect(wrapper.text()).toContain('保存失败')
     expect(wrapper.get('#builder-preview-breakpoint').attributes('aria-label')).toBe('预览断点')
     expect(wrapper.get('#builder-canvas-zoom').attributes('aria-label')).toBe('画布缩放百分比')
-    await wrapper.get('button[aria-label="返回模板库"]').trigger('click')
+    await wrapper.get('button[aria-label="我的项目"]').trigger('click')
     await wrapper.get('button[aria-pressed="false"]').trigger('click')
-    await wrapper.findAll('button').find((button) => button.text() === '版本')!.trigger('click')
+    await wrapper.get('[data-open-versions]').trigger('click')
     await wrapper.findAll('button').find((button) => button.text() === '保存为模板')!.trigger('click')
     await wrapper.findAll('button').find((button) => button.text() === '重试')!.trigger('click')
     wrapper.findComponent(NSelect).vm.$emit('update:value', 'tablet')

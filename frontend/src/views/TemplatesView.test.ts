@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive, ref } from 'vue'
@@ -10,6 +11,15 @@ import { createBuilderFixture } from '../features/builder/core/fixtures'
 import { authSession } from '../features/auth/session'
 import { workspaceContextKey, type WorkspaceContext } from '../features/workspace/workspaceContext'
 import TemplatesView from './TemplatesView.vue'
+import zh from '../i18n/locales/zh-CN.json'
+import type { TemplateFamily, TemplateOption } from '../types'
+
+// Node 无法从 Popper 的 CommonJS 入口读取 placements 命名导出，测试使用相同版本的真实 CommonJS 组件。
+vi.mock('element-plus', () => {
+  const { ElSelect, ElOption } = createRequire(import.meta.url)('element-plus')
+  return { ElSelect, ElOption }
+})
+vi.mock('element-plus/es/components/select/style/css', () => ({}))
 
 function workspace(options: {
   sessionVersion?: string
@@ -18,9 +28,11 @@ function workspace(options: {
   builderTab?: string
 } = {}) {
   const permissions = options.permissions ?? ['builder.read', 'builder.edit']
+  type SourceFixture = Pick<TemplateOption, 'id' | 'label' | 'familyId' | 'compatibility'> & Partial<TemplateOption>
   return {
     applyTemplate: vi.fn(),
-    catalog: ref({ templates: [] }),
+    catalog: ref<{ templates: SourceFixture[] } | null>({ templates: [] }),
+    ensureCatalogLoaded: vi.fn(async () => {}),
     familyLabel: vi.fn((value: string) => value),
     form: reactive({ template: '' }),
     lc: vi.fn((_key: string, fallback: string) => fallback),
@@ -28,8 +40,10 @@ function workspace(options: {
     macroLabel: vi.fn((value: string) => value),
     riskLabel: vi.fn((value: string) => value),
     statusLabel: vi.fn((value: string) => value),
-    t: vi.fn((value: string) => value),
-    templateFamilies: ref([]),
+    t: vi.fn((value: string) => value.startsWith('studio.templateBrowse.')
+      ? (zh as Record<string, string>)[value] ?? value
+      : value),
+    templateFamilies: ref<Pick<TemplateFamily, 'id' | 'category' | 'examples'>[]>([]),
     platformSession: ref(options.actorId === '' ? null : {
       user: { id: options.actorId ?? 'actor-1', displayName: 'Actor', status: 'active' as const },
       role: { id: 'role-1', name: 'basic-creator' },
@@ -89,12 +103,12 @@ function cloneBody() {
   }
 }
 
-function mountView(context = workspace()) {
+function mountView(context = workspace(), realPopup = false) {
   return mount(TemplatesView, {
     attachTo: document.body,
     global: {
       provide: { [workspaceContextKey as symbol]: context as unknown as WorkspaceContext },
-      stubs: { teleport: true, NDataTable: true, 'n-data-table': true },
+      stubs: { teleport: !realPopup, transition: !realPopup, NDataTable: true, 'n-data-table': true },
     },
   })
 }
@@ -124,7 +138,138 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+it('模板族可以用键盘搜索、取消、确认和恢复全部模板', async () => {
+  const context = workspace({ actorId: '' })
+  Object.assign(context.route.query, { type: 'source' })
+  context.templateFamilies.value = [
+    { id: 'site', category: '企业官网', examples: [] },
+    { id: 'shop', category: '在线商城', examples: [] },
+  ]
+  context.catalog.value = { templates: [
+    { id: 'a', label: '品牌站', familyId: 'site', compatibility: [] },
+    { id: 'b', label: '精品店', familyId: 'shop', compatibility: [] },
+  ] }
+  const wrapper = mountView(context, true)
+  try {
+    const combo = wrapper.get<HTMLInputElement>('input[role="combobox"]')
+    const titles = () => wrapper.findAll('.studio-source-cards h3').map(card => card.text())
+    const key = async (name: string) => {
+      await combo.trigger('keydown', { key: name, code: name })
+      await flushPromises()
+    }
+    const listbox = () => document.getElementById(combo.attributes('aria-controls')!)!
+    const active = () => document.getElementById(combo.attributes('aria-activedescendant')!)!
+    expect(combo.attributes('aria-label')).toBe('templateFamily')
+    expect(combo.attributes('aria-expanded')).toBe('false')
+    combo.element.focus()
+    await key('ArrowDown')
+    expect(combo.attributes('aria-expanded')).toBe('true')
+    expect(listbox().getAttribute('role')).toBe('listbox')
+    await combo.setValue('商城')
+    await key('ArrowDown')
+    expect(active().textContent).toBe('在线商城')
+    expect(active().getAttribute('role')).toBe('option')
+    expect(listbox().contains(active())).toBe(true)
+    await key('Escape')
+    expect(combo.element.value).toBe('')
+    await key('Escape')
+    expect(combo.attributes('aria-expanded')).toBe('false')
+    expect(titles()).toEqual(['品牌站', '精品店'])
+
+    await key('ArrowDown')
+    await combo.setValue('商城')
+    await key('ArrowDown')
+    await key('Enter')
+    expect(titles()).toEqual(['精品店'])
+    expect(combo.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(combo.element)
+    await key('ArrowDown')
+    expect(listbox().querySelector('[aria-selected="true"]')?.textContent).toBe('在线商城')
+    await combo.setValue('studio.allFamilies')
+    await key('ArrowDown')
+    await key('Enter')
+    expect(titles()).toEqual(['品牌站', '精品店'])
+    expect(context.route.query).toEqual({ type: 'source' })
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 describe('TemplatesView Builder catalog', () => {
+  const official = summary({
+    id: 'official-template-01-technical-vanguard', name: 'Technical Vanguard',
+    slug: 'technical-vanguard', description: 'A systems-led portfolio for technical leaders.',
+  })
+
+  it('从封面预览后选用，取消命名返回同一张封面，全程不创建项目', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ templates: [official] }))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView()
+    await flushPromises()
+    const cover = wrapper.get<HTMLButtonElement>('.studio-template-cover button')
+    expect(cover.attributes('aria-label')).toContain(official.name)
+    cover.element.focus()
+    await cover.trigger('click')
+    await wrapper.get('.studio-preview-modal .template-browse-select').trigger('click')
+    expect(wrapper.get('.start-template-dialog').text()).toContain(official.name)
+    await wrapper.get('.start-template-dialog .n-card-header__close').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(cover.element)
+    expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true)
+  })
+
+  it('只读用户可看真实预览，目录和弹窗均解释为何不能选用', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ templates: [official] })))
+    const context = workspace({ permissions: ['builder.read'] })
+    const wrapper = mountView(context)
+    await flushPromises()
+    expect(wrapper.get('.builder-template-catalog__permission').text()).toContain('只读')
+    await wrapper.get('.studio-template-cover button').trigger('click')
+    const modal = wrapper.get('.studio-preview-modal')
+    expect(modal.text()).toContain('只读')
+    expect(modal.get('.template-browse-select').attributes('disabled')).toBeDefined()
+    context.platformSession.value = null
+    await flushPromises()
+    expect(wrapper.find('.studio-preview-modal').exists()).toBe(false)
+  })
+
+  it('源码卡把示例和选用分开，已选模板仍可进入生成器', async () => {
+    const context = workspace({ actorId: '' })
+    Object.assign(context.route.query, { type: 'source' })
+    context.form.template = 'a'
+    context.catalog.value = { templates: [
+      { id: 'a', label: '品牌站', familyId: 'site', compatibility: [], sourceDir: 'site',
+        example: { previewUrl: '/examples/site/', path: 'site', openLabel: '示例' } },
+      { id: 'b', label: '基础站', familyId: 'site', compatibility: [] },
+    ] }
+    const wrapper = mountView(context, true)
+    const [full, starter] = wrapper.findAll('.studio-source-cards')
+    expect(full!.get('a[target="_blank"]').attributes('href')).toContain('/examples/site/')
+    expect(starter!.find('a').exists()).toBe(false)
+    expect(full!.text()).toContain('已选用')
+    const configure = full!.get('button.template-browse-select')
+    expect(configure.text()).toBe('进入生成器')
+    await configure.trigger('click')
+    expect(context.applyTemplate).toHaveBeenCalledWith('a')
+    wrapper.unmount()
+  })
+
+  it('区分源码目录加载失败和空结果，重试不泄露底层错误', async () => {
+    const context = workspace({ actorId: '' })
+    Object.assign(context.route.query, { type: 'source' })
+    context.catalog.value = null
+    context.ensureCatalogLoaded.mockRejectedValueOnce(new Error('internal path'))
+      .mockImplementationOnce(async () => { context.catalog.value = { templates: [] } })
+    const wrapper = mountView(context, true)
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('源码模板暂时无法加载')
+    expect(wrapper.text()).not.toContain('internal path')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(context.ensureCatalogLoaded).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('studio.noTemplates')
+    wrapper.unmount()
+  })
   it('enriches a canonical official template with its complete trusted package metadata', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
       templates: [summary({
@@ -195,7 +340,7 @@ describe('TemplatesView Builder catalog', () => {
     )
     expect(wrapper.findAll('[data-builder-template-id]')).toHaveLength(2)
     expect(wrapper.get('[data-builder-template-id="btpl_unversioned"] button').attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).toContain('请求编号：req_official')
+    expect(wrapper.text()).not.toContain('请求编号：req_official')
   })
 
   it('loads a second page, appends new templates, and deduplicates IDs', async () => {
@@ -514,7 +659,7 @@ describe('TemplatesView Builder catalog', () => {
     vi.stubGlobal('fetch', fetchMock)
     const wrapper = mountView(context)
     await flushPromises()
-    await button(wrapper, '开始使用').trigger('click')
+    await button(wrapper, '选用模板').trigger('click')
     await wrapper.get('.start-template-dialog input').setValue('导航失败项目')
     await button(wrapper, '创建并编辑').trigger('click')
     await flushPromises()
@@ -561,7 +706,7 @@ describe('TemplatesView Builder catalog', () => {
     vi.stubGlobal('fetch', fetchMock)
     const wrapper = mountView(context)
     await flushPromises()
-    await button(wrapper, '开始使用').trigger('click')
+    await button(wrapper, '选用模板').trigger('click')
     await wrapper.get('.start-template-dialog input').setValue('我的站点')
     await button(wrapper, '创建并编辑').trigger('click')
     await flushPromises()
@@ -589,7 +734,7 @@ describe('TemplatesView Builder catalog', () => {
     vi.stubGlobal('fetch', fetchMock)
     const wrapper = mountView(context)
     await flushPromises()
-    await button(wrapper, '开始使用').trigger('click')
+    await button(wrapper, '选用模板').trigger('click')
     await wrapper.get('.start-template-dialog input').setValue('项目中心站点')
     await button(wrapper, '直接使用').trigger('click')
     await flushPromises()
@@ -613,7 +758,7 @@ describe('TemplatesView Builder catalog', () => {
     vi.stubGlobal('fetch', fetchMock)
     const wrapper = mountView(context)
     await flushPromises()
-    await button(wrapper, '开始使用').trigger('click')
+    await button(wrapper, '选用模板').trigger('click')
     await wrapper.get('.start-template-dialog input').setValue('令牌刷新项目')
     await button(wrapper, '创建并编辑').trigger('click')
     await flushPromises()
@@ -650,13 +795,13 @@ describe('TemplatesView Builder catalog', () => {
     vi.stubGlobal('fetch', fetchMock)
     const wrapper = mountView(context)
     await flushPromises()
-    await button(wrapper, '开始使用').trigger('click')
+    await button(wrapper, '选用模板').trigger('click')
     await wrapper.get('.start-template-dialog input').setValue('重开项目')
     await button(wrapper, '创建并编辑').trigger('click')
     await wrapper.get('.n-card-header__close').trigger('click')
     await flushPromises()
 
-    await button(wrapper, '开始使用').trigger('click')
+    await button(wrapper, '选用模板').trigger('click')
     expect(button(wrapper, '创建并编辑').attributes('disabled')).toBeDefined()
     const cloneRequests = fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')
     expect(cloneRequests).toHaveLength(1)
@@ -672,7 +817,7 @@ describe('TemplatesView Builder catalog', () => {
     vi.stubGlobal('fetch', fetchMock)
     const wrapper = mountView(context)
     await flushPromises()
-    await button(wrapper, '开始使用').trigger('click')
+    await button(wrapper, '选用模板').trigger('click')
     await wrapper.get('.start-template-dialog input').setValue('旧会话项目')
     await button(wrapper, '创建并编辑').trigger('click')
     await wrapper.get('.n-card-header__close').trigger('click')
@@ -707,9 +852,9 @@ describe('TemplatesView Builder catalog', () => {
     await flushPromises()
     const card = wrapper.get('[data-builder-template-id="btpl_official"]')
     expect(card.find('.builder-template-card__copy').exists()).toBe(true)
-    expect(card.get('button').text()).toContain('开始使用')
+    expect(card.get('button').text()).toContain('选用模板')
     const source = readFileSync(resolve(process.cwd(), 'src/views/TemplatesView.vue'), 'utf8')
-    expect(source).toMatch(/@media \(max-width: 560px\)[\s\S]*\.builder-template-card[\s\S]*flex-direction: column/)
+    expect(source).toMatch(/@media \(max-width: 560px\)[\s\S]*\.template-browse-select[\s\S]*min-height: 44px/)
     expect(source).not.toMatch(/\.builder-template-catalog\s+(?:div|span|button|\*)/)
   })
 
@@ -726,7 +871,7 @@ describe('TemplatesView Builder catalog', () => {
       expect(wrapper.text()).toContain('登录')
     } else {
       expect(fetchMock).toHaveBeenCalledTimes(1)
-      expect(button(wrapper, '开始使用').attributes('disabled')).toBeDefined()
+      expect(button(wrapper, '选用模板').attributes('disabled')).toBeDefined()
     }
   })
 })

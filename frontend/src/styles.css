@@ -755,68 +755,6 @@ a:focus-visible {
   padding: 0;
 }
 
-.app-shell.is-sidebar-collapsed .nav-item::after {
-  content: attr(data-label);
-  position: absolute;
-  left: calc(100% + 14px);
-  top: 50%;
-  z-index: 12;
-  width: max-content;
-  max-width: 220px;
-  border: 1px solid var(--line-soft);
-  border-radius: var(--radius);
-  background:
-    linear-gradient(135deg, color-mix(in srgb, var(--surface) 90%, var(--fresh-mint) 10%), color-mix(in srgb, var(--surface) 92%, var(--fresh-sky) 8%)),
-    var(--surface);
-  box-shadow: var(--shadow-panel);
-  color: var(--ink);
-  opacity: 0;
-  padding: 9px 12px;
-  pointer-events: none;
-  transform: translate(-4px, -50%);
-  transition:
-    opacity 140ms ease,
-    transform 140ms ease;
-  white-space: nowrap;
-  font-size: 0.86rem;
-  font-weight: 850;
-}
-
-.app-shell.is-sidebar-collapsed .nav-item::before {
-  content: "";
-  position: absolute;
-  left: calc(100% + 7px);
-  top: 50%;
-  z-index: 13;
-  width: 10px;
-  height: 10px;
-  border-left: 1px solid var(--line-soft);
-  border-bottom: 1px solid var(--line-soft);
-  background: color-mix(in srgb, var(--surface) 92%, var(--fresh-mint) 8%);
-  opacity: 0;
-  pointer-events: none;
-  transform: translate(-4px, -50%) rotate(45deg);
-  transition:
-    opacity 140ms ease,
-    transform 140ms ease;
-}
-
-.app-shell.is-sidebar-collapsed .nav-item:hover::after,
-.app-shell.is-sidebar-collapsed .nav-item:focus-visible::after,
-.app-shell.is-sidebar-collapsed .nav-item:hover::before,
-.app-shell.is-sidebar-collapsed .nav-item:focus-visible::before {
-  opacity: 1;
-}
-
-.app-shell.is-sidebar-collapsed .nav-item:hover::after,
-.app-shell.is-sidebar-collapsed .nav-item:focus-visible::after {
-  transform: translate(0, -50%);
-}
-
-.app-shell.is-sidebar-collapsed .nav-item:hover::before,
-.app-shell.is-sidebar-collapsed .nav-item:focus-visible::before {
-  transform: translate(0, -50%) rotate(45deg);
-}
 
 .nav-item.active .nav-icon {
   background:

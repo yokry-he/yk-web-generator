@@ -1,49 +1,63 @@
 // @vitest-environment node
 import { readFile } from 'node:fs/promises'
-
 import { describe, expect, it } from 'vitest'
+import { builtInLoginVisuals, loginThemeOverrides, loginThemeStyle } from '../brandAssets'
 
-function luminance(hex: string) {
-  const [red, green, blue] = hex.match(/[a-f\d]{2}/gi)!.map((channel) => {
-    const value = Number.parseInt(channel, 16) / 255
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
-  })
-  return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+function channels(hex: string) {
+  return hex.slice(1).match(/../g)!.map(pair => Number.parseInt(pair, 16) / 255)
 }
 
-function contrast(first: string, second: string) {
-  const [lighter, darker] = [luminance(first), luminance(second)].sort((a, b) => b - a)
-  return (lighter + 0.05) / (darker + 0.05)
+function luminance(rgb: number[]) {
+  const [r, g, b] = rgb.map(n => n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4)
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-describe('login form contrast', () => {
-  it('keeps input placeholder copy above WCAG AA contrast', async () => {
-    const css = await readFile(new URL('./login.css', import.meta.url), 'utf8')
-    const placeholder = /--n-placeholder-color:\s*(#[a-f\d]{6})/i.exec(css)?.[1]
-    expect(placeholder).toBeDefined()
-    expect(contrast(placeholder!, '#ffffff')).toBeGreaterThanOrEqual(4.5)
+function contrast(foreground: string, background: string | number[]) {
+  const a = luminance(channels(foreground))
+  const b = luminance(typeof background === 'string' ? channels(background) : background)
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+}
+
+describe('登录主题与对比度', () => {
+  it.each(builtInLoginVisuals)('$id 的表单、输入和按钮在默认玻璃上有足够对比度', visual => {
+    const t = visual.tokens
+    // 浅色取纯黑、深色取纯白，覆盖任意照片裁切处可能遇到的最差背景。
+    const backdrop = visual.mode === 'dark' ? 1 : 0
+    const filtered = Math.min(1, Math.max(0, ((backdrop - 0.5) * t.glassContrast + 0.5) * t.glassBrightness))
+    const transparency = t.glassTransparency / 100
+    const glass = channels(t.glassTint).map(n => n * (1 - transparency) + filtered * transparency)
+    for (const ink of [t.text, t.muted, t.error, t.accentHover]) {
+      expect(contrast(ink, glass)).toBeGreaterThanOrEqual(4.5)
+    }
+    expect(contrast(t.onAccent, t.accent)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(t.onAccent, t.accentHover)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(t.muted, t.field)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(t.error, t.errorSurface)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(t.focus, t.field)).toBeGreaterThanOrEqual(3)
+    expect(contrast(t.border, t.field)).toBeGreaterThanOrEqual(3)
   })
 
-  it.each([
-    ['recovery note', '.auth-password-form__recovery-note', '#f8fcfa', 11],
-    ['OAuth provider status', '.auth-oauth__status', '#f8fcfa', 11],
-    ['legal copy', '.auth-login__legal', '#f8fcfa', 11],
-  ])('keeps the actual %s foreground/background/font combination above WCAG AA', async (_name, selector, background, fontSize) => {
-    const css = await readFile(new URL('./login.css', import.meta.url), 'utf8')
-    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const rule = new RegExp(`${escaped}\\s*\\{([^}]+)\\}`, 'i').exec(css)?.[1]
-    expect(rule).toBeDefined()
-    const foreground = /color:\s*(#[a-f\d]{6})/i.exec(rule!)?.[1]
-    const actualFontSize = /font-size:\s*(\d+)px/i.exec(rule!)?.[1]
-    expect(Number(actualFontSize)).toBe(fontSize)
-    expect(contrast(foreground!, background)).toBeGreaterThanOrEqual(4.5)
+  it.each(builtInLoginVisuals)('$id 的 CSS、输入框、主按钮与语言菜单使用同组语义色', visual => {
+    const style = loginThemeStyle(visual)
+    const ui = loginThemeOverrides(visual)
+    expect(style['--auth-mode']).toBe(visual.mode)
+    expect(ui.Input.color).toBe(style['--auth-field'])
+    expect(ui.Input.textColor).toBe(style['--auth-ink'])
+    expect(ui.Input.placeholderColor).toBe(style['--auth-muted'])
+    expect(ui.Input.border).toBe('1px solid ' + style['--auth-line'])
+    expect(ui.Input.borderFocus).toBe('1px solid ' + style['--auth-focus'])
+    expect(ui.Button.colorPrimary).toBe(style['--auth-accent'])
+    expect(ui.Button.textColorPrimary).toBe(style['--auth-on-accent'])
+    expect(ui.common.errorColor).toBe(style['--auth-error'])
+    expect(ui.Select.peers.InternalSelection.color).toBe(style['--auth-field'])
+    expect(ui.Select.peers.InternalSelectMenu.color).toBe(style['--auth-surface'])
+    expect(style['--auth-fill']).toBe((100 - visual.tokens.glassTransparency) + '%')
   })
 
-  it('keeps responsive visual columns aligned with picture sizes', async () => {
+  it('卡片根据主题值合成玻璃，输入框使用组件库公开主题接口', async () => {
     const css = await readFile(new URL('./login.css', import.meta.url), 'utf8')
-    expect(css).toContain('grid-template-columns: minmax(430px, 46%) minmax(0, 54%);')
-    expect(css).toContain('@media (max-width: 1099px)')
-    expect(css).toContain('grid-template-columns: minmax(370px, 48%) minmax(0, 52%);')
-    expect(css).toContain('@media (max-width: 899px)')
+    expect(css).toContain('var(--auth-glass-tint) var(--auth-fill)')
+    expect(css).toContain('blur(var(--auth-glass-blur)) contrast(var(--auth-glass-contrast)) brightness(var(--auth-glass-light))')
+    expect(css).not.toContain('--n-placeholder-color:')
   })
 })

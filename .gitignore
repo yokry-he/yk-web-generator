@@ -21,3 +21,4 @@ deployment-runs/
 template-examples/
 deployments/private.env
 div
+/frontend/public/site-visitor/

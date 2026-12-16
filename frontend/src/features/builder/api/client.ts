@@ -7,6 +7,9 @@ import type {
   CommandBatchPayload,
   CreateVersionPayload,
   PageQuery,
+  PublishVersionPayload,
+  SiteProjectPage,
+  SitePublication,
   RestoreVersionPayload,
   SavePersonalTemplatePayload,
   StoredTemplateVersion,
@@ -22,7 +25,7 @@ import { authSession } from '../../auth/session'
 import type { ApplicationRequestSource } from '../../auth/session'
 
 interface RequestOptions {
-  method?: 'GET' | 'POST'
+  method?: 'GET' | 'POST' | 'PUT'
   body?: unknown
   etag?: string
   idempotencyKey?: string
@@ -195,6 +198,18 @@ function isTimestamp(value: unknown): value is string {
 
 function isRepositoryId(value: unknown): value is string {
   return typeof value === 'string' && repositoryIdPattern.test(value)
+}
+
+function isPublicationBody(value: unknown): value is { publication: SitePublication | null } {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['publication'])) return false
+  const live = value.publication
+  return live === null || (isRecord(live) && hasOnlyKeys(live, ['versionId', 'versionNumber'])
+    && isRepositoryId(live.versionId) && isPositiveSafeInteger(live.versionNumber))
+}
+
+function isPublishVersionPayload(value: unknown): value is PublishVersionPayload {
+  return isRecord(value) && hasOnlyKeys(value, ['versionId', 'expectedVersionId'])
+    && isRepositoryId(value.versionId) && (value.expectedVersionId === '' || isRepositoryId(value.expectedVersionId))
 }
 
 function isRecordOf(
@@ -370,6 +385,7 @@ function isDocumentBody(
 ): value is Omit<BuilderDocumentEnvelope, 'etag' | 'requestId'> {
   if (
     !isRecord(value) ||
+    !isOptionalString(value.projectName) ||
     !isBuilderDocument(value.document) ||
     !isSafeRevision(value.revision) ||
     value.document.revision !== value.revision ||
@@ -598,7 +614,7 @@ type BuilderRequestSource = ApplicationRequestSource
 
 export function createBuilderApiClient(
   source: BuilderRequestSource = authSession,
-): BuilderApiClient {
+): BuilderApiClient & { listSiteProjects(page?: PageQuery): Promise<SiteProjectPage> } {
   async function request<T>(
     path: string,
     options: RequestOptions = {},
@@ -757,6 +773,19 @@ export function createBuilderApiClient(
       return documentEnvelope(result.body, result)
     },
 
+    async listSiteProjects(page: PageQuery = {}) {
+      const query = new URLSearchParams()
+      appendPageQuery(query, page)
+      const result = await request<SiteProjectPage>(withQuery('/api/builder/projects', query), {
+        validateBody: value => isRecord(value) && Array.isArray(value.projects)
+          && isOptionalString(value.nextCursor) && value.projects.every(item => isRecord(item)
+            && isRepositoryId(item.projectId) && isRepositoryId(item.documentId) && isNonEmptyString(item.name)
+            && isOptionalString(item.templateName) && isSafeRevision(item.pageCount)
+            && isSafeRevision(item.latestVersion) && isTimestamp(item.updatedAt)),
+      })
+      return result.body
+    },
+
     async listTemplates(filter: TemplateFilter = {}) {
       const query = new URLSearchParams()
       if (filter.kind !== undefined) query.set('kind', filter.kind)
@@ -812,6 +841,14 @@ export function createBuilderApiClient(
       return { ...result.body, requestId: result.requestId }
     },
 
+    async getVersion(documentId, versionId) {
+      const result = await request<Omit<StoredVersion, 'requestId'>>(
+        `/api/builder/documents/${pathId(documentId)}/versions/${pathId(versionId)}`,
+        { validateBody: value => isStoredVersionBody(value) && value.documentId === documentId && value.id === versionId },
+      )
+      return { ...result.body, requestId: result.requestId }
+    },
+
     async listVersions(documentId, page) {
       const query = new URLSearchParams()
       appendPageQuery(query, page)
@@ -826,6 +863,27 @@ export function createBuilderApiClient(
         },
       )
       return { ...result.body, requestId: result.requestId }
+    },
+
+    async getPublication(documentId) {
+      const result = await request<{ publication: SitePublication | null }>(
+        `/api/builder/documents/${pathId(documentId)}/publication`,
+        { validateBody: isPublicationBody },
+      )
+      return result.body.publication
+    },
+
+    async publishVersion(documentId, payload) {
+      const result = await request<{ publication: SitePublication }>(
+        `/api/builder/documents/${pathId(documentId)}/publication`,
+        {
+          method: 'PUT',
+          body: payload,
+          validateRequestBody: isPublishVersionPayload,
+          validateBody: value => isPublicationBody(value) && value.publication?.versionId === payload.versionId,
+        },
+      )
+      return result.body.publication
     },
 
     async restoreVersion(documentId, versionId, payload, etag) {

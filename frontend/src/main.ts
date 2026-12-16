@@ -5,6 +5,9 @@ import { bootstrapI18nLanguage, i18n } from "./i18n";
 import { router } from "./router";
 import { authSession } from './features/auth/session'
 import "./styles.css";
+import "./studio.css";
+import "./features/appearance/workbench-skins.css";
+import "./layouts/workbench-layout.css";
 
 const app = createApp(App);
 const vuetify = createVuetify();

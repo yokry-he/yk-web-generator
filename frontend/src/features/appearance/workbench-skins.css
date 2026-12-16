@@ -1,0 +1,198 @@
+/* 只在主工作台定义主题；独立预览也使用 app-shell，不能用它单独作为根。 */
+.app-shell.studio-shell {
+  color-scheme: light;
+  --bg: #f6f7f8;
+  --surface: #ffffff;
+  --surface-2: #f0f2f5;
+  --ink: #202633;
+  --muted: #535f70;
+  --line: #d1d6df;
+  --line-soft: #dfe3e9;
+  --wb-field-line: #828c9a;
+  --accent: #254ec6;
+  --wb-action-hover: #193fa9;
+  --wb-selection: #e8eefe;
+  --wb-table-head: #edf0f5;
+  --wb-mint: #d7efe5;
+  --wb-mint-ink: #285b4e;
+  --wb-apricot: #fae5d2;
+  --wb-apricot-ink: #764820;
+  --studio-rail: #fcfcfd;
+  --wb-nav-ink: var(--ink);
+  --wb-nav-muted: var(--muted);
+  --wb-nav-hover: var(--surface-2);
+  --wb-nav-active: var(--wb-selection);
+  --wb-nav-active-ink: var(--accent);
+  --wb-nav-line: var(--line);
+  --wb-brand: var(--ink);
+  --wb-brand-ink: #fff;
+  --wb-radius: 6px;
+  --wb-success: #246348;
+  --wb-warning: #85521c;
+  --danger: #ac3441;
+
+  /* 现有业务组件消费这些公共变量，保留原接口而不另造组件样式。 */
+  --studio-action: var(--accent);
+  --accent-2: var(--ink);
+  --accent-warm: var(--wb-apricot-ink);
+  --accent-cool: var(--accent);
+  --accent-sun: var(--wb-warning);
+  --fresh-mint: var(--wb-mint);
+  --fresh-peach: var(--wb-apricot);
+  --fresh-sky: var(--wb-selection);
+  --fresh-sun: #f6e7b9;
+  --fresh-lilac: #e5def2;
+  --focus: var(--accent);
+  --surface-3: var(--bg);
+  --surface-wash: var(--surface-2);
+  --surface-glass: var(--surface);
+  --sidebar: var(--studio-rail);
+  --control: var(--surface);
+  --decision-bg: var(--wb-mint);
+  --decision-line: color-mix(in srgb, var(--wb-mint-ink) 26%, var(--wb-mint));
+  --brand-ink: var(--wb-brand-ink);
+  --radius: var(--wb-radius);
+  --radius-sm: min(6px, var(--wb-radius));
+
+  --wb-control: 38px;
+  --wb-nav-height: 42px;
+  --wb-control-py: 8px;
+  --wb-item-py: 15px;
+  --wb-panel-pad: clamp(16px, 2.2vw, 28px);
+  --wb-gap: 16px;
+  --wb-row: 48px;
+  --wb-cell-padding: 12px 16px;
+}
+
+.studio-shell[data-style="mint"] {
+  --bg: #edf6f2;
+  --surface: #fdfffe;
+  --surface-2: #e4f1ec;
+  --ink: #183b39;
+  --muted: #476560;
+  --line: #c0d6cd;
+  --line-soft: #cfe3da;
+  --wb-field-line: #728d82;
+  --accent: #09687a;
+  --wb-action-hover: #075665;
+  --wb-selection: #d5eeef;
+  --wb-table-head: #daede4;
+  --wb-mint: #c9e9d9;
+  --wb-mint-ink: #235945;
+  --wb-apricot: #f9d9c6;
+  --wb-apricot-ink: #7c4631;
+  --studio-rail: #e0f1e9;
+  --wb-nav-hover: #d1e7dc;
+  --wb-nav-active: #baddd2;
+  --wb-nav-active-ink: #124f51;
+  --wb-brand: #135657;
+  --wb-brand-ink: #f2faf4;
+  --wb-radius: 8px;
+}
+
+.studio-shell[data-style="precision"] {
+  --bg: #eff2f6;
+  --surface: #ffffff;
+  --surface-2: #e8ecf2;
+  --ink: #1d2734;
+  --muted: #4e5e72;
+  --line: #bac4d0;
+  --line-soft: #cdd5df;
+  --wb-field-line: #788698;
+  --accent: #16499d;
+  --wb-action-hover: #103977;
+  --wb-selection: #dce9ff;
+  --wb-table-head: #dce3ec;
+  --wb-mint: #d4ece5;
+  --wb-mint-ink: #1d5948;
+  --wb-apricot: #f7e7c3;
+  --wb-apricot-ink: #734e16;
+  --studio-rail: #252d39;
+  --wb-nav-ink: #f1f4f9;
+  --wb-nav-muted: #c0cbd8;
+  --wb-nav-hover: #344050;
+  --wb-nav-active: #d2e3ff;
+  --wb-nav-active-ink: #163e77;
+  --wb-nav-line: #536174;
+  --wb-brand: #d2e3ff;
+  --wb-brand-ink: #1a355f;
+  --wb-radius: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 密度只调整控件与内容留白，不参与三种导航布局的列宽和断点。 */
+.studio-shell[data-density="compact"] {
+  --wb-control: 32px;
+  --wb-nav-height: 34px;
+  --wb-control-py: 5px;
+  --wb-item-py: 9px;
+  --wb-panel-pad: clamp(12px, 1.5vw, 20px);
+  --wb-gap: 10px;
+  --wb-row: 36px;
+  --wb-cell-padding: 6px 10px;
+}
+
+.studio-shell .records-row {
+  min-height: var(--wb-row);
+  padding: var(--wb-cell-padding);
+  background: var(--surface);
+}
+.studio-shell .records-head {
+  min-height: var(--wb-control);
+  background: var(--wb-table-head);
+  color: var(--ink);
+}
+.studio-shell .records-row:not(.records-head):hover { background: var(--surface-2); }
+.studio-shell .records-row.selected:not(.records-head) { background: var(--wb-selection); }
+.studio-shell :is(.paginated-data-table__footer, .theme-list-pagination) {
+  padding-block: var(--wb-control-py);
+  background: var(--surface-2);
+}
+.studio-shell .field > :is(input, textarea, select) {
+  padding-block: var(--wb-control-py);
+  min-height: var(--wb-control);
+  border-color: var(--wb-field-line);
+  background: var(--control);
+  color: var(--ink);
+}
+.studio-shell .field > :is(input, textarea, select):focus { border-color: var(--focus); }
+.studio-shell .studio-more-templates > [type="checkbox"] {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.studio-shell :is(.section-nav-link, .section-page-link, .theme-tab) { min-height: var(--wb-control); }
+.studio-shell .theme-tabs { background: var(--surface-2); }
+/* 抽屉正文的宽松行高不用于分段按钮；长标签仍可换行并自然增高。 */
+.studio-shell .template-detail-drawer .studio-type-switch > [aria-pressed] { line-height: 1.4; }
+.studio-shell :is(.theme-tab.active, .section-nav-link.is-current) {
+  background: var(--wb-selection);
+  color: var(--accent);
+}
+.studio-shell :is(.template-card, .preset-card, .theme-select-card, .choice-card, .feature-toggle) {
+  min-height: var(--wb-row);
+  padding-block: var(--wb-control-py);
+  background: var(--control);
+  box-shadow: none;
+  accent-color: var(--accent);
+}
+.studio-shell :is(.template-card, .preset-card, .theme-select-card, .choice-card, .feature-toggle):has(> input:checked),
+.studio-shell :is(.asset-card, .theme-asset-card).selected {
+  background: var(--wb-selection);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.studio-shell .status-badge:is([data-status="published"], [data-status="completed"], [data-status="low"], [data-status="active"], [data-status="success"], [data-status="generated"], [data-status="packaged"], [data-status="written"]) {
+  color: var(--wb-success);
+  background: var(--wb-mint);
+}
+.studio-shell .status-badge:is([data-status="draft"], [data-status="medium"], [data-status="planned"], [data-status="stopped"]) {
+  color: var(--wb-warning);
+  background: var(--wb-apricot);
+}
+.studio-shell .status-badge:is([data-status="high"], [data-status="failure"], [data-status="failed"]) {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 9%, var(--surface));
+}

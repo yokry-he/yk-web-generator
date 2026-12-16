@@ -131,22 +131,53 @@ export async function verifyImageDescriptor(path, descriptor, expectedMime) {
   assert(inspected.width === descriptor.width && inspected.height === descriptor.height, `Dimension mismatch for ${basename(path)}`)
 }
 
+// 生成器、前端和 Go 服务均直接读取项目主题目录；manifest 仅描述派生图片。
+export async function readLoginThemeCatalog(frontendRoot) {
+  const path = resolve(frontendRoot, '../backend/internal/authn/login-themes.json')
+  const catalog = JSON.parse(await readFile(path, 'utf8'))
+  const ids = new Set()
+  const validCoordinate = value => Number.isFinite(value) && value >= 0 && value <= 1
+  const hasText = value => typeof value === 'string' && value.trim().length > 0
+  for (const entry of catalog.themes) {
+    const { id, mode, focus, tokens, copy, source } = entry
+    assert(typeof id === 'string' && /^login-[a-z0-9]+(-[a-z0-9]+)*$/.test(id) && id.length <= 64 && !ids.has(id), `无效或重复的登录主题 ID: ${id}`)
+    ids.add(id)
+    assert(['light', 'dark'].includes(mode), `${id}: mode 应为 light 或 dark`)
+    assert(validCoordinate(focus?.x) && validCoordinate(focus?.y), `${id}: 图片焦点须在 0 至 1 之间`)
+    assert(['left', 'right'].includes(entry.recommendedFormSide ?? 'right'), `${id}: 表单位置无效`)
+    assert(copy?.['zh-CN'] && Object.values(copy).every(item => hasText(item?.name) && hasText(item?.description)), `${id}: 缺少主题名称或说明`)
+    assert(hasText(source?.provenance) && hasText(source?.useRights), `${id}: 请填写图片来源和使用授权`)
+    assert(hasText(tokens?.accent) && hasText(tokens?.accentHover), `${id}: 缺少主题强调色`)
+    const defaults = catalog.defaults[mode]
+    for (const [key, value] of Object.entries(tokens)) {
+      const base = ['accent', 'accentHover', 'focus'].includes(key) ? '' : defaults[key]
+      assert(Object.hasOwn(defaults, key) || ['accent', 'accentHover', 'focus'].includes(key), `${id}: 未知 token ${key}`)
+      assert(typeof base === 'number' ? Number.isFinite(value) && value >= 0 : hasText(value), `${id}: 无效 token ${key}`)
+    }
+    assert((tokens.glassTransparency ?? defaults.glassTransparency) <= 100, `${id}: 透明度超过 100%`)
+  }
+  assert(ids.has(catalog.defaultId), '默认主题必须在目录中')
+  return catalog
+}
+
+export function matchesAssetConfig(asset, entry) {
+  return asset?.id === entry.id && asset.focus?.x === entry.focus.x && asset.focus?.y === entry.focus.y &&
+    asset.recommendedFormSide === (entry.recommendedFormSide ?? 'right') &&
+    asset.source?.provenance === entry.source.provenance && asset.source?.useRights === entry.source.useRights
+}
+
 export async function verifyAuthBrandCatalog({ frontendRoot, manifestPath = resolve(frontendRoot, 'public/auth-brand/v1/manifest.json'), variantRoot = resolve(frontendRoot, 'public') }) {
+  const catalog = await readLoginThemeCatalog(frontendRoot)
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
-  assert(manifest.version === 1 && Array.isArray(manifest.assets) && manifest.assets.length === 3, 'Invalid auth brand manifest catalog')
-  const expectedAssetIDs = ['login-studio', 'login-canvas', 'login-botanical']
-  assert(new Set(manifest.assets.map((asset) => asset.id)).size === expectedAssetIDs.length, 'Auth brand asset IDs must be unique')
-  assert(expectedAssetIDs.every((id) => manifest.assets.some((asset) => asset.id === id)), 'Auth brand asset IDs must match the approved catalog')
-  for (const asset of manifest.assets) {
-    assert(/^login-(studio|canvas|botanical)$/.test(asset.id), `Invalid asset id ${asset.id}`)
+  assert(manifest.version === 1 && manifest.assets?.length === catalog.themes.length, 'Invalid auth brand manifest catalog')
+  for (const [index, asset] of manifest.assets.entries()) {
+    assert(matchesAssetConfig(asset, catalog.themes[index]), `主题资源与配置不一致: ${asset.id}`)
     assert(asset.source?.path === `assets/auth-brand/v1/sources/${asset.id}.png`, `Invalid source path for ${asset.id}`)
-    assert(typeof asset.source.provenance === 'string' && asset.source.provenance.length > 10, `Missing provenance for ${asset.id}`)
-    assert(typeof asset.source.useRights === 'string' && asset.source.useRights.length > 10, `Missing usage rights for ${asset.id}`)
     assert(typeof asset.source.metadataPolicy === 'string' && asset.source.metadataPolicy.includes('caBX') && asset.source.metadataPolicy.includes('C2PA'), `Missing caBX provenance policy for ${asset.id}`)
     await verifyImageDescriptor(confined(frontendRoot, asset.source.path), asset.source, 'image/png')
-    assert(Array.isArray(asset.variants) && asset.variants.length === 6, `${asset.id} must have six derivatives`)
+    assert(Array.isArray(asset.variants) && asset.variants.length === 8, `${asset.id} must have eight derivatives`)
     const expectedVariants = new Map([
-      [640, 426], [1024, 682], [1536, 1024],
+      [128, 85], [640, 426], [1024, 682], [1536, 1024],
     ].flatMap(([width, height]) => [
       [`${width}:image/webp`, { width, height, extension: 'webp' }],
       [`${width}:image/jpeg`, { width, height, extension: 'jpg' }],

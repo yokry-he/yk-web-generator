@@ -40,16 +40,16 @@ src/
 
 ## 工作台框架约定
 
-- 主工作台框架由 `layouts/AppShell.vue` 负责装配，具体区域拆分为 `layouts/AppSidebar.vue`、`layouts/AppTopbar.vue`、`layouts/AppContent.vue` 和 `layouts/AppFooter.vue`。业务路由页面通过 `AppContent` 的 `<slot />` 注入，页面自身不应重复实现全局品牌区、侧边导航、面包屑、语言/主题工具按钮和底部框架信息。
-- 主工作台框架使用 flex 布局：`AppShell` 是横向 flex 容器，侧边栏固定宽度，右侧 `workspace` 是纵向 flex 容器。`AppTopbar` 和 `AppFooter` 固定占位，`AppContent` 占满中间剩余高度。
-- `AppContent` 是业务路由的唯一滚动容器，应使用 `overflow: auto`，并统一承担 12px 内容区内边距。业务页面根容器例如 `generator-workspace`、`management-view` 不再重复设置外层 padding，避免双层留白。
-- 桌面端侧边栏必须支持展开和收起。收起状态只保留稳定尺寸的品牌标识、导航圆点和折叠按钮，避免挤压主内容；导航项仍需保留可访问名称。
-- 主工作台框架不在顶部、左右边缘额外保留外圈间隙，顶部面包屑工具条固定在主区域顶部并贴齐内容宽度，底部 footer 固定在右侧工作区底部；业务页面需要的内部留白应由页面自身的面板、列表或表单容器承担。
-- 移动端不得直接堆叠完整桌面侧边栏。移动端使用紧凑顶部栏承载品牌和菜单按钮，导航内容默认收起，展开后再显示路由入口和最近记录，确保首屏优先展示当前页面核心内容。
+- 主工作台由 `layouts/AppShell.vue` 装配。顶栏、侧栏、分区导航、内容区分工；同一份 `appRouteMeta` 决定菜单项、分组和真实路由。侧栏、窄栏、顶栏三种布局只切换导航，不按布局或风格为路由视图设置 `key`，避免丢失表单、筛选、分页及滚动状态。
+- 主框架始终使用 flex。`AppContent` 为业务路由的共享滚动容器；顶部工具条固定占位，不在每个页面复制工具条或重复加外层内边距。向下滚动超过 400px 才显示回到顶部按钮，并遵守减少动画偏好。
+- 981px 起可用桌面布局。分组侧栏可手动收起；窄栏使用固定尺寸语义图标，支持悬浮及焦点提示；单行顶栏的分区按钮展开下拉导航，只有二级链接触发路由跳转。较窄视口统一为右上角菜单按钮加导航抽屉，桌面布局偏好保留至视口恢复。
 - 头像、品牌标识、图标按钮、导航圆点等固定视觉元素需要设置稳定宽高和 `flex` 不压缩规则，避免响应式布局中变形。
-- 工作台默认视觉风格为现代产品工作台：浅底、深墨绿文字、低饱和浅色多色主题、轻量 matte surface 和克制的信息层级。新增页面应优先复用 `styles.css` 中的 `--fresh-*`、`--surface-*`、`--accent`、`--accent-warm`、`--accent-cool`、`--accent-sun`、`--ink`、`--muted`、`--surface-glass`、`--line-soft`、`--shadow-panel` 和 `--color-rail` 等 token，避免新增高饱和大面积色块、图纸网格背景、笨重虚线空框或旧式后台卡片堆叠。
+- 工作台默认采用纸白工作室、分组侧栏、舒适密度。在顶栏点击「工作台外观」打开右侧抽屉，样式、布局和密度独立。预览使用临时草稿；应用后本机记忆，取消、遮罩或 Esc 丢弃草稿。「恢复默认」同样需要应用。该偏好不写入蓝图、数据库、生成产物、独立预览或访客页面。
+- 验证外观切换：启动本地工作台并准备仓库验收脚本使用的 Playwright/Chromium 后，在仓库根目录运行 `node scripts/acceptance/workbench-appearance.mjs`。默认地址为 `http://localhost:5180`，其他本机端口通过 `YK_APPEARANCE_ORIGIN` 指定。脚本使用独立浏览器会话；需要登录时读取本地开发账号配置，不修改业务数据。
+- 偏好契约和版本化存储在 `features/appearance/useAppearance.ts`；浏览器键为 `yk-generator-appearance`，未识别数据回退到默认，存储不可用时仍可操作。业务样式复用 `workbench-skins.css` 的语义变量；Naive UI 通过局部 `NConfigProvider` 和 `naiveTheme.ts` 接收主题，不通过覆盖组件内部 DOM 换肤。
 - 业务页面应优先复用现有业务 class 形成统一视觉：`management-view` 承担页面节奏，`management-panel` 承担主要工作台 surface，`panel-heading` 承担标题和操作区，`records-table` / `PaginatedDataTable` 承担列表，`empty-state` 承担空状态，`stats-grid` 承担指标区。不要为每个页面复制一套互不相干的卡片、表格和空状态样式。
-- 生成器页面保持“上方流程条 + 左侧输入配置 + 右侧输出预览”的工作流结构；流程条、输入区、输出区、模板/预设/主题选择卡片需要使用同一套多色浅色 token 表达层级，避免把生成器做成和资产管理页割裂的单独视觉体系。
+- 生成器按基础信息、配置、交付三个步骤组织。阶段入口与「下一步」使用相同校验；仅挂载当前步骤，已填内容保存在表单状态。失败聚焦对应字段，切换成功聚焦新步骤标题。生成及交付反馈放在触发操作附近。
+- 个人站与源码项目使用 `ProjectLibrary` 和 `ProjectLibraryRow`；整行保留真实链接，名称、版本与更新时间在窄屏仍可读。源码项目打开详情时只滚动工作台内容区，返回列表恢复焦点。复测命令和夹具见[工作台交互审查](../docs/ia/WORKBENCH-UX-REVIEW.md)。
 
 ## 列表规范
 
@@ -87,6 +87,9 @@ src/
 - OTP 渠道只能由 `GET /api/auth/config` 显式启用；未配置渠道保持可见但不可操作，不得在前端伪造 provider URL 或验证码。
 - OTP 子表单负责渠道切换、目标保存、challenge/countdown 与验证码清理；页面容器负责 API、稳定错误映射、Cookie session 接受和安全 redirect。终态 challenge 错误必须失效当前 challenge。
 - 登录表单继续优先使用 Naive UI，并通过 `input-props` 把 `id`、`name`、autocomplete、ARIA 关联落到真实 input；新增文案必须同步 `zh-CN`、`en`、`ja`。
+
+- 登录主题与明暗基础 token 统一维护在仓库根目录的 backend/internal/authn/login-themes.json。主题本地化名称与说明随目录保存。前端 brandAssets.ts 组装资源，loginTheme.ts 映射组件样式。开发模式下保存目录与原图后刷新登录外观设置页，Vite 校验衍生图并与 Go 共享本地快照。正式构建使用内置目录。发布接口与访客读取封装在 `features/auth/appearancePublication.ts`，维护及回退行为见 `docs/auth-login-brand-assets.md`。
+- 在仓库根目录运行 `bash scripts/acceptance/run.sh login-appearance` 可用临时 MySQL 和两个独立 Chromium 会话验证从管理员应用到匿名访客切换的完整流程。
 
 ## 变更验证
 

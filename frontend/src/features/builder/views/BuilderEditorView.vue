@@ -16,22 +16,31 @@ export interface BuilderEditorRuntime {
 </script>
 
 <script setup lang="ts">
+import { isManagementComponent } from '../core/managementPage'
 import {
   computed,
   defineComponent,
   markRaw,
   nextTick,
   onBeforeUnmount,
+  provide,
   ref,
   shallowRef,
   toRaw,
   watch,
 } from 'vue'
 import { NButton, NDrawer, NDrawerContent } from 'naive-ui'
-import { isNavigationFailure } from 'vue-router'
+import { isNavigationFailure, onBeforeRouteLeave } from 'vue-router'
 
 import { createBuilderApiClient } from '../api/client'
-import { BuilderApiError, type BuilderApiClient, type BuilderDocumentEnvelope } from '../api/types'
+import { BUILDER_EDIT_PERMISSION, BuilderApiError, type BuilderApiClient, type BuilderDocumentEnvelope } from '../api/types'
+import { businessPreviewKey } from '../business/previewContext'
+import { createBusinessPreview } from '../business/useBusinessPreview'
+import { businessQueryIDs } from '../core/businessRepeat'
+import DraftSitePreview from '../visitor/DraftSitePreview.vue'
+import { createProjectInstance, PROJECT_INSTANCE } from '../core/projectComponents'
+import type { PaletteDrop } from '../dnd/palette'
+import { createComponentNode, createPaletteNode } from '../canvas/createComponentNode'
 import BuilderCanvas from '../canvas/BuilderCanvas.vue'
 import { cloneBuilderValue, findBuilderNode, type PublicBuilderCommand } from '../core/commands'
 import type { BreakpointId, BuilderPage } from '../core/types'
@@ -62,7 +71,7 @@ import '../styles/editor.css'
 
 const BuilderDndPassthrough = defineComponent({
   name: 'BuilderDndPassthrough',
-  emits: ['drop'],
+  emits: ['drop', 'insert'],
   setup(_props, { slots }) { return () => slots.default?.() },
 })
 
@@ -82,6 +91,7 @@ const MAX_CLONED_PAGE_BYTES = 192 * 1024
 type ViewState = 'redirecting' | 'loading' | 'ready' | 'read-only' | 'not-found' | 'unavailable'
 const viewState = ref<ViewState>('loading')
 const stateMessage = ref('')
+const projectName = ref('')
 const requestId = ref('')
 const session = shallowRef<BuilderSession | null>(null)
 const api = shallowRef<BuilderApiClient | null>(null)
@@ -89,7 +99,7 @@ const templatePackage = shallowRef<TemplatePackage | null>(null)
 const selectedPageId = ref('')
 const selectedNodeId = ref<string | null>(null)
 const resourceKind = ref<BuilderResourceKind | null>('pages')
-const inspectorExpanded = ref(true)
+const inspectorExpanded = ref(false)
 const resourceDrawerOpen = ref(false)
 const inspectorDrawerOpen = ref(false)
 const previewing = ref(false)
@@ -111,6 +121,7 @@ let loadGeneration = 0
 let dragProviderGeneration = 0
 
 const sessionAvailable = computed(() => workspace.platformSession.value !== null)
+const canEditVersions = computed(() => workspace.platformSession.value?.permissions?.some(permission => permission.code === BUILDER_EDIT_PERMISSION) === true)
 const actorId = computed(() => workspace.platformSession.value?.user.id?.trim() ?? '')
 const featureEnabled = computed(() =>
   props.runtime?.featureEnabled ?? import.meta.env.VITE_BUILDER_EDITOR_ENABLED !== 'false',
@@ -134,6 +145,9 @@ const defaultRuntime = markRaw<BuilderEditorRuntime>({
 const activeRuntime = computed<BuilderEditorRuntime>(() => props.runtime === undefined ? defaultRuntime : toRaw(props.runtime))
 const sessionState = computed(() => session.value?.state.value)
 const document = computed(() => sessionState.value?.optimistic)
+provide(businessPreviewKey, createBusinessPreview(() => viewState.value === 'ready' ? document.value?.id : undefined))
+const supportsVisitorSite = computed(() => document.value?.templatePackageId === 'personal-site'
+  && document.value.templatePackageVersion === '1.0.0')
 const selectedPage = computed(() =>
   document.value?.pages.find((page) => page.id === selectedPageId.value) ?? document.value?.pages[0],
 )
@@ -214,6 +228,7 @@ async function loadDocument(): Promise<void> {
   closeWorkflows()
   requestId.value = ''
   stateMessage.value = ''
+  projectName.value = ''
   if (!featureEnabled.value) {
     await redirectToTemplates()
     return
@@ -250,6 +265,7 @@ async function loadDocument(): Promise<void> {
       nextSession.dispose()
       return
     }
+    projectName.value = envelope.projectName ?? ''
     api.value = client
     templatePackage.value = loadedPackage
     session.value = nextSession
@@ -343,6 +359,8 @@ function inspectorTargetAuthorized(command: PublicBuilderCommand): boolean {
   const descriptor = node === undefined ? undefined : pkg.editorComponents.get(node.componentType)
   if (node === undefined || descriptor === undefined || descriptor.version !== node.componentVersion) return false
   if (command.type === 'UpdateProps') {
+    if (isManagementComponent(node.componentType)) return !command.removeKeys?.length && Object.keys(command.patch).every(key => key === 'actionId')
+    if (node.componentType === PROJECT_INSTANCE) return !command.removeKeys?.length && Object.keys(command.patch).every(key => key === 'values' || key === 'repeat')
     return Object.keys(command.patch).every((property) => descriptor.inspector.some((field) =>
       field.target.type === 'UpdateProps' && field.target.property === property))
   }
@@ -403,6 +421,7 @@ function dispatch(command: PublicBuilderCommand): void {
           return capability.theme === true
         case 'MovePage':
           return capability.reorder === true
+        case 'SaveProjectComponent':
         case 'AddPage':
         case 'RemovePage':
           return capability.layout === true
@@ -421,6 +440,8 @@ function dispatch(command: PublicBuilderCommand): void {
     })()
     if (!authorized || !inspectorTargetAuthorized(command)) throw new Error('builder_capability_forbidden')
     session.value?.dispatch(command)
+    if (command.type === 'AddPage') selectPage(command.page.id)
+    if (command.type === 'InsertNode') selectNode(command.node.id)
     transientNotice.value = ''
   } catch {
     transientNotice.value = builderT('builder.editor.actionError')
@@ -451,6 +472,22 @@ function selectNode(nodeId: string | null): void {
   if (viewState.value !== 'ready' || previewing.value) return
   if (nodeId !== null && document.value !== undefined && findBuilderNode(document.value, nodeId) === undefined) return
   selectedNodeId.value = nodeId
+}
+
+function inspectUsage(pageId: string, nodeId: string) {
+  selectPage(pageId)
+  resourceDrawerOpen.value = false
+  inspectCanvasNode(nodeId)
+}
+
+function inspectCanvasNode(nodeId: string | null) {
+  selectNode(nodeId)
+  if (!nodeId || selectedNodeId.value !== nodeId || previewing.value) return
+  if (viewport.isDesktop.value) inspectorExpanded.value = true
+  else {
+    inspectorTrigger.value = window.document.activeElement instanceof HTMLElement ? window.document.activeElement : null
+    inspectorDrawerOpen.value = true
+  }
 }
 
 function applyDocumentTheme(themeId: string): void {
@@ -496,11 +533,35 @@ function assertPageCloneBudget(root: BuilderPage['root']): void {
   }
 }
 
-function createPage(sortOrder: number): BuilderPage {
+function clonePageRoot(source: BuilderPage['root'], used: Set<string>): BuilderPage['root'] {
+  const root = cloneBuilderValue(source)
+  const pending = [root]
+  while (pending.length > 0) {
+    const node = pending.pop()!
+    node.id = secureId('bnode', used)
+    for (const children of Object.values(node.children)) pending.push(...children)
+  }
+  return root
+}
+
+function blankPageRoot(used: Set<string>): BuilderPage['root'] {
+  function layout(type: string) {
+    const descriptor = templatePackage.value?.editorComponents.get(type)
+    if (!descriptor) throw new Error('blank_page_layout_unavailable')
+    return createComponentNode(descriptor, secureId('bnode', used))
+  }
+  const root = layout('layout.page-root')
+  const section = layout('layout.section')
+  section.children.default.push(layout('layout.container'))
+  root.children.default.push(section)
+  return root
+}
+
+function createPage(sortOrder: number, mode: 'blank' | 'copy'): BuilderPage {
   const current = document.value
   const source = selectedPage.value ?? current?.pages[0]
   if (current === undefined || source === undefined) throw new Error('page_context_unavailable')
-  assertPageCloneBudget(source.root)
+  if (mode === 'copy') assertPageCloneBudget(source.root)
   const used = new Set<string>()
   for (const page of current.pages) {
     used.add(page.id)
@@ -511,13 +572,7 @@ function createPage(sortOrder: number): BuilderPage {
       for (const children of Object.values(node.children)) pending.push(...children)
     }
   }
-  const root = cloneBuilderValue(source.root)
-  const pending = [root]
-  while (pending.length > 0) {
-    const node = pending.pop()!
-    node.id = secureId('bnode', used)
-    for (const children of Object.values(node.children)) pending.push(...children)
-  }
+  const root = mode === 'copy' ? clonePageRoot(source.root, used) : blankPageRoot(used)
   let suffix = sortOrder + 1
   while (current.pages.some((page) => page.routePath === `/page-${suffix}` || page.key === `page-${suffix}`)) suffix += 1
   return {
@@ -546,6 +601,29 @@ function activateRail(action: BuilderRailAction, trigger: HTMLElement): void {
 function restoreResourceFocus(): void { void nextTick(() => resourceTrigger.value?.focus()) }
 function restoreInspectorFocus(): void { void nextTick(() => inspectorTrigger.value?.focus()) }
 
+function insertFromPalette(drop: PaletteDrop): void {
+  const page = selectedPage.value
+  const pkg = templatePackage.value
+  const current = document.value
+  if (!page || !pkg || !current || !viewport.isDesktop.value || previewing.value || viewState.value !== 'ready') return
+  const parent = findBuilderNode({ ...current, pages: [page] }, drop.parentId)
+  const definitionId = drop.type.startsWith('project:') ? drop.type.slice(8) : undefined
+  if (definitionId && !Object.hasOwn(current.projectComponents ?? {}, definitionId)) return
+  const source = pkg.editorComponents.get(definitionId ? PROJECT_INSTANCE : drop.type)
+  const children = parent?.children[drop.slot]
+  if (!parent || parent.editor.locked || !children || !source) return
+  try {
+    const index = drop.beforeId === undefined ? children.length : children.findIndex(child => child.id === drop.beforeId)
+    if (index < 0) throw new Error('drop_target_unavailable')
+    const fresh = createPaletteNode(current, pkg, source)
+    const node = definitionId ? createProjectInstance(definitionId, fresh.id) : fresh
+    dispatch({ type: 'InsertNode', parentId: parent.id, slot: drop.slot, index, node })
+    selectNode(node.id)
+  } catch {
+    transientNotice.value = builderT('builder.components.insertError')
+  }
+}
+
 function handleDrop(operation: BuilderDropOperation): void {
   const current = document.value
   const pkg = templatePackage.value
@@ -562,6 +640,18 @@ async function save(): Promise<void> {
     if (!mapOperationAuthorizationError(error)) transientNotice.value = builderT('builder.editor.saveError')
   }
 }
+async function saveBeforeLeaving(): Promise<boolean> {
+  if (!session.value || viewState.value !== 'ready') return true
+  try {
+    await session.value.flush()
+    if (session.value?.state.value.status === 'saved') return true
+  } catch (error) {
+    if (mapOperationAuthorizationError(error)) return true
+    transientNotice.value = builderT('builder.editor.saveError')
+  }
+  return window.confirm(builderT('studio.leaveUnsaved'))
+}
+onBeforeRouteLeave(() => saveBeforeLeaving())
 async function retry(): Promise<void> {
   try { await session.value?.retry() } catch (error) {
     if (!mapOperationAuthorizationError(error)) transientNotice.value = builderT('builder.editor.retryError')
@@ -695,7 +785,7 @@ onBeforeUnmount(() => {
     <p class="builder-editor__state-message">{{ stateMessage }}</p>
     <p v-if="requestId" class="builder-editor__state-message">{{ builderT('builder.requestId', { id: requestId }) }}</p>
     <NButton v-if="viewState === 'read-only'" @click="loadDocument">{{ builderT('builder.reload') }}</NButton>
-    <NButton v-else-if="viewState === 'not-found' || viewState === 'unavailable'" @click="workspace.router.push('/templates')">{{ builderT('builder.topbar.backLibrary') }}</NButton>
+    <NButton v-else-if="viewState === 'not-found' || viewState === 'unavailable'" @click="workspace.router.push('/projects')">{{ builderT('studio.returnProjects') }}</NButton>
   </section>
   <section
     v-else-if="document && templatePackage && selectedPage"
@@ -706,7 +796,7 @@ onBeforeUnmount(() => {
     :data-previewing="previewing ? '' : undefined"
   >
     <BuilderTopbar
-      :page-title="selectedPage.title"
+      :page-title="projectName ? projectName + ' / ' + selectedPage.title : selectedPage.title"
       :save-status="sessionState!.status"
       :can-undo="historyAvailable && session!.canUndo.value"
       :can-redo="historyAvailable && session!.canRedo.value"
@@ -714,7 +804,7 @@ onBeforeUnmount(() => {
       :zoom="zoom"
       :previewing="previewing"
       :compact="viewport.isMobile.value"
-      @back="workspace.router.push('/templates')"
+      @back="workspace.router.push('/projects')"
       @save="save"
       @retry="retry"
       @undo="session!.undo()"
@@ -736,14 +826,15 @@ onBeforeUnmount(() => {
       <div class="builder-editor__canvas">
         <div class="builder-editor__canvas-viewport" :data-preview-breakpoint="previewBreakpoint" :style="{ '--builder-preview-width': previewViewportWidth }">
           <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
-            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="null" :interactive="false" navigation-mode="host" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="selectNode" @navigate="selectPageByRoute" @apply-theme="applyDocumentTheme" />
+            <DraftSitePreview v-if="document.templatePackageId === 'personal-site' && document.templatePackageVersion === '1.0.0'" :document="document" :page-id="selectedPage.id" />
+            <BuilderCanvas :document-id="document.id" v-else :project-components="document.projectComponents" :data-sources="document.dataSources" :breakpoint="previewBreakpoint" :page="selectedPage" :template-package="templatePackage" :selected-node-id="null" :interactive="false" navigation-mode="host" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="inspectCanvasNode" @navigate="selectPageByRoute" @apply-theme="applyDocumentTheme" />
           </div>
         </div>
       </div>
     </div>
 
     <div v-else-if="!viewport.isMobile.value" class="builder-editor__dnd" data-builder-drag-provider>
-    <component :is="dragProvider ?? BuilderDndPassthrough" @drop="handleDrop">
+    <component :is="dragProvider ?? BuilderDndPassthrough" :key="document.id" @insert="insertFromPalette" @drop="handleDrop">
       <div
         class="builder-editor__body"
         :data-compact-navigation="viewport.isDesktop.value ? undefined : ''"
@@ -774,6 +865,7 @@ onBeforeUnmount(() => {
           :can-redo="historyAvailable && session!.canRedo.value"
           @dispatch="dispatch"
           @select-page="selectPage"
+          @inspect="inspectUsage"
           @select-node="selectNode"
           @unavailable="transientNotice = $event"
           @undo="session!.undo()"
@@ -782,7 +874,7 @@ onBeforeUnmount(() => {
         <div class="builder-editor__canvas">
           <div class="builder-editor__canvas-viewport" :data-preview-breakpoint="previewBreakpoint" :style="{ '--builder-preview-width': previewViewportWidth }">
           <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
-            <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" navigation-mode="host" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="selectNode" @navigate="selectPageByRoute" @apply-theme="applyDocumentTheme" />
+            <BuilderCanvas :document-id="document.id" :project-components="document.projectComponents" :data-sources="document.dataSources" :breakpoint="previewBreakpoint" :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" navigation-mode="host" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="inspectCanvasNode" @navigate="selectPageByRoute" @apply-theme="applyDocumentTheme" />
           </div>
           </div>
         </div>
@@ -797,7 +889,7 @@ onBeforeUnmount(() => {
       <div class="builder-editor__canvas">
         <div class="builder-editor__canvas-viewport" :data-preview-breakpoint="previewBreakpoint" :style="{ '--builder-preview-width': previewViewportWidth }">
         <div class="builder-editor__canvas-scale" :style="{ '--builder-zoom': String(zoom / 100) }">
-          <BuilderCanvas :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" navigation-mode="host" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="selectNode" @navigate="selectPageByRoute" @apply-theme="applyDocumentTheme" />
+          <BuilderCanvas :document-id="document.id" :project-components="document.projectComponents" :data-sources="document.dataSources" :breakpoint="previewBreakpoint" :page="selectedPage" :template-package="templatePackage" :selected-node-id="selectedNodeId" navigation-mode="host" :scale="zoom / 100" :theme-id="document.globalSettings.defaultThemeId" @select="inspectCanvasNode" @navigate="selectPageByRoute" @apply-theme="applyDocumentTheme" />
         </div>
         </div>
       </div>
@@ -825,6 +917,7 @@ onBeforeUnmount(() => {
           :can-redo="historyAvailable && session!.canRedo.value"
           @dispatch="dispatch"
           @select-page="selectPage"
+          @inspect="inspectUsage"
           @select-node="selectNode"
           @unavailable="transientNotice = $event"
           @undo="session!.undo()"
@@ -864,11 +957,15 @@ onBeforeUnmount(() => {
     />
 
     <BuilderVersionDrawer
+      :has-business-lists="Boolean(document?.pages.some(page => businessQueryIDs(page).length))"
       v-if="api && session"
       v-model:show="versionDrawerOpen"
       :document-id="props.documentId"
       :identity="loadGeneration"
+      :read-only="!canEditVersions"
       :return-focus="dialogTrigger"
+      :publication-client="supportsVisitorSite ? api : undefined"
+      :get-version="supportsVisitorSite ? (id, version) => api!.getVersion(id, version) : undefined"
       :list-versions="(documentId, page) => api!.listVersions(documentId, page)"
       :flush="() => session!.flush()"
       :snapshot="snapshot"

@@ -6,12 +6,12 @@ import { isPublicRouteName } from './features/auth/routes'
 import AuthenticatedWorkspace from './layouts/AuthenticatedWorkspace.vue'
 
 const route = useRoute()
-const isPublicRoute = computed(() =>
-  isPublicRouteName(route.name)
+const useDirectView = computed(() =>
+  isPublicRouteName(route.name) || route.meta.operatorWorkspace === true
 )
 </script>
 
 <template>
-  <RouterView v-if="isPublicRoute" />
+  <RouterView v-if="useDirectView" />
   <AuthenticatedWorkspace v-else />
 </template>

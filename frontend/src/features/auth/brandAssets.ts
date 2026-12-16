@@ -1,14 +1,26 @@
-export type LoginVisualID = 'login-studio' | 'login-canvas' | 'login-botanical'
+import catalog from '../../../../backend/internal/authn/login-themes.json'
+import { defineLoginTheme, type LoginTheme, type LoginThemeMode } from './loginTheme'
 
-export interface BuiltInLoginVisual {
+export { loginThemeOverrides, loginThemeStyle } from './loginTheme'
+
+// 项目受信任的 ID 由目录校验和发布接口的允许列表约束。
+export type LoginVisualID = string
+
+interface LoginThemeCopy { name: string; description: string }
+export interface BuiltInLoginVisual extends LoginTheme {
   id: LoginVisualID
-  labelKey: 'loginVisualStudio' | 'loginVisualCanvas' | 'loginVisualBotanical'
-  descriptionKey: 'loginVisualStudioDescription' | 'loginVisualCanvasDescription' | 'loginVisualBotanicalDescription'
+  accent: string
+  accentStrong: string
+  copy: { 'zh-CN': LoginThemeCopy; [locale: string]: LoginThemeCopy | undefined }
   width: 1536
   height: 1024
   focus: { x: number; y: number }
   sources: { webp: string; jpeg: string }
   fallback: string
+}
+
+export function loginThemeCopy(visual: BuiltInLoginVisual, locale: string) {
+  return visual.copy[locale] ?? visual.copy['zh-CN']
 }
 
 function responsiveSource(id: LoginVisualID, extension: 'webp' | 'jpg') {
@@ -17,35 +29,15 @@ function responsiveSource(id: LoginVisualID, extension: 'webp' | 'jpg') {
     .join(', ')
 }
 
-export const builtInLoginVisuals: readonly BuiltInLoginVisual[] = Object.freeze([
-  {
-    id: 'login-studio',
-    labelKey: 'loginVisualStudio',
-    descriptionKey: 'loginVisualStudioDescription',
-    width: 1536,
-    height: 1024,
-    focus: { x: 0.52, y: 0.46 },
-    sources: { webp: responsiveSource('login-studio', 'webp'), jpeg: responsiveSource('login-studio', 'jpg') },
-    fallback: '/auth-brand/v1/login-studio-1536.jpg',
-  },
-  {
-    id: 'login-canvas',
-    labelKey: 'loginVisualCanvas',
-    descriptionKey: 'loginVisualCanvasDescription',
-    width: 1536,
-    height: 1024,
-    focus: { x: 0.48, y: 0.5 },
-    sources: { webp: responsiveSource('login-canvas', 'webp'), jpeg: responsiveSource('login-canvas', 'jpg') },
-    fallback: '/auth-brand/v1/login-canvas-1536.jpg',
-  },
-  {
-    id: 'login-botanical',
-    labelKey: 'loginVisualBotanical',
-    descriptionKey: 'loginVisualBotanicalDescription',
-    width: 1536,
-    height: 1024,
-    focus: { x: 0.58, y: 0.48 },
-    sources: { webp: responsiveSource('login-botanical', 'webp'), jpeg: responsiveSource('login-botanical', 'jpg') },
-    fallback: '/auth-brand/v1/login-botanical-1536.jpg',
-  },
-])
+export const defaultLoginVisual = catalog.defaultId
+export const builtInLoginVisuals: readonly BuiltInLoginVisual[] = Object.freeze(catalog.themes.map(entry => {
+  const { id, focus, copy } = entry
+  const theme = defineLoginTheme(entry.mode as LoginThemeMode, entry.tokens)
+  return {
+    id, focus, copy, ...theme,
+    accent: theme.tokens.accent, accentStrong: theme.tokens.accentHover,
+    width: 1536 as const, height: 1024 as const,
+    sources: { webp: responsiveSource(id, 'webp'), jpeg: responsiveSource(id, 'jpg') },
+    fallback: `/auth-brand/v1/${id}-1536.jpg`,
+  }
+}))

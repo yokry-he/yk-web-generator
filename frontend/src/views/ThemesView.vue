@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ProjectTypeSwitch from "../components/ProjectTypeSwitch.vue";
 import { computed } from "vue";
 import PaginatedDataTable from "../components/PaginatedDataTable.vue";
 import ColorThemeSwitcherBuilder from "../theme/ColorThemeSwitcherBuilder.vue";
@@ -8,181 +9,58 @@ import { useWorkspaceContext } from "../features/workspace/workspaceContext";
 import { PERSONAL_THEMES } from "../features/builder/packages/personal-site/catalog/themes";
 
 const {
-  activeLanguage,
-  activeLanguageOption,
-  activeProjectId,
-  activeRouteMeta,
-  activeSectionRoute,
-  activeTemplate,
-  activeTheme,
-  activeThemeName,
-  activeView,
-  api,
-  applyTemplate,
-  assetSchema,
-  auditEvents,
-  authMessage,
   availableThemes,
-  blueprint,
-  breadcrumbItems,
-  canGenerate,
   catalog,
-  catalogThemes,
-  clearComponentThemeVariableOverrides,
   cloneTheme,
   closeColorThemeDialog,
-  closePopover,
-  closePopoverAfterFocusLeaves,
-  colorComponentLibraries,
   colorComponentLibraryOptions,
   colorThemeDialogTitle,
-  colorThemeDrawerMode,
   colorThemeForm,
-  colorThemeStackOptions,
   colorThemeStackSelectOptions,
   colorThemeTableColumns,
   componentLibraryDescription,
   componentLibraryLabel,
   componentThemeColorSwatch,
   componentThemeExampleColors,
-  componentThemeVariableOverrideKey,
-  componentThemeVariableOverrides,
-  componentThemeVariableValue,
-  customThemes,
-  deploySelectedProject,
-  deployTargets,
-  deploymentLogs,
-  deploymentMessage,
-  deploymentRun,
-  deploymentRuns,
   deleteTheme,
-  detailText,
-  downloadBlueprint,
-  editingColorThemeId,
   error,
-  exportProject,
-  fallbackColorThemeStacks,
-  familyLabel,
-  fillColorThemeForm,
   form,
-  formatRecordDate,
-  generate,
   generatedColorTheme,
   generatedColorThemes,
   generatedColorTokens,
   generatedComponentFiles,
-  generatedComponentThemeBaseVariables,
-  generatedComponentThemeCode,
   generatedComponentThemeCodeLines,
-  generatedComponentThemeVariableOverrides,
   generatedComponentThemeVariables,
   generatedContrastChecks,
-  generatedJson,
-  generationRecords,
-  generationStats,
   handleComponentThemeColorInput,
-  handleGlobalKeydown,
-  handleThemeTableAction,
-  industryPacks,
-  isAuthLoading,
   isColorThemeDialogOpen,
-  isDeploying,
   isEditingColorTheme,
-  isIndustryCompatible,
-  isLoading,
-  isMigrating,
-  isPreviewing,
   isViewingColorTheme,
-  labelStack,
-  languages,
   lc,
-  listPreview,
   liveMessage,
-  localizeExact,
-  localizedModuleName,
-  localizedSummary,
-  logoutPlatform,
-  macroLabel,
-  migrationMessage,
-  modeLabel,
-  navigationSections,
   normalizeComponentThemeVariable,
-  normalizeHexColor,
   normalizeSeedColorInput,
   openCreateColorThemeDialog,
-  openEditColorThemeDialog,
-  openPopover,
   openThemePreviewPage,
-  openProject,
-  openViewColorThemeDialog,
-  platformRoles,
   platformSession,
-  platformStats,
-  platformUsers,
-  previewLogs,
-  previewSession,
-  projectArtifacts,
-  projectRecords,
-  projectStats,
-  refreshDeploymentConsole,
-  refreshDeploymentLogs,
-  refreshGenerationRecords,
-  refreshPlatformConsole,
-  refreshPreviewLogs,
-  refreshProjects,
   refreshThemeLibrary,
-  removeCustomTheme,
   removeEditingColorTheme,
-  resetColorThemeForm,
-  riskLabel,
   route,
-  routePathForView,
   router,
-  runPrivateMigration,
   saveColorTheme,
-  savedRequests,
-  scanResult,
-  scanSample,
-  scanTemplateContent,
-  selectLanguage,
-  selectTheme,
   selectedColorThemeStackOption,
   selectedComponentLibrary,
   selectedComponentLibraries,
-  selectedDeployProjectId,
-  selectedDeployTargetId,
-  selectedFeatureText,
-  selectedIndustryPack,
-  selectedPresetText,
-  selectedTemplateFamily,
-  selectedTemplateVariableText,
   selectedThemeText,
-  showPopover,
-  sourceLabel,
-  startPreview,
-  statusLabel,
-  stopDeployment,
-  stopPreview,
   t,
-  templateFamilies,
-  templateFamilyById,
-  templateGovernanceStats,
   themeAssetTab,
   themeAssetTabOptions,
-  themeGenerationModeFromTheme,
-  themeGenerationModeOptions,
   themeGenerationSelectOptions,
   themeLibraryError,
   themeLibraryMigration,
   themeLibraryOptions,
   themeLibraryStatus,
-  themeStackFromTheme,
   themeTypeLabel,
-  toggleFeature,
-  toggleManagedPreset,
-  toggleManagedTheme,
-  togglePopover,
-  togglePreset,
   toggleProjectTheme,
   updateColorThemeDialogOpen,
   updateComponentThemeVariable,
@@ -227,14 +105,15 @@ function handleCreateLibraryTheme() {
 
 <template>
 
-<div class="management-view">
-  <section class="panel management-panel personal-site-theme-catalog" aria-labelledby="personal-site-themes-title">
+<div class="management-view"><header class="studio-page-head"><div><h1>{{ t('studio.styles') }}</h1><p>{{ t('studio.themesHint') }}</p></div></header>
+  <ProjectTypeSwitch />
+  <section v-show="route.query.type !== 'source'" class="panel management-panel personal-site-theme-catalog" aria-labelledby="personal-site-themes-title">
     <div class="panel-heading">
       <div>
         <p class="eyebrow">Personal Site</p>
         <h2 id="personal-site-themes-title">个人主页内置主题</h2>
       </div>
-      <span>{{ PERSONAL_THEMES.length }} 个主题，可在个人主页内随时切换</span>
+      <span>{{ t('studio.themeCount', {count:String(PERSONAL_THEMES.length)}) }}</span>
     </div>
     <div class="asset-grid" role="list">
       <article
@@ -245,17 +124,19 @@ function handleCreateLibraryTheme() {
         :data-personal-theme="theme.id"
       >
         <div class="personal-site-theme-card__swatch" :style="{ background: theme.tokens.colorCanvas, color: theme.tokens.colorText, borderColor: theme.tokens.colorBorder }">
-          <span class="personal-site-theme-card__accent" :style="{ background: theme.tokens.colorAccent }" aria-hidden="true" />
+          <span class="studio-swatch-dots" aria-hidden="true"><i v-for="color in [theme.tokens.colorText,theme.tokens.colorAccent,theme.tokens.colorBorder]" :key="color" :style="{background:color}" /></span>
           <strong>{{ theme.name }}</strong>
         </div>
-        <p class="personal-site-theme-card__meta">{{ theme.mode === 'light' ? '浅色' : '深色' }} · {{ theme.id }}</p>
+        <p class="personal-site-theme-card__meta">{{ theme.mode === 'light' ? '浅色' : '深色' }}</p>
+        <button type="button" class="secondary-action" @click="router.push({name:'templates', query:{theme:theme.id}})">{{ t('studio.useStyle') }}</button>
       </article>
     </div>
   </section>
 
+  <template v-if="route.query.type === 'source'">
   <section class="theme-tabs" :aria-label="t('themeTabs')">
     <button
-      v-for="tab in themeAssetTabOptions"
+      v-for="tab in themeAssetTabOptions.filter(item => item.id === 'library' || item.id === 'color')"
       :key="tab.id"
       class="theme-tab"
       type="button"
@@ -343,6 +224,7 @@ function handleCreateLibraryTheme() {
     </section>
 
     <NDrawer
+      to=".studio-shell"
       :show="isColorThemeDialogOpen"
       class="theme-editor-dialog"
       placement="right"
@@ -412,61 +294,7 @@ function handleCreateLibraryTheme() {
     </NDrawer>
   </template>
 
-  <section
-    v-else-if="themeAssetTab === 'layout'"
-    class="panel management-panel"
-    aria-labelledby="layout-theme-title"
-  >
-    <div class="panel-heading">
-      <div>
-        <p class="eyebrow">{{ t("layoutThemeTab") }}</p>
-        <h2 id="layout-theme-title">{{ t("layoutThemeLibrary") }}</h2>
-      </div>
-      <span>{{ t("planned") }}</span>
-    </div>
-    <div class="asset-grid">
-      <article class="asset-card">
-        <h3>{{ t("layoutNavigation") }}</h3>
-        <p>{{ t("layoutNavigationSummary") }}</p>
-      </article>
-      <article class="asset-card">
-        <h3>{{ t("layoutDensity") }}</h3>
-        <p>{{ t("layoutDensitySummary") }}</p>
-      </article>
-      <article class="asset-card">
-        <h3>{{ t("layoutWidth") }}</h3>
-        <p>{{ t("layoutWidthSummary") }}</p>
-      </article>
-    </div>
-  </section>
-
-  <section
-    v-else
-    class="panel management-panel"
-    aria-labelledby="style-theme-title"
-  >
-    <div class="panel-heading">
-      <div>
-        <p class="eyebrow">{{ t("styleThemeTab") }}</p>
-        <h2 id="style-theme-title">{{ t("styleThemeLibrary") }}</h2>
-      </div>
-      <span>{{ t("planned") }}</span>
-    </div>
-    <div class="asset-grid">
-      <article class="asset-card">
-        <h3>{{ t("styleRadius") }}</h3>
-        <p>{{ t("styleRadiusSummary") }}</p>
-      </article>
-      <article class="asset-card">
-        <h3>{{ t("styleTypography") }}</h3>
-        <p>{{ t("styleTypographySummary") }}</p>
-      </article>
-      <article class="asset-card">
-        <h3>{{ t("styleSurface") }}</h3>
-        <p>{{ t("styleSurfaceSummary") }}</p>
-      </article>
-    </div>
-  </section>
+  </template>
 </div>
 </template>
 

@@ -1,3 +1,6 @@
+import { isManagementComponent, PRODUCT_MANAGEMENT_KEY, PRODUCT_MANAGEMENT_ROUTE } from './managementPage'
+import { maxBusinessQueries } from './businessRepeat'
+import { canPlaceProjectDefinition, inspectDefinition, PROJECT_INSTANCE, validComponentKey, validateInstanceOverrides } from './projectComponents'
 import {
   componentPropertyValueMatches,
   type ComponentDescriptor,
@@ -72,6 +75,8 @@ function formatPath(path: ValidationPath, suffix = ''): string {
 }
 
 type ShapeKind =
+  | 'definition'
+  | 'componentField'
   | 'document'
   | 'globalSettings'
   | 'typography'
@@ -102,7 +107,10 @@ const SHAPE_FIELDS: Record<
   >,
   readonly string[]
 > = {
+  definition: ['name', 'root', 'fields'],
+  componentField: ['key', 'nodeId', 'property', 'label'],
   document: [
+    'projectComponents',
     'id',
     'projectId',
     'templatePackageId',
@@ -402,7 +410,21 @@ function validatePersistedShape(
       childPath(task.path, task.path.segment === '' ? key : `.${key}`)
     const value = (key: string) => ownValue(record, key, at(key))
     switch (task.kind) {
+      case 'componentField':
+        for (const key of ['key', 'nodeId', 'property', 'label']) string(value(key), at(key))
+        break
+      case 'definition': {
+        string(value('name'), at('name'))
+        const root = value('root')
+        if (!isRecord(root)) invalid(at('root'), 'Component root must be a node.')
+        else tasks.push({ kind: 'node', value: root, path: at('root') })
+        const fields = value('fields')
+        if (!Array.isArray(fields) || fields.length > 32) invalid(at('fields'), 'Invalid component fields.')
+        else for (const entry of arrayEntries(fields, at('fields'))) tasks.push({ kind: 'componentField', ...entry })
+        break
+      }
       case 'document': {
+        if (Object.hasOwn(record, 'projectComponents')) enqueueRecordValues(value('projectComponents'), at('projectComponents'), 'definition')
         string(value('id'), at('id'))
         string(value('projectId'), at('projectId'))
         string(value('templatePackageId'), at('templatePackageId'))
@@ -594,6 +616,7 @@ function validatePersistedShape(
 }
 
 export type PersistedBuilderShapeKind =
+  | 'definition'
   | 'page'
   | 'node'
   | 'json'
@@ -693,7 +716,14 @@ export function validateBuilderDocument(
 
   type TraversalFrame = EnterFrame | ExitFrame | SlotFrame
 
-  const visitNode = (nodeValue: unknown, rootPath: ValidationPath): void => {
+  const definitions = typedDocument.projectComponents ?? {}
+  const metadata = new Map<string, { nodes: Map<string, BuilderNode>; bytes: number }>()
+  let projectedSize = 0
+  let addedNodes = 0
+  const businessQueries = new Set<string>()
+  let hasInstances = false
+  let reservedPageId = false
+  const visitNode = (nodeValue: unknown, rootPath: ValidationPath, ids = nodeIds, allowManagement = false): void => {
     const frames: TraversalFrame[] = [
       { kind: 'enter', nodeValue, path: rootPath },
     ]
@@ -800,6 +830,26 @@ export function validateBuilderDocument(
       activeNodes.add(currentValue)
 
       const node = currentValue as unknown as BuilderNode
+      if (!allowManagement && isManagementComponent(node.componentType)) {
+        addError(errors, 'management_placement_invalid', formatPath(path, '.componentType'), '商品管理组件仅可放入商品管理页。')
+      }
+      if (ids === nodeIds) {
+        if (typeof node.id === 'string' && node.id.startsWith('["')) reservedPageId = true
+        if (node.componentType === PROJECT_INSTANCE) {
+          hasInstances = true
+          const id = node.props.definitionId
+          const info = typeof id === 'string' && metadata.get(id)
+          try {
+            if (!info || typeof id !== 'string' || !placement || !canPlaceProjectDefinition(registry, definitions[id]!, placement.parentDescriptor.type, placement.slotName)) throw new Error('Invalid project component or destination')
+            const repeat = validateInstanceOverrides(node, definitions[id]!, info.nodes, registry)
+            if (repeat) businessQueries.add(repeat.queryId)
+            projectedSize += info.bytes + new TextEncoder().encode(node.id).length * (info.nodes.size - 1)
+            addedNodes += info.nodes.size - 1
+          } catch {
+            addError(errors, 'project_instance_invalid', formatPath(path), 'Invalid project component instance.')
+          }
+        }
+      }
       const nodeIdValid = isNonEmptyString(node.id)
       const componentTypeValid = isNonEmptyString(node.componentType)
       const nodeKindValid = BUILDER_NODE_KINDS.has(node.kind)
@@ -815,7 +865,7 @@ export function validateBuilderDocument(
       } else {
         reportDuplicate(
           node.id,
-          nodeIds,
+          ids,
           'node_id_duplicate',
           formatPath(path, '.id'),
           'Node ID',
@@ -994,6 +1044,20 @@ export function validateBuilderDocument(
     }
   }
 
+  if (Object.keys(definitions).length > 64) {
+    addError(errors, 'project_components_limit', 'projectComponents', 'Too many project components.')
+  } else for (const [id, definition] of Object.entries(definitions)) {
+    const path = 'projectComponents.' + id
+    try {
+      if (!registry.get(PROJECT_INSTANCE, 1) || !validComponentKey(id)) throw new Error('Invalid component key')
+      const nodes = inspectDefinition(definition, registry)
+      metadata.set(id, { nodes, bytes: new TextEncoder().encode(JSON.stringify(definition.root)).length })
+      visitNode(definition.root, { segment: path + '.root' }, new Set())
+    } catch {
+      addError(errors, 'project_component_invalid', path, 'Invalid project component definition.')
+    }
+  }
+
   pages.forEach((pageValue, pageIndex) => {
     const pagePath = `pages[${pageIndex}]`
     if (!isRecord(pageValue)) {
@@ -1039,6 +1103,9 @@ export function validateBuilderDocument(
         'Page route must start with a slash.',
       )
     }
+    if (pageValue.key === PRODUCT_MANAGEMENT_KEY && pageValue.routePath !== PRODUCT_MANAGEMENT_ROUTE) {
+      addError(errors, 'management_route_invalid', pagePath + '.routePath', '商品管理页必须使用 /manage/products。')
+    }
     if (pageValue.routePath === '/') {
       if (homePageCount > 0) {
         addError(
@@ -1068,8 +1135,15 @@ export function validateBuilderDocument(
         'Every page root must use the page-root node kind.',
       )
     }
-    visitNode(pageValue.root, { segment: `${pagePath}.root` })
+    visitNode(pageValue.root, { segment: `${pagePath}.root` }, nodeIds, pageValue.routePath === PRODUCT_MANAGEMENT_ROUTE)
   })
+
+  if (businessQueries.size > maxBusinessQueries) {
+    addError(errors, 'business_queries_limit', 'pages', 'Too many distinct business queries.')
+  }
+  if (hasInstances && (reservedPageId || addedNodes + nodeIds.size > 10000 || projectedSize > 10 * 1024 * 1024)) {
+    addError(errors, 'project_expansion_invalid', 'pages', 'Instance projection exceeds document limits or has conflicting IDs.')
+  }
 
   if (homePageCount === 0) {
     addError(

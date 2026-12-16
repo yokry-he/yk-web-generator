@@ -40,7 +40,7 @@ const hasContent = computed(() => hasTitle.value || props.summary.trim() !== '' 
 <style scoped>
 .scene-hero { position: relative; min-height: min(50rem, 100dvh); padding: clamp(2rem, 6vw, 5rem); border-radius: var(--personal-radius-card, 1rem); overflow: hidden; background: var(--personal-color-surface, #f2f4f7); color: var(--personal-color-text, #17191f); }
 .scene-hero__header { position: relative; max-width: 54rem; margin-bottom: 2rem; }
-.scene-hero__heading { max-width: 14ch; margin: 0; font-family: var(--personal-font-display, sans-serif); font-size: clamp(2.8rem, 7vw, 6rem); line-height: .96; letter-spacing: -.055em; overflow-wrap: anywhere; }
+.scene-hero__heading { max-width: 19em; margin: 0; font-family: var(--personal-font-display, sans-serif); font-size: clamp(2rem, 4.6cqi, 4.25rem); line-height: 1.13; letter-spacing: -.055em; overflow-wrap: anywhere; }
 .scene-hero__summary { max-width: 55ch; margin: 1.5rem 0 0; color: var(--personal-color-muted, #5f6570); line-height: 1.6; overflow-wrap: anywhere; }
 .scene-hero__poster { position: relative; min-height: 22rem; margin: 0; border: var(--personal-border-width, 1px) var(--personal-border-style, solid) var(--personal-color-border, #d7d9df); border-radius: var(--personal-image-radius, 1rem); overflow: hidden; background: var(--personal-color-elevated, #e7eaf0); }
 .scene-hero__image { display: block; width: 100%; height: clamp(22rem, 48vw, 38rem); object-fit: cover; opacity: .8; filter: var(--personal-image-filter, none); }
@@ -52,6 +52,6 @@ const hasContent = computed(() => hasTitle.value || props.summary.trim() !== '' 
 .scene-hero__term { font-weight: 750; overflow-wrap: anywhere; }
 .scene-hero__detail { margin: .3rem 0 0; color: var(--personal-color-muted, #5f6570); font-size: .82rem; line-height: 1.45; overflow-wrap: anywhere; }
 .scene-hero__empty { margin: auto 0; color: var(--personal-color-muted, #5f6570); overflow-wrap: anywhere; }
-@media (min-width: 64rem) { .scene-hero__legend { position: absolute; right: 1rem; bottom: 1rem; left: 1rem; max-height: calc(100% - 2rem); } }
-@media (max-width: 47.99rem) { .scene-hero { min-height: auto; padding: 1.25rem; border-radius: 0; } .scene-hero__hotspots { grid-template-columns: 1fr; } .scene-hero__image { height: 20rem; } }
+@container site-page (min-width: 64rem) { .scene-hero__legend { position: absolute; right: 1rem; bottom: 1rem; left: 1rem; max-height: calc(100% - 2rem); } }
+@container site-page (max-width: 45rem) { .scene-hero { min-height: auto; padding: 1.25rem; border-radius: 0; } .scene-hero__hotspots { grid-template-columns: 1fr; } .scene-hero__image { height: 20rem; } }
 </style>

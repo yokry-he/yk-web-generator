@@ -3,17 +3,31 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
-import { inspectImage, replaceDirectoryAtomically, verifyAuthBrandCatalog } from './auth-brand-assets.mjs'
+import { matchesAssetConfig, readLoginThemeCatalog, inspectImage, replaceDirectoryAtomically, verifyAuthBrandCatalog } from './auth-brand-assets.mjs'
 
 const frontendRoot = resolve(import.meta.dirname, '..')
 const sourceRoot = resolve(frontendRoot, 'assets/auth-brand/v1/sources')
 const outputRoot = resolve(frontendRoot, 'public/auth-brand/v1')
-const widths = [640, 1024, 1536]
-const assets = [
-  { id: 'login-studio', focus: { x: 0.52, y: 0.46 }, recommendedFormSide: 'right' },
-  { id: 'login-canvas', focus: { x: 0.48, y: 0.50 }, recommendedFormSide: 'right' },
-  { id: 'login-botanical', focus: { x: 0.58, y: 0.48 }, recommendedFormSide: 'left' },
-]
+const widths = [128, 640, 1024, 1536]
+const { themes: assets } = await readLoginThemeCatalog(frontendRoot)
+
+// 日常启动只在源图或图片登记发生变化时编码，已有衍生图仍经过完整校验。
+if (process.argv.includes('--if-needed')) {
+  const raw = await readFile(resolve(outputRoot, 'manifest.json'), 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return null
+  })
+  const prior = raw ? JSON.parse(raw).assets : []
+  if (prior.length === assets.length && (await Promise.all(assets.map(async (asset, index) => {
+    if (!matchesAssetConfig(prior[index], asset)) return false
+    const bytes = await readFile(resolve(sourceRoot, asset.id + '.png'))
+    return createHash('sha256').update(bytes).digest('hex') === prior[index].source.sha256
+  }))).every(Boolean)) {
+    await verifyAuthBrandCatalog({ frontendRoot })
+    console.log(`已校验 ${assets.length} 套登录主题的图片资源。`)
+    process.exit(0)
+  }
+}
 
 function run(command, args) {
   const result = spawnSync(command, args, { encoding: 'utf8' })
@@ -59,13 +73,13 @@ await replaceDirectoryAtomically(outputRoot, async (staging) => {
         path: `assets/auth-brand/v1/sources/${asset.id}.png`,
         sha256: createHash('sha256').update(sourceBytes).digest('hex'),
         mime: 'image/png', width: sourceImage.width, height: sourceImage.height, bytes: sourceBytes.length,
-        provenance: 'Original artwork generated with OpenAI ImageGen in this project design session.',
-        useRights: 'Generated specifically for YK Web Generator and approved by the project owner for product use.',
+        provenance: asset.source.provenance,
+        useRights: asset.source.useRights,
         metadataPolicy: 'The approved caBX C2PA provenance chunk is intentionally preserved in the versioned PNG source; textual and EXIF metadata chunks are rejected.',
       },
       metadataPolicy: 'Responsive derivatives are fully re-encoded. JPEG APP1, APP2, APP13 and WebP EXIF, XMP, ICC metadata are rejected by verification.',
       focus: asset.focus,
-      recommendedFormSide: asset.recommendedFormSide,
+      recommendedFormSide: asset.recommendedFormSide ?? 'right',
       variants,
     })
   }

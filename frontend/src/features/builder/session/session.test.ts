@@ -1232,6 +1232,18 @@ describe('builder recovery', () => {
     expect(() => exportRecovery(payload)).toThrow('256')
   })
 
+  it('keeps a batch of local photos recoverable beyond the plain text budget', () => {
+    const payload = baseRecovery()
+    const jpeg = 'data:image/jpeg;base64,' + btoa('\xff\xd8\xff' + 'x'.repeat(32000) + '\xff\xd9')
+    const command = payload.batches[0]!.commands[0] as Extract<BuilderCommand, { type: 'UpdateProps' }>
+    command.patch.photos = Array(8).fill(jpeg)
+    const serialized = exportRecovery(payload)
+    expect(serialized.length).toBeGreaterThan(MAX_RECOVERY_BYTES)
+    const storage = memoryRecoveryStorage()
+    saveRecovery(storage, payload)
+    expect(loadRecovery(storage, { actorId:payload.actorId, documentId:payload.documentId, now:payload.timestamp })).toEqual(payload)
+  })
+
   it('rejects malformed, magic, cyclic, inverse, and oversized payloads', () => {
     const storage = memoryRecoveryStorage()
     const key = recoveryStorageKey('actor_fixture', 'builder-fixture-v1')

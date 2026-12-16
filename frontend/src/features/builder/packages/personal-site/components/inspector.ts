@@ -2,10 +2,10 @@ import type { ComponentPropertySchema } from '../../../core/registry'
 import type { ResponsiveValue } from '../../../core/types'
 import type { InspectorField } from '../../types'
 
-function propertyField(property: string, schema: ComponentPropertySchema): InspectorField {
+export function propertyField(property: string, schema: ComponentPropertySchema, label = property): InspectorField {
   const base = {
     key: `property-${property}`,
-    label: property,
+    label,
     group: 'content' as const,
     capability: 'content' as const,
     target: { type: 'UpdateProps' as const, property },

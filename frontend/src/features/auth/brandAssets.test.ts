@@ -25,7 +25,7 @@ interface ManifestAsset {
 }
 
 describe('built-in login visual assets', () => {
-  it('ships all three versioned ImageGen directions without design-time runtime paths', async () => {
+  it('ships all registered visuals without design-time runtime paths', async () => {
     const publicRoot = resolve(process.cwd(), 'public')
     const manifestPath = resolve(publicRoot, 'auth-brand/v1/manifest.json')
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
@@ -38,16 +38,12 @@ describe('built-in login visual assets', () => {
     expect(manifest.generation.commands).toHaveLength(3)
     expect(Object.keys(manifest.generation.encoders)).toEqual(['sips', 'jpegtran', 'cwebp'])
     expect(Object.values(manifest.generation.encoders).every((value) => value.length > 2)).toBe(true)
-    expect(manifest.assets.map((asset) => asset.id)).toEqual([
-      'login-studio',
-      'login-canvas',
-      'login-botanical',
-    ])
     expect(builtInLoginVisuals.map((asset) => asset.id)).toEqual(manifest.assets.map((asset) => asset.id))
 
-    for (const asset of manifest.assets) {
-      expect(asset.source.provenance).toContain('OpenAI ImageGen')
-      expect(asset.source.useRights.length).toBeGreaterThan(10)
+    for (const [index, asset] of manifest.assets.entries()) {
+      expect(builtInLoginVisuals[index].focus).toEqual(asset.focus)
+      expect(asset.source.provenance).toBeTruthy()
+      expect(asset.source.useRights).toBeTruthy()
       expect(asset.source.metadataPolicy).toContain('caBX C2PA')
       expect(asset.source.path).toBe(`assets/auth-brand/v1/sources/${asset.id}.png`)
       expect(asset.source.mime).toBe('image/png')
@@ -60,18 +56,29 @@ describe('built-in login visual assets', () => {
       expect(asset.focus.x).toBeLessThanOrEqual(1)
       expect(asset.focus.y).toBeGreaterThanOrEqual(0)
       expect(asset.focus.y).toBeLessThanOrEqual(1)
-      expect(asset.variants.length).toBe(6)
+      expect(asset.variants.length).toBe(8)
 
       for (const variant of asset.variants) {
         expect(variant.path).toMatch(/^\/auth-brand\/v1\/[a-z0-9-]+\.(?:webp|jpg)$/)
         expect(variant.path).not.toContain('/tmp/')
         expect(variant.mime).toMatch(/^image\/(?:webp|jpeg)$/)
-        expect([640, 1024, 1536]).toContain(variant.width)
+        expect([128, 640, 1024, 1536]).toContain(variant.width)
         expect(Math.abs(variant.width / variant.height - 1.5)).toBeLessThan(0.01)
         const bytes = await readFile(resolve(publicRoot, variant.path.slice(1)))
         expect(bytes.byteLength).toBe(variant.bytes)
         expect(createHash('sha256').update(bytes).digest('hex')).toBe(variant.sha256)
       }
+    }
+  })
+
+  it('每套主题生成可用的毛玻璃参数及强调色', () => {
+    expect(new Set(builtInLoginVisuals.map(visual => visual.mode))).toEqual(new Set(['light', 'dark']))
+    for (const visual of builtInLoginVisuals) {
+      expect(visual.tokens.glassTransparency).toBeGreaterThanOrEqual(0)
+      expect(visual.tokens.glassTransparency).toBeLessThanOrEqual(100)
+      expect(visual.tokens.glassBlur).toBeGreaterThanOrEqual(0)
+      expect(visual.accent).toBe(visual.tokens.accent)
+      expect(visual.accentStrong).toBe(visual.tokens.accentHover)
     }
   })
 

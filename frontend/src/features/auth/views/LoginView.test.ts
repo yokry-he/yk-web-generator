@@ -7,11 +7,17 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AuthApiError, fetchAuthConfig, passwordLogin, requestOTP, verifyOTP } from '../api'
+import { builtInLoginVisuals, defaultLoginVisual } from '../brandAssets'
+import { defaultLoginAppearance, readLoginAppearance } from '../appearancePublication'
 import { authSession } from '../session'
 import LoginView from './LoginView.vue'
 import enLocale from '../../../i18n/locales/en.json'
 import jaLocale from '../../../i18n/locales/ja.json'
 import zhCNLocale from '../../../i18n/locales/zh-CN.json'
+
+vi.mock('../appearancePublication', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../appearancePublication')>(), readLoginAppearance: vi.fn(),
+}))
 
 vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>()
@@ -19,6 +25,7 @@ vi.mock('../api', async (importOriginal) => {
 })
 
 const messages = {
+  ...enLocale,
   loginBrandAlt: 'YK Web Generator creative workspace',
   loginProductName: 'YK Web Generator',
   loginWelcome: 'Build your next personal site',
@@ -66,12 +73,6 @@ const messages = {
   loginFirstVerificationNotice: 'Your first successful verification creates an account.',
   loginLegalNotice: 'By continuing, you acknowledge the service terms and privacy policy.',
   loginVisualPicker: 'Choose a background',
-  loginVisualStudio: 'Digital studio',
-  loginVisualCanvas: 'Creative canvas',
-  loginVisualBotanical: 'Botanical technology',
-  loginVisualStudioDescription: 'A modular space for shaping your ideas.',
-  loginVisualCanvasDescription: 'Compose pages from flexible building blocks.',
-  loginVisualBotanicalDescription: 'A calmer workspace for thoughtful creation.',
   loginImageUnavailable: 'The illustration could not be loaded. Sign-in remains available.',
   loginErrorInvalidCredentials: 'The account or password is incorrect.',
   loginErrorRateLimited: 'Too many attempts. Please try again later.',
@@ -119,6 +120,7 @@ async function renderLogin(path = '/login', props: { loginTimeoutMs?: number } =
 describe('standalone login view', () => {
   beforeEach(() => {
     authSession.clear()
+    vi.mocked(readLoginAppearance).mockResolvedValue(defaultLoginAppearance())
     vi.mocked(fetchAuthConfig).mockResolvedValue(config)
     vi.mocked(passwordLogin).mockReset()
     vi.mocked(requestOTP).mockReset()
@@ -153,20 +155,64 @@ describe('standalone login view', () => {
     expect(wrapper.get('#login-password-tab').attributes('aria-selected')).toBe('true')
   })
 
-  it('keeps the form first in DOM order and exposes three keyboard-selectable visuals', async () => {
+  it('keeps the form first in DOM order and exposes all configured keyboard-selectable visuals', async () => {
     const { wrapper } = await renderLogin()
     const layout = wrapper.get('[data-testid="login-layout"]')
     expect(layout.element.firstElementChild?.getAttribute('data-testid')).toBe('login-form-panel')
-    expect(wrapper.findAll('[name="login-visual"]')).toHaveLength(3)
-    expect((wrapper.get('[name="login-visual"]:checked').element as HTMLInputElement).value).toBe('login-studio')
+    expect(wrapper.findAll('[name="login-visual"]')).toHaveLength(builtInLoginVisuals.length)
+    expect((wrapper.get('[name="login-visual"]:checked').element as HTMLInputElement).value).toBe(defaultLoginVisual)
     expect(wrapper.get('[data-testid="login-brand-image"]').attributes('sizes')).toBe(
-      '(max-width: 899px) 100vw, (max-width: 1099px) 48vw, 46vw',
+      '100vw',
     )
     expect(wrapper.get('[data-testid="login-brand-image"]').attributes('fetchpriority')).toBe('high')
 
-    await wrapper.get('[name="login-visual"][value="login-botanical"]').setValue()
-    expect((wrapper.get('[name="login-visual"]:checked').element as HTMLInputElement).value).toBe('login-botanical')
-    expect(wrapper.get('[data-testid="login-brand-image"]').attributes('fetchpriority')).toBe('auto')
+    const account = wrapper.get<HTMLInputElement>('input[name="contact"]')
+    await account.setValue('creator@example.org')
+    for (const { id, mode } of builtInLoginVisuals) {
+      await wrapper.get(`[name="login-visual"][value="${id}"]`).setValue()
+      expect(wrapper.get('.auth-login').attributes('data-theme')).toBe(mode)
+      expect(wrapper.get('[data-testid="login-brand-image"]').attributes('src')).toContain(id)
+      expect(account.element.value).toBe('creator@example.org')
+    }
+    expect((wrapper.get('[name="login-visual"]:checked').element as HTMLInputElement).value).toBe(builtInLoginVisuals.at(-1)!.id)
+    expect(wrapper.get('[data-testid="login-brand-image"]').attributes('fetchpriority')).toBe(builtInLoginVisuals.at(-1)!.id === defaultLoginVisual ? 'high' : 'auto')
+  })
+
+  it('uses the published order and default while preserving input during a delayed read', async () => {
+    let finish!: (value: ReturnType<typeof defaultLoginAppearance>) => void
+    vi.mocked(readLoginAppearance).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const { wrapper } = await renderLogin()
+    const contact = wrapper.get<HTMLInputElement>('input[name="contact"]')
+    await contact.setValue('artist@example.org')
+    expect(wrapper.find('[name="login-visual"]').exists()).toBe(false)
+    finish({ enabledIds: ['login-paper', 'login-forest'], defaultId: 'login-forest', revision: 2 })
+    await flushPromises()
+    expect(wrapper.findAll<HTMLInputElement>('[name="login-visual"]').map(radio => radio.element.value))
+      .toEqual(['login-paper', 'login-forest'])
+    expect(wrapper.get<HTMLInputElement>('[name="login-visual"]:checked').element.value).toBe('login-forest')
+    await wrapper.get('[name="login-visual"][value="login-paper"]').setValue()
+    expect(contact.element.value).toBe('artist@example.org')
+  })
+
+  it('keeps the built-in login available when appearance publication is unavailable', async () => {
+    vi.mocked(readLoginAppearance).mockRejectedValueOnce(new Error('offline'))
+    const { wrapper } = await renderLogin()
+    expect(wrapper.get<HTMLInputElement>('[name="login-visual"]:checked').element.value).toBe(defaultLoginVisual)
+    expect(wrapper.findAll('[name="login-visual"]')).toHaveLength(builtInLoginVisuals.length)
+    expect(wrapper.find('#login-password').exists()).toBe(true)
+  })
+
+  it('adjusts the glass independently of the active theme and form draft', async () => {
+    const { wrapper } = await renderLogin()
+    const slider = wrapper.get<HTMLInputElement>('input[type="range"]')
+    expect(slider.element.value).toBe('50')
+    const contact = wrapper.get<HTMLInputElement>('input[name="contact"]')
+    await contact.setValue('creator@example.org')
+    await slider.setValue('75')
+    await wrapper.get('[name="login-visual"][value="login-paper"]').setValue()
+    expect(slider.element.value).toBe('75')
+    expect(wrapper.get('.auth-login__form-inner').attributes('style')).toContain('--auth-fill: 25%')
+    expect(contact.element.value).toBe('creator@example.org')
   })
 
   it('toggles password visibility while retaining autocomplete semantics', async () => {
@@ -604,7 +650,7 @@ describe('standalone login view', () => {
     const { wrapper } = await renderLogin()
     expect(wrapper.get('main').classes()).toContain('auth-login--reduced-motion')
     const motionElements = wrapper.findAllComponents(motion.div)
-    expect(motionElements.length).toBeGreaterThanOrEqual(2)
+    expect(motionElements).toHaveLength(1)
     for (const element of motionElements) {
       expect(element.props('initial')).toBe(false)
       expect(element.props('transition')).toMatchObject({ duration: 0 })

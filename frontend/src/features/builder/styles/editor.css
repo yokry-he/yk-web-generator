@@ -27,11 +27,15 @@
 }
 
 .builder-version-drawer__item,
+.builder-version-drawer__publication,
 .builder-version-drawer__confirm {
   padding: 0.75rem;
   border: 1px solid var(--border-color, #e5e7eb);
   border-radius: 0.5rem;
 }
+
+.builder-version-drawer__heading { margin: 0; font-size: 1rem; }
+.builder-version-drawer__link { overflow-wrap: anywhere; }
 
 .builder-topbar {
   display: flex;
@@ -169,3 +173,28 @@
 @media (prefers-reduced-motion: reduce) {
   .builder-editor__canvas-scale { transition: none; }
 }
+
+.builder-editor { height: 100dvh; --builder-panel-surface:#fff; --builder-shell-surface:#eef1ed; --builder-muted-border:#d5ddd5; --builder-selection:#215f49; }
+.builder-topbar { flex-wrap: wrap; gap: .5rem; padding: .55rem .9rem; background: #fff; }
+.builder-topbar__title { max-width: clamp(9rem,25vw,22rem); }
+.builder-topbar__status { margin-right: auto; }
+.builder-tool-rail { padding: .5rem .3rem; gap: .28rem; background:#f6f8f4; }
+.builder-tool-rail__button { border-radius: .45rem; }
+.builder-tool-rail__button:nth-of-type(4), .builder-tool-rail__button:nth-of-type(7) { margin-top: .65rem; }
+.builder-resource-panel { padding: .9rem; }
+.builder-editor__canvas { overscroll-behavior: contain; padding: clamp(.5rem,1.8vw,1.75rem); }
+.builder-editor__canvas-viewport { background:#fff; border-radius: .4rem; box-shadow: 0 0 0 1px #1a322312,0 3px 16px #142d1e0d; }
+@media (min-width:1200px) {
+  .builder-editor__body:not(.builder-editor__body--preview) .builder-tool-rail { grid-column:1; grid-row:1; }
+  .builder-editor__body:not(.builder-editor__body--preview) .builder-resource-panel { grid-column:2; grid-row:1; }
+  .builder-editor__body:not(.builder-editor__body--preview) .builder-editor__canvas { grid-column:3; grid-row:1; }
+  .builder-editor__body:not(.builder-editor__body--preview) .builder-editor__inspector { grid-column:4; grid-row:1; }
+}
+@media (max-width:767px) {
+  .builder-topbar { gap:.3rem; padding:.35rem; }
+  .builder-editor__body > .builder-editor__canvas { height:100%; box-sizing:border-box; }
+}
+.builder-tool-rail__group { display: grid; padding-bottom: .45rem; border-bottom: 1px solid var(--builder-muted-border); }
+.builder-tool-rail__group:last-child { border: 0; }
+.builder-tool-rail__group-title { padding: .35rem 0; color: var(--builder-muted-text); font-size: .68rem; text-align: center; }
+.builder-tool-rail__group .builder-tool-rail__button { margin: 0; }

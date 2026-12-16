@@ -40,10 +40,10 @@ const hasContent = computed(() => hasTitle.value || props.projects.length > 0)
 <style scoped>
 .project-wall { padding-block: clamp(3rem, 8vw, 7rem); perspective: 80rem; color: var(--personal-color-text, #17191f); }
 .project-wall__heading { max-width: 12ch; margin: 0 0 3rem; font-family: var(--personal-font-display, sans-serif); font-size: clamp(2.5rem, 6vw, 5.25rem); line-height: 1; letter-spacing: -.05em; overflow-wrap: anywhere; }
-.project-wall__grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: clamp(1rem, 3vw, 2.5rem); margin: 0; padding: 0; list-style: none; transform: rotateX(2deg); transform-origin: center top; }
-.project-wall__item { grid-column: span 5; }
-.project-wall__item:nth-child(3n + 2) { grid-column: 7 / span 6; margin-top: clamp(3rem, 8vw, 8rem); }
-.project-wall__item:nth-child(3n) { grid-column: 3 / span 6; }
+.project-wall__grid { display: grid; grid-template-columns: repeat(var(--personal-content-columns, 12), minmax(0, 1fr)); gap: clamp(1rem, 3vw, 2.5rem); margin: 0; padding: 0; list-style: none; transform: rotateX(2deg); transform-origin: center top; }
+.project-wall__item { grid-column: var(--personal-item-column, span 5); }
+.project-wall__item:nth-child(3n + 2) { grid-column: var(--personal-item-column, 7 / span 6); margin-top: clamp(3rem, 8vw, 8rem); }
+.project-wall__item:nth-child(3n) { grid-column: var(--personal-item-column, 3 / span 6); }
 .project-wall__card { border-radius: var(--personal-radius-card, 1rem); overflow: hidden; background: var(--personal-color-surface, #f2f4f7); box-shadow: var(--personal-shadow-card, 0 1rem 3rem rgb(15 23 42 / .12)); }
 .project-wall__image { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; background: var(--personal-color-elevated, #e7eaf0); object-fit: cover; filter: var(--personal-image-filter, none); }
 .project-wall__copy { padding: 1.25rem; }

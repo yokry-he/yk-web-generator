@@ -1,4 +1,4 @@
-import { computed, ref, watchEffect, type Ref } from "vue";
+import { computed, ref, watch, watchEffect, type Ref } from "vue";
 import type { Router } from "vue-router";
 import type { useApi } from "../../composables/useApi";
 import { routePathForView } from "../../router/routes";
@@ -39,6 +39,16 @@ export function createWorkspaceCatalog(deps: WorkspaceCatalogDeps) {
       ) ?? catalog.value?.templates[0]
     );
   });
+  watch(activeTemplate, (template) => {
+    if (template?.sourceStack) {
+      Object.assign(form, template.sourceStack)
+      form.features = []
+      form.presets = [...template.requiredPresets]
+      form.industryPack = ""
+    } else if (form.backend === "none" || form.backend === "nestjs") {
+      form.backend = "go"
+    }
+  }, { flush: "sync" })
   const templateFamilies = computed(() => catalog.value?.templateFamilies ?? []);
   const industryPacks = computed(() => catalog.value?.industryPacks ?? []);
   const templateFamilyById = computed(() => {

@@ -9,6 +9,11 @@ import { fetchAuthConfig, passwordLogin } from '../api'
 import { authSession } from '../session'
 import LoginView from './LoginView.vue'
 
+vi.mock('../appearancePublication', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../appearancePublication')>()
+  return { ...actual, readLoginAppearance: async () => actual.defaultLoginAppearance() }
+})
+
 vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>()
   return { ...actual, fetchAuthConfig: vi.fn(), passwordLogin: vi.fn() }

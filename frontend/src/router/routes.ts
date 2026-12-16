@@ -9,18 +9,18 @@ export interface AppRouteMeta {
 }
 
 export const appRouteMeta: AppRouteMeta[] = [
-  { id: 'generator', labelKey: 'generator', sectionKey: 'generator' },
-  { id: 'projects', labelKey: 'navProjects', sectionKey: 'generator' },
-  { id: 'templates', labelKey: 'navTemplates', sectionKey: 'assetManagement' },
-  { id: 'themes', labelKey: 'navThemes', sectionKey: 'assetManagement' },
-  { id: 'presets', labelKey: 'navPresets', sectionKey: 'assetManagement' },
-  { id: 'deployment', labelKey: 'navDeployment', sectionKey: 'privateDeployment' },
-  { id: 'runs', labelKey: 'navRuns', sectionKey: 'privateDeployment' },
-  { id: 'settings', labelKey: 'navSettings', sectionKey: 'privateDeployment' },
+  { id: 'projects', labelKey: 'studio.projects', sectionKey: 'studio.workspace' },
+  { id: 'templates', labelKey: 'studio.newSite', sectionKey: 'studio.workspace' },
+  { id: 'generator', labelKey: 'studio.generator', sectionKey: 'studio.workspace' },
+  { id: 'themes', labelKey: 'studio.styles', sectionKey: 'studio.resources' },
+  { id: 'presets', labelKey: 'studio.presets', sectionKey: 'studio.resources' },
+  { id: 'deployment', labelKey: 'studio.deploy', sectionKey: 'studio.operations' },
+  { id: 'runs', labelKey: 'studio.activity', sectionKey: 'studio.operations' },
+  { id: 'settings', labelKey: 'studio.settings', sectionKey: 'studio.operations' },
 ]
 
 export function routePathForView(viewId: ViewId) {
-  return viewId === 'generator' ? '/' : `/${viewId}`
+  return `/${viewId}`
 }
 
 export function isViewId(value: unknown): value is ViewId {

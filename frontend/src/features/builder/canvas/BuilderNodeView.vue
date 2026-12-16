@@ -36,9 +36,12 @@ function cachedAsyncPreview(
 </script>
 
 <script setup lang="ts">
-import { computed, markRaw, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
+import { computed, inject, markRaw, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 
-import type { BuilderNode } from '../core/types'
+import { resolveResponsiveValue } from '../inspector/value'
+import type { BreakpointId, BuilderDocument, BuilderNode } from '../core/types'
+import { canPlaceProjectDefinition, PROJECT_INSTANCE } from '../core/projectComponents'
+import { paletteKey } from '../dnd/palette'
 import { builderT } from '../builderI18n'
 import { componentDescriptorsAgree } from '../core/registry'
 import type { EditorComponentDescriptor, TemplatePackage } from '../packages/types'
@@ -47,15 +50,18 @@ import BuilderNodeBoundary from './BuilderNodeBoundary.vue'
 defineOptions({ name: 'BuilderNodeView' })
 
 const props = withDefaults(defineProps<{
+  breakpoint?: BreakpointId
   node: BuilderNode
   templatePackage: TemplatePackage
   renderPlan: {
+    definitions?: BuilderDocument['projectComponents']
+    owners?: Map<string, string>
     allowedNodeIds: Set<string>
     truncatedSlots: Map<string, Set<string>>
   }
   interactive?: boolean
   navigationMode?: 'native' | 'host'
-}>(), { interactive: true })
+}>(), { interactive: true, breakpoint: 'desktop' })
 
 const emit = defineEmits<{ select: [nodeId: string]; navigate: [route: string] }>()
 const effectRoot = ref<HTMLElement | null>(null)
@@ -159,6 +165,36 @@ const asyncPreview = computed(() => {
   )
 })
 
+const visible = computed(() => resolveResponsiveValue(props.node.visibility, props.breakpoint).value)
+const layoutStyle = computed(() => {
+  const property = (key: string) => {
+    const input = props.node.responsive[key]
+    return input && resolveResponsiveValue(input, props.breakpoint).value
+  }
+  const columns = property('columns')
+  const gap = property('gap')
+  return {
+    '--personal-item-column': typeof columns === 'number' ? 'auto' : undefined,
+    '--personal-content-columns': typeof columns === 'number' ? String(Math.max(1, Math.min(12, columns))) : undefined,
+    '--personal-section-gap': typeof gap === 'number' ? Math.max(0, gap) + 'px' : undefined,
+  }
+})
+const palette = inject(paletteKey, null)
+function acceptsPalette(slot: string): boolean {
+  const active = palette?.active.value
+  if (!props.interactive || !active || props.node.editor.locked || props.renderPlan.owners?.has(props.node.id)) return false
+  const id = active.startsWith('project:') ? active.slice(8) : undefined
+  const type = id ? PROJECT_INSTANCE : active
+  if (id) {
+    const definition = props.renderPlan.definitions?.[id]
+    if (!definition || !canPlaceProjectDefinition(toRaw(props.templatePackage.components), definition, props.node.componentType, slot)) return false
+  }
+  const rule = descriptor.value?.slots[slot]
+  const source = props.templatePackage.editorComponents.get(type)
+  return !!rule && !!source && source.allowedParents.includes(props.node.componentType)
+    && rule.accepts.includes(type) && (rule.max === undefined || props.node.children[slot].length < rule.max)
+}
+
 const slotNames = computed(() => Object.keys(descriptor.value?.slots ?? {}))
 const resetToken = computed(() =>
   markRaw({
@@ -173,6 +209,13 @@ function visibleChildren(slotName: string): BuilderNode[] {
   return (props.node.children[slotName] ?? []).filter((child) =>
     props.renderPlan.allowedNodeIds.has(child.id),
   )
+}
+
+function showInsertionBefore(node: BuilderNode, slot: string, index: number): boolean {
+  if (!acceptsPalette(slot)) return false
+  const owner = props.renderPlan.owners?.get(node.id)
+  const previous = index > 0 && props.node.children[slot]?.[index - 1]
+  return !owner || !previous || props.renderPlan.owners?.get(previous.id) !== owner
 }
 
 function isTruncated(slotName: string): boolean {
@@ -211,6 +254,13 @@ function handleNavigation(event: MouseEvent): void {
   if (!(target instanceof Element)) return
   const anchor = target.closest('a')
   if (!(anchor instanceof HTMLAnchorElement) || !event.currentTarget || !(event.currentTarget as Element).contains(anchor)) return
+  if (anchor.closest('.builder-node-view[data-builder-node-id]') !== event.currentTarget) return
+  if (props.interactive && (props.node.componentType === 'content.button' || props.renderPlan.owners?.has(props.node.id))) {
+    event.preventDefault()
+    event.stopPropagation()
+    selectCurrentNode()
+    return
+  }
   const href = anchor.getAttribute('href') ?? ''
   const route = internalRoute(href)
   if (route !== undefined) {
@@ -230,6 +280,8 @@ function handleNavigation(event: MouseEvent): void {
 
 <template>
   <div
+    v-show="visible"
+    :style="layoutStyle"
     ref="effectRoot"
     class="builder-node-view"
     :data-builder-node-id="node.id"
@@ -251,16 +303,30 @@ function handleNavigation(event: MouseEvent): void {
       <Suspense v-else>
         <component :is="asyncPreview" v-bind="node.props">
           <template v-for="slotName in slotNames" #[slotName]>
-            <BuilderNodeView
-              v-for="child in visibleChildren(slotName)"
-              :key="child.id"
-              :node="child"
-              :template-package="templatePackage"
-              :render-plan="renderPlan"
-              :interactive="interactive"
-              :navigation-mode="navigationMode"
-              @select="emit('select', $event)"
-              @navigate="emit('navigate', $event)"
+            <template v-for="(child, index) in visibleChildren(slotName)" :key="child.id">
+              <component
+                v-if="palette && showInsertionBefore(child, slotName, index)"
+                :is="palette.target"
+                :parent-id="node.id"
+                :slot-name="slotName"
+                :before-id="renderPlan.owners?.get(child.id) ?? child.id"
+              />
+              <BuilderNodeView
+                :node="child"
+                :breakpoint="breakpoint"
+                :template-package="templatePackage"
+                :render-plan="renderPlan"
+                :interactive="interactive"
+                :navigation-mode="navigationMode"
+                @select="emit('select', $event)"
+                @navigate="emit('navigate', $event)"
+              />
+            </template>
+            <component
+              v-if="palette && acceptsPalette(slotName)"
+              :is="palette.target"
+              :parent-id="node.id"
+              :slot-name="slotName"
             />
             <div
               v-if="isTruncated(slotName)"

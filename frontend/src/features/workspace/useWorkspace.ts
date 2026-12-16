@@ -144,8 +144,8 @@ export function useWorkspace() {
 
   onMounted(() => {
     watch(
-      shell.activeView,
-      (view) => {
+      [shell.activeView, () => route.query.type],
+      ([view]) => {
         void ensureViewData(view);
       },
       { immediate: true }
@@ -157,7 +157,7 @@ export function useWorkspace() {
     // catch here only prevents unhandled rejections on navigation.
     switch (view) {
       case "projects":
-        return operations.ensureProjectsLoaded().catch(() => undefined);
+        return route.query.type === "source" ? operations.ensureProjectsLoaded().catch(() => undefined) : Promise.resolve();
       case "deployment":
         return Promise.all([
           catalog.ensureCatalogLoaded(),
@@ -265,6 +265,7 @@ export function useWorkspace() {
     handleThemeTableAction: themes.handleThemeTableAction,
     industryPacks: catalog.industryPacks,
     isAuthLoading: auth.isAuthLoading,
+    isSigningOut: auth.isSigningOut,
     isColorThemeDialogOpen: themes.isColorThemeDialogOpen,
     isDeploying: operations.isDeploying,
     isEditingColorTheme: themes.isEditingColorTheme,

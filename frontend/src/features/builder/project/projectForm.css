@@ -1,0 +1,10 @@
+.project-form { display: grid; align-content: start; min-width: 0; gap: .75rem; }
+.project-form__title { margin: 0; font-size: .95rem; overflow-wrap: anywhere; }
+.project-form__label, .project-form__field { display: grid; gap: .35rem; min-width: 0; }
+.project-form__label, .project-form__legend, .project-form__heading { font-size: .8125rem; font-weight: 600; }
+.project-form__fields { display: grid; gap: .65rem; margin: 0; padding: .6rem; min-width: 0; border: 1px solid var(--builder-muted-border, #c6ccd5); border-radius: .4rem; }
+.project-form__heading, .project-form__actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.project-form__heading { justify-content: space-between; }
+.project-form__help, .project-form__error { margin: 0; font-size: .8rem; line-height: 1.5; overflow-wrap: anywhere; }
+.project-form__help { color: var(--builder-muted-text, #4c5667); }
+.project-form__error { color: var(--builder-error-text, #8f2630); }

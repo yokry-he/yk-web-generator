@@ -1,175 +1,17 @@
 <script setup lang="ts">
+import ProjectTypeSwitch from "../components/ProjectTypeSwitch.vue";
 import { useWorkspaceContext } from "../features/workspace/workspaceContext";
 import { PERSONAL_PRESETS } from "../features/builder/packages/personal-site/catalog/presets";
 
 const {
-  activeLanguage,
-  activeLanguageOption,
-  activeProjectId,
-  activeRouteMeta,
-  activeSectionRoute,
-  activeTemplate,
-  activeTheme,
-  activeThemeName,
-  activeView,
-  api,
-  applyTemplate,
-  assetSchema,
-  auditEvents,
-  authMessage,
-  availableThemes,
-  blueprint,
-  breadcrumbItems,
-  canGenerate,
   catalog,
-  catalogThemes,
-  clearComponentThemeVariableOverrides,
-  closeColorThemeDialog,
-  closePopover,
-  closePopoverAfterFocusLeaves,
-  colorComponentLibraries,
-  colorComponentLibraryOptions,
-  colorThemeDialogTitle,
-  colorThemeDrawerMode,
-  colorThemeForm,
-  colorThemeStackOptions,
-  colorThemeStackSelectOptions,
-  colorThemeTableColumns,
-  componentLibraryDescription,
-  componentThemeColorSwatch,
-  componentThemeExampleColors,
-  componentThemeVariableOverrideKey,
-  componentThemeVariableOverrides,
-  componentThemeVariableValue,
-  customThemes,
-  deploySelectedProject,
-  deployTargets,
-  deploymentLogs,
-  deploymentMessage,
-  deploymentRun,
-  deploymentRuns,
-  detailText,
-  downloadBlueprint,
-  editingColorThemeId,
-  error,
-  exportProject,
-  fallbackColorThemeStacks,
-  familyLabel,
-  fillColorThemeForm,
   form,
-  formatRecordDate,
-  generate,
-  generatedColorTheme,
-  generatedColorTokens,
-  generatedComponentFiles,
-  generatedComponentThemeBaseVariables,
-  generatedComponentThemeCode,
-  generatedComponentThemeCodeLines,
-  generatedComponentThemeVariableOverrides,
-  generatedComponentThemeVariables,
-  generatedContrastChecks,
-  generatedJson,
-  generationRecords,
-  generationStats,
-  handleComponentThemeColorInput,
-  handleGlobalKeydown,
-  handleThemeTableAction,
-  industryPacks,
-  isAuthLoading,
-  isColorThemeDialogOpen,
-  isDeploying,
-  isEditingColorTheme,
-  isIndustryCompatible,
-  isLoading,
-  isMigrating,
-  isPreviewing,
-  isViewingColorTheme,
-  labelStack,
-  languages,
   lc,
-  listPreview,
-  liveMessage,
-  localizeExact,
-  localizedModuleName,
-  localizedSummary,
-  logoutPlatform,
-  macroLabel,
-  migrationMessage,
-  modeLabel,
-  navigationSections,
-  normalizeComponentThemeVariable,
-  normalizeHexColor,
-  normalizeSeedColorInput,
-  openCreateColorThemeDialog,
-  openEditColorThemeDialog,
-  openPopover,
-  openProject,
-  openViewColorThemeDialog,
-  platformRoles,
-  platformSession,
-  platformStats,
-  platformUsers,
-  previewLogs,
-  previewSession,
-  projectArtifacts,
-  projectRecords,
-  projectStats,
-  refreshDeploymentConsole,
-  refreshDeploymentLogs,
-  refreshGenerationRecords,
-  refreshPlatformConsole,
-  refreshPreviewLogs,
-  refreshProjects,
-  removeCustomTheme,
-  removeEditingColorTheme,
-  resetColorThemeForm,
-  riskLabel,
   route,
-  routePathForView,
   router,
-  runPrivateMigration,
-  saveColorTheme,
-  savedRequests,
-  scanResult,
-  scanSample,
-  scanTemplateContent,
-  selectLanguage,
-  selectTheme,
-  selectedColorThemeStackOption,
-  selectedComponentLibrary,
-  selectedDeployProjectId,
-  selectedDeployTargetId,
-  selectedFeatureText,
-  selectedIndustryPack,
-  selectedPresetText,
-  selectedTemplateFamily,
-  selectedTemplateVariableText,
-  selectedThemeText,
-  showPopover,
-  sourceLabel,
-  startPreview,
   statusLabel,
-  stopDeployment,
-  stopPreview,
   t,
-  templateFamilies,
-  templateFamilyById,
-  templateGovernanceStats,
-  themeAssetTab,
-  themeAssetTabOptions,
-  themeGenerationModeFromTheme,
-  themeGenerationModeOptions,
-  themeGenerationSelectOptions,
-  themeStackFromTheme,
-  themeTypeLabel,
-  toggleFeature,
   toggleManagedPreset,
-  toggleManagedTheme,
-  togglePopover,
-  togglePreset,
-  toggleProjectTheme,
-  updateColorThemeDialogOpen,
-  updateComponentThemeVariable,
 } = useWorkspaceContext();
 
 function personalPresetHeadline(content: Record<string, unknown>): string {
@@ -182,8 +24,9 @@ function personalPresetHeadline(content: Record<string, unknown>): string {
 
 <template>
 
-<div class="management-view">
-  <section class="panel management-panel personal-site-preset-catalog" aria-labelledby="personal-site-presets-title">
+<div class="management-view"><header class="studio-page-head"><div><h1>{{ t('studio.presets') }}</h1><p>{{ t('studio.presetsHint') }}</p></div></header>
+  <ProjectTypeSwitch />
+  <section v-show="route.query.type !== 'source'" class="panel management-panel personal-site-preset-catalog" aria-labelledby="personal-site-presets-title">
     <div class="panel-heading">
       <div>
         <p class="eyebrow">Personal Site</p>
@@ -199,23 +42,23 @@ function personalPresetHeadline(content: Record<string, unknown>): string {
         role="listitem"
         :data-personal-preset="preset.id"
       >
-        <p class="eyebrow">{{ preset.id }}</p>
         <h3>{{ preset.name }}</h3>
         <p>{{ personalPresetHeadline(preset.content) }}</p>
+        <button type="button" class="secondary-action" @click="router.push({name:'templates',query:{preset:preset.id}})">{{ t('studio.usePreset') }}</button>
       </article>
     </div>
   </section>
 
   <section
     class="panel management-panel"
-    aria-labelledby="presets-title"
+    v-show="route.query.type === 'source'" aria-labelledby="presets-title"
   >
     <div class="panel-heading">
       <div>
         <p class="eyebrow">{{ t("presetGovernance") }}</p>
         <h2 id="presets-title">{{ t("presetLibrary") }}</h2>
       </div>
-      <span>{{ selectedPresetText }}</span>
+      <button class="primary-action" type="button" @click="router.push({name:'generator'})">{{ t('studio.toGenerator') }}</button>
     </div>
 
     <div class="asset-grid">

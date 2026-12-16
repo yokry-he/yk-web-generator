@@ -25,7 +25,7 @@ export interface ProjectRequest {
   name: string
   description: string
   frontend: 'vue' | 'react'
-  backend: 'go' | 'java' | 'python'
+  backend: 'go' | 'java' | 'python' | 'none' | 'nestjs'
   features: string[]
   designMode: 'operational' | 'minimal' | 'expressive'
   template: string
@@ -39,6 +39,9 @@ export interface ProjectRequest {
 }
 
 export interface TemplateOption {
+  sourceStack?: Pick<ProjectRequest, 'frontend' | 'backend'>
+  sourceRoutes?: { path: string; purpose: string; accessLevel: string }[]
+  sourceDir?: string
   id: string
   familyId: string
   prototype: string
@@ -209,6 +212,7 @@ export interface WriteProjectResponse {
 }
 
 export interface GenerationRecord {
+  projectId?: string
   id: string
   name: string
   template: string

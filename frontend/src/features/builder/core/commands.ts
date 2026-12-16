@@ -1,3 +1,5 @@
+import { builderValuesEqual } from './jsonEquality'
+import { createProjectInstance, validComponentKey } from './projectComponents'
 import type { ComponentRegistry } from './registry'
 import type {
   BreakpointId,
@@ -7,11 +9,13 @@ import type {
   BuilderNode,
   BuilderPage,
   DataBinding,
+  ProjectComponentDefinition,
   ResponsiveValue,
 } from './types'
 import { assertPersistedBuilderShape, validateBuilderDocument } from './validation'
 
 export type BuilderCommand =
+  | { type: 'SaveProjectComponent'; definitionId: string; definition: ProjectComponentDefinition; sourceNodeId?: string }
   | { type: 'AddPage'; page: BuilderPage }
   | {
       type: 'UpdatePage'
@@ -635,6 +639,7 @@ function assertUpdatePropsCommand(
 }
 
 const PUBLIC_COMMAND_FIELDS: Record<PublicBuilderCommand['type'], readonly string[]> = {
+  SaveProjectComponent: ['type', 'definitionId', 'definition', 'sourceNodeId'],
   AddPage: ['type', 'page'],
   UpdatePage: ['type', 'pageId', 'patch'],
   MovePage: ['type', 'pageId', 'index'],
@@ -707,6 +712,11 @@ export function assertPublicBuilderCommandShape(value: unknown): asserts value i
   assertPlainDataObject(value, `${commandType} command`, PUBLIC_COMMAND_FIELDS[commandType])
   const command = value as Record<string, unknown>
   switch (commandType) {
+    case 'SaveProjectComponent':
+      if (!validComponentKey(assertNonEmptyCommandString(command, 'definitionId', commandType))) throw new Error('Invalid component identifier')
+      if (Object.hasOwn(command, 'sourceNodeId')) assertNonEmptyCommandString(command, 'sourceNodeId', commandType)
+      assertPersistedBuilderShape(ownCommandValue(command, 'definition', commandType), 'definition')
+      break
     case 'AddPage':
       assertPersistedBuilderShape(ownCommandValue(command, 'page', commandType), 'page')
       break
@@ -824,6 +834,21 @@ export function executeBuilderCommand(
   const pageSortOrdersWereNormalized = hasNormalizedPageSortOrders(document)
 
   switch (command.type) {
+    case 'SaveProjectComponent': {
+      assertPublicBuilderCommandShape(command)
+      next = document
+      const exists = Object.hasOwn(document.projectComponents ?? {}, command.definitionId)
+      if (command.sourceNodeId !== undefined) {
+        const source = requireLocation(document, command.sourceNodeId)
+        if (!source.parent || source.parent.node.editor.locked || source.node.editor.locked || exists || source.node.componentType === 'project.instance'
+          || !builderValuesEqual(command.definition.root, source.node)) throw new Error('Invalid component capture')
+        const instance = createProjectInstance(command.definitionId, source.node.id)
+        next = replaceAtLocation(document, source, instance)
+      } else if (!exists) throw new Error('Missing project component')
+      next = { ...next, projectComponents: { ...next.projectComponents, [command.definitionId]: cloneBuilderValue(command.definition) } }
+      inverse = { type: 'RestoreSnapshot', document }
+      break
+    }
     case 'AddPage': {
       const page = cloneBuilderValue(command.page)
       assertIndex(page.sortOrder, document.pages.length)

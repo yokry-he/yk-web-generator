@@ -2,173 +2,12 @@
 import { useWorkspaceContext } from "../features/workspace/workspaceContext";
 
 const {
-  activeLanguage,
-  activeLanguageOption,
-  activeProjectId,
-  activeRouteMeta,
-  activeSectionRoute,
-  activeTemplate,
-  activeTheme,
-  activeThemeName,
-  activeView,
-  api,
-  applyTemplate,
-  assetSchema,
-  auditEvents,
-  authMessage,
-  availableThemes,
-  blueprint,
-  breadcrumbItems,
-  canGenerate,
-  catalog,
-  catalogThemes,
-  clearComponentThemeVariableOverrides,
-  closeColorThemeDialog,
-  closePopover,
-  closePopoverAfterFocusLeaves,
-  colorComponentLibraries,
-  colorComponentLibraryOptions,
-  colorThemeDialogTitle,
-  colorThemeDrawerMode,
-  colorThemeForm,
-  colorThemeStackOptions,
-  colorThemeStackSelectOptions,
-  colorThemeTableColumns,
-  componentLibraryDescription,
-  componentThemeColorSwatch,
-  componentThemeExampleColors,
-  componentThemeVariableOverrideKey,
-  componentThemeVariableOverrides,
-  componentThemeVariableValue,
-  customThemes,
-  deploySelectedProject,
-  deployTargets,
-  deploymentLogs,
-  deploymentMessage,
-  deploymentRun,
-  deploymentRuns,
-  detailText,
-  downloadBlueprint,
-  editingColorThemeId,
-  error,
-  exportProject,
-  fallbackColorThemeStacks,
-  familyLabel,
-  fillColorThemeForm,
-  form,
   formatRecordDate,
-  generate,
-  generatedColorTheme,
-  generatedColorTokens,
-  generatedComponentFiles,
-  generatedComponentThemeBaseVariables,
-  generatedComponentThemeCode,
-  generatedComponentThemeCodeLines,
-  generatedComponentThemeVariableOverrides,
-  generatedComponentThemeVariables,
-  generatedContrastChecks,
-  generatedJson,
   generationRecords,
-  generationStats,
-  handleComponentThemeColorInput,
-  handleGlobalKeydown,
-  handleThemeTableAction,
-  industryPacks,
-  isAuthLoading,
-  isColorThemeDialogOpen,
-  isDeploying,
-  isEditingColorTheme,
-  isIndustryCompatible,
-  isLoading,
-  isMigrating,
-  isPreviewing,
-  isViewingColorTheme,
-  labelStack,
-  languages,
-  lc,
-  listPreview,
-  liveMessage,
-  localizeExact,
-  localizedModuleName,
-  localizedSummary,
-  logoutPlatform,
-  macroLabel,
-  migrationMessage,
   modeLabel,
-  navigationSections,
-  normalizeComponentThemeVariable,
-  normalizeHexColor,
-  normalizeSeedColorInput,
-  openCreateColorThemeDialog,
-  openEditColorThemeDialog,
-  openPopover,
-  openProject,
-  openViewColorThemeDialog,
-  platformRoles,
-  platformSession,
-  platformStats,
-  platformUsers,
-  previewLogs,
-  previewSession,
-  projectArtifacts,
-  projectRecords,
-  projectStats,
-  refreshDeploymentConsole,
-  refreshDeploymentLogs,
   refreshGenerationRecords,
-  refreshPlatformConsole,
-  refreshPreviewLogs,
-  refreshProjects,
-  removeCustomTheme,
-  removeEditingColorTheme,
-  resetColorThemeForm,
-  riskLabel,
-  route,
-  routePathForView,
-  router,
-  runPrivateMigration,
-  saveColorTheme,
-  savedRequests,
-  scanResult,
-  scanSample,
-  scanTemplateContent,
-  selectLanguage,
-  selectTheme,
-  selectedColorThemeStackOption,
-  selectedComponentLibrary,
-  selectedDeployProjectId,
-  selectedDeployTargetId,
-  selectedFeatureText,
-  selectedIndustryPack,
-  selectedPresetText,
-  selectedTemplateFamily,
-  selectedTemplateVariableText,
-  selectedThemeText,
-  showPopover,
-  sourceLabel,
-  startPreview,
   statusLabel,
-  stopDeployment,
-  stopPreview,
   t,
-  templateFamilies,
-  templateFamilyById,
-  templateGovernanceStats,
-  themeAssetTab,
-  themeAssetTabOptions,
-  themeGenerationModeFromTheme,
-  themeGenerationModeOptions,
-  themeGenerationSelectOptions,
-  themeStackFromTheme,
-  themeTypeLabel,
-  toggleFeature,
-  toggleManagedPreset,
-  toggleManagedTheme,
-  togglePopover,
-  togglePreset,
-  toggleProjectTheme,
-  updateColorThemeDialogOpen,
-  updateComponentThemeVariable,
 } = useWorkspaceContext();
 </script>
 
@@ -181,8 +20,8 @@ const {
   >
     <div class="panel-heading">
       <div>
-        <p class="eyebrow">{{ t("auditTrail") }}</p>
-        <h2 id="runs-title">{{ t("generationRecords") }}</h2>
+
+        <h1 id="runs-title">{{ t("studio.activity") }}</h1>
       </div>
       <button
         class="secondary-action"
@@ -191,17 +30,6 @@ const {
       >
         {{ t("refresh") }}
       </button>
-    </div>
-
-    <div class="stats-grid">
-      <article>
-        <span>{{ t("generationRecords") }}</span>
-        <strong>{{ generationStats.runs }}</strong>
-      </article>
-      <article>
-        <span>{{ t("files") }}</span>
-        <strong>{{ generationStats.files }}</strong>
-      </article>
     </div>
 
     <div
@@ -224,7 +52,7 @@ const {
         class="records-row"
         role="row"
       >
-        <strong role="cell">{{ record.name }}</strong>
+        <strong role="cell"><RouterLink v-if="record.projectId" :to="{name:'projects',query:{type:'source',project:record.projectId}}">{{ record.name }}</RouterLink><template v-else>{{ record.name }}</template></strong>
         <span role="cell">{{ record.template }}</span>
         <span role="cell">{{ modeLabel(record.mode) }}</span>
         <span role="cell">{{ record.fileCount }}</span>
@@ -240,9 +68,10 @@ const {
       </div>
     </div>
     <div v-else class="empty-state compact-empty">
-      <p class="eyebrow">{{ t("ready") }}</p>
+
       <h3>{{ t("noGenerationRecords") }}</h3>
       <p>{{ t("noGenerationRecordsDescription") }}</p>
+      <RouterLink to="/generator" class="primary-action">{{ t('studio.toGenerator') }}</RouterLink>
     </div>
   </section>
 </div>

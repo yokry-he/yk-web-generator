@@ -1,7 +1,10 @@
 import type { BuilderCommand } from '../core/commands'
 import type { BuilderDocument } from '../core/types'
 
+export const BUILDER_EDIT_PERMISSION = 'builder.edit'
+
 export interface BuilderDocumentEnvelope {
+  projectName?: string
   document: BuilderDocument
   revision: number
   pageRevisions: Record<string, number>
@@ -45,6 +48,21 @@ export interface TemplateSummary {
   currentVersionNumber?: number
   createdAt: string
   updatedAt: string
+}
+
+export interface SiteProject {
+  projectId: string
+  documentId: string
+  name: string
+  templateName?: string
+  pageCount: number
+  latestVersion: number
+  updatedAt: string
+}
+
+export interface SiteProjectPage {
+  projects: SiteProject[]
+  nextCursor?: string
 }
 
 export interface TemplatePage {
@@ -107,6 +125,17 @@ export interface VersionPage {
   requestId: string
 }
 
+export interface SitePublication {
+  versionId: string
+  versionNumber: number
+}
+
+export interface PublishVersionPayload {
+  versionId: string
+  /** 空字符串表示读取时该站点尚未发布。 */
+  expectedVersionId: string
+}
+
 export interface SavePersonalTemplatePayload {
   name: string
   slug: string
@@ -152,7 +181,10 @@ export interface BuilderApiClient {
     payload: CreateVersionPayload,
     etag: string,
   ): Promise<StoredVersion>
+  getVersion(documentId: string, versionId: string): Promise<StoredVersion>
   listVersions(documentId: string, page?: PageQuery): Promise<VersionPage>
+  getPublication(documentId: string): Promise<SitePublication | null>
+  publishVersion(documentId: string, payload: PublishVersionPayload): Promise<SitePublication>
   restoreVersion(
     documentId: string,
     versionId: string,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ProjectInstanceEditor from '../project/ProjectInstanceEditor.vue'
 import { computed, ref, toRaw, watch } from 'vue'
 
 import {
@@ -363,6 +364,13 @@ watch(
     <p v-else-if="descriptorState.error" class="builder-inspector__error" role="alert">
       {{ descriptorState.error }}
     </p>
+    <ProjectInstanceEditor
+      v-else-if="selectedNode.componentType === 'project.instance'"
+      :node="selectedNode"
+      :document="document"
+      :template-package="templatePackage"
+      @dispatch="emit('dispatch', $event)"
+    />
     <template v-else>
       <p v-if="errorMessage" class="builder-inspector__error" role="alert">
         {{ errorMessage }}

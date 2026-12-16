@@ -325,3 +325,21 @@
   --personal-motion-scale: 0.9;
   --personal-background-effect: shader-gradient;
 }
+
+.personal-layout {
+  display: grid;
+  min-width: 0;
+  gap: var(--personal-section-gap, 0);
+}
+
+/* 仅直接承载基础组件的新组合使用留白，历史业务组件继续使用各自的间距。 */
+.personal-layout:has(> .builder-node-view > :is([data-personal-primitive], .personal-layout-grid[data-flow="columns"])) {
+  gap: var(--personal-section-gap, var(--personal-space-md, 1.25rem));
+}
+.personal-layout--container:has(> .builder-node-view > :is([data-personal-primitive], .personal-layout-grid[data-flow="columns"])) {
+  box-sizing: border-box;
+  width: 100%;
+  max-inline-size: var(--personal-container-content, 72rem);
+  margin-inline: auto;
+  padding: clamp(1rem, 3cqi, 2.5rem);
+}

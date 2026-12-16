@@ -1,3 +1,4 @@
+import { isInlineImage } from '../core/inlineImage'
 import {
   assertPublicBuilderCommandShape,
   cloneBuilderValue,
@@ -23,7 +24,7 @@ export type BuilderRecoveryErrorCode =
 const recoveryErrorMessages: Record<BuilderRecoveryErrorCode, string> = {
   recovery_invalid_payload: 'Builder recovery payload is invalid.',
   recovery_invalid_stored_payload: 'Stored builder recovery is invalid.',
-  recovery_size_exceeded: 'Builder recovery exceeds the 256 KiB limit.',
+  recovery_size_exceeded: 'Builder recovery exceeds the 256 KiB command budget or 4 MiB limit including photos.',
   recovery_expired: 'Builder recovery is older than 24 hours.',
   recovery_storage_failed: 'Builder recovery storage is unavailable.',
   recovery_cleanup_failed: 'Builder recovery cleanup failed.',
@@ -129,13 +130,16 @@ function assertScope(value: unknown, label: string): asserts value is BuilderBat
   if (value.kind === 'page') {
     assertKeys(value, ['kind', 'pageId'], label)
     assertString(value.pageId, `${label}.pageId`)
-  } else if (value.kind === 'page-set' || value.kind === 'theme') {
+  } else if (value.kind === 'page-set' || value.kind === 'theme' || value.kind === 'components') {
     assertKeys(value, ['kind'], label)
   } else throw new Error(`${label}.kind is invalid`)
 }
 
 function assertCommandScopeShape(command: PublicBuilderCommand, scope: BuilderBatchScope, label: string): void {
   switch (command.type) {
+    case 'SaveProjectComponent':
+      if (scope.kind !== 'components') throw new Error(`${label} requires component scope`)
+      return
     case 'ApplyTheme':
       if (scope.kind !== 'theme') throw new Error(`${label} requires theme scope`)
       return
@@ -145,7 +149,7 @@ function assertCommandScopeShape(command: PublicBuilderCommand, scope: BuilderBa
       if (scope.kind !== 'page-set') throw new Error(`${label} requires page-set scope`)
       return
     case 'UpdatePage':
-      if (scope.kind === 'theme' || scope.kind === 'page' && scope.pageId !== command.pageId) throw new Error(`${label} has invalid page scope`)
+      if (scope.kind === 'components' || scope.kind === 'theme' || scope.kind === 'page' && scope.pageId !== command.pageId) throw new Error(`${label} has invalid page scope`)
       return
     default:
       if (scope.kind !== 'page') throw new Error(`${label} requires page scope`)
@@ -226,11 +230,25 @@ function assertRecoveryPayload(value: unknown, context?: RecoveryLoadContext): a
   }
 }
 
+// Preserve the ordinary command budget. Versioned photos can also occur in the
+// frozen replay copy of a batch, so account for these bounded strings separately.
+function checkRecoverySize(serialized: string): void {
+  const hardLimit = 4 * 1024 * 1024
+  if (serialized.length > hardLimit) throw new BuilderRecoveryError('recovery_size_exceeded')
+  let bytes = new TextEncoder().encode(serialized).byteLength
+  if (bytes <= MAX_RECOVERY_BYTES) return
+  if (bytes > hardLimit) throw new BuilderRecoveryError('recovery_size_exceeded')
+  for (const match of serialized.matchAll(/"(data:image\/jpeg;base64,[A-Za-z0-9+/=]+)"/g)) {
+    if (isInlineImage(match[1]!)) bytes -= match[1]!.length
+  }
+  if (bytes > MAX_RECOVERY_BYTES) throw new BuilderRecoveryError('recovery_size_exceeded')
+}
+
 function serializeBounded(payload: unknown): string {
   assertRecoveryPayload(payload)
   let serialized: string
   try { serialized = JSON.stringify(payload) } catch { throw new Error('recovery cannot be serialized') }
-  if (new TextEncoder().encode(serialized).byteLength > MAX_RECOVERY_BYTES) throw new Error('recovery exceeds the 256 KiB limit')
+  checkRecoverySize(serialized)
   return serialized
 }
 
@@ -239,7 +257,6 @@ export function exportRecovery(payload: BuilderRecoveryPayload): string {
     return serializeBounded(payload)
   } catch (error) {
     if (error instanceof BuilderRecoveryError) throw error
-    if (error instanceof Error && error.message.includes('256 KiB')) throw new BuilderRecoveryError('recovery_size_exceeded')
     throw new BuilderRecoveryError('recovery_invalid_payload')
   }
 }
@@ -255,9 +272,7 @@ export function importRecovery(
 ): BuilderRecoveryPayload {
   try {
     if (typeof serialized !== 'string') throw new Error('recovery input must be text')
-    if (new TextEncoder().encode(serialized).byteLength > MAX_RECOVERY_BYTES) {
-      throw new BuilderRecoveryError('recovery_size_exceeded')
-    }
+    checkRecoverySize(serialized)
     const parsed: unknown = JSON.parse(serialized)
     assertRecoveryPayload(parsed, context)
     return cloneBuilderValue(parsed)
@@ -291,7 +306,7 @@ export function loadRecovery(storage: RecoveryStorage, context: RecoveryLoadCont
   }
   if (serialized === null) return null
   try {
-    if (new TextEncoder().encode(serialized).byteLength > MAX_RECOVERY_BYTES) throw new BuilderRecoveryError('recovery_size_exceeded')
+    checkRecoverySize(serialized)
     const parsed: unknown = JSON.parse(serialized)
     assertRecoveryPayload(parsed, context)
     return cloneBuilderValue(parsed)

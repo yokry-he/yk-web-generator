@@ -1,239 +1,137 @@
 <script setup lang="ts">
+import { computed, nextTick, ref, watch } from "vue";
 import { useWorkspaceContext } from "../features/workspace/workspaceContext";
 
 const {
-  activeLanguage,
-  activeLanguageOption,
-  activeProjectId,
-  activeRouteMeta,
-  activeSectionRoute,
   activeTemplate,
-  activeTheme,
-  activeThemeName,
-  activeView,
-  api,
-  applyTemplate,
-  assetSchema,
-  auditEvents,
-  authMessage,
   availableThemes,
   blueprint,
-  breadcrumbItems,
   canGenerate,
   catalog,
-  catalogThemes,
-  clearComponentThemeVariableOverrides,
-  closeColorThemeDialog,
-  closePopover,
-  closePopoverAfterFocusLeaves,
-  colorComponentLibraries,
-  colorComponentLibraryOptions,
-  colorThemeDialogTitle,
-  colorThemeDrawerMode,
-  colorThemeForm,
-  colorThemeStackOptions,
-  colorThemeStackSelectOptions,
-  colorThemeTableColumns,
-  componentLibraryDescription,
-  componentThemeColorSwatch,
-  componentThemeExampleColors,
-  componentThemeVariableOverrideKey,
-  componentThemeVariableOverrides,
-  componentThemeVariableValue,
-  customThemes,
-  deploySelectedProject,
-  deployTargets,
-  deploymentLogs,
-  deploymentMessage,
-  deploymentRun,
-  deploymentRuns,
-  detailText,
   downloadBlueprint,
-  editingColorThemeId,
   error,
   exportProject,
-  fallbackColorThemeStacks,
-  familyLabel,
-  fillColorThemeForm,
   form,
-  formatRecordDate,
   generate,
-  generatedColorTheme,
-  generatedColorTokens,
-  generatedComponentFiles,
-  generatedComponentThemeBaseVariables,
-  generatedComponentThemeCode,
-  generatedComponentThemeCodeLines,
-  generatedComponentThemeVariableOverrides,
-  generatedComponentThemeVariables,
-  generatedContrastChecks,
-  generatedJson,
-  generationRecords,
-  generationStats,
-  handleComponentThemeColorInput,
-  handleGlobalKeydown,
-  handleThemeTableAction,
   industryPacks,
-  isAuthLoading,
-  isColorThemeDialogOpen,
-  isDeploying,
-  isEditingColorTheme,
   isIndustryCompatible,
   isLoading,
-  isMigrating,
-  isPreviewing,
-  isViewingColorTheme,
-  labelStack,
-  languages,
   lc,
   listPreview,
-  liveMessage,
-  localizeExact,
-  localizedModuleName,
   localizedSummary,
-  logoutPlatform,
-  macroLabel,
-  migrationMessage,
-  modeLabel,
-  navigationSections,
-  normalizeComponentThemeVariable,
-  normalizeHexColor,
-  normalizeSeedColorInput,
-  openCreateColorThemeDialog,
-  openEditColorThemeDialog,
-  openPopover,
-  openProject,
-  openViewColorThemeDialog,
-  platformRoles,
-  platformSession,
-  platformStats,
-  platformUsers,
-  previewLogs,
-  previewSession,
-  projectArtifacts,
-  projectRecords,
-  projectStats,
-  refreshDeploymentConsole,
-  refreshDeploymentLogs,
-  refreshGenerationRecords,
-  refreshPlatformConsole,
-  refreshPreviewLogs,
-  refreshProjects,
-  removeCustomTheme,
-  removeEditingColorTheme,
-  resetColorThemeForm,
-  riskLabel,
-  route,
-  routePathForView,
-  router,
-  runPrivateMigration,
-  saveColorTheme,
-  savedRequests,
-  scanResult,
-  scanSample,
-  scanTemplateContent,
-  selectLanguage,
-  selectTheme,
-  selectedColorThemeStackOption,
-  selectedComponentLibrary,
-  selectedDeployProjectId,
-  selectedDeployTargetId,
-  selectedFeatureText,
-  selectedIndustryPack,
+  pendingQualityGate,
   selectedPresetText,
   selectedTemplateFamily,
-  selectedTemplateVariableText,
-  selectedThemeText,
-  showPopover,
-  sourceLabel,
-  startPreview,
-  statusLabel,
-  stopDeployment,
-  stopPreview,
   t,
-  templateFamilies,
-  templateFamilyById,
-  templateGovernanceStats,
-  themeAssetTab,
-  themeAssetTabOptions,
-  themeGenerationModeFromTheme,
-  themeGenerationModeOptions,
-  themeGenerationSelectOptions,
-  themeStackFromTheme,
   themeTypeLabel,
   toggleFeature,
-  toggleManagedPreset,
-  toggleManagedTheme,
-  togglePopover,
   togglePreset,
   toggleProjectTheme,
-  updateColorThemeDialogOpen,
-  updateComponentThemeVariable,
 } = useWorkspaceContext();
+const step = ref(0);
+const includeStarters = ref(false);
+const templateOptions = computed(() => (catalog.value?.templates ?? []).filter(item =>
+  includeStarters.value || item.sourceDir || item.id === form.template));
+const steps = ["studio.basics", "studio.configure", "studio.deliver"] as const;
+const stepHeading = ref<HTMLElement | null>(null);
+const nameField = ref<HTMLInputElement | null>(null);
+const resultHeading = ref<HTMLElement | null>(null);
+const submitButton = ref<HTMLButtonElement | null>(null);
+const submitError = ref<HTMLElement | null>(null);
+const attemptedBasics = ref(false);
+const nameInvalid = computed(() => attemptedBasics.value && !form.name.trim());
+const generatedRequest = ref("");
+const currentRequest = computed(() => JSON.stringify(form));
+const generatedId = ref("");
+const currentResult = computed(() => blueprint.value && blueprint.value.id === generatedId.value && currentRequest.value === generatedRequest.value ? blueprint.value : null);
+const delivery = ref<"idle" | "requested" | "done">("idle");
+const delivering = computed(() => isLoading.value && delivery.value === "requested");
+
+function validateBasics() {
+  if (form.name.trim()) return true;
+  attemptedBasics.value = true;
+  step.value = 0;
+  void nextTick(() => nameField.value?.focus());
+  return false;
+}
+
+function moveTo(target: number) {
+  if (target > step.value && !validateBasics()) return;
+  step.value = target;
+  void nextTick(() => stepHeading.value?.focus());
+}
+
+async function submitStep() {
+  if (isLoading.value) return;
+  if (step.value < steps.length - 1) { moveTo(step.value + 1); return; }
+  if (!validateBasics() || !canGenerate.value) return;
+  delivery.value = "idle";
+  const input = currentRequest.value;
+  const previous = blueprint.value;
+  await generate();
+  // 蓝图已生成时，刷新记录的独立错误不应使用户重复创建项目。
+  if (blueprint.value && blueprint.value !== previous) {
+    generatedRequest.value = input;
+    generatedId.value = blueprint.value.id;
+  }
+  await nextTick();
+  if (step.value === 2 && currentRequest.value === input &&
+      (document.activeElement === document.body || document.activeElement === submitButton.value)) {
+    (submitError.value ?? resultHeading.value)?.focus();
+  }
+}
+
+function deliver() {
+  if (!currentResult.value || isLoading.value) return;
+  delivery.value = "requested";
+  void exportProject();
+}
+
+watch(currentResult, () => { delivery.value = "idle"; });
+// 质量门的确认重试在共享对话框中执行；只有实际请求结束才显示成功状态。
+watch(isLoading, busy => {
+  if (!busy && delivery.value === "requested" && !pendingQualityGate.value) {
+    delivery.value = error.value ? "idle" : "done";
+  }
+}, { flush: "sync" });
 </script>
 
 <template>
-<div class="generator-workspace">
-  <section class="workflow-ribbon blueprint-workflow" aria-label="Generation workflow">
-    <article>
-      <span>01</span>
-      <strong>{{ t("blueprintPhaseProject") }}</strong>
-      <small>{{
-        selectedTemplateFamily?.label ??
-        activeTemplate?.category ??
-        "-"
-      }}</small>
-    </article>
-    <article>
-      <span>02</span>
-      <strong>{{ t("blueprintPhaseAssets") }}</strong>
-      <small>{{
-        selectedIndustryPack?.label ?? selectedThemeText
-      }}</small>
-    </article>
-    <article>
-      <span>03</span>
-      <strong>{{ t("blueprintPhaseReview") }}</strong>
-      <small>{{
-        blueprint
-          ? `${blueprint.quality.filter((check) => check.status === "pass").length}/${blueprint.quality.length} ${t("qualityPassed")}`
-          : selectedPresetText
-      }}</small>
-    </article>
-    <article>
-      <span>04</span>
-      <strong>{{ t("blueprintPhaseDelivery") }}</strong>
-      <small>{{
-        form.deliveryMode === "local"
-          ? t("writeLocal")
-          : t("downloadPackage")
-      }}</small>
-    </article>
-  </section>
-
-  <div class="work-grid blueprint-work-grid">
+<div class="management-view studio-generator">
+  <header class="studio-page-head"><div><h1>{{ t('studio.generator') }}</h1><p>{{ t('studio.generatorHint') }}</p></div></header>
+  <nav class="generator-steps" :aria-label="t('studio.generatorFlow.steps')">
+    <button v-for="(label, index) in steps" :key="label" class="generator-step" type="button"
+      :aria-current="step === index ? 'step' : undefined" aria-controls="generator" @click="moveTo(index)">
+      <span class="generator-step-number">{{ index + 1 }}</span>
+      <span>{{ t(label) }}</span>
+    </button>
+  </nav>
+  <div class="studio-generator-main">
     <form
       id="generator"
       class="panel intake blueprint-intake"
-      @submit.prevent="generate"
+      @submit.prevent="submitStep"
     >
-      <div class="panel-heading">
-        <div>
-          <p class="eyebrow">{{ t("configurationInput") }}</p>
-          <h2>{{ t("intake") }}</h2>
-        </div>
-        <span>{{ selectedFeatureText }}</span>
+      <div class="panel-heading generator-heading">
+        <h2 ref="stepHeading" tabindex="-1" aria-describedby="generator-progress">{{ t(steps[step]) }}</h2>
+        <span id="generator-progress" class="generator-progress">{{ t('studio.generatorFlow.progress', { current: String(step + 1), total: String(steps.length) }) }}</span>
       </div>
-
-      <label class="field">
-        <span>{{ t("projectName") }}</span>
+      <div v-if="step === 0" class="studio-form-step">
+      <div class="field">
+        <label for="generator-name"><span>{{ t("projectName") }}</span> <b class="generator-required" aria-hidden="true">*</b></label>
         <input
           v-model="form.name"
+          ref="nameField"
+          id="generator-name"
           name="name"
           autocomplete="off"
           required
+          :aria-invalid="nameInvalid || undefined"
+          :aria-describedby="nameInvalid ? 'generator-name-error' : undefined"
+          @invalid.prevent="validateBasics"
         />
-      </label>
+        <small v-if="nameInvalid" id="generator-name-error" class="generator-field-error" role="alert">{{ t('studio.generatorFlow.nameRequired') }}</small>
+      </div>
 
       <label class="field">
         <span>{{ t("projectDescription") }}</span>
@@ -247,7 +145,7 @@ const {
       <fieldset class="template-grid">
         <legend>{{ t("projectType") }}</legend>
         <label
-          v-for="template in catalog?.templates ?? []"
+          v-for="template in templateOptions"
           :key="template.id"
           class="template-card"
         >
@@ -259,8 +157,9 @@ const {
           />
           <span>
             <strong>{{
-              lc(`template.${template.id}.label`, template.category)
+              lc(`template.${template.id}.label`, template.label)
             }}</strong>
+            <small>{{ t(template.sourceDir ? "sourceProject" : "starterProject") }}</small>
             <small>{{
               lc(
                 `template.${template.id}.description`,
@@ -270,8 +169,11 @@ const {
           </span>
         </label>
       </fieldset>
+      <label class="studio-more-templates"><input v-model="includeStarters" type="checkbox" /> {{ t('studio.showStarters') }}</label>
 
-      <fieldset class="template-grid">
+      </div>
+      <div v-else-if="step === 1" class="studio-form-step">
+      <fieldset v-if="!activeTemplate?.sourceStack" class="template-grid">
         <legend>{{ t("industryPacks") }}</legend>
         <label class="template-card">
           <input
@@ -307,7 +209,7 @@ const {
         </label>
       </fieldset>
 
-      <fieldset class="preset-grid">
+      <fieldset v-if="!activeTemplate?.sourceStack" class="preset-grid">
         <legend>{{ t("presetFeatures") }}</legend>
         <div class="panel-heading compact-heading">
           <span>{{ selectedPresetText }}</span>
@@ -342,6 +244,7 @@ const {
         >
           <input
             type="checkbox"
+            :value="theme.id"
             :checked="form.themeIds.includes(theme.id)"
             @change="toggleProjectTheme(theme.id)"
           />
@@ -367,7 +270,7 @@ const {
       <fieldset class="variable-grid">
         <legend>{{ t("variables") }}</legend>
         <label
-          v-for="variable in catalog?.variables ?? []"
+          v-for="variable in catalog?.variables.filter(v => !activeTemplate?.sourceStack || [...activeTemplate.variables, ...activeTemplate.optionalVariables].includes(v.key)) ?? []"
           :key="variable.key"
           class="field"
         >
@@ -386,7 +289,7 @@ const {
       <fieldset class="choice-group">
         <legend>{{ t("frontend") }}</legend>
         <label
-          v-for="option in catalog?.frontends ?? []"
+          v-for="option in catalog?.frontends.filter(v => !activeTemplate?.sourceStack || v.id === activeTemplate.sourceStack.frontend) ?? []"
           :key="option.id"
           class="choice-card"
         >
@@ -408,7 +311,7 @@ const {
       <fieldset class="choice-group">
         <legend>{{ t("backend") }}</legend>
         <label
-          v-for="option in catalog?.backends ?? []"
+          v-for="option in catalog?.backends.filter(v => activeTemplate?.sourceStack ? v.id === activeTemplate.sourceStack.backend : !['none', 'nestjs'].includes(v.id)) ?? []"
           :key="option.id"
           class="choice-card"
         >
@@ -427,7 +330,7 @@ const {
         </label>
       </fieldset>
 
-      <fieldset class="feature-grid">
+      <fieldset v-if="!activeTemplate?.sourceStack" class="feature-grid">
         <legend>{{ t("featureCapabilities") }}</legend>
         <label
           v-for="feature in catalog?.features ?? []"
@@ -460,6 +363,9 @@ const {
         </select>
       </label>
 
+      </div>
+      <div v-else class="studio-form-step">
+      <div class="studio-summary generator-summary"><h3>{{ form.name }}</h3><p>{{ activeTemplate ? lc(`template.${activeTemplate.id}.label`, activeTemplate.label) : '' }} · {{ form.frontend }} / {{ form.backend }}</p></div>
       <fieldset class="delivery-grid">
         <legend>{{ t("delivery") }}</legend>
         <label class="feature-toggle">
@@ -491,249 +397,82 @@ const {
         />
       </label>
 
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
-
-      <button
-        class="primary-action"
-        type="submit"
-        :disabled="!canGenerate"
-      >
-        {{ isLoading ? t("generating") : t("generateBlueprint") }}
-      </button>
+      </div>
+      <p v-if="error" ref="submitError" class="error" role="alert" tabindex="-1">{{ error }}</p>
+      <div class="studio-actions generator-actions">
+        <button v-if="step > 0" class="secondary-action" type="button" @click="moveTo(step - 1)">{{ t('studio.previous') }}</button>
+        <button ref="submitButton" class="primary-action" type="submit" :disabled="isLoading">{{ t(step < 2 ? 'studio.next' : isLoading && !delivering ? 'generating' : 'generateBlueprint') }}</button>
+      </div>
     </form>
-
-    <section class="panel output blueprint-studio-output" aria-labelledby="blueprint-title">
-      <div class="panel-heading blueprint-studio-topbar">
-        <div>
-          <p class="eyebrow">{{ t("blueprintStudio") }}</p>
-          <h2 id="blueprint-title">{{ t("blueprint") }}</h2>
-        </div>
-        <span
-          >{{ blueprint?.stack.frontend ?? form.frontend }} /
-          {{ blueprint?.stack.backend ?? form.backend }}</span
-        >
+    <section v-if="currentResult && step === 2" class="panel studio-panel generator-result" aria-labelledby="blueprint-title">
+      <div class="studio-panel-head"><h2 ref="resultHeading" id="blueprint-title" tabindex="-1">{{ t('generatedStatus', { name: currentResult.name }) }}</h2><span>{{ currentResult.files.length }} {{ t("files") }}</span></div>
+      <p>{{ localizedSummary(currentResult.summary) }}</p>
+      <div class="studio-actions">
+        <button class="primary-action export-action" :disabled="isLoading" @click="deliver">{{ t(delivering ? 'studio.generatorFlow.delivering' : form.deliveryMode === 'local' ? 'writeLocal' : 'downloadPackage') }}</button>
+        <RouterLink class="secondary-action" :to="{name:'projects',query:{type:'source',project:currentResult.id}}">{{ t('studio.openProject') }}</RouterLink>
+        <button class="secondary-action" @click="downloadBlueprint">{{ t('downloadJson') }}</button>
       </div>
-
-      <div v-if="blueprint" class="blueprint blueprint-studio">
-        <header class="blueprint-studio-hero">
-          <div class="blueprint-studio-hero__copy">
-            <p class="eyebrow">{{ blueprint.id }}</p>
-            <h3>{{ blueprint.name }}</h3>
-            <p>{{ localizedSummary(blueprint.summary) }}</p>
-          </div>
-          <div class="blueprint-action-row">
-            <button
-              class="secondary-action"
-              type="button"
-              @click="downloadBlueprint"
-            >
-              {{ t("downloadJson") }}
-            </button>
-            <button
-              class="primary-action export-action"
-              type="button"
-              :disabled="isLoading"
-              @click="exportProject"
-            >
-              {{
-                form.deliveryMode === "local"
-                  ? t("writeLocal")
-                  : t("downloadPackage")
-              }}
-            </button>
-          </div>
-        </header>
-
-        <section class="blueprint-metric-grid" :aria-label="t('blueprintStudio')">
-          <article>
-            <span>{{ t("modules") }}</span>
-            <strong>{{ blueprint.modules.length }}</strong>
-            <small>{{ t("moduleStructure") }}</small>
-          </article>
-          <article>
-            <span>{{ t("files") }}</span>
-            <strong>{{ blueprint.files.length }}</strong>
-            <small>{{ t("filePlan") }}</small>
-          </article>
-          <article>
-            <span>{{ t("variables") }}</span>
-            <strong>{{ blueprint.variables.length }}</strong>
-            <small>{{ t("variableCoverage") }}</small>
-          </article>
-          <article>
-            <span>{{ t("qualityChecks") }}</span>
-            <strong>{{
-              `${blueprint.quality.filter((check) => check.status === "pass").length}/${blueprint.quality.length}`
-            }}</strong>
-            <small>{{ t("qualityPassed") }}</small>
-          </article>
-        </section>
-
-        <div class="blueprint-inspector-grid">
-          <aside class="blueprint-outline-panel" aria-labelledby="blueprint-outline-title">
-            <p class="eyebrow">{{ t("blueprintOutline") }}</p>
-            <h3 id="blueprint-outline-title">{{ t("validationTrack") }}</h3>
-            <ol class="blueprint-outline-list">
-              <li>
-                <span>01</span>
-                <strong>{{ t("projectBrief") }}</strong>
-                <small>{{ blueprint.template.label }}</small>
-              </li>
-              <li>
-                <span>02</span>
-                <strong>{{ t("moduleStructure") }}</strong>
-                <small>{{ blueprint.modules.length }} {{ t("modules") }}</small>
-              </li>
-              <li>
-                <span>03</span>
-                <strong>{{ t("filePlan") }}</strong>
-                <small>{{ blueprint.files.length }} {{ t("files") }}</small>
-              </li>
-              <li>
-                <span>04</span>
-                <strong>{{ t("qualityChecks") }}</strong>
-                <small>{{ blueprint.quality.length }} {{ t("status") }}</small>
-              </li>
-            </ol>
-          </aside>
-
-          <section class="blueprint-main-panel" aria-labelledby="blueprint-detail-title">
-            <div class="blueprint-section-heading">
-              <div>
-                <p class="eyebrow">{{ t("selectedTemplate") }}</p>
-                <h3 id="blueprint-detail-title">
-                  {{
-                    lc(
-                      `template.${blueprint.template.id}.label`,
-                      blueprint.template.category
-                    )
-                  }}
-                </h3>
-              </div>
-              <span class="status-badge" data-status="published">
-                {{ t("blueprintStatusReady") }}
-              </span>
-            </div>
-
-            <section class="preview-card blueprint-preview-card" :aria-label="t('templatePreview')">
-              <div class="preview-topline">
-                <span>{{ t("templatePreview") }}</span>
-                <small>{{
-                  lc(
-                    `template.${blueprint.template.id}.description`,
-                    blueprint.template.label
-                  )
-                }}</small>
-              </div>
-              <h3>{{ blueprint.preview.title }}</h3>
-              <p>{{ blueprint.preview.subtitle }}</p>
-              <button type="button">
-                {{ blueprint.preview.primaryCta }}
-              </button>
-              <div class="preview-sections">
-                <span
-                  v-for="section in blueprint.preview.sections"
-                  :key="section"
-                  >{{ lc(`preview.${section}`, section) }}</span
-                >
-              </div>
-              <div class="preview-badges">
-                <span
-                  v-for="badge in blueprint.preview.badges"
-                  :key="badge"
-                  >{{ lc(`preset.${badge}.label`, badge) }}</span
-                >
-              </div>
-            </section>
-
-            <section class="result-section blueprint-result-section">
-              <h3>{{ t("moduleStructure") }}</h3>
-              <div class="module-grid blueprint-module-grid">
-                <article
-                  v-for="module in blueprint.modules"
-                  :key="module.name"
-                  class="module-card"
-                >
-                  <h4>{{ localizedModuleName(module.name) }}</h4>
-                  <p>{{ localizeExact(module.responsibility) }}</p>
-                </article>
-              </div>
-            </section>
-
-            <section class="result-section blueprint-result-section">
-              <h3>{{ t("filePlan") }}</h3>
-              <ul class="file-list blueprint-file-list">
-                <li v-for="file in blueprint.files" :key="file.path">
-                  <code>{{ file.path }}</code>
-                  <span>{{
-                    lc(`file.${file.path}`, localizeExact(file.purpose))
-                  }}</span>
-                </li>
-              </ul>
-            </section>
-          </section>
-
-          <aside class="blueprint-delivery-panel" aria-labelledby="blueprint-side-title">
-            <div class="blueprint-side-card">
-              <p class="eyebrow">{{ t("designDecisionLabel") }}</p>
-              <h3 id="blueprint-side-title">{{ t("design") }}</h3>
-              <p>{{ localizeExact(blueprint.designDecision) }}</p>
-            </div>
-
-            <div class="blueprint-side-card">
-              <p class="eyebrow">{{ t("routeAccessMap") }}</p>
-              <h3>{{ t("routes") }}</h3>
-              <ul class="route-list compact-route-list">
-                <li v-for="route in blueprint.routes" :key="route.path">
-                  <code>{{ route.path }}</code>
-                  <span>{{ localizeExact(route.purpose) }}</span>
-                  <small>{{
-                    lc(`access.${route.accessLevel}`, route.accessLevel)
-                  }}</small>
-                </li>
-              </ul>
-            </div>
-
-            <div class="blueprint-side-card">
-              <p class="eyebrow">{{ t("qualityChecks") }}</p>
-              <h3>{{ t("validationTrack") }}</h3>
-              <div class="quality-grid compact-quality-grid">
-                <article
-                  v-for="check in blueprint.quality"
-                  :key="check.id"
-                  class="quality-card"
-                  :data-status="check.status"
-                >
-                  <strong>{{
-                    lc(`quality.${check.id}.label`, check.label)
-                  }}</strong>
-                  <span>{{
-                    lc(`qualityStatus.${check.status}`, check.status)
-                  }}</span>
-                  <p>{{ localizeExact(check.detail) }}</p>
-                </article>
-              </div>
-            </div>
-
-            <div class="blueprint-side-card">
-              <p class="eyebrow">{{ t("deliveryActions") }}</p>
-              <h3>{{ t("nextSteps") }}</h3>
-              <ol class="check-list">
-                <li v-for="step in blueprint.nextSteps" :key="step">
-                  {{ localizeExact(step) }}
-                </li>
-              </ol>
-            </div>
-          </aside>
-        </div>
-      </div>
-
-      <div v-else class="empty-state blueprint-empty-state">
-        <p class="eyebrow">{{ t("blueprintStatusWaiting") }}</p>
-        <h3>{{ t("emptyTitle") }}</h3>
-        <p>{{ t("emptyDescription") }}</p>
-      </div>
+      <p v-if="delivery === 'done'" class="generator-delivery-notice">{{ t(form.deliveryMode === 'local' ? 'studio.generatorFlow.written' : 'studio.generatorFlow.downloaded') }}</p>
+      <details class="studio-disclosure"><summary>{{ t('qualityChecks') }}</summary><ul>
+        <li v-for="check in currentResult.quality" :key="check.id">{{ lc(`quality.${check.id}.label`,check.label) }} · {{ lc(`qualityStatus.${check.status}`,check.status) }}</li></ul></details>
     </section>
   </div>
 </div>
 </template>
+
+<style scoped>
+.generator-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--wb-gap);
+  max-width: 940px;
+}
+.generator-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: max(44px, var(--wb-row));
+  padding: var(--wb-control-py) 4px;
+  border: 0;
+  border-bottom: 2px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: .9rem;
+  line-height: 1.35;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.generator-step:hover { background: var(--surface-2); }
+.generator-step[aria-current="step"] {
+  border-color: var(--accent);
+  color: var(--ink);
+  font-weight: 700;
+}
+.generator-step-number {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 1.6rem;
+  height: 1.6rem;
+  border: 1px solid var(--wb-field-line);
+  border-radius: 50%;
+  font-variant-numeric: tabular-nums;
+}
+.generator-step[aria-current="step"] .generator-step-number {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--wb-selection);
+}
+.studio-generator .generator-heading { flex-flow: row wrap; align-items: center; margin-bottom: 0; }
+.generator-progress { font-variant-numeric: tabular-nums; }
+.generator-required, .generator-field-error { color: var(--danger); }
+.generator-actions { justify-content: flex-end; padding-top: var(--wb-gap); border-top: 1px solid var(--line-soft); }
+.generator-summary, .generator-result { overflow-wrap: anywhere; }
+.generator-delivery-notice { color: var(--wb-success); font-weight: 600; }
+@media (max-width: 600px) {
+  .generator-steps { gap: 6px; }
+  .generator-step { flex-direction: column; align-items: flex-start; gap: 5px; }
+}
+</style>

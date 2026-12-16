@@ -5,7 +5,7 @@ export default defineConfig({
   plugins: [vue()],
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts', 'scripts/auth-brand-assets.test.mjs'],
+    include: ['src/**/*.test.ts', 'scripts/*.test.mjs'],
     clearMocks: true,
   },
 })

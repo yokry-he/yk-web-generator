@@ -1,175 +1,33 @@
 <script setup lang="ts">
+import { watch } from "vue";
 import { useWorkspaceContext } from "../features/workspace/workspaceContext";
 
 const {
-  activeLanguage,
-  activeLanguageOption,
-  activeProjectId,
-  activeRouteMeta,
-  activeSectionRoute,
-  activeTemplate,
-  activeTheme,
-  activeThemeName,
-  activeView,
-  api,
-  applyTemplate,
   assetSchema,
-  auditEvents,
-  authMessage,
-  availableThemes,
-  blueprint,
-  breadcrumbItems,
-  canGenerate,
-  catalog,
-  catalogThemes,
-  clearComponentThemeVariableOverrides,
-  closeColorThemeDialog,
-  closePopover,
-  closePopoverAfterFocusLeaves,
-  colorComponentLibraries,
-  colorComponentLibraryOptions,
-  colorThemeDialogTitle,
-  colorThemeDrawerMode,
-  colorThemeForm,
-  colorThemeStackOptions,
-  colorThemeStackSelectOptions,
-  colorThemeTableColumns,
-  componentLibraryDescription,
-  componentThemeColorSwatch,
-  componentThemeExampleColors,
-  componentThemeVariableOverrideKey,
-  componentThemeVariableOverrides,
-  componentThemeVariableValue,
-  customThemes,
   deploySelectedProject,
   deployTargets,
   deploymentLogs,
   deploymentMessage,
   deploymentRun,
-  deploymentRuns,
-  detailText,
-  downloadBlueprint,
-  editingColorThemeId,
   error,
-  exportProject,
-  fallbackColorThemeStacks,
-  familyLabel,
-  fillColorThemeForm,
-  form,
-  formatRecordDate,
-  generate,
-  generatedColorTheme,
-  generatedColorTokens,
-  generatedComponentFiles,
-  generatedComponentThemeBaseVariables,
-  generatedComponentThemeCode,
-  generatedComponentThemeCodeLines,
-  generatedComponentThemeVariableOverrides,
-  generatedComponentThemeVariables,
-  generatedContrastChecks,
-  generatedJson,
-  generationRecords,
-  generationStats,
-  handleComponentThemeColorInput,
-  handleGlobalKeydown,
-  handleThemeTableAction,
-  industryPacks,
-  isAuthLoading,
-  isColorThemeDialogOpen,
   isDeploying,
-  isEditingColorTheme,
-  isIndustryCompatible,
-  isLoading,
   isMigrating,
-  isPreviewing,
-  isViewingColorTheme,
-  labelStack,
-  languages,
   lc,
-  listPreview,
-  liveMessage,
-  localizeExact,
-  localizedModuleName,
-  localizedSummary,
-  logoutPlatform,
-  macroLabel,
   migrationMessage,
-  modeLabel,
-  navigationSections,
-  normalizeComponentThemeVariable,
-  normalizeHexColor,
-  normalizeSeedColorInput,
-  openCreateColorThemeDialog,
-  openEditColorThemeDialog,
-  openPopover,
-  openProject,
-  openViewColorThemeDialog,
-  platformRoles,
-  platformSession,
-  platformStats,
-  platformUsers,
-  previewLogs,
-  previewSession,
-  projectArtifacts,
   projectRecords,
-  projectStats,
-  refreshDeploymentConsole,
+  platformSession,
   refreshDeploymentLogs,
-  refreshGenerationRecords,
-  refreshPlatformConsole,
-  refreshPreviewLogs,
-  refreshProjects,
-  removeCustomTheme,
-  removeEditingColorTheme,
-  resetColorThemeForm,
-  riskLabel,
   route,
-  routePathForView,
-  router,
   runPrivateMigration,
-  saveColorTheme,
-  savedRequests,
-  scanResult,
-  scanSample,
-  scanTemplateContent,
-  selectLanguage,
-  selectTheme,
-  selectedColorThemeStackOption,
-  selectedComponentLibrary,
   selectedDeployProjectId,
   selectedDeployTargetId,
-  selectedFeatureText,
-  selectedIndustryPack,
-  selectedPresetText,
-  selectedTemplateFamily,
-  selectedTemplateVariableText,
-  selectedThemeText,
-  showPopover,
-  sourceLabel,
-  startPreview,
   statusLabel,
   stopDeployment,
-  stopPreview,
   t,
-  templateFamilies,
-  templateFamilyById,
-  templateGovernanceStats,
-  themeAssetTab,
-  themeAssetTabOptions,
-  themeGenerationModeFromTheme,
-  themeGenerationModeOptions,
-  themeGenerationSelectOptions,
-  themeStackFromTheme,
-  themeTypeLabel,
-  toggleFeature,
-  toggleManagedPreset,
-  toggleManagedTheme,
-  togglePopover,
-  togglePreset,
-  toggleProjectTheme,
-  updateColorThemeDialogOpen,
-  updateComponentThemeVariable,
 } = useWorkspaceContext();
+watch([() => route.query.project, projectRecords], ([id, items]) => {
+  if (typeof id === "string" && items.some(item => item.id === id)) selectedDeployProjectId.value = id;
+}, { immediate: true });
 </script>
 
 <template>
@@ -179,37 +37,15 @@ const {
     class="panel management-panel"
     aria-labelledby="deployment-title"
   >
-    <div class="panel-heading">
-      <div>
-        <p class="eyebrow">{{ t("privateDeployment") }}</p>
-        <h2 id="deployment-title">{{ t("mysqlSchema") }}</h2>
-      </div>
-      <div class="toolbar-actions">
-        <span
-          >{{ assetSchema?.engine ?? "mysql" }} · v{{
-            assetSchema?.version ?? "001"
-          }}</span
-        >
-        <button
-          class="secondary-action"
-          type="button"
-          :disabled="isMigrating"
-          @click="runPrivateMigration"
-        >
-          {{ isMigrating ? t("generating") : t("runMigration") }}
-        </button>
-      </div>
-    </div>
-
-    <p v-if="migrationMessage" class="status-note" role="status">
-      {{ migrationMessage }}
-    </p>
+    <header class="studio-page-head"><div><h1 id="deployment-title">{{ t('studio.deploy') }}</h1><p>{{ t('studio.deployHint') }}</p></div></header>
+    <div v-if="!projectRecords.length" class="studio-empty"><h3>{{ t('noProjects') }}</h3><RouterLink class="primary-action" to="/generator">{{ t('studio.toGenerator') }}</RouterLink></div>
+    <p v-if="error" role="alert" class="error">{{ error }}</p>
     <p v-if="deploymentMessage" class="status-note" role="status">
       {{ deploymentMessage }}
     </p>
 
     <div class="deploy-workbench">
-      <div class="deploy-controls">
+      <div v-if="projectRecords.length" class="deploy-controls">
         <label class="field">
           <span>{{ t("deployProject") }}</span>
           <select v-model="selectedDeployProjectId">
@@ -227,7 +63,7 @@ const {
           <span>{{ t("deployTarget") }}</span>
           <select v-model="selectedDeployTargetId">
             <option
-              v-for="target in deployTargets"
+              v-for="target in deployTargets.filter(item => item.status === 'active')"
               :key="target.id"
               :value="target.id"
             >
@@ -238,14 +74,14 @@ const {
         <button
           class="primary-action"
           type="button"
-          :disabled="isDeploying || !projectRecords.length"
+          :disabled="isDeploying || !selectedDeployProjectId || !deployTargets.some(item => item.id === selectedDeployTargetId && item.status === 'active')"
           @click="deploySelectedProject"
         >
           {{ isDeploying ? t("generating") : t("runDeployment") }}
         </button>
       </div>
 
-      <div class="asset-grid">
+      <details v-if="deployTargets.length" class="studio-disclosure"><summary>{{ t('deployTarget') }}</summary>      <div class="asset-grid">
         <article
           v-for="target in deployTargets"
           :key="target.id"
@@ -277,6 +113,7 @@ const {
         </article>
       </div>
 
+      </details>
       <section
         v-if="deploymentRun"
         class="result-section preview-session-panel"
@@ -369,6 +206,26 @@ const {
       </section>
     </div>
 
+    <details class="studio-disclosure"><summary>{{ t('studio.database') }}</summary>
+      <div class="toolbar-actions">
+        <span
+          >{{ assetSchema?.engine ?? "mysql" }} · v{{
+            assetSchema?.version ?? "001"
+          }}</span
+        >
+        <button
+          class="secondary-action"
+          type="button"
+          v-if="platformSession?.permissions.some(p => p.code === 'settings.manage')"
+          :disabled="isMigrating"
+          @click="runPrivateMigration"
+        >
+          {{ isMigrating ? t("generating") : t("runMigration") }}
+        </button>
+      </div>
+    <p v-if="migrationMessage" class="status-note" role="status">
+      {{ migrationMessage }}
+    </p>
     <div class="stats-grid">
       <article>
         <span>{{ t("tableCount") }}</span>
@@ -411,6 +268,7 @@ const {
         </div>
       </article>
     </div>
+    </details>
   </section>
 </div>
 </template>

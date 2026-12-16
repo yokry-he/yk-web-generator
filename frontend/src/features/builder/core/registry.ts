@@ -1,3 +1,4 @@
+import { isInlineImage } from './inlineImage'
 import type { BuilderNodeKind } from './types'
 
 export interface ComponentSlotDescriptor {
@@ -559,6 +560,7 @@ export function componentPropertyValueMatches(
       case 'asset': {
         if (typeof current.value !== 'string' || !hasECMAScriptNonWhitespace(current.value)) return false
         if (assets !== undefined) {
+          if (current.schema.kinds.includes('image') && isInlineImage(current.value)) break
           const descriptor = assets.resolveAsset(current.value)
           if (descriptor === undefined || !assetKindCompatible(current.schema.kinds, descriptor.kind)) return false
         }

@@ -70,7 +70,21 @@ export interface BuilderPage {
   root: BuilderNode
 }
 
+export interface ProjectComponentField {
+  key: string
+  label: string
+  nodeId: string
+  property: string
+}
+
+export interface ProjectComponentDefinition {
+  name: string
+  root: BuilderNode
+  fields: ProjectComponentField[]
+}
+
 export interface BuilderDocument {
+  projectComponents?: Record<string, ProjectComponentDefinition>
   id: string
   projectId: string
   templatePackageId: string

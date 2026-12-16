@@ -1,7 +1,7 @@
-import { defineComponent, h, type Component } from 'vue'
+import { defineComponent, h } from 'vue'
 
 import type { ComponentDescriptor } from '../../core/registry'
-import type { EditorComponentDescriptor, PackageEffectRuntime, TemplatePackage } from '../types'
+import type { EditorComponentDescriptor, InspectorField, PackageEffectRuntime, TemplatePackage } from '../types'
 import { getOfficialTemplateViewMetadata, getTrustedOfficialTemplateViewMetadata, PERSONAL_OFFICIAL_TEMPLATE_METADATA, PERSONAL_PACKAGE_ASSET_METADATA } from './catalog/officialMetadata'
 import { PERSONAL_PAGES } from './catalog/pages'
 import { PERSONAL_PRESETS } from './catalog/presets'
@@ -13,6 +13,7 @@ import {
   personalSiteBusinessDescriptors,
   personalSiteComponentRegistry,
 } from './components/registry'
+import { primitiveEditorDescriptor } from './components/primitives/descriptors'
 import { createPersonalEffectRegistry } from './effects/registry'
 import type { EffectEnvironment, PersonalEffectId } from './effects/types'
 import { applyTheme, createVisitorThemePreference } from './runtime/theme'
@@ -21,14 +22,23 @@ import './runtime/themes.css'
 const PACKAGE_ID = 'personal-site' as const
 const PACKAGE_VERSION = '1.0.0'
 
-const layoutPreview: Component = defineComponent({
-  name: 'PersonalSiteLayoutPreview',
-  setup: (_props, { slots }) => () => h(
-    'div',
-    { 'data-personal-layout': '', 'data-static-fallback': '' },
-    slots.default?.(),
-  ),
-})
+function gridInspector(): InspectorField[] {
+  return [
+    {
+      key: 'grid-flow', group: 'layout', capability: 'layout', kind: 'select', label: '排列方式',
+      target: { type: 'UpdateProps', property: 'flow' },
+      options: [{ label: '纵向堆叠', value: 'stack' }, { label: '响应式分栏', value: 'columns' }],
+    },
+    {
+      key: 'grid-columns', group: 'responsive', capability: 'layout', kind: 'number', label: '列数',
+      min: 1, max: 12, step: 1, target: { type: 'UpdateResponsiveValue', property: 'columns' },
+    },
+    {
+      key: 'grid-gap', group: 'responsive', capability: 'layout', kind: 'number', label: '间距（像素）',
+      min: 0, max: 160, step: 1, target: { type: 'UpdateResponsiveValue', property: 'gap' },
+    },
+  ]
+}
 
 function coreEditorDescriptor(descriptor: ComponentDescriptor): EditorComponentDescriptor {
   const displayName = descriptor.type
@@ -37,6 +47,19 @@ function coreEditorDescriptor(descriptor: ComponentDescriptor): EditorComponentD
     .split('-')
     .map((part) => `${part.charAt(0).toUpperCase()}${part.slice(1)}`)
     .join(' ')
+  if (descriptor.type === 'layout.grid') {
+    return {
+      ...descriptor, displayName: '网格', category: 'layout', inspector: gridInspector(),
+      preview: () => import('./components/primitives/LayoutGrid.vue').then(m => m.default),
+    }
+  }
+  const layoutPreview = defineComponent({
+    name: 'PersonalSiteLayoutPreview',
+    setup: (_props, { slots }) => () => h('div', {
+      class: ['personal-layout', `personal-layout--${descriptor.nodeKind}`],
+      'data-personal-layout': '', 'data-static-fallback': '',
+    }, slots.default?.()),
+  })
   return {
     ...descriptor,
     displayName,
@@ -77,7 +100,7 @@ function buildPackage(): TemplatePackage {
   for (const descriptor of components.list()) {
     editorComponents.set(
       descriptor.type,
-      business.get(descriptor.type) ?? coreEditorDescriptor(descriptor),
+      business.get(descriptor.type) ?? primitiveEditorDescriptor(descriptor) ?? coreEditorDescriptor(descriptor),
     )
   }
   const catalog = buildCatalog()

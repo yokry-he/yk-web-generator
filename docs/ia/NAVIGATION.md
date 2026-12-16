@@ -1,31 +1,26 @@
-# Navigation
+# 工作台导航
 
-## Organizing Principle
+登录后的首页是「我的项目」。默认侧栏按工作区、设计资源和管理分组。右上角「工作台外观」可切换为窄图标栏或单行顶栏。顶栏点击分区只展开页面列表，选择页面后才跳转；勾选标识当前页。可用方向键或 Tab 移动，Esc 关闭并返回分区按钮。所有入口使用同一份路由配置。窄屏通过右上角菜单打开导航，不改变已保存的桌面布局。
 
-Task-first. The main workflow is more important than internal implementation categories.
+工作台右上角显示当前用户名，手机窄屏显示账户图标。打开后可查看完整用户名和角色，点击「退出登录」返回登录页。刷新工作台时，账户信息随当前会话恢复。
 
-## Global Navigation
+| 页面 | 地址 | 用户可以完成的操作 |
+| --- | --- | --- |
+| 我的项目 | `/projects` | 打开自己的个人站草稿，查看最近编辑时间和最近导出的版本 |
+| 源码项目列表 | `/projects?type=source` | 查看已生成项目，打开已保存的蓝图、预览、下载源码或进入部署 |
+| 模板库 | `/templates` | 预览官方个人站、使用官方或个人模板、命名和创建站点。切换到源码项目可比较完整源码和基础骨架 |
+| 源码生成器 | `/generator` | 依次选择模板、配置内容和技术栈、生成并交付 |
+| 主题、内容预设 | `/themes`、`/presets` | 个人站的选择带入新建表单。源码项目的资源用于生成器 |
+| 项目部署 | `/deployment` | 为指定源码项目选择目标，运行后打开站点或查看日志。数据库维护在独立折叠区 |
+| 生成记录 | `/runs` | 查看源码生成和交付记录，通过项目名返回相应项目 |
+| 工作台设置 | `/settings` | 查看账户、权限、成员和审计。管理页签按权限显示 |
 
-- Generator: primary workspace for project intake and blueprint review.
-- Projects: saved generated projects and recent activity.
-- Templates: reusable stack and feature presets.
-- Settings: team, permissions, and defaults.
+「我的项目」可按名称查找项目。个人站可继续加载记录；源码项目对全部已载入记录筛选，每页显示 8 项。选择源码项目会把蓝图标题带到视野内；从蓝图返回时，焦点回到原来的项目，记录不在筛选结果中时则回到搜索框。
 
-## Page Rules
+源码生成器分为基础信息、配置、交付。可返回修改上一步，已填内容保留；缺少项目名称时，从步骤栏跳转与点击「下一步」都会停在名称字段。
 
-- Generator pages should keep inputs on the left and generated output on the right on desktop.
-- On mobile, input appears before output, with sticky actions at the bottom.
-- Detail pages should lead with the project name, stack, status, and next best action.
-- Admin-only functions belong in Settings unless they directly affect template authoring.
+## 个人站交付
 
-## Blueprint Studio P1/P2
+从模板创建后，`/builder/:documentId` 打开可继续编辑的草稿。选择画布上的区块可修改内容，组件面板列出当前插入位置允许的区块。预览使用访客渲染器。「发布与导出」可保存版本、下载独立 HTML、恢复草稿或将选定版本发布到固定访客地址 `/s/:documentId`。每次发布只切换该地址展示的版本。「我的项目」返回草稿列表。
 
-- P1 Generator: the main generator route keeps the workflow ribbon, left intake form, and right output area, but the output area is now a Blueprint Studio. It must show a generated project summary, module/file/variable/quality metrics, a blueprint outline, module structure, file plan, route access map, quality checks, and delivery actions in one inspectable workspace.
-- P2 Projects: the project route starts with saved project records, then opens the selected blueprint in the same page as a detail workspace. The selected blueprint detail should make project status, module structure, implementation queue, file plan, quality gates, preview, and export actions visible without forcing users back to the generator.
-- Both stages preserve task-first navigation: Generator is for creating and validating a blueprint; Projects is for returning to saved output, opening its blueprint, and continuing preview/export work.
-
-## Labeling Rules
-
-- Use nouns for destinations and verbs for actions.
-- Prefer "Generate" over "Create" when the system produces output from requirements.
-- Prefer "Blueprint" for generated plans before code has been exported.
+个人站文档、页面和版本由 MySQL 保存。源码项目在本地单实例服务中按项目保存快照，默认目录为 `.run/source-projects`，可通过 `SOURCE_PROJECT_STORE_DIR` 指定。私有部署使用独立的 Docker 卷。升级前仅存在于旧进程内存中的源码记录需要在停止服务前另存。

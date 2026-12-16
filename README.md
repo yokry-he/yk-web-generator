@@ -2,6 +2,14 @@
 
 用于前端项目生成的全栈 Web 工作台。当前版本采用 Go 后端和 Vue 3 前端，面向“选择模板、配置预设、替换变量、预览并导出可运行项目”的工作流。
 
+**工作台外观**：登录后点击右上角的外观图标，可独立切换三种视觉风格、分组侧栏／顶栏分区／窄图标栏，以及舒适／紧凑密度。选择后立即预览，「应用」才保存到当前浏览器；取消或 Esc 会还原。手机统一使用收纳式导航。工作台偏好不影响生成网站的主题。
+
+**登录页外观**由拥有 `settings.manage` 权限的管理员在「设置 → 登录页外观」发布。可预览项目目录中的主题，调整启用项、显示顺序与默认主题。访客下次打开登录页即可使用已发布的配置。新增主题只需一张源图和[一条主题配置](backend/internal/authn/login-themes.json)，开发时保存后刷新登录页外观设置即可预览和启用。配色、毛玻璃与生成流程见[登录主题维护说明](docs/auth-login-brand-assets.md)。
+
+登录、项目列表、模板选择和生成交付的改版前后对照、窄屏测量及复测方法见[工作台交互审查](docs/ia/WORKBENCH-UX-REVIEW.md)。
+
+「我的项目」支持搜索：个人站按名称、模板过滤已加载的站点，可继续加载下一页；源码项目也支持按前后端技术栈搜索。搜索不会关闭已打开的源码蓝图。
+
 ## Tech Stack
 
 - Backend: Go 1.26, standard library HTTP server
@@ -17,36 +25,53 @@ docs/ia/       Information architecture notes
 templates/     Template project sources and package manifests
 ```
 
-## Template Project Workspace
+## 从模板到独立站点
 
-真实磁盘模板位于 `templates/` 下，生成时由后端模板目录管线直接读取：
+在本机安装 Go 1.26、Node.js 24 和 Docker 后，从项目根目录运行 `npm run dev`。开发脚本准备 Docker MySQL，验证 010 迁移，同步六套官方个人站点设计并启动工作台。管理员配置见下方「管理员引导」。默认访问地址为 `http://localhost:5173`。
 
-```text
-templates/official-site-vue-go/    Vue 3 + Go 官网模板（type: official-site）
-templates/personal-homepage-vue/   Vue 3 个人主页模板（type: personal-homepage）
-```
+| 入口 | 交付物 | 运行方式 |
+| --- | --- | --- |
+| 生成器 · 企业官网 | Vue 官网、项目案例、解决方案、文档与 Go API | 前端目录运行 `npm ci && npm run dev`，后端目录运行 `go run ./cmd/server` |
+| 生成器 · 个人主页 | Vue 首页、项目、简历和相册 | 解压后运行 `npm ci && npm run dev` |
+| 生成器 · 管理后台 | Vue、NestJS、Prisma、MySQL 和迁移 | 参考包内 README 初始化独立数据库。工作台预览提供登录页，业务操作使用导出项目的 API |
+| 模板库 · 可视化个人站点 | 固定访客地址、已保存版本的独立 HTML | 在编辑器的「发布与导出」中保存版本，选择「发布此版本」或「下载独立网页」 |
+| 生成器 · 基础骨架 | 可继续开发的 Vue 或 React 起始项目 | 导出后在 frontend 目录安装依赖并构建。预览工作台提供蓝图摘要 |
 
-每个模板包含 `manifest.json`（声明 `entryDir`、`requiredVariables`、`optionalVariables`、
-`themeInjection`）和 `source/` 源码树。品牌与个人信息已完成变量抽取：官网模板使用
-`brand.*` 宏，个人主页模板使用 `profile.*` 宏；生成请求未提供变量时使用后端默认值。
+源码模板的技术栈、变量和路由位于 `templates/<id>/manifest.json`。预览和本地静态部署使用同一版本的前端构建，配合该项目保存的文案和主题。新增或修改模板后可运行 `npm run build:sites` 重建本地预览资源。使用独立 API 进程时，从仓库根目录启动，或通过 `TEMPLATES_DIR` 和 `SITE_RUNTIMES_DIR` 指定对应目录。源码或模板依赖发生变更时应提升模板版本，保留仍在使用的预览版本。
 
-生成行为：
+### 官网案例与个人作品集
 
-- 模板 ID 命中磁盘模板（catalog `sourceDir`、`templates/<templateId>/source` 同名目录，或
-  manifest `id`/`type` 匹配）时，遍历 `source/` 生成产物：文本文件执行 `$M{}` 宏替换
-  （缺变量严格报错并指出文件与缺失变量），二进制原样拷贝；`node_modules/`、`dist/`、
-  `.git/`、`.DS_Store`、`*.log` 不进入产物。
-- manifest 声明 `themeInjection` 时，按所选主题写出 tokens CSS 与主题元数据 TS；两个
-  内置模板的 `src/main.ts` 都会在 `styles.css` 之后引入生成的 tokens 文件（模板独立
-  开发时使用仓库内的默认占位文件）。
-- 未命中磁盘模板的模板保持内置骨架管线不变；预设与组件库适配对磁盘模板不注入代码，
-  只记录在 blueprint 元数据中。
-- 模板根目录通过 `TEMPLATES_DIR` 解析：默认取 cwd 下 `templates/`（从仓库根启动），
-  其次 `../templates/`（从 `backend/` 启动）；私有化镜像内为 `/app/templates`。
+仓库中的 `examples/yk-studio.json` 是可直接提交给生成 API 的案例站配置。企业官网可配置案例标题、摘要、需求、实现与交付结果。案例的独立地址为 `/cases`，分享标题与摘要会随导出的静态 HTML 一起保存。工作台预览、下载源码与构建后的页面共用相同配置。
+
+在个人站点编辑器中点选头像、项目或相册组件即可打开对应属性。图片支持从设备选择 JPEG、PNG 或 WebP，编辑器会将图片缩放并内嵌到版本中。项目列表支持添加、上移、下移与删除。「预览」中的手机宽度会使用与导出 HTML 相同的访客页面，「发布与导出」可以下载指定版本。
+
+### 发布个人站到固定地址
+
+在个人站编辑器打开「发布与导出」，保存版本并在目标版本上选择「发布此版本」。复制或打开面板给出的访客地址 `/s/<文档 ID>`。持有该地址的访客可直接打开已发布内容。首次发布前该地址返回 404。修改草稿或新增版本后，访客仍看到上一次主动发布的版本。想切回 v1 时，在 v1 上再次发布即可，当前草稿可继续编辑。
+
+Go 从 MySQL 读取当前发布的不可变快照，并用与独立 HTML 导出相同的访客运行时生成响应。在反向代理中将 `/s/` 和 `/api/` 转发到 Go，保留浏览器可见的域名。Vite 开发代理与 API 镜像已包含所需配置。手工独立启动启用了 Builder 的 Go 服务前，从根目录运行 `npm --prefix frontend ci` 和 `npm --prefix frontend run build:visitor`，或将 `SITE_VISITOR_RUNTIME_DIR` 指向已构建的访客 HTML 所在目录。
+
+### 在项目里制作可复用组件
+
+个人站编辑器支持从空白页拖入网格、卡片、图片、标题、正文和链接按钮。选中一组元素并保存到「我的组件」后，可在各页创建实例、覆盖商品内容或统一更新默认样式。版本发布和独立 HTML 会保留保存时的组件外观。操作步骤和验收命令见 [编辑器手册](docs/builder-editor-runbook.md#制作和复用项目组件)。
+
+### 业务 MySQL 商品目录
+
+编辑器的「数据」面板支持登记已有业务 MySQL 的只读连接、限制查询输出列、筛选上架商品、选择商品卡字段，并把整数分显示为人民币价格。访问已发布地址会重新查询。导出的 HTML 保留导出时的公开结果。
+
+运行 `npm run test:business` 可在独立的临时 MySQL 中重现「纸上图录」的完整配置，并用浏览器验证改价、增加商品、桌面和手机布局及断网打开快照。示例业务表只在专用数据库中创建。实际接入步骤见 [编辑器手册](docs/builder-editor-runbook.md) 和 [业务连接运维说明](docs/builder-persistence-runbook.md)。
+
+### 商品管理页
+
+在编辑器的「数据」中创建商品管理页，拖入内置商品表格和编辑表单，选择管理员登记的同一商品操作并发布。在管理页授予成员只读或编辑权限，使用独立的数据库账号处理改价和上下架。保存成功后，访客目录刷新即可读取新结果。操作步骤、业务表示例迁移和复现命令见[纸上图录示例](examples/print-catalog/README.md#商品管理页)。
+
+### 本机端到端验收
+
+单独验证个人站发布时，在项目根目录运行 `npm run test:publication`。脚本用匿名浏览器检查首次发布、草稿隔离、更新、回切以及 API 重启后的原地址。运行完整验收使用 `npm run test:acceptance`。需要 Docker、Go 1.26、Node.js 24、unzip 以及下载 npm 依赖和 Chromium 的网络。脚本在临时 MySQL 8.0 容器内创建工作台库和独立的后台演示库，验证 010 迁移、浏览器登录、品牌和案例配置、预览、ZIP 构建、个人站版本恢复及导出，并比较管理后台所有者和只读账号的菜单。脚本退出时回收临时数据库与进程。常规开发继续使用已有的 Compose 配置。
 
 ## Commercial Workspace Capabilities
 
-- Template library: built-in project types for official sites, personal homepages, admin systems, tool sites, and playful sites. `official-site` and `personal-homepage` are backed by real template sources under `templates/` (see Template Project Workspace); the rest use the built-in skeleton pipeline.
+- Template library: built-in project types for official sites, personal homepages, admin systems, tool sites, and playful sites. `official-site`, `personal-homepage` and `admin-system` are backed by real template sources under `templates/` (see the delivery table above); the rest use the built-in skeleton pipeline.
 - Template families and industry packs: commercial template governance now groups generation by template prototype, industry kit, feature presets, and theme tokens.
 - Industry-aware generation: requests can include `industryPack`; compatible industry packs inject default variables, preview sections, and recommended presets.
 - Template governance: templates expose version, owner, source, license, risk level, compatible stacks, required variables, optional variables, file manifests, and governance checks.
@@ -168,11 +193,13 @@ Phase 2 已在该核心之上交付 MySQL repository、应用用例、HTTP API�
 
 ## 个人站点 Builder Phase 2 persistence/API
 
-Builder persistence 兼容默认值为 `BUILDER_PERSISTENCE_ENABLED=false`。所有业务 API（包括 Builder、生成、预览、部署和治理接口）现在默认要求持久化 Cookie 会话；未携带 Cookie 返回 401，持久化认证未启用但客户端携带 Cookie 时返回 503。健康检查与显式认证 bootstrap 路由保留公开。启用前必须显式执行迁移并通过只读验证；API 启动只验证最新 005 ledger/checksum/live schema，不会自动迁移。005 增加 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表及 23 个认证列：
+认证状态清理器在服务启动后立即执行一轮，此后每 10 分钟运行；限流状态按 `expires_at <= now` 清理，挑战按 `expires_at <= now-7d` 清理。每类每轮最多 4 批、每批 500 行，不足一批即停止；清理查询受服务根 context 管理，服务关闭时先取消并等待 worker，再关闭数据库连接。清理失败只记录脱敏的结构化错误码，不阻塞下一轮或服务关闭。
+
+Builder persistence 兼容默认值为 `BUILDER_PERSISTENCE_ENABLED=false`。所有业务 API（包括 Builder、生成、预览、部署和治理接口）现在默认要求持久化 Cookie 会话；未携带 Cookie 返回 401，持久化认证未启用但客户端携带 Cookie 时返回 503。个人站访客地址、健康检查与显式认证 bootstrap 路由公开。启用前必须显式执行迁移并通过只读验证；API 启动只验证最新 010 ledger/checksum/live schema，不会自动迁移。005 增加 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表及 23 个认证列：
 
 ```bash
-go run ./backend/cmd/migrate up --to 005
-go run ./backend/cmd/migrate verify --to 005
+go run ./backend/cmd/migrate up --to 010
+go run ./backend/cmd/migrate verify --to 010
 go run ./backend/cmd/migrate status
 ```
 
@@ -195,7 +222,7 @@ Phase 2 尚不包含可视化编辑器 UI、实时协同、发布流水线、对
 
 Phase 3A 在模板库提供官方/个人 Builder 模板目录，并通过 `/templates -> 开始编辑 -> /builder/:documentId` 进入独立懒加载编辑器。编辑器包含页面、组件、图层、属性面板，响应式预览，命令历史与 autosave，以及显式的版本、冲突、恢复和“保存为个人模板”工作流。完整启用条件、权限、设备矩阵、键盘操作、回滚和排障见 [Builder 编辑器运行与验收手册](docs/builder-editor-runbook.md)。
 
-前端入口由 `VITE_BUILDER_EDITOR_ENABLED` 控制（仅显式设为 `false` 时关闭）；后端仍需 `BUILDER_PERSISTENCE_ENABLED=true`、最新 005 迁移、有效平台会话和 `builder.read`/`builder.edit` 权限。默认 provider 已注册正式 `personal-site@1.0.0`，并继续对未知包或不匹配版本 fail closed。仅本地验收时，可在 development build 中显式设置 `VITE_BUILDER_ACCEPTANCE_PACKAGE_ENABLED=true` 额外注册确定性的 `test-package`；production build 始终忽略该验收包。
+前端入口由 `VITE_BUILDER_EDITOR_ENABLED` 控制（仅显式设为 `false` 时关闭）；后端仍需 `BUILDER_PERSISTENCE_ENABLED=true`、最新 010 迁移、有效平台会话和 `builder.read`/`builder.edit` 权限。默认 provider 已注册正式 `personal-site@1.0.0`，并继续对未知包或不匹配版本 fail closed。仅本地验收时，可在 development build 中显式设置 `VITE_BUILDER_ACCEPTANCE_PACKAGE_ENABLED=true` 额外注册确定性的 `test-package`；production build 始终忽略该验收包。
 
 Phase 3A 自动化验证：
 
@@ -220,7 +247,7 @@ git diff --check
 
 Phase 3B 已接入完整 `personal-site` 包：3 个身份预设、6 个不可变官方模板、8 个真实页面、20 个业务组件、8 个可持久化切换主题、10 个具备静态 fallback 的效果，以及 8 个受控 SVG 资产。模板库仍从 Builder API 读取官方/个人记录；可信 package metadata 只增量丰富命中的官方模板，旧生成器、非 personal 模板和个人模板不被覆盖。
 
-官方模板不会随服务启动隐式写库。应用 005 后，显式运行 `go run ./backend/cmd/template-sync apply --package personal-site`；重复运行应报告 6 个 `unchanged` 且不产生新版本。启用、完整验证、浏览器 OPEN gate、回滚和排障见 [Personal Site Package 运行与验收手册](docs/personal-site-package-runbook.md)。
+官方模板不会随服务启动隐式写库。应用 010 后，显式运行 `go run ./backend/cmd/template-sync apply --package personal-site`；重复运行应报告 6 个 `unchanged` 且不产生新版本。启用、完整验证、浏览器 OPEN gate、回滚和排障见 [Personal Site Package 运行与验收手册](docs/personal-site-package-runbook.md)。
 
 ## Run
 
@@ -232,7 +259,7 @@ The named-route whitelist is centralized in `frontend/src/features/auth/routes.t
 
 During the time-limited migration window, startup reads the legacy `yk-platform-token` key once and removes it before network I/O. It first calls `GET /api/auth/session`: a valid Cookie session wins and discards the legacy value, exactly 401 clears any stale session Cookie and permits the subsequent `POST /api/auth/exchange`, and every other failure stops without exchange. The legacy value is never mixed with Cookie credentials or restored after failure. Settings no longer contains an embedded login form; it consumes the current Cookie session and loads users, roles, and audit records only when the corresponding `users.manage`, `roles.manage`, and `audit.read` permissions are present.
 
-`/login` is a standalone responsive page and never renders the application shell. Password sign-in posts to `POST /api/login`; configured email/SMS channels use `POST /api/auth/otp/request` and `POST /api/auth/otp/verify`, while disabled channels remain visible with an administrator-setup state. Both flows clear secret state immediately after constructing the request and use abortable bounded attempts so unmounts, timeouts, and newer sessions reject late responses. A successful first OTP verification creates a Basic Creator account and accepts the returned Cookie-session snapshot before returning only to a validated internal path. Empty fields and stable server errors receive localized summaries, associations, countdown status, and focus handling. Google/GitHub remain fail-closed until their backend adapters are delivered. The standalone Naive UI language selector persists only the validated `zh-CN`, `en`, or `ja` identifier and synchronizes the document language. The three built-in ImageGen visuals can be switched immediately on the page and always retain a CSS gradient fallback. Their responsive derivatives, provenance, metadata policy, verification command, and future branding-management boundary are documented in [Login brand asset runbook](docs/auth-login-brand-assets.md).
+`/login` is a standalone responsive page and never renders the application shell. Password sign-in posts to `POST /api/login`; configured email/SMS channels use `POST /api/auth/otp/request` and `POST /api/auth/otp/verify`, while disabled channels remain visible with an administrator-setup state. Both flows clear secret state immediately after constructing the request and use abortable bounded attempts so unmounts, timeouts, and newer sessions reject late responses. A successful first OTP verification creates a Basic Creator account and accepts the returned Cookie-session snapshot before returning only to a validated internal path. Empty fields and stable server errors receive localized summaries, associations, countdown status, and focus handling. Google/GitHub remain fail-closed until their backend adapters are delivered. The standalone Naive UI language selector persists only the validated `zh-CN`, `en`, or `ja` identifier and synchronizes the document language. The published full-screen visuals can be switched immediately on the page and always retain a CSS gradient fallback. Their responsive derivatives, provenance, metadata policy, verification command, and future branding-management boundary are documented in [Login brand asset runbook](docs/auth-login-brand-assets.md).
 
 ```bash
 # 一键启动完整开发栈（推荐）：Docker MySQL + 迁移 + 管理员引导 + API + 前端

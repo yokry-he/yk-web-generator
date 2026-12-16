@@ -29,7 +29,9 @@ export function createWorkspaceAuth(deps: WorkspaceAuthDeps) {
   const platformRoles = ref<PlatformRole[]>([]);
   const auditEvents = ref<AuditEvent[]>([]);
   const authMessage = ref("");
-  const isAuthLoading = ref(false);
+  const isConsoleLoading = ref(false);
+  const isSigningOut = ref(false);
+  const isAuthLoading = computed(() => isConsoleLoading.value || isSigningOut.value);
 
   const platformStats = computed(() => ({
     users: String(platformUsers.value.length),
@@ -39,7 +41,8 @@ export function createWorkspaceAuth(deps: WorkspaceAuthDeps) {
   }));
 
   async function logoutPlatform() {
-    isAuthLoading.value = true;
+    if (isSigningOut.value || !platformSession.value) return;
+    isSigningOut.value = true;
     try {
       await authentication.logout();
       authMessage.value = t("signedOut");
@@ -51,13 +54,14 @@ export function createWorkspaceAuth(deps: WorkspaceAuthDeps) {
       liveMessage.value = "";
     } finally {
       clearPlatformConsole();
-      isAuthLoading.value = false;
+      isSigningOut.value = false;
     }
   }
 
   async function refreshPlatformConsole() {
-    if (!platformSession.value) return;
-    const permissionCodes = new Set(platformSession.value.permissions.map((permission) => permission.code));
+    const session = platformSession.value;
+    if (!session) return;
+    const permissionCodes = new Set(session.permissions.map((permission) => permission.code));
     const canReadUsers = permissionCodes.has('users.manage');
     const canReadRoles = permissionCodes.has('roles.manage');
     const canReadAudit = permissionCodes.has('audit.read');
@@ -65,21 +69,24 @@ export function createWorkspaceAuth(deps: WorkspaceAuthDeps) {
       clearPlatformConsole();
       return;
     }
-    isAuthLoading.value = true;
+    isConsoleLoading.value = true;
     try {
       const [users, roles, events] = await Promise.all([
         canReadUsers ? api.getUsers() : Promise.resolve([]),
         canReadRoles ? api.getRoles() : Promise.resolve([]),
         canReadAudit ? api.getAuditEvents() : Promise.resolve([]),
       ]);
+      // 退出或切换账户后，原会话发起的成员和审计请求可能才返回。
+      if (platformSession.value !== session) return;
       platformUsers.value = users;
       platformRoles.value = roles;
       auditEvents.value = events;
     } catch (err) {
+      if (platformSession.value !== session) return;
       authMessage.value =
         err instanceof Error ? err.message : t("sessionExpired");
     } finally {
-      isAuthLoading.value = false;
+      isConsoleLoading.value = false;
     }
   }
 
@@ -98,6 +105,7 @@ export function createWorkspaceAuth(deps: WorkspaceAuthDeps) {
     auditEvents,
     authMessage,
     isAuthLoading,
+    isSigningOut,
     platformStats,
     logoutPlatform,
     refreshPlatformConsole,

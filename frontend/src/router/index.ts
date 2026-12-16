@@ -16,6 +16,7 @@ import {
 } from '../features/auth/routes'
 
 const routes = [
+  { path: '/', redirect: { name: 'projects' } },
   {
     path: '/login',
     name: 'login',
@@ -29,7 +30,7 @@ const routes = [
     meta: {
       activeView: 'themes',
       labelKey: 'themeComponentPreviewPage',
-      sectionKey: 'assetManagement',
+      sectionKey: 'studio.resources',
       standalone: true,
     },
   },
@@ -40,7 +41,7 @@ const routes = [
     meta: {
       activeView: 'themes',
       labelKey: 'themeEditorPage',
-      sectionKey: 'assetManagement',
+      sectionKey: 'studio.resources',
       standalone: true,
     },
   },
@@ -50,6 +51,13 @@ const routes = [
     component: () => import('../features/builder/views/BuilderEditorView.vue'),
     props: (route: RouteLocationNormalized) => ({ documentId: String(route.params.documentId) }),
     meta: { standalone: true, requiresBuilderDocument: true },
+  },
+  {
+    path: '/manage/:documentId/products',
+    name: 'product-management',
+    component: () => import('../features/management/ProductManagementView.vue'),
+    props: (route: RouteLocationNormalized) => ({ documentId: String(route.params.documentId) }),
+    meta: { standalone: true, operatorWorkspace: true },
   },
   ...appRouteMeta.map((item) => ({
   path: routePathForView(item.id),

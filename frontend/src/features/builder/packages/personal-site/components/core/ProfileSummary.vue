@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { packageImage } from '../../runtime/image'
 import { computed, useId } from 'vue'
 
 const props = withDefaults(defineProps<{ name?: string; role?: string; summary?: string; avatar?: string; avatarAlt?: string }>(), { name: '', role: '', summary: '', avatar: '', avatarAlt: '' })
@@ -10,7 +11,7 @@ const titleId = useId()
 <template>
   <section class="profile-summary" data-core-component="profile-summary" data-static-fallback :aria-labelledby="hasTitle ? titleId : undefined" :aria-label="hasTitle ? undefined : 'Profile summary'">
     <template v-if="hasContent">
-      <img v-if="avatar" class="profile-summary__avatar" :src="avatar" :alt="avatarAlt">
+      <img v-if="avatar" class="profile-summary__avatar" :src="packageImage(avatar)" :alt="avatarAlt">
       <div class="profile-summary__content">
         <p v-if="role" class="profile-summary__role">{{ role }}</p>
         <h1 v-if="hasTitle" :id="titleId" class="profile-summary__name">{{ name }}</h1>

@@ -93,6 +93,11 @@ export function useApi(source: ApplicationRequestSource = authSession) {
     getAuditEvents: () => request<AuditEvent[]>(source, '/api/audit-events'),
     getStacks: () => request<StackCatalog>(source, '/api/stacks'),
     getProjects: () => request<ProjectRecord[]>(source, '/api/projects'),
+    async getSavedPackage(projectId: string) {
+      const response = await source.request(`/api/projects/${apiPathSegment(projectId)}/package`);
+      if (!response.ok) throw await parseErrorResponse(response, 'Package download failed');
+      return response.blob()
+    },
     getProjectBlueprint: (projectId: string) => request<Blueprint>(source, `/api/projects/${apiPathSegment(projectId)}/blueprint`),
     getProjectArtifacts: (projectId: string) => request<ProjectArtifactsResponse>(source, `/api/projects/${apiPathSegment(projectId)}/artifacts`),
     startProjectPreview: (projectId: string) =>

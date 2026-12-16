@@ -1,175 +1,41 @@
 <script setup lang="ts">
+import { computed, defineAsyncComponent } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { NButton } from "naive-ui";
 import { useWorkspaceContext } from "../features/workspace/workspaceContext";
 
 const {
-  activeLanguage,
-  activeLanguageOption,
-  activeProjectId,
-  activeRouteMeta,
-  activeSectionRoute,
-  activeTemplate,
-  activeTheme,
-  activeThemeName,
-  activeView,
-  api,
-  applyTemplate,
-  assetSchema,
   auditEvents,
   authMessage,
-  availableThemes,
-  blueprint,
-  breadcrumbItems,
-  canGenerate,
-  catalog,
-  catalogThemes,
-  clearComponentThemeVariableOverrides,
-  closeColorThemeDialog,
-  closePopover,
-  closePopoverAfterFocusLeaves,
-  colorComponentLibraries,
-  colorComponentLibraryOptions,
-  colorThemeDialogTitle,
-  colorThemeDrawerMode,
-  colorThemeForm,
-  colorThemeStackOptions,
-  colorThemeStackSelectOptions,
-  colorThemeTableColumns,
-  componentLibraryDescription,
-  componentThemeColorSwatch,
-  componentThemeExampleColors,
-  componentThemeVariableOverrideKey,
-  componentThemeVariableOverrides,
-  componentThemeVariableValue,
-  customThemes,
-  deploySelectedProject,
-  deployTargets,
-  deploymentLogs,
-  deploymentMessage,
-  deploymentRun,
-  deploymentRuns,
   detailText,
-  downloadBlueprint,
-  editingColorThemeId,
-  error,
-  exportProject,
-  fallbackColorThemeStacks,
-  familyLabel,
-  fillColorThemeForm,
-  form,
   formatRecordDate,
-  generate,
-  generatedColorTheme,
-  generatedColorTokens,
-  generatedComponentFiles,
-  generatedComponentThemeBaseVariables,
-  generatedComponentThemeCode,
-  generatedComponentThemeCodeLines,
-  generatedComponentThemeVariableOverrides,
-  generatedComponentThemeVariables,
-  generatedContrastChecks,
-  generatedJson,
-  generationRecords,
-  generationStats,
-  handleComponentThemeColorInput,
-  handleGlobalKeydown,
-  handleThemeTableAction,
-  industryPacks,
   isAuthLoading,
-  isColorThemeDialogOpen,
-  isDeploying,
-  isEditingColorTheme,
-  isIndustryCompatible,
-  isLoading,
-  isMigrating,
-  isPreviewing,
-  isViewingColorTheme,
-  labelStack,
-  languages,
-  lc,
+  isSigningOut,
   listPreview,
-  liveMessage,
-  localizeExact,
-  localizedModuleName,
-  localizedSummary,
   logoutPlatform,
-  macroLabel,
-  migrationMessage,
-  modeLabel,
-  navigationSections,
-  normalizeComponentThemeVariable,
-  normalizeHexColor,
-  normalizeSeedColorInput,
-  openCreateColorThemeDialog,
-  openEditColorThemeDialog,
-  openPopover,
-  openProject,
-  openViewColorThemeDialog,
   platformRoles,
   platformSession,
-  platformStats,
   platformUsers,
-  previewLogs,
-  previewSession,
-  projectArtifacts,
-  projectRecords,
-  projectStats,
-  refreshDeploymentConsole,
-  refreshDeploymentLogs,
-  refreshGenerationRecords,
   refreshPlatformConsole,
-  refreshPreviewLogs,
-  refreshProjects,
-  removeCustomTheme,
-  removeEditingColorTheme,
-  resetColorThemeForm,
-  riskLabel,
-  route,
-  routePathForView,
-  router,
-  runPrivateMigration,
-  saveColorTheme,
-  savedRequests,
-  scanResult,
-  scanSample,
-  scanTemplateContent,
-  selectLanguage,
-  selectTheme,
-  selectedColorThemeStackOption,
-  selectedComponentLibrary,
-  selectedDeployProjectId,
-  selectedDeployTargetId,
-  selectedFeatureText,
-  selectedIndustryPack,
-  selectedPresetText,
-  selectedTemplateFamily,
-  selectedTemplateVariableText,
-  selectedThemeText,
-  showPopover,
-  sourceLabel,
-  startPreview,
-  statusLabel,
-  stopDeployment,
-  stopPreview,
   t,
-  templateFamilies,
-  templateFamilyById,
-  templateGovernanceStats,
-  themeAssetTab,
-  themeAssetTabOptions,
-  themeGenerationModeFromTheme,
-  themeGenerationModeOptions,
-  themeGenerationSelectOptions,
-  themeStackFromTheme,
-  themeTypeLabel,
-  toggleFeature,
-  toggleManagedPreset,
-  toggleManagedTheme,
-  togglePopover,
-  togglePreset,
-  toggleProjectTheme,
-  updateColorThemeDialogOpen,
-  updateComponentThemeVariable,
 } = useWorkspaceContext();
+const LoginAppearanceSettings = defineAsyncComponent(() => import("../features/auth/settings/LoginAppearanceSettings.vue"));
+const route = useRoute();
+const router = useRouter();
+const permissions = computed(() => platformSession.value?.permissions ?? []);
+const canManageLoginAppearance = computed(() => permissions.value.some(p => p.code === "settings.manage"));
+const settingsTab = computed({
+  get() {
+    const tab = route.query.tab;
+    if (tab === "loginAppearance" && canManageLoginAppearance.value) return tab;
+    if (tab === "audit" && permissions.value.some(p => p.code === "audit.read")) return tab;
+    if (tab === "members" && permissions.value.some(p => p.code === "users.manage" || p.code === "roles.manage")) return tab;
+    return "account";
+  },
+  set(tab: "account" | "members" | "audit" | "loginAppearance") {
+    void router.replace({ query: { ...route.query, tab: tab === "account" ? undefined : tab } });
+  },
+});
 </script>
 
 <template>
@@ -179,19 +45,23 @@ const {
     class="panel management-panel"
     aria-labelledby="settings-title"
   >
-    <div class="panel-heading">
-      <div>
-        <p class="eyebrow">{{ t("commercialEdition") }}</p>
-        <h2 id="settings-title">{{ t("commercialArchitecture") }}</h2>
-      </div>
-      <span>{{ t("qualityFirst") }}</span>
-    </div>
-
+    <header class="studio-page-head"><h1 id="settings-title">{{ t('studio.settings') }}</h1></header>
+    <nav class="studio-type-switch" :aria-label="t('studio.settings')">
+      <button :aria-pressed="settingsTab === 'account'" @click="settingsTab='account'">{{ t('studio.account') }}</button>
+      <button v-if="platformSession?.permissions.some(p => p.code === 'users.manage' || p.code === 'roles.manage')" :aria-pressed="settingsTab === 'members'" @click="settingsTab='members'">{{ t('studio.members') }}</button>
+      <button v-if="platformSession?.permissions.some(p => p.code === 'audit.read')" :aria-pressed="settingsTab === 'audit'" @click="settingsTab='audit'">{{ t('auditEvents') }}</button>
+      <NButton v-if="canManageLoginAppearance" quaternary :aria-pressed="settingsTab === 'loginAppearance'"
+        @click="settingsTab='loginAppearance'">{{ t('loginAppearance.title') }}</NButton>
+    </nav>
+    <KeepAlive v-if="canManageLoginAppearance" :key="platformSession?.user.id">
+      <LoginAppearanceSettings v-if="settingsTab === 'loginAppearance'" />
+    </KeepAlive>
     <section
+      v-if="settingsTab !== 'loginAppearance'"
       class="platform-console"
       aria-labelledby="platform-access-title"
     >
-      <div class="panel-heading compact-heading">
+      <div v-if="settingsTab === 'account'" class="panel-heading compact-heading">
         <div>
           <p class="eyebrow">{{ t("platformAccess") }}</p>
           <h3 id="platform-access-title">
@@ -206,25 +76,7 @@ const {
       </div>
 
       <div v-if="platformSession" class="platform-stack">
-        <div class="stats-grid">
-          <article>
-            <span>{{ t("users") }}</span>
-            <strong>{{ platformStats.users }}</strong>
-          </article>
-          <article>
-            <span>{{ t("roles") }}</span>
-            <strong>{{ platformStats.roles }}</strong>
-          </article>
-          <article>
-            <span>{{ t("permissions") }}</span>
-            <strong>{{ platformStats.permissions }}</strong>
-          </article>
-          <article>
-            <span>{{ t("auditEvents") }}</span>
-            <strong>{{ platformStats.audits }}</strong>
-          </article>
-        </div>
-
+        <template v-if="settingsTab === 'account'">
         <div class="template-compat">
           <span>{{ t("currentRole") }}</span>
           <strong
@@ -237,6 +89,7 @@ const {
           >
         </div>
 
+        <details class="studio-disclosure"><summary>{{ t('permissions') }}</summary>
         <div class="chip-row">
           <code
             v-for="permission in platformSession.permissions"
@@ -245,6 +98,7 @@ const {
           >
         </div>
 
+        </details>
         <div class="platform-actions">
           <button
             class="secondary-action"
@@ -257,13 +111,14 @@ const {
           <button
             class="secondary-action"
             type="button"
-            :disabled="isAuthLoading"
+            :disabled="isSigningOut"
             @click="logoutPlatform"
           >
             {{ t("logout") }}
           </button>
         </div>
 
+        </template><template v-if="settingsTab === 'members'">
         <div
           v-if="platformUsers.length"
           class="records-table compact-records user-records"
@@ -328,6 +183,7 @@ const {
           </div>
         </div>
 
+        </template><template v-if="settingsTab === 'audit'">
         <div
           v-if="auditEvents.length"
           class="records-table compact-records audit-records"
@@ -371,6 +227,7 @@ const {
           <p class="eyebrow">{{ t("ready") }}</p>
           <h3>{{ t("noAuditEvents") }}</h3>
         </div>
+        </template>
       </div>
 
       <p v-if="authMessage" class="status-note" role="status">
@@ -378,25 +235,6 @@ const {
       </p>
     </section>
 
-    <div class="architecture-grid">
-      <article class="architecture-card">
-        <strong>{{ t("assetModel") }}</strong>
-        <p>{{ t("assetModelDescription") }}</p>
-      </article>
-      <article class="architecture-card">
-        <strong>{{ t("macroPolicy") }}</strong>
-        <p>{{ t("macroPolicyDescription") }}</p>
-        <code>$M{brand.name}</code>
-      </article>
-      <article class="architecture-card">
-        <strong>{{ t("qualityGate") }}</strong>
-        <p>{{ t("qualityGateDescription") }}</p>
-      </article>
-      <article class="architecture-card">
-        <strong>{{ t("deliveryPolicy") }}</strong>
-        <p>{{ t("deliveryPolicyDescription") }}</p>
-      </article>
-    </div>
   </section>
 </div>
 </template>

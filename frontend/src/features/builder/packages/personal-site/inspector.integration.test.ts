@@ -327,6 +327,19 @@ describe('personal-site real inspector integration', () => {
     expect(assetCommand.patch.items[0]!.src).toBe(assetPath)
   })
 
+  it('moves a project ahead of its sibling in the saved command', async () => {
+    const templatePackage = createPersonalSitePackage()
+    const { document } = JSON.parse(canonicalTemplateRaw) as { document: BuilderDocument }
+    const id = 'design-engineer-portfolio-projects-02-project-list'
+    const projects = findBuilderNode(document, id)!.props.projects as BuilderJsonValue[]
+    const wrapper = mount(BuilderInspector, {props:{document, templatePackage, selectedNodeId:id, breakpoint:'desktop'}})
+    const move = wrapper.findAll('button').find(button => button.text() === '下移' && !button.attributes('disabled'))
+    await move!.trigger('click')
+    const command = wrapper.emitted('dispatch')?.at(-1)?.[0] as PublicBuilderCommand
+    expect(command).toMatchObject({ type:'UpdateProps', patch:{ projects:[projects[1], projects[0]] } })
+    expect(() => executeBuilderCommand(document, templatePackage.components, command)).not.toThrow()
+  })
+
   it('adds and removes structured list entries without mutating the input document', async () => {
     const templatePackage = createPersonalSitePackage()
     const canonical = JSON.parse(canonicalTemplateRaw) as { document: BuilderDocument }

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { NButton, NInput } from 'naive-ui'
+import IconEye from '@arco-design/web-vue/es/icon/icon-eye'
+import IconEyeInvisible from '@arco-design/web-vue/es/icon/icon-eye-invisible'
 import { useI18n } from 'vue-i18n'
 
 const emit = defineEmits<{
@@ -92,9 +94,12 @@ defineExpose({ clearSecret })
         class="auth-password-form__input"
         v-model:value="contact"
         size="large"
+        :theme-overrides="{ heightLarge: '44px' }"
+        :status="contactInvalid ? 'error' : undefined"
         :disabled="busy"
         :placeholder="t('loginAccountPlaceholder')"
         :input-props="{
+          class: 'auth-login__native-input',
           id: 'login-contact',
           name: 'contact',
           autocomplete: 'username',
@@ -104,7 +109,7 @@ defineExpose({ clearSecret })
           'aria-invalid': contactInvalid ? 'true' : 'false',
           'aria-describedby': contactInvalid ? 'login-contact-error' : undefined,
         }"
-        @update:value="contactInvalid = false"
+        @update:value="contactInvalid = contactInvalid && !$event.trim()"
       />
       <p v-if="contactInvalid" id="login-contact-error" class="auth-password-form__field-error">
         {{ t('loginValidationAccountRequired') }}
@@ -121,10 +126,13 @@ defineExpose({ clearSecret })
         class="auth-password-form__input"
         v-model:value="password"
         size="large"
+        :theme-overrides="{ heightLarge: '44px' }"
+        :status="passwordInvalid ? 'error' : undefined"
         :type="passwordVisible ? 'text' : 'password'"
         :disabled="busy"
         :placeholder="t('loginPasswordPlaceholder')"
         :input-props="{
+          class: 'auth-login__native-input',
           id: 'login-password',
           name: 'password',
           autocomplete: 'current-password',
@@ -142,9 +150,10 @@ defineExpose({ clearSecret })
             attr-type="button"
             :disabled="busy"
             :aria-label="passwordVisible ? t('loginHidePassword') : t('loginShowPassword')"
+            :title="passwordVisible ? t('loginHidePassword') : t('loginShowPassword')"
             @click="passwordVisible = !passwordVisible"
           >
-            {{ passwordVisible ? t('loginHidePassword') : t('loginShowPassword') }}
+            <component :is="passwordVisible ? IconEyeInvisible : IconEye" width="20" height="20" aria-hidden="true" />
           </NButton>
         </template>
       </NInput>

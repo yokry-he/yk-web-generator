@@ -115,6 +115,7 @@ function pageExists(document: BuilderDocument, pageId: string): void {
 
 function classifyScope(document: BuilderDocument, command: PublicBuilderCommand): BuilderBatchScope {
   switch (command.type) {
+    case 'SaveProjectComponent': return { kind: 'components' }
     case 'ApplyTheme': return { kind: 'theme' }
     case 'AddPage': return { kind: 'page-set' }
     case 'MovePage':
@@ -319,7 +320,9 @@ export function createBuilderSession(options: CreateBuilderSessionOptions): Buil
   function appendToQueue(queue: BuilderLogicalBatch[], scope: BuilderBatchScope, command: PublicBuilderCommand): BuilderLogicalBatch[] {
     const candidate = queue.slice()
     const last = candidate.at(-1)
-    if (last !== undefined && !last.frozen && last.commands.length < 100 && sameScope(last.scope, scope)) {
+    // Keep enough room for the API request envelope (2 MiB HTTP limit).
+    const canAppend = last && !last.frozen && last.commands.length < 100 && sameScope(last.scope, scope)
+    if (canAppend && new TextEncoder().encode(JSON.stringify([...last.commands, command])).length < 2 * 1024 * 1024 - 4096) {
       const editable = cloneBuilderValue(last)
       editable.commands.push(command)
       candidate[candidate.length - 1] = editable

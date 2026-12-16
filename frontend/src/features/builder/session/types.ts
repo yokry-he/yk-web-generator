@@ -68,6 +68,7 @@ export type { PublicBuilderCommand } from '../core/commands'
 
 export type BuilderBatchScope =
   | { kind: 'page'; pageId: string }
+  | { kind: 'components' }
   | { kind: 'page-set' }
   | { kind: 'theme' }
 

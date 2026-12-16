@@ -1,0 +1,10 @@
+.business-panel, .business-management, .business-form, .business-field, .business-mapping { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: .55rem; }
+.business-panel { margin-bottom: 1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--builder-muted-border, #c6ccd5); }
+.business-title { margin: .25rem 0; font-size: .95rem; }
+.business-field, .business-field-name { font-size: .84rem; font-weight: 600; }
+.business-note { margin: 0; color: var(--builder-muted-text, #4c5667); font-size: .8rem; line-height: 1.5; overflow-wrap: anywhere; }
+.business-table { max-width: 100%; max-height: 16rem; overflow: auto; }
+.business-mapping { margin: 0; padding: .6rem; border: 1px solid var(--builder-muted-border, #c6ccd5); border-radius: .45rem; }
+.business-summary { cursor: pointer; padding: .55rem 0; font-size: .9rem; font-weight: 650; }
+.business-connection { display: flex; align-items: center; justify-content: space-between; min-width: 0; gap: .5rem; }
+.business-form { margin: .3rem 0 .75rem; }

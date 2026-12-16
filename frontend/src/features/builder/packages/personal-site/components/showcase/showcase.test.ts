@@ -252,7 +252,7 @@ describe('personal-site showcase component catalog', () => {
     expect(wrapper.findAll('.scene-hero__hotspot')).toHaveLength(8)
     expect(wrapper.text()).toContain(hotspots[7]!.detail)
     expect(sceneHeroSource).toMatch(/\.scene-hero__legend\s*\{[^}]*position:\s*static/s)
-    expect(sceneHeroSource).toMatch(/@media \(min-width:\s*64rem\)[\s\S]*\.scene-hero__legend\s*\{[^}]*position:\s*absolute/s)
+    expect(sceneHeroSource).toMatch(/@container site-page \(min-width:\s*64rem\)[\s\S]*\.scene-hero__legend\s*\{[^}]*position:\s*absolute/s)
     expect(sceneHeroSource).toMatch(/\.scene-hero__legend\s*\{[^}]*overflow-y:\s*auto/s)
   })
 

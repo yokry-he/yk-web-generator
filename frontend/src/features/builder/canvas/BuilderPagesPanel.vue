@@ -20,7 +20,7 @@ const props = defineProps<{
   document: BuilderDocument
   registry: ComponentRegistry
   selectedPageId: string
-  createPage: (sortOrder: number) => BuilderPage
+  createPage: (sortOrder: number, mode: 'blank' | 'copy') => BuilderPage
 }>()
 
 const emit = defineEmits<{
@@ -41,9 +41,9 @@ function validateAndDispatch(command: PageCommand): void {
   }
 }
 
-function addPage(): void {
+function addPage(mode: 'blank' | 'copy'): void {
   try {
-    const page = props.createPage(props.document.pages.length)
+    const page = props.createPage(props.document.pages.length, mode)
     validateAndDispatch({ type: 'AddPage', page })
   } catch {
     errorMessage.value = builderT('builder.pages.actionError')
@@ -93,7 +93,10 @@ function handlePageKeydown(event: KeyboardEvent, page: BuilderPage): void {
   <section class="builder-pages" aria-labelledby="builder-pages-title">
     <div class="builder-pages__header">
       <h2 id="builder-pages-title" class="builder-pages__title">{{ builderT('builder.panels.pages') }}</h2>
-      <NButton size="small" type="primary" @click="addPage">{{ builderT('builder.pages.add') }}</NButton>
+    </div>
+    <div class="builder-pages__actions">
+      <NButton data-add-blank-page size="small" type="primary" @click="addPage('blank')">{{ builderT('builder.pages.blank') }}</NButton>
+      <NButton size="small" @click="addPage('copy')">{{ builderT('builder.pages.copy') }}</NButton>
     </div>
 
     <p class="builder-pages__hint">{{ builderT('builder.pages.keyboardHint') }}</p>
@@ -146,6 +149,7 @@ function handlePageKeydown(event: KeyboardEvent, page: BuilderPage): void {
 
 <style scoped>
 .builder-pages {
+  container-type: inline-size;
   min-width: 0;
   color: var(--builder-panel-text, #29313d);
 }
@@ -155,6 +159,13 @@ function handlePageKeydown(event: KeyboardEvent, page: BuilderPage): void {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
+}
+
+.builder-pages__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-block: 0.5rem;
 }
 
 .builder-pages__title {
@@ -206,7 +217,7 @@ function handlePageKeydown(event: KeyboardEvent, page: BuilderPage): void {
   box-shadow: 0 0 0 2px var(--builder-focus, #246bfd);
 }
 
-@media (max-width: 48rem) {
+@container (max-width: 21rem) {
   .builder-pages__item {
     grid-template-columns: minmax(0, 1fr) auto;
   }

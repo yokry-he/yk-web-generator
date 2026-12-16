@@ -1,5 +1,6 @@
 import type { EditorComponentDescriptor } from '../../types'
 import { ComponentRegistry, type ComponentDescriptor } from '../../../core/registry'
+import { primitiveContracts } from './primitives/descriptors'
 import generatedOfficialCatalog from '../catalog/officialTemplates.generated.json'
 import {
   CORE_COMPONENT_IDS,
@@ -58,7 +59,10 @@ export function personalSiteComponentRegistry(): ComponentRegistry {
     version: 1,
     nodeKind,
     allowedParents,
-    slots: { default: { accepts, min, ...(max === undefined ? {} : { max }) } },
+    slots: { default: {
+      accepts: [...accepts, ...primitiveContracts.filter(child => child.allowedParents.includes(type)).map(child => child.type)],
+      min, ...(max === undefined ? {} : { max }),
+    } },
     defaultProps: {},
     propertySchemas: {},
     allowedEffects: [],
@@ -69,7 +73,11 @@ export function personalSiteComponentRegistry(): ComponentRegistry {
   registry.register(layout('layout.page-root', 'page-root', [], ['layout.section'], 1, 1))
   registry.register(layout('layout.section', 'section', ['layout.page-root'], ['layout.container', 'layout.grid', 'layout.stack', 'layout.slot'], 1))
   registry.register(layout('layout.container', 'container', ['layout.section', 'layout.grid', 'layout.stack'], contentTypes, 0))
-  registry.register(layout('layout.grid', 'grid', ['layout.section', 'layout.container', 'layout.stack'], ['layout.container', 'layout.stack', 'layout.slot'], 0))
+  registry.register({
+    ...layout('layout.grid', 'grid', ['layout.section', 'layout.container', 'layout.stack'], ['layout.container', 'layout.stack', 'layout.slot'], 0),
+    defaultProps: { flow: 'columns' },
+    propertySchemas: { flow: { kind: 'enum', values: ['stack', 'columns'] }, gap: { kind: 'number', min: 0, max: 160 } },
+  })
   registry.register(layout('layout.stack', 'stack', ['layout.section', 'layout.container', 'layout.grid'], ['layout.container', 'layout.grid', 'layout.slot', 'content.hero', ...businessTypes], 0))
   registry.register(layout('layout.slot', 'slot', ['layout.section', 'layout.container', 'layout.grid', 'layout.stack'], ['content.hero', ...businessTypes], 0))
   registry.register({
@@ -99,6 +107,7 @@ export function personalSiteComponentRegistry(): ComponentRegistry {
       performanceTier: descriptor.performanceTier,
     })
   }
+  for (const descriptor of primitiveContracts) registry.register(descriptor)
   registry.validateConfiguration()
   return registry
 }

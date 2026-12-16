@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { motion, useReducedMotion } from 'motion-v'
-import { NButton, NSelect } from 'naive-ui'
+import { NButton, NConfigProvider, NSelect, darkTheme } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -9,6 +9,8 @@ import { AuthApiError, fetchAuthConfig, passwordLogin, requestOTP, verifyOTP } f
 import OAuthButtons from '../components/OAuthButtons.vue'
 import OTPLoginForm from '../components/OTPLoginForm.vue'
 import PasswordLoginForm from '../components/PasswordLoginForm.vue'
+import { readLoginAppearance, defaultLoginAppearance, type LoginAppearance } from '../appearancePublication'
+import { builtInLoginVisuals, defaultLoginVisual, loginThemeStyle, loginThemeOverrides, type LoginVisualID } from '../brandAssets'
 import LoginBrandVisual from '../components/LoginBrandVisual.vue'
 import { resolveSafeRedirect } from '../redirect'
 import { authSession, DEFAULT_AUTH_TIMEOUT_MS, validateAuthTimeout } from '../session'
@@ -24,6 +26,16 @@ const { t, locale: i18nLocale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const reducedMotion = useReducedMotion()
+const publication = ref<LoginAppearance | null>(null)
+const catalog = new Map(builtInLoginVisuals.map(theme => [theme.id, theme]))
+const selectedID = ref<LoginVisualID>(defaultLoginVisual)
+const visual = computed(() => catalog.get(selectedID.value)!)
+const enabledVisuals = computed(() => (publication.value?.enabledIds ?? []).map(id => catalog.get(id)!))
+const transparencyOverride = ref<number>()
+const glassTransparency = computed({
+  get: () => transparencyOverride.value ?? visual.value.tokens.glassTransparency,
+  set: (value: number) => { transparencyOverride.value = value },
+})
 const loginMode = ref<LoginMode>('password')
 const passwordBusy = ref(false)
 const otpRequestBusy = ref(false)
@@ -68,6 +80,19 @@ const routeNotice = computed(() => {
   if (routeReason.value === 'session_unavailable') return t('loginSessionUnavailable')
   if (routeReason.value === 'logout_unconfirmed') return t('loginLogoutUnconfirmed')
   return ''
+})
+
+// 外观读取独立于认证，配置加载期间即可填写表单。
+onMounted(async () => {
+  let appearance: LoginAppearance
+  try {
+    appearance = await readLoginAppearance(configController.signal)
+  } catch {
+    appearance = defaultLoginAppearance()
+  }
+  if (!mounted) return
+  selectedID.value = appearance.defaultId
+  publication.value = appearance
 })
 
 onMounted(async () => {
@@ -262,15 +287,18 @@ function selectLanguage(language: LanguageId) {
   <main
     class="auth-login"
     :class="{ 'auth-login--reduced-motion': reducedMotion }"
-    data-theme="light"
+    :style="loginThemeStyle(visual)"
+    :data-theme="visual.mode"
   >
+    <NConfigProvider abstract preflight-style-disabled :theme="visual.mode === 'dark' ? darkTheme : null" :theme-overrides="loginThemeOverrides(visual)">
     <div class="auth-login__layout" data-testid="login-layout">
       <section class="auth-login__form-panel" data-testid="login-form-panel" aria-labelledby="login-heading">
         <motion.div
           class="auth-login__form-inner"
-          :initial="reducedMotion ? false : { opacity: 0, y: 18 }"
+          :style="{ '--auth-fill': (100 - glassTransparency) + '%' }"
+          :initial="reducedMotion ? false : { opacity: 0, y: 8 }"
           :animate="{ opacity: 1, y: 0 }"
-          :transition="reducedMotion ? { duration: 0 } : { duration: 0.48, ease: [0.16, 1, 0.3, 1] }"
+          :transition="reducedMotion ? { duration: 0 } : { duration: 0.28, ease: [0.16, 1, 0.3, 1] }"
         >
           <header class="auth-login__header">
             <div class="auth-login__topline">
@@ -368,19 +396,21 @@ function selectLanguage(language: LanguageId) {
             />
           </section>
 
+          <p class="auth-login__account-note">{{ t('loginFirstVerificationNotice') }}</p>
+
           <OAuthButtons
             :google-configured="authConfig?.providers.google ?? false"
             :github-configured="authConfig?.providers.github ?? false"
           />
 
           <footer class="auth-login__legal">
-            <p class="auth-login__legal-line">{{ t('loginFirstVerificationNotice') }}</p>
             <p class="auth-login__legal-line">{{ t('loginLegalNotice') }}</p>
           </footer>
         </motion.div>
       </section>
 
-      <LoginBrandVisual :reduced-motion="reducedMotion" />
+      <LoginBrandVisual v-if="publication" :visuals="enabledVisuals" :initial-id="publication.defaultId" v-model:transparency="glassTransparency" :reduced-motion="reducedMotion" :selected="visual" @select="selectedID = $event" />
     </div>
+    </NConfigProvider>
   </main>
 </template>

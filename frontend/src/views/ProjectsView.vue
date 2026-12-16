@@ -1,667 +1,197 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
+import { NButton, NPagination } from "naive-ui";
+import IconPlus from "@arco-design/web-vue/es/icon/icon-plus";
+import IconArrowLeft from "@arco-design/web-vue/es/icon/icon-arrow-left";
+import "./project-library.css";
+import { filterProjects } from "../components/ProjectSearchInput.vue";
+import ProjectLibrary from "../components/ProjectLibrary.vue";
+import ProjectLibraryRow from "../components/ProjectLibraryRow.vue";
+import ProjectTypeSwitch from "../components/ProjectTypeSwitch.vue";
+import SiteProjects from "../features/builder/views/SiteProjects.vue";
 import { useWorkspaceContext } from "../features/workspace/workspaceContext";
+import { useApi } from "../composables/useApi";
 
 const {
-  activeLanguage,
-  activeLanguageOption,
-  activeProjectId,
-  activeRouteMeta,
-  activeSectionRoute,
-  activeTemplate,
-  activeTheme,
-  activeThemeName,
-  activeView,
-  api,
-  applyTemplate,
-  assetSchema,
-  auditEvents,
-  authMessage,
-  availableThemes,
-  blueprint,
-  breadcrumbItems,
-  canGenerate,
-  catalog,
-  catalogThemes,
-  clearComponentThemeVariableOverrides,
-  closeColorThemeDialog,
-  closePopover,
-  closePopoverAfterFocusLeaves,
-  colorComponentLibraries,
-  colorComponentLibraryOptions,
-  colorThemeDialogTitle,
-  colorThemeDrawerMode,
-  colorThemeForm,
-  colorThemeStackOptions,
-  colorThemeStackSelectOptions,
-  colorThemeTableColumns,
-  componentLibraryDescription,
-  componentThemeColorSwatch,
-  componentThemeExampleColors,
-  componentThemeVariableOverrideKey,
-  componentThemeVariableOverrides,
-  componentThemeVariableValue,
-  customThemes,
-  deploySelectedProject,
-  deployTargets,
-  deploymentLogs,
-  deploymentMessage,
-  deploymentRun,
-  deploymentRuns,
-  detailText,
-  downloadBlueprint,
-  editingColorThemeId,
-  error,
-  exportProject,
-  fallbackColorThemeStacks,
-  familyLabel,
-  fillColorThemeForm,
-  form,
-  formatRecordDate,
-  generate,
-  generatedColorTheme,
-  generatedColorTokens,
-  generatedComponentFiles,
-  generatedComponentThemeBaseVariables,
-  generatedComponentThemeCode,
-  generatedComponentThemeCodeLines,
-  generatedComponentThemeVariableOverrides,
-  generatedComponentThemeVariables,
-  generatedContrastChecks,
-  generatedJson,
-  generationRecords,
-  generationStats,
-  handleComponentThemeColorInput,
-  handleGlobalKeydown,
-  handleThemeTableAction,
-  industryPacks,
-  isAuthLoading,
-  isColorThemeDialogOpen,
-  isDeploying,
-  isEditingColorTheme,
-  isIndustryCompatible,
-  isLoading,
-  isMigrating,
-  isPreviewing,
-  isViewingColorTheme,
-  labelStack,
-  languages,
-  lc,
-  listPreview,
-  liveMessage,
-  localizeExact,
-  localizedModuleName,
-  localizedSummary,
-  logoutPlatform,
-  macroLabel,
-  migrationMessage,
-  modeLabel,
-  navigationSections,
-  normalizeComponentThemeVariable,
-  normalizeHexColor,
-  normalizeSeedColorInput,
-  openCreateColorThemeDialog,
-  openEditColorThemeDialog,
-  openPopover,
-  openProject,
-  openViewColorThemeDialog,
-  platformRoles,
-  platformSession,
-  platformStats,
-  platformUsers,
-  previewLogs,
-  previewSession,
-  projectArtifacts,
-  projectRecords,
-  projectStats,
-  refreshDeploymentConsole,
-  refreshDeploymentLogs,
-  refreshGenerationRecords,
-  refreshPlatformConsole,
-  refreshPreviewLogs,
-  refreshProjects,
-  removeCustomTheme,
-  removeEditingColorTheme,
-  resetColorThemeForm,
-  riskLabel,
-  route,
-  routePathForView,
-  router,
-  runPrivateMigration,
-  saveColorTheme,
-  savedRequests,
-  scanResult,
-  scanSample,
-  scanTemplateContent,
-  selectLanguage,
-  selectTheme,
-  selectedColorThemeStackOption,
-  selectedComponentLibrary,
-  selectedDeployProjectId,
-  selectedDeployTargetId,
-  selectedFeatureText,
-  selectedIndustryPack,
-  selectedPresetText,
-  selectedTemplateFamily,
-  selectedTemplateVariableText,
-  selectedThemeText,
-  showPopover,
-  sourceLabel,
-  startPreview,
-  statusLabel,
-  stopDeployment,
-  stopPreview,
-  t,
-  templateFamilies,
-  templateFamilyById,
-  templateGovernanceStats,
-  themeAssetTab,
-  themeAssetTabOptions,
-  themeGenerationModeFromTheme,
-  themeGenerationModeOptions,
-  themeGenerationSelectOptions,
-  themeStackFromTheme,
-  themeTypeLabel,
-  toggleFeature,
-  toggleManagedPreset,
-  toggleManagedTheme,
-  togglePopover,
-  togglePreset,
-  toggleProjectTheme,
-  updateColorThemeDialogOpen,
-  updateComponentThemeVariable,
+  route, router, t, formatRecordDate, projectRecords, ensureProjectsLoaded, refreshProjects, openProject, blueprint,
+  startPreview, previewSession, isPreviewing, stopPreview, previewLogs, refreshPreviewLogs,
+  error, selectedDeployProjectId, downloadBlueprint, localizeExact,
 } = useWorkspaceContext();
+const api = useApi();
+const busy = ref(false);
+const downloadMessage = ref("");
+const sourceQuery = ref("");
+const sourcePending = ref(false);
+const visibleProjects = computed(() => filterProjects(projectRecords.value, sourceQuery.value,
+  project => [project.name, project.templateLabel, project.frontend, project.backend]));
+const pageSize = 8;
+const page = ref(1);
+const pageCount = computed(() => Math.max(1, Math.ceil(visibleProjects.value.length / pageSize)));
+const rows = computed(() => visibleProjects.value.slice((page.value - 1) * pageSize, page.value * pageSize));
+watch(sourceQuery, () => { page.value = 1; });
+watch(pageCount, count => { page.value = Math.min(page.value, count); });
 
-const activeProjectRecord = computed(() =>
-  projectRecords.value.find((project) => project.id === activeProjectId.value)
-);
+async function loadSource(refresh = false) {
+  if (sourcePending.value) return;
+  sourcePending.value = true;
+  try {
+    if (refresh) {
+      error.value = "";
+      await refreshProjects();
+    } else {
+      // 与工作台共用首次加载的 Promise，避免重复请求或在请求完成前显示空库。
+      await ensureProjectsLoaded();
+    }
+  } finally {
+    sourcePending.value = false;
+  }
+}
+watch(() => route.query.type === "source", source => {
+  if (source) void loadSource();
+}, { immediate: true });
 
-const activePreviewProjectId = computed(
-  () => activeProjectId.value || projectRecords.value[0]?.id || ""
-);
+const selectedId = computed(() => route.query.type === "source" && typeof route.query.project === "string" ? route.query.project : "");
+function pageFor(id: string) {
+  const index = visibleProjects.value.findIndex(project => project.id === id);
+  return index < 0 ? null : Math.floor(index / pageSize) + 1;
+}
+// 首次载入深链接时让所选行可见；刷新列表不重置用户手动翻到的页。
+watch([selectedId, projectRecords], ([id], [previous, oldRecords]) => {
+  if (id && (id !== previous || !oldRecords?.length)) page.value = pageFor(id) ?? page.value;
+}, { immediate: true });
+const selected = computed(() => selectedId.value && blueprint.value?.id === selectedId.value ? blueprint.value : null);
+const detailTitle = ref<HTMLElement | null>(null);
+const sourceError = ref<HTMLElement | null>(null);
+const pageRoot = ref<HTMLElement | null>(null);
+const openingId = ref("");
+const detailAttempt = ref(0);
+let opener: HTMLAnchorElement | null = null;
+function reveal(el: HTMLElement | null, block: ScrollLogicalPosition = "nearest") {
+  if (!el) return;
+  el.focus({preventScroll:true});
+  const main = el.closest<HTMLElement>(".workspace-content");
+  if (!main) return;
+  // 只移动工作区；原生 scrollIntoView 可能连同外层固定顶栏一起滚走。
+  const view = main.getBoundingClientRect(), target = el.getBoundingClientRect();
+  if (block === "start" || target.top < view.top) main.scrollTop += target.top - view.top - 16;
+  else if (target.bottom > view.bottom) main.scrollTop += target.bottom - view.bottom + 16;
+}
+watch([selectedId, detailAttempt], async ([id], _, onCleanup) => {
+  let current = true;
+  onCleanup(() => { current = false; });
+  downloadMessage.value = "";
+  openingId.value = id;
+  if (!id) { opener = null; return; }
+  await openProject(id);
+  if (!current) return;
+  openingId.value = "";
+  await nextTick();
+  // 仅跟随本次打开操作；等待网络时用户已转去搜索或其他控件则不抢焦点。
+  if (current && opener && (document.activeElement === opener || document.activeElement === document.body)) {
+    reveal(selected.value ? detailTitle.value : sourceError.value, "start");
+  }
+}, { immediate: true });
+
+function select(id: string, event: MouseEvent) {
+  opener = event.currentTarget as HTMLAnchorElement;
+  if (id === selectedId.value) {
+    if (selected.value) reveal(detailTitle.value, "start");
+    else if (!openingId.value) detailAttempt.value++;
+    return;
+  }
+  void router.push({name:"projects", query:{type:"source", project:id}});
+}
+
+async function returnToList() {
+  const originPage = pageFor(selectedId.value);
+  if (originPage) page.value = originPage;
+  await nextTick();
+  const target = opener?.isConnected ? opener : pageRoot.value?.querySelector<HTMLAnchorElement>('.library-entry[aria-current="true"]');
+  reveal(target ?? pageRoot.value?.querySelector<HTMLInputElement>('[role="searchbox"]') ?? null);
+}
+
+async function download() {
+  const project = selected.value;
+  if (!project || busy.value) return;
+  busy.value = true;
+  downloadMessage.value = "";
+  try {
+    const blob = await api.getSavedPackage(project.id);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = project.delivery.zipName;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadMessage.value = t("packageDownloadSuccess", {name:link.download});
+  } catch (cause) {
+    downloadMessage.value = cause instanceof Error ? cause.message : t("submitError");
+  } finally { busy.value = false; }
+}
+
+function deploy(id: string) {
+  selectedDeployProjectId.value = id;
+  void router.push({name:"deployment", query:{project:id}});
+}
 </script>
 
 <template>
-<div class="management-view project-page">
-  <section
-    class="panel management-panel project-workbench blueprint-project-workbench"
-    aria-labelledby="projects-title"
-  >
-    <div class="project-command-bar">
-      <div class="project-title-block">
-        <p class="eyebrow">{{ t("projectLibrary") }}</p>
-        <h2 id="projects-title">{{ t("navProjects") }}</h2>
-        <p>{{ t("noProjectsDescription") }}</p>
-      </div>
-
-      <div class="project-command-actions">
-        <button
-          class="secondary-action"
-          type="button"
-          @click="refreshProjects"
-        >
-          {{ t("refresh") }}
-        </button>
-        <button
-          class="primary-action project-primary-action"
-          type="button"
-          @click="router.push(routePathForView('generator'))"
-        >
-          {{ t("generator") }}
-        </button>
-      </div>
-    </div>
-
-    <div class="project-overview-strip project-blueprint-strip" :aria-label="t('projectLibrary')">
-      <article class="project-kpi project-kpi--mint">
-        <span>{{ t("navProjects") }}</span>
-        <strong>{{ projectStats.projects }}</strong>
-        <small>{{ t("projectLibrary") }}</small>
-      </article>
-      <article class="project-kpi project-kpi--sky">
-        <span>{{ t("files") }}</span>
-        <strong>{{ projectStats.files }}</strong>
-        <small>{{ t("artifacts") }}</small>
-      </article>
-      <article class="project-kpi project-kpi--peach">
-        <span>{{ t("blueprint") }}</span>
-        <strong>{{ blueprint ? t("ready") : "-" }}</strong>
-        <small>{{ activeProjectRecord?.name ?? t("noBlueprintSelected") }}</small>
-      </article>
-      <article class="project-kpi project-kpi--sun">
-        <span>{{ t("theme") }}</span>
-        <strong>{{ activeThemeName }}</strong>
-        <small>{{ t("themePicker") }}</small>
-      </article>
-    </div>
-
-    <div class="project-stage-layout">
-      <section class="project-list-panel" aria-labelledby="project-records-title">
-        <div class="panel-heading compact-heading">
-          <div>
-            <p class="eyebrow">{{ t("generatedArtifacts") }}</p>
-            <h3 id="project-records-title">{{ t("projectLibrary") }}</h3>
-          </div>
-          <span>{{ projectRecords.length }} {{ t("navProjects") }}</span>
+  <div ref="pageRoot" class="management-view studio-projects">
+    <header class="studio-page-head"><h1>{{ t('studio.projects') }}</h1>
+      <RouterLink class="primary-action library-create" :to="route.query.type === 'source' ? '/generator' : '/templates'">
+        <IconPlus class="library-icon" aria-hidden="true" />{{ t('studio.create') }}</RouterLink>
+    </header>
+    <ProjectTypeSwitch />
+    <SiteProjects v-if="route.query.type !== 'source'" />
+    <template v-else>
+      <ProjectLibrary source v-model="sourceQuery" :title="t('studio.sourceProjects')" :search-label="t('studio.projectSearch.sources')"
+        :count="visibleProjects.length" :show-count="!sourcePending && !error" :pending="sourcePending" @refresh="loadSource(true)">
+        <p v-if="error" ref="sourceError" role="alert" tabindex="-1" class="error">{{ error }}</p>
+        <div v-if="visibleProjects.length" class="studio-project-list">
+          <ProjectLibraryRow v-for="project in rows" :key="project.id" source :name="project.name"
+            :subtitle="project.templateLabel" :field="[project.frontend, project.backend].filter(Boolean).join(' / ')"
+            :date="project.updatedAt" :date-label="formatRecordDate(project.updatedAt)" :selected="selectedId === project.id"
+            :action="openingId === project.id ? t('studio.loading') : t('openBlueprint')"
+            :href="router.resolve({name:'projects', query:{type:'source', project:project.id}}).href"
+            @open="select(project.id,$event)" />
         </div>
-
-        <div
-          v-if="projectRecords.length"
-          class="records-table compact-records project-records"
-          role="table"
-          :aria-label="t('navProjects')"
-        >
-          <div class="records-row records-head" role="row">
-            <span role="columnheader">{{ t("projectName") }}</span>
-            <span role="columnheader">{{ t("projectType") }}</span>
-            <span role="columnheader">{{ t("stack") }}</span>
-            <span role="columnheader">{{ t("files") }}</span>
-            <span role="columnheader">{{ t("updatedAt") }}</span>
-            <span role="columnheader">{{ t("status") }}</span>
-            <span role="columnheader">{{ t("blueprint") }}</span>
-            <span role="columnheader">{{ t("templatePreview") }}</span>
-          </div>
-          <div
-            v-for="project in projectRecords"
-            :key="project.id"
-            class="records-row"
-            :class="{ selected: activeProjectId === project.id }"
-            role="row"
-          >
-            <strong role="cell">{{ project.name }}</strong>
-            <span role="cell">{{
-              project.industryPackLabel
-                ? `${project.templateLabel} · ${project.industryPackLabel}`
-                : project.templateLabel
-            }}</span>
-            <span role="cell"
-              >{{ project.frontend }} / {{ project.backend }}</span
-            >
-            <span role="cell">{{ project.fileCount }}</span>
-            <span role="cell">{{
-              formatRecordDate(project.updatedAt)
-            }}</span>
-            <span
-              role="cell"
-              class="status-badge"
-              :data-status="project.status"
-              >{{ project.status }}</span
-            >
-            <button
-              class="secondary-action"
-              type="button"
-              @click="openProject(project.id)"
-            >
-              {{ t("openBlueprint") }}
-            </button>
-            <button
-              class="secondary-action"
-              type="button"
-              :disabled="isPreviewing"
-              @click="startPreview(project.id)"
-            >
-              {{
-                isPreviewing && activeProjectId === project.id
-                  ? t("generating")
-                  : t("startPreview")
-              }}
-            </button>
-          </div>
+        <p v-else-if="sourcePending" role="status">{{ t('studio.loading') }}</p>
+        <p v-else-if="!error && projectRecords.length" role="status" class="studio-empty">{{ t('studio.projectSearch.noMatches') }}</p>
+        <div v-else-if="!error" class="studio-empty"><h3>{{ t('noProjects') }}</h3><p>{{ t('noProjectsDescription') }}</p>
+          <RouterLink to="/generator" class="primary-action">{{ t('studio.toGenerator') }}</RouterLink></div>
+        <div v-if="pageCount > 1" class="library-pager">
+          <NPagination v-model:page="page" :page-count="pageCount" :page-slot="5" />
         </div>
-
-        <div v-else class="project-empty-state">
-          <div class="project-empty-visual" aria-hidden="true">
-            <span class="project-empty-visual__bar project-empty-visual__bar--mint" />
-            <span class="project-empty-visual__bar project-empty-visual__bar--peach" />
-            <span class="project-empty-visual__bar project-empty-visual__bar--sky" />
-            <div class="project-empty-visual__window">
-              <span />
-              <span />
-              <span />
-            </div>
-          </div>
-
-          <div class="project-empty-copy">
-            <p class="eyebrow">{{ t("ready") }}</p>
-            <h3>{{ t("noProjects") }}</h3>
-            <p>{{ t("noProjectsDescription") }}</p>
-            <div class="project-empty-actions">
-              <button
-                class="primary-action project-primary-action"
-                type="button"
-                @click="router.push(routePathForView('generator'))"
-              >
-                {{ t("generator") }}
-              </button>
-              <button
-                class="secondary-action"
-                type="button"
-                @click="refreshProjects"
-              >
-                {{ t("refresh") }}
-              </button>
-            </div>
-          </div>
-
-          <ol class="project-empty-guide" :aria-label="t('noProjects')">
-            <li>
-              <span>01</span>
-              <strong>{{ t("navTemplates") }}</strong>
-              <small>{{ t("templateLibrary") }}</small>
-            </li>
-            <li>
-              <span>02</span>
-              <strong>{{ t("blueprint") }}</strong>
-              <small>{{ t("openBlueprint") }}</small>
-            </li>
-            <li>
-              <span>03</span>
-              <strong>{{ t("templatePreview") }}</strong>
-              <small>{{ t("startPreview") }}</small>
-            </li>
-          </ol>
+      </ProjectLibrary>
+      <section v-if="selected" class="panel studio-panel" aria-labelledby="project-detail">
+        <div class="studio-panel-head"><h2 ref="detailTitle" id="project-detail" tabindex="-1">{{ selected.name }}</h2>
+          <NButton quaternary @click="returnToList"><template #icon><IconArrowLeft class="library-icon" aria-hidden="true" /></template>{{ t('studio.projectLibrary.back') }}</NButton></div>
+        <span>{{ selected.template.label }}</span>
+        <p>{{ localizeExact(selected.summary) }}</p>
+        <div class="studio-actions">
+          <button class="primary-action" :disabled="busy" @click="download">{{ t('downloadPackage') }}</button>
+          <button class="secondary-action" :disabled="isPreviewing" @click="startPreview(selected.id)">{{ t('startPreview') }}</button>
+          <button class="secondary-action" @click="deploy(selected.id)">{{ t('studio.deploy') }}</button>
         </div>
+        <p v-if="downloadMessage" role="status">{{ downloadMessage }}</p>
+        <details class="studio-disclosure"><summary>{{ t('qualityChecks') }}</summary>
+          <ul><li v-for="check in selected.quality" :key="check.id">{{ check.label }} · {{ check.status }} — {{ localizeExact(check.detail) }}</li></ul>
+        </details>
+        <details class="studio-disclosure"><summary>{{ t('filePlan') }} ({{ selected.files.length }})</summary>
+          <ul><li v-for="file in selected.files" :key="file.path"><code>{{ file.path }}</code> · {{ localizeExact(file.purpose) }}</li></ul>
+          <button class="secondary-action" @click="downloadBlueprint">{{ t('downloadJson') }}</button>
+        </details>
       </section>
-
-      <section
-        v-if="blueprint"
-        class="project-blueprint-studio"
-        aria-labelledby="project-blueprint-title"
-      >
-        <header class="project-blueprint-hero">
-          <div>
-            <p class="eyebrow">{{ activeProjectRecord?.id ?? blueprint.id }}</p>
-            <h3 id="project-blueprint-title">{{ activeProjectRecord?.name ?? blueprint.name }}</h3>
-            <p>{{ localizedSummary(blueprint.summary) }}</p>
-          </div>
-          <div class="blueprint-action-row">
-            <button
-              class="secondary-action"
-              type="button"
-              @click="downloadBlueprint"
-            >
-              {{ t("downloadJson") }}
-            </button>
-            <button
-              class="secondary-action"
-              type="button"
-              :disabled="!activePreviewProjectId || isPreviewing"
-              @click="startPreview(activePreviewProjectId)"
-            >
-              {{ isPreviewing ? t("generating") : t("startPreview") }}
-            </button>
-          </div>
-        </header>
-
-        <ol class="project-blueprint-timeline" :aria-label="t('validationTrack')">
-          <li>
-            <span>01</span>
-            <strong>{{ t("projectBrief") }}</strong>
-            <small>{{ blueprint.template.label }}</small>
-          </li>
-          <li>
-            <span>02</span>
-            <strong>{{ t("moduleStructure") }}</strong>
-            <small>{{ blueprint.modules.length }} {{ t("modules") }}</small>
-          </li>
-          <li>
-            <span>03</span>
-            <strong>{{ t("qualityChecks") }}</strong>
-            <small>{{
-              `${blueprint.quality.filter((check) => check.status === "pass").length}/${blueprint.quality.length} ${t("qualityPassed")}`
-            }}</small>
-          </li>
-          <li>
-            <span>04</span>
-            <strong>{{ t("previewAndExport") }}</strong>
-            <small>{{ activeProjectRecord?.status ?? t("ready") }}</small>
-          </li>
-        </ol>
-
-        <div class="project-blueprint-detail-grid">
-          <aside class="blueprint-outline-panel">
-            <p class="eyebrow">{{ t("blueprintOutline") }}</p>
-            <h3>{{ t("routeAccessMap") }}</h3>
-            <ul class="route-list compact-route-list">
-              <li v-for="route in blueprint.routes" :key="route.path">
-                <code>{{ route.path }}</code>
-                <span>{{ localizeExact(route.purpose) }}</span>
-                <small>{{
-                  lc(`access.${route.accessLevel}`, route.accessLevel)
-                }}</small>
-              </li>
-            </ul>
-          </aside>
-
-          <section class="blueprint-main-panel">
-            <div class="blueprint-section-heading">
-              <div>
-                <p class="eyebrow">{{ t("moduleStructure") }}</p>
-                <h3>{{ t("implementationQueue") }}</h3>
-              </div>
-              <span>{{ blueprint.stack.frontend }} / {{ blueprint.stack.backend }}</span>
-            </div>
-
-            <div class="module-grid blueprint-module-grid">
-              <article
-                v-for="module in blueprint.modules"
-                :key="module.name"
-                class="module-card"
-              >
-                <h4>{{ localizedModuleName(module.name) }}</h4>
-                <p>{{ localizeExact(module.responsibility) }}</p>
-              </article>
-            </div>
-
-            <div class="blueprint-two-column">
-              <section class="result-section blueprint-result-section">
-                <h3>{{ t("filePlan") }}</h3>
-                <ul class="file-list blueprint-file-list">
-                  <li v-for="file in blueprint.files" :key="file.path">
-                    <code>{{ file.path }}</code>
-                    <span>{{
-                      lc(`file.${file.path}`, localizeExact(file.purpose))
-                    }}</span>
-                  </li>
-                </ul>
-              </section>
-
-              <section class="result-section blueprint-result-section">
-                <h3>{{ t("qualityChecks") }}</h3>
-                <div class="quality-grid compact-quality-grid">
-                  <article
-                    v-for="check in blueprint.quality"
-                    :key="check.id"
-                    class="quality-card"
-                    :data-status="check.status"
-                  >
-                    <strong>{{
-                      lc(`quality.${check.id}.label`, check.label)
-                    }}</strong>
-                    <span>{{
-                      lc(`qualityStatus.${check.status}`, check.status)
-                    }}</span>
-                    <p>{{ localizeExact(check.detail) }}</p>
-                  </article>
-                </div>
-              </section>
-            </div>
-          </section>
-
-          <aside class="blueprint-delivery-panel">
-            <div class="blueprint-side-card">
-              <p class="eyebrow">{{ t("deliveryActions") }}</p>
-              <h3>{{ t("previewAndExport") }}</h3>
-              <div class="project-side-actions">
-                <button
-                  class="secondary-action"
-                  type="button"
-                  :disabled="!activePreviewProjectId || isPreviewing"
-                  @click="startPreview(activePreviewProjectId)"
-                >
-                  {{ t("startPreview") }}
-                </button>
-                <button
-                  class="primary-action export-action"
-                  type="button"
-                  :disabled="isLoading"
-                  @click="exportProject"
-                >
-                  {{
-                    form.deliveryMode === "local"
-                      ? t("writeLocal")
-                      : t("downloadPackage")
-                  }}
-                </button>
-              </div>
-            </div>
-
-            <div class="blueprint-side-card">
-              <p class="eyebrow">{{ t("designDecisionLabel") }}</p>
-              <h3>{{ t("design") }}</h3>
-              <p>{{ localizeExact(blueprint.designDecision) }}</p>
-            </div>
-
-            <div class="blueprint-side-card">
-              <p class="eyebrow">{{ t("nextSteps") }}</p>
-              <h3>{{ t("validationTrack") }}</h3>
-              <ol class="check-list">
-                <li v-for="step in blueprint.nextSteps" :key="step">
-                  {{ localizeExact(step) }}
-                </li>
-              </ol>
-            </div>
-          </aside>
+      <section v-if="previewSession && previewSession.projectId === selectedId" class="panel studio-panel">
+        <div class="studio-panel-head"><h2>{{ t('templatePreview') }}</h2><span>{{ previewSession.status }}</span></div>
+        <div v-if="previewSession.status === 'running'" class="studio-actions">
+          <a :href="previewSession.url" target="_blank" rel="noreferrer" class="primary-action">{{ t('studio.openSite') }}</a>
+          <button class="secondary-action" @click="stopPreview">{{ t('stopPreview') }}</button>
         </div>
+        <iframe v-if="previewSession.status === 'running'" :src="previewSession.url" class="preview-frame" :title="t('templatePreview')" />
+        <details class="studio-disclosure"><summary>{{ t('jobLogs') }}</summary>
+          <button class="secondary-action" @click="refreshPreviewLogs">{{ t('refresh') }}</button><pre class="log-output">{{ previewLogs }}</pre></details>
       </section>
-
-      <section v-else class="project-blueprint-empty" aria-labelledby="project-blueprint-empty-title">
-        <p class="eyebrow">{{ t("noBlueprintSelected") }}</p>
-        <h3 id="project-blueprint-empty-title">{{ t("blueprintStudio") }}</h3>
-        <p>{{ t("projectBlueprintEmptyDescription") }}</p>
-      </section>
-    </div>
-
-    <div
-      v-if="projectArtifacts || previewSession"
-      class="project-operations-grid"
-    >
-      <section
-        v-if="projectArtifacts"
-        class="result-section"
-        aria-labelledby="project-artifacts-title"
-      >
-        <div class="panel-heading compact-heading">
-          <div>
-            <p class="eyebrow">{{ projectArtifacts.projectId }}</p>
-            <h3 id="project-artifacts-title">{{ t("artifactManifest") }}</h3>
-          </div>
-          <span
-            >{{ projectArtifacts.zipName }} ·
-            {{ projectArtifacts.fileCount }} {{ t("files") }}</span
-          >
-        </div>
-        <div class="file-manifest-list">
-          <article
-            v-for="file in projectArtifacts.files"
-            :key="file.path"
-            class="manifest-row compact-manifest"
-          >
-            <code>{{ file.path }}</code>
-            <span>{{ localizeExact(file.purpose) }}</span>
-          </article>
-        </div>
-      </section>
-
-      <section
-        v-if="previewSession"
-        class="result-section preview-session-panel"
-        aria-labelledby="preview-session-title"
-      >
-        <div class="panel-heading compact-heading">
-          <div>
-            <p class="eyebrow">{{ previewSession.id }}</p>
-            <h3 id="preview-session-title">
-              {{ t("previewWorkspace") }}
-            </h3>
-          </div>
-          <div class="toolbar-actions">
-            <span
-              class="status-badge"
-              :data-status="previewSession.status"
-              >{{ previewSession.status }}</span
-            >
-            <button
-              v-if="previewSession.status === 'running'"
-              class="secondary-action"
-              type="button"
-              @click="stopPreview"
-            >
-              {{ t("stopPreview") }}
-            </button>
-          </div>
-        </div>
-        <div class="stats-grid">
-          <article>
-            <span>{{ t("previewUrl") }}</span>
-            <strong
-              ><a
-                :href="previewSession.url"
-                target="_blank"
-                rel="noreferrer"
-                >{{ previewSession.url }}</a
-              ></strong
-            >
-          </article>
-          <article>
-            <span>{{ t("workspaceDir") }}</span>
-            <strong>{{ previewSession.workspaceDir }}</strong>
-          </article>
-          <article>
-            <span>{{ t("previewRuntime") }}</span>
-            <strong>{{ previewSession.runtime }}</strong>
-          </article>
-          <article>
-            <span>{{ t("previewPort") }}</span>
-            <strong>{{ previewSession.port }}</strong>
-          </article>
-          <article>
-            <span>{{ t("previewPid") }}</span>
-            <strong>{{ previewSession.pid }}</strong>
-          </article>
-          <article>
-            <span>{{ t("expiresAt") }}</span>
-            <strong>{{
-              formatRecordDate(previewSession.expiresAt)
-            }}</strong>
-          </article>
-        </div>
-        <div class="template-compat">
-          <span>{{ t("previewCommand") }}</span>
-          <strong>{{ previewSession.command.join(" ") }}</strong>
-        </div>
-        <iframe
-          v-if="previewSession.status === 'running'"
-          class="preview-frame"
-          :src="previewSession.url"
-          :title="t('templatePreview')"
-        />
-        <div class="panel-heading compact-heading">
-          <div>
-            <p class="eyebrow">{{ t("logPath") }}</p>
-            <h3>{{ t("jobLogs") }}</h3>
-          </div>
-          <button
-            class="secondary-action"
-            type="button"
-            @click="refreshPreviewLogs"
-          >
-            {{ t("refresh") }}
-          </button>
-        </div>
-        <pre class="log-output">{{ previewLogs }}</pre>
-      </section>
-    </div>
-  </section>
-</div>
+    </template>
+  </div>
 </template>

@@ -1,3 +1,6 @@
+import { isInlineImage } from '../../../../core/inlineImage'
+import { packageImage } from '../../runtime/image'
+
 export function safeRoute(value: string): string | undefined {
   const route = value.trim()
   if (!route.startsWith('/') || route.startsWith('//') || /[\\\u0000-\u001f\u007f]/u.test(route)) return undefined
@@ -17,7 +20,8 @@ export function safeProjectRoute(slug: string): string | undefined {
 
 export function safeImageSource(value: string): string | undefined {
   const source = value.trim()
-  if (safeRoute(source) !== undefined) return source
+  if (isInlineImage(source)) return source
+  if (safeRoute(source) !== undefined) return packageImage(source)
   try {
     const parsed = new URL(source)
     if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.username === '' && parsed.password === '') {

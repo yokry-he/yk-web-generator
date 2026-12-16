@@ -17,6 +17,7 @@ import {
   type ComponentDescriptor,
 } from '../core/registry'
 import { createBuilderFixture } from '../core/fixtures'
+import { createProjectInstance } from '../core/projectComponents'
 import type {
   BuilderDocument,
   BuilderNode,
@@ -177,6 +178,31 @@ function domRect(
 }
 
 describe('BuilderCanvas', () => {
+  it('在画布中点项目组件的内部链接选中实例，在预览中打开目标页', async () => {
+    const props = nonFailingCanvasFixture()
+    const children = props.page.root.children.default[0]!.children.default[0]!.children.default
+    const definition = { name: '产品链接', fields: [], root: children[0]! }
+    children[0] = createProjectInstance('product', 'product-link')
+    const descriptor = props.templatePackage.editorComponents.get('personal-hero')!
+    props.templatePackage.editorComponents.set('personal-hero', {
+      ...descriptor,
+      preview: async () => defineComponent({
+        setup: () => () => h('a', { href: '/work' }, '查看产品'),
+      }),
+    })
+    const wrapper = mount(BuilderCanvas, {
+      props: { ...props, navigationMode: 'host', projectComponents: { product: definition } },
+    })
+    await flushPromises()
+    await wrapper.get('a').trigger('click')
+    expect(wrapper.emitted('select')).toEqual([['product-link']])
+    expect(wrapper.emitted('navigate')).toBeUndefined()
+    await wrapper.setProps({ interactive: false })
+    await wrapper.get('a').trigger('click')
+    expect(wrapper.emitted('navigate')).toEqual([['/work']])
+    wrapper.unmount()
+  })
+
   it('delegates internal links to a host router while preventing unsafe or app-router navigation', async () => {
     const props = nonFailingCanvasFixture()
     const descriptor = props.templatePackage.editorComponents.get('personal-hero')!
@@ -1266,7 +1292,7 @@ describe('BuilderComponentBrowser', () => {
     randomUUID.mockRestore()
   })
 
-  it('rejects an invalid insertion target without dispatching', async () => {
+  it('omits components that cannot be inserted into the current slot', async () => {
     const wrapper = mount(BuilderComponentBrowser, {
       props: {
         document: createBuilderFixture(),
@@ -1277,10 +1303,9 @@ describe('BuilderComponentBrowser', () => {
       },
     })
 
-    await wrapper.get('[aria-label="插入 Hero"]').trigger('click')
+    expect(wrapper.find('[aria-label="插入 Hero"]').exists()).toBe(false)
 
     expect(wrapper.emitted('dispatch')).toBeUndefined()
-    expect(wrapper.get('[role="alert"]').text()).toContain('无法插入组件')
   })
 
   it('rejects an editor descriptor that differs from its registry contract', async () => {

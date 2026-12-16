@@ -154,7 +154,9 @@ function operationError(error: unknown): void {
     errorMessage.value = builderT('builder.start.networkError')
   } else if (error.status >= 500) {
     errorMessage.value = builderT('builder.start.serviceError')
-  } else if (error.code === 'validation_failed' || error.code === 'invalid_request') {
+  } else if (error.code === 'validation_failed') {
+    errorMessage.value = builderT('builder.start.templateValidationError')
+  } else if (error.code === 'invalid_request') {
     errorMessage.value = builderT('builder.start.validationError')
   } else {
     errorMessage.value = builderT('builder.start.retryError')

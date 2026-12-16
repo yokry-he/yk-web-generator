@@ -31,6 +31,34 @@ afterEach(() => {
 })
 
 describe('OTP login form', () => {
+	it('只标记出错字段，纠正后清除提示且不发起请求', async () => {
+		const wrapper = render()
+		const target = wrapper.get('#otp-target')
+		const code = wrapper.get('#otp-code')
+		await wrapper.get('[data-testid="otp-send"]').trigger('click')
+		expect(target.attributes('aria-invalid')).toBe('true')
+		expect(code.attributes('aria-invalid')).toBe('false')
+		expect(wrapper.get(`#${target.attributes('aria-describedby')}`).text()).toBe(messages.loginOtpTargetRequired)
+		await target.setValue(' ')
+		expect(target.attributes('aria-invalid')).toBe('true')
+		await target.setValue('reader@example.invalid')
+		expect(target.attributes('aria-describedby')).toBeUndefined()
+		expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+		expect(wrapper.emitted('request')).toBeUndefined()
+
+		wrapper.vm.acceptChallenge({ status: 'accepted', challengeId: 'test', retryAfterSeconds: 1, message: '' })
+		await wrapper.get('form').trigger('submit')
+		expect(document.activeElement).toBe(code.element)
+		expect(target.attributes('aria-invalid')).toBe('false')
+		expect(code.attributes('aria-invalid')).toBe('true')
+		await code.setValue('12')
+		expect(wrapper.get(`#${code.attributes('aria-describedby')}`).text()).toBe(messages.loginOtpCodeInvalid)
+		await code.setValue('123456')
+		expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+		expect(wrapper.emitted('verify')).toBeUndefined()
+		wrapper.unmount()
+	})
+
 	it('provides semantic email/SMS tabs and keeps disabled providers visible', async () => {
 		const wrapper = render({ smsEnabled: false })
 		const tabs = wrapper.findAll('[role="tab"]')
@@ -44,7 +72,7 @@ describe('OTP login form', () => {
 		vi.useFakeTimers()
 		const wrapper = render()
 		await wrapper.get('[data-testid="otp-send"]').trigger('click')
-		expect(wrapper.get('[data-testid="otp-error"]').text()).toBe('Enter your email address.')
+		expect(wrapper.get('#otp-target-error').text()).toBe('Enter your email address.')
 		expect(document.activeElement).toBe(wrapper.get('input[name="otp-target"]').element)
 		await wrapper.get('input[name="otp-target"]').setValue('creator@example.com')
 		await wrapper.get('[data-testid="otp-send"]').trigger('click')

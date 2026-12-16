@@ -46,6 +46,7 @@ function mockDesktopMedia() {
 
 function mountShell() {
   useWorkspaceContext.mockReturnValue({
+    route: { fullPath: "/projects" },
     activeTheme: ref("sky"),
     t: (key: string) => key,
   });

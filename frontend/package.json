@@ -5,14 +5,16 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "prebuild": "node scripts/sync-personal-site-assets.mjs --sync-public && node scripts/verify-auth-brand-assets.mjs",
+    "prebuild": "node scripts/sync-personal-site-assets.mjs --sync-public && node scripts/generate-auth-brand-assets.mjs --if-needed && npm run build:visitor",
     "build": "vue-tsc -b && vite build && node scripts/sync-personal-site-assets.mjs --verify-dist && node scripts/assert-webgl-manifest.mjs",
     "assets:verify": "node scripts/sync-personal-site-assets.mjs --verify-public && node scripts/verify-auth-brand-assets.mjs",
     "auth-assets:generate": "node scripts/generate-auth-brand-assets.mjs",
     "auth-assets:verify": "node scripts/verify-auth-brand-assets.mjs",
     "preview": "vite preview --host 0.0.0.0",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "build:visitor": "node scripts/build-visitor.mjs",
+    "predev": "npm run build:visitor"
   },
   "dependencies": {
     "@arco-design/web-react": "^2.66.15",

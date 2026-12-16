@@ -54,7 +54,7 @@ function updateZoom(value: number | null): void {
 
 <template>
   <header class="builder-topbar" :aria-label="builderT('builder.topbar.label')">
-    <NButton secondary :aria-label="builderT('builder.topbar.backLibrary')" @click="emit('back')">{{ builderT('builder.topbar.back') }}</NButton>
+    <NButton secondary :aria-label="builderT('studio.returnProjects')" @click="emit('back')">{{ builderT('studio.returnProjects') }}</NButton>
     <strong class="builder-topbar__title" :title="pageTitle">{{ pageTitle }}</strong>
     <span class="builder-topbar__status" role="status" aria-live="polite" :data-save-status="saveStatus">
       {{ statusLabels[saveStatus] }}
@@ -83,15 +83,13 @@ function updateZoom(value: number | null): void {
       :input-props="{ id: 'builder-canvas-zoom', 'aria-label': builderT('builder.preview.zoom') }"
       @update:value="updateZoom"
     />
+    </template>
     <NButton :type="previewing ? 'primary' : 'default'" :aria-pressed="previewing" @click="emit('update:previewing', !previewing)">
       {{ builderT(previewing ? 'builder.preview.exit' : 'builder.preview.enter') }}
     </NButton>
-    </template>
+    <NButton v-if="!previewing" type="primary" data-open-versions @click="emit('version', $event.currentTarget as HTMLElement)">{{ builderT('studio.exportSite') }}</NButton>
     <template v-if="!compact && !previewing">
-    <NButton @click="emit('version', $event.currentTarget as HTMLElement)">{{ builderT('builder.mobile.version') }}</NButton>
     <NButton :disabled="readOnly" @click="emit('template', $event.currentTarget as HTMLElement)">{{ builderT('builder.template.saveAs') }}</NButton>
-    <span id="builder-generation-help" class="builder-visually-hidden">{{ builderT('builder.generate.help') }}</span>
-    <NButton disabled :title="builderT('builder.unavailable')" aria-describedby="builder-generation-help">{{ builderT('builder.generate.unavailable') }}</NButton>
     <NButton
       v-if="saveStatus === 'error'"
       type="warning"
@@ -100,7 +98,7 @@ function updateZoom(value: number | null): void {
     >
       {{ builderT('builder.retry') }}
     </NButton>
-    <NButton v-else type="primary" :loading="saveStatus === 'saving' || saveStatus === 'retrying'" :disabled="readOnly" @click="emit('save')">
+    <NButton v-else secondary :loading="saveStatus === 'saving' || saveStatus === 'retrying'" :disabled="readOnly" @click="emit('save')">
       {{ builderT('builder.save.action') }}
     </NButton>
     </template>
