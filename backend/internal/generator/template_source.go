@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -24,6 +25,12 @@ type ThemeInjection struct {
 // themeContract 缺省按 v1 处理（只注入老键，产物 byte 级不变）；
 // 声明 "v2" 后，携带 theme/v2 数据的主题会注入增量键与 dark 变体块。
 type TemplateManifest struct {
+	EntryFiles        []string        `json:"entryFiles"`
+	Frontend          string          `json:"frontend"`
+	Backend           string          `json:"backend"`
+	WebRoot           string          `json:"webRoot"`
+	Routes            []Route         `json:"routes"`
+	SupportedPresets  []string        `json:"supportedPresets"`
 	ID                string          `json:"id"`
 	Type              string          `json:"type"`
 	Name              string          `json:"name"`
@@ -55,11 +62,16 @@ func defaultTemplatesDir() string {
 	if value := strings.TrimSpace(os.Getenv("TEMPLATES_DIR")); value != "" {
 		return value
 	}
-	if info, err := os.Stat("templates"); err == nil && info.IsDir() {
-		return "templates"
-	}
-	if info, err := os.Stat(filepath.Join("..", "templates")); err == nil && info.IsDir() {
-		return filepath.Join("..", "templates")
+	dir, err := os.Getwd()
+	for err == nil {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return filepath.Join(dir, "templates")
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
 	}
 	return "templates"
 }
@@ -156,9 +168,9 @@ func TemplateSourceManifest(templateID string) (TemplateManifest, bool) {
 
 // templateSkippedDirs 是不进入生成产物的目录名。
 var templateSkippedDirs = map[string]bool{
-	"node_modules": true,
-	"dist":         true,
-	".git":         true,
+	"node_modules": true, "release": true, "coverage": true, "test-results": true, ".vite": true,
+	"dist": true,
+	".git": true,
 }
 
 // templateTextExtensions 按扩展名直接判定为文本的文件类型；其余文件
@@ -223,13 +235,13 @@ func filesFromTemplateSource(source TemplateSource, values map[string]string, th
 			return walkErr
 		}
 		if entry.IsDir() {
-			if templateSkippedDirs[entry.Name()] {
+			if templateSkippedDirs[entry.Name()] || filepath.ToSlash(path) == filepath.ToSlash(filepath.Join(source.SourceDir, "backend", "generated")) {
 				return fs.SkipDir
 			}
 			return nil
 		}
 		name := entry.Name()
-		if name == ".DS_Store" || strings.HasSuffix(name, ".log") {
+		if skipSourceEntry(name) || entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
 		rel, err := filepath.Rel(source.SourceDir, path)
@@ -243,7 +255,7 @@ func filesFromTemplateSource(source TemplateSource, values map[string]string, th
 		}
 		plan := FilePlan{Path: relSlash, Purpose: templateSourceFilePurpose(relSlash)}
 		if isTemplateTextFile(name, payload) {
-			rendered, err := RenderTemplate(string(payload), values)
+			rendered, err := renderSourceFile(relSlash, string(payload), values, themes)
 			if err != nil {
 				return fmt.Errorf("template %s file %s: %w", source.ID, relSlash, err)
 			}
@@ -287,6 +299,45 @@ func filesFromTemplateSource(source TemplateSource, values map[string]string, th
 		})
 	}
 	return files, nil
+}
+
+// Public settings are data even when a name contains markup, quotes or newlines.
+func renderSourceFile(path, content string, values map[string]string, themes []ThemeOption) (string, error) {
+	if strings.HasSuffix(path, "public/site-settings.js") {
+		const prefix = "window.siteSettings = "
+		var settings struct {
+			Values map[string]string   `json:"values"`
+			Themes []map[string]string `json:"themes"`
+		}
+		raw := strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(content, prefix)), ";")
+		if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+			return "", err
+		}
+		for key, token := range settings.Values {
+			value, err := RenderTemplate(token, values)
+			if err != nil {
+				return "", err
+			}
+			settings.Values[key] = value
+		}
+		for _, theme := range themes {
+			settings.Themes = append(settings.Themes, map[string]string{"id": theme.ID, "label": theme.Label})
+		}
+		encoded, err := json.MarshalIndent(settings, "", "  ")
+		return prefix + string(encoded) + ";\n", err
+	}
+	if filepath.Ext(path) == ".html" {
+		escaped := make(map[string]string, len(values))
+		for key, value := range values {
+			escaped[key] = html.EscapeString(value)
+		}
+		return RenderTemplate(content, escaped)
+	}
+	return RenderTemplate(content, values)
+}
+
+func skipSourceEntry(name string) bool {
+	return name == ".DS_Store" || name == ".env" || (strings.HasPrefix(name, ".env.") && name != ".env.example") || strings.HasSuffix(name, ".tsbuildinfo") || strings.HasSuffix(name, ".log")
 }
 
 func upsertFilePlan(files []FilePlan, plan FilePlan) []FilePlan {
@@ -372,13 +423,13 @@ func ScanTemplateDirectory(templateID string) (TemplateScanReport, bool) {
 			return walkErr
 		}
 		if entry.IsDir() {
-			if templateSkippedDirs[entry.Name()] {
+			if templateSkippedDirs[entry.Name()] || filepath.ToSlash(path) == filepath.ToSlash(filepath.Join(source.SourceDir, "backend", "generated")) {
 				return fs.SkipDir
 			}
 			return nil
 		}
 		name := entry.Name()
-		if name == ".DS_Store" || strings.HasSuffix(name, ".log") {
+		if skipSourceEntry(name) || entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
 		payload, err := os.ReadFile(path)

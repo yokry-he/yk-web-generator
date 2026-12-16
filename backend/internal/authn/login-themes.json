@@ -1,0 +1,303 @@
+{
+  "defaultId": "login-midnight",
+  "defaults": {
+    "light": {
+      "text": "#17232b",
+      "onAccent": "#ffffff",
+      "muted": "#303941",
+      "surface": "#f4f6f7",
+      "surfaceSoft": "#e4ebed",
+      "field": "#ffffff",
+      "border": "#72808a",
+      "error": "#701925",
+      "errorSurface": "#fce9ec",
+      "glassTint": "#ffffff",
+      "glassBorder": "rgb(255 255 255 / 76%)",
+      "glassBrightness": 1.4,
+      "glassContrast": 0.52,
+      "glassBlur": 14,
+      "glassTransparency": 50
+    },
+    "dark": {
+      "text": "#fff7e9",
+      "onAccent": "#272015",
+      "muted": "#e0e5eb",
+      "surface": "#192331",
+      "surfaceSoft": "#2d3641",
+      "field": "#202b38",
+      "border": "#8995a2",
+      "error": "#ffc9cf",
+      "errorSurface": "#4a2730",
+      "glassTint": "#161f2b",
+      "glassBorder": "rgb(223 233 244 / 32%)",
+      "glassBrightness": 0.48,
+      "glassContrast": 1.0,
+      "glassBlur": 14,
+      "glassTransparency": 50
+    }
+  },
+  "themes": [
+    {
+      "id": "login-studio",
+      "copy": {
+        "zh-CN": {
+          "name": "数字工作室",
+          "description": "在轻盈的模块化空间中组织灵感。"
+        },
+        "en": {
+          "name": "Digital studio",
+          "description": "Organize ideas in a light modular workspace."
+        },
+        "ja": {
+          "name": "デジタルスタジオ",
+          "description": "軽やかなモジュール空間でアイデアを整理できます。"
+        }
+      },
+      "focus": {
+        "x": 0.52,
+        "y": 0.46
+      },
+      "recommendedFormSide": "right",
+      "mode": "light",
+      "tokens": {
+        "accent": "#34697a",
+        "accentHover": "#1d414e",
+        "surface": "#f1f6f8",
+        "surfaceSoft": "#e2edf0"
+      },
+      "source": {
+        "provenance": "Original artwork generated with OpenAI ImageGen in this project design session.",
+        "useRights": "Generated specifically for YK Web Generator and approved by the project owner for product use."
+      }
+    },
+    {
+      "id": "login-canvas",
+      "copy": {
+        "zh-CN": {
+          "name": "创意画布",
+          "description": "用灵活的内容模块组合你的页面。"
+        },
+        "en": {
+          "name": "Creative canvas",
+          "description": "Compose your page with flexible content blocks."
+        },
+        "ja": {
+          "name": "クリエイティブキャンバス",
+          "description": "柔軟なコンテンツブロックでページを構成できます。"
+        }
+      },
+      "focus": {
+        "x": 0.48,
+        "y": 0.5
+      },
+      "recommendedFormSide": "right",
+      "mode": "light",
+      "tokens": {
+        "accent": "#5146a5",
+        "accentHover": "#382c76",
+        "surface": "#f5f3fb",
+        "surfaceSoft": "#ebe7f7"
+      },
+      "source": {
+        "provenance": "Original artwork generated with OpenAI ImageGen in this project design session.",
+        "useRights": "Generated specifically for YK Web Generator and approved by the project owner for product use."
+      }
+    },
+    {
+      "id": "login-botanical",
+      "copy": {
+        "zh-CN": {
+          "name": "植物科技",
+          "description": "在更柔和的环境中专注创作。"
+        },
+        "en": {
+          "name": "Botanical technology",
+          "description": "Focus on thoughtful work in a calmer setting."
+        },
+        "ja": {
+          "name": "ボタニカルテクノロジー",
+          "description": "穏やかな環境で創作に集中できます。"
+        }
+      },
+      "focus": {
+        "x": 0.58,
+        "y": 0.48
+      },
+      "recommendedFormSide": "left",
+      "mode": "light",
+      "tokens": {
+        "accent": "#526633",
+        "accentHover": "#33441f",
+        "surface": "#f4f6ec",
+        "surfaceSoft": "#e8eddc"
+      },
+      "source": {
+        "provenance": "Original artwork generated with OpenAI ImageGen in this project design session.",
+        "useRights": "Generated specifically for YK Web Generator and approved by the project owner for product use."
+      }
+    },
+    {
+      "id": "login-midnight",
+      "copy": {
+        "zh-CN": {
+          "name": "午夜建筑",
+          "description": "夜色里的工作室，窗边留着一盏灯。"
+        },
+        "en": {
+          "name": "Midnight atelier",
+          "description": "A single studio window glows after dark."
+        },
+        "ja": {
+          "name": "真夜中のアトリエ",
+          "description": "夜のアトリエに、窓辺の明かりが灯る。"
+        }
+      },
+      "focus": {
+        "x": 0.3,
+        "y": 0.5
+      },
+      "recommendedFormSide": "right",
+      "mode": "dark",
+      "tokens": {
+        "accent": "#f1b766",
+        "accentHover": "#ffd49c"
+      },
+      "source": {
+        "provenance": "Original artwork generated with OpenAI ImageGen in this project design session.",
+        "useRights": "Generated specifically for YK Web Generator and approved by the project owner for product use."
+      }
+    },
+    {
+      "id": "login-ink",
+      "copy": {
+        "zh-CN": {
+          "name": "山岚水墨",
+          "description": "松枝探出远山，山脊隐入薄雾。"
+        },
+        "en": {
+          "name": "Mountains in ink",
+          "description": "A windswept pine above ridges fading into mist."
+        },
+        "ja": {
+          "name": "水墨の山霧",
+          "description": "松の向こうで山並みが霧に溶ける。"
+        }
+      },
+      "focus": {
+        "x": 0.3,
+        "y": 0.5
+      },
+      "recommendedFormSide": "right",
+      "mode": "light",
+      "tokens": {
+        "accent": "#933d31",
+        "accentHover": "#64291f",
+        "surface": "#f7f5f0",
+        "surfaceSoft": "#ede6dd"
+      },
+      "source": {
+        "provenance": "Original artwork generated with OpenAI ImageGen in this project design session.",
+        "useRights": "Generated specifically for YK Web Generator and approved by the project owner for product use."
+      }
+    },
+    {
+      "id": "login-paper",
+      "copy": {
+        "zh-CN": {
+          "name": "剪纸工坊",
+          "description": "从纸边、色块和一轮红日拼起港湾。"
+        },
+        "en": {
+          "name": "Cut-paper harbour",
+          "description": "A harbour cut from cobalt paper and a vermilion sun."
+        },
+        "ja": {
+          "name": "切り絵の港",
+          "description": "群青の紙と朱色の太陽がつくる港。"
+        }
+      },
+      "focus": {
+        "x": 0.3,
+        "y": 0.5
+      },
+      "recommendedFormSide": "right",
+      "mode": "light",
+      "tokens": {
+        "accent": "#253fa1",
+        "accentHover": "#192c80",
+        "surface": "#f4f5fb",
+        "surfaceSoft": "#e4e9f6"
+      },
+      "source": {
+        "provenance": "Original artwork generated with OpenAI ImageGen in this project design session.",
+        "useRights": "Generated specifically for YK Web Generator and approved by the project owner for product use."
+      }
+    },
+    {
+      "id": "login-forest",
+      "copy": {
+        "zh-CN": {
+          "name": "静谧森林",
+          "description": "晨光穿过薄雾，溪水从蕨叶间流过。"
+        },
+        "en": {
+          "name": "Quiet forest",
+          "description": "Morning light filters through the mist above a fern-lined creek."
+        },
+        "ja": {
+          "name": "静かな森",
+          "description": "朝の光が霧を抜け、シダの間を小川が流れる。"
+        }
+      },
+      "focus": {
+        "x": 0.32,
+        "y": 0.5
+      },
+      "recommendedFormSide": "right",
+      "mode": "light",
+      "tokens": {
+        "accent": "#2b6247",
+        "accentHover": "#193e2d",
+        "surface": "#f2f7f1",
+        "surfaceSoft": "#deece1"
+      },
+      "source": {
+        "provenance": "Original artwork generated with OpenAI ImageGen in this project design session.",
+        "useRights": "Generated specifically for YK Web Generator and approved by the project owner for product use."
+      }
+    },
+    {
+      "id": "login-animation",
+      "copy": {
+        "zh-CN": {
+          "name": "动画世界",
+          "description": "橙色列车驶过山城，桥下是翻涌的云海。"
+        },
+        "en": {
+          "name": "Animated world",
+          "description": "An orange train crosses a mountain town above a sea of clouds."
+        },
+        "ja": {
+          "name": "アニメの世界",
+          "description": "オレンジ色の列車が山あいの町を走る。橋の下には雲海が広がる。"
+        }
+      },
+      "focus": {
+        "x": 0.26,
+        "y": 0.53
+      },
+      "recommendedFormSide": "right",
+      "mode": "light",
+      "tokens": {
+        "accent": "#a0472b",
+        "accentHover": "#692d1a",
+        "surface": "#fcf5ed",
+        "surfaceSoft": "#f4e7d9"
+      },
+      "source": {
+        "provenance": "Original artwork generated with OpenAI ImageGen in this project design session.",
+        "useRights": "Generated specifically for YK Web Generator and approved by the project owner for product use."
+      }
+    }
+  ]
+}

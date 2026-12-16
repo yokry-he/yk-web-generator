@@ -845,3 +845,41 @@ func commandNodeClone(t *testing.T, document builder.Document, sourceID, targetI
 	node.ID = targetID
 	return node
 }
+
+func TestSaveProjectComponentPersistsDefinitionAndCapturedPage(t *testing.T) {
+	fixture := newIdempotencyFixture(t)
+	source := commandFindNode(builder.FixtureDocument(), "hero-main")
+	definition := builder.ProjectComponent{Name: "标题", Root: source, Fields: []builder.ProjectField{{Key: "headline", Label: "主标题", NodeID: source.ID, Property: "heading"}}}
+	command := builder.Command{Type: builder.CommandSaveProjectComponent, DefinitionID: "hero", Definition: &definition, SourceNodeID: source.ID}
+	batch := CommandBatch{DocumentID: fixture.documentID, BaseRevision: 1, IdempotencyKey: "capture-hero", Commands: []builder.Command{command}}
+	result, err := fixture.apply(t, batch)
+	if err != nil || result.Revision != 2 || result.PageRevisions["home-page"] != 2 {
+		t.Fatalf("捕获未原子保存: %+v %v", result, err)
+	}
+	replay, err := fixture.apply(t, batch)
+	if err != nil || replay.Revision != 2 {
+		t.Fatalf("重放失败: %v", err)
+	}
+	stored := fixture.transactions.state.document.Document
+	if stored.ProjectComponents["hero"].Name != "标题" || commandFindNode(stored, "hero-main").ComponentType != "project.instance" {
+		t.Fatal("已存草稿缺少定义或实例")
+	}
+	definition.Name = "更新标题"
+	batch.Commands[0].SourceNodeID = ""
+	batch.BaseRevision = 2
+	batch.IdempotencyKey = "update-hero"
+	editFixture := newCommandServiceFixture(t, 2, 2)
+	editFixture.store.document.Document.ProjectComponents = stored.ProjectComponents
+	editFixture.store.document.Document.Pages = stored.Pages
+	batch.DocumentID = editFixture.documentID
+	updated, err := editFixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), batch)
+	if err != nil || updated.Revision != 3 || updated.PageRevisions["home-page"] != 2 || !editFixture.store.saveSet.Global || editFixture.store.saveSet.Pages != PageWriteNone {
+		t.Fatalf("更新定义不应改写页面: %+v %v", updated, err)
+	}
+	pageRevision := uint64(2)
+	scopeFixture := newCommandServiceFixture(t, 1, 2)
+	_, err = scopeFixture.service.applyCommandBatchOnce(t.Context(), NewActor("actor-1", nil), CommandBatch{DocumentID: scopeFixture.documentID, BaseRevision: 1, PageID: "home-page", BasePageRevision: &pageRevision, Commands: []builder.Command{command}})
+	if !errors.Is(err, ErrCommandScope) || scopeFixture.store.saveCalls != 0 {
+		t.Fatalf("接受了页面级定义写入: %v", err)
+	}
+}

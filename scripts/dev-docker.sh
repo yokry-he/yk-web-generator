@@ -14,6 +14,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 source "${SCRIPT_DIR}/lib/common.sh"
+export YK_DEV_LOGIN_CATALOG="${ROOT_DIR}/frontend/.cache/login-themes.dev.json"
 
 DEPLOY_DIR="${ROOT_DIR}/deployments"
 ENV_FILE="${DEPLOY_DIR}/private.env"
@@ -77,7 +78,7 @@ if [[ "$(env_value MYSQL_PASSWORD change-me)" == "change-me" ]]; then
 fi
 
 export MYSQL_HOST="127.0.0.1"
-export MYSQL_PORT="$(env_value MYSQL_PORT 3306)"
+export MYSQL_PORT="${YK_DEV_MYSQL_PORT:-$(env_value MYSQL_PORT 3306)}"
 export MYSQL_DATABASE="$(env_value MYSQL_DATABASE yk_web_generator)"
 export MYSQL_USER="$(env_value MYSQL_USER yk_admin)"
 export MYSQL_PASSWORD="$(env_value MYSQL_PASSWORD change-me)"
@@ -86,6 +87,12 @@ export PLATFORM_ADMIN_EMAIL="$(env_value PLATFORM_ADMIN_EMAIL admin@example.loca
 export PLATFORM_ADMIN_NAME="$(env_value PLATFORM_ADMIN_NAME 'Platform Admin')"
 export PLATFORM_ADMIN_PASSWORD="$(env_value PLATFORM_ADMIN_PASSWORD '')"
 export AUTH_ALLOW_INSECURE_LOOPBACK="$(env_value AUTH_ALLOW_INSECURE_LOOPBACK true)"
+# 只载入为业务连接约定的密钥名，不把私有配置文件作为 Shell 脚本执行。
+while IFS='=' read -r key value || [[ -n "${key:-}" ]]; do
+  if [[ "$key" =~ ^YK_BUSINESS_SECRET_[A-Z][A-Z0-9_]{0,108}$ ]] && [[ -z "${!key:-}" ]]; then
+    export "$key=$value"
+  fi
+done < "${ENV_FILE}"
 export ALLOW_PRIVATE_DB_MIGRATION="false"
 export BUILDER_PERSISTENCE_ENABLED="false"
 
@@ -105,42 +112,47 @@ done
 # 保证同源/CSRF 校验与实际访问地址一致，不再依赖 private.env 的静态值。
 export AUTH_PUBLIC_ORIGIN="http://localhost:${FRONTEND_PORT}"
 
-compose_mysql() {
-  (
-    cd "${DEPLOY_DIR}"
-    docker compose -f docker-compose.private.yml --env-file private.env exec -T mysql \
-      mysqladmin ping -h 127.0.0.1 -u root -p"${MYSQL_ROOT_PASSWORD}" --silent
-  ) >/dev/null 2>&1
+compose() {
+  docker compose --project-directory "${DEPLOY_DIR}" -f "${DEPLOY_DIR}/docker-compose.private.yml" --env-file "${ENV_FILE}" "$@"
 }
 
 start_docker_mysql() {
-  if compose_mysql; then
-    echo "Docker MySQL 已在运行并可连接，跳过重复启动。"
-    return 0
+  local current
+  current="$(compose ps --status running -q mysql)" || return 1
+  if [[ -n "$current" ]]; then
+    echo "已找到正在运行的项目 MySQL，检查数据库连接..."
+  else
+    echo "启动 Docker MySQL (端口 ${MYSQL_PORT})..."
+    compose up -d mysql
   fi
-  echo "启动 Docker MySQL (端口 ${MYSQL_PORT})..."
-  (
-    cd "${DEPLOY_DIR}"
-    MYSQL_PORT="${MYSQL_PORT}" \
-      MYSQL_DATABASE="${MYSQL_DATABASE}" \
-      MYSQL_USER="${MYSQL_USER}" \
-      MYSQL_PASSWORD="${MYSQL_PASSWORD}" \
-      MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD}" \
-      docker compose -f docker-compose.private.yml --env-file private.env up -d mysql
-  )
 }
 
 wait_for_docker_mysql() {
-  echo "等待 Docker MySQL 就绪..."
+  local mapping port
+  echo "等待 MySQL 接受连接..."
   for ((i = 1; i <= 60; i++)); do
-    if compose_mysql; then
-      echo "Docker MySQL 已就绪。"
+    if compose exec -T mysql mysqladmin ping --protocol=TCP -h 127.0.0.1 --silent >/dev/null 2>&1; then
+      # The official image initializes a new volume using a temporary socket-only
+      # server. Probe TCP, then authenticate as the same account used by Go.
+      MYSQL_PWD="$MYSQL_PASSWORD" compose exec -T -e MYSQL_PWD mysql mysql \
+        --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" --database="$MYSQL_DATABASE" -Nse 'SELECT 1' >/dev/null || {
+        echo "应用账号无法登录项目数据库。请核对 private.env 与该数据卷初始化时使用的账号。" >&2
+        return 1
+      }
+      mapping="$(compose port mysql 3306)"
+      port="${mapping##*:}"
+      if [[ ! "$port" =~ ^[0-9]+$ ]]; then
+        echo "无法确定项目 MySQL 映射到本机的端口。" >&2
+        return 1
+      fi
+      export MYSQL_PORT="$port"
+      echo "应用账号已通过容器内验证，迁移将连接 127.0.0.1:${MYSQL_PORT}。"
       return 0
     fi
     sleep 1
   done
-  echo "错误: Docker MySQL 在 60s 内未就绪。" >&2
-  exit 1
+  echo "错误: MySQL 在 60s 内未接受 TCP 连接。" >&2
+  return 1
 }
 
 cleanup() {
@@ -161,18 +173,20 @@ trap cleanup EXIT INT TERM
 start_docker_mysql
 wait_for_docker_mysql
 
-echo "应用并验证迁移 (target 005)..."
-go run ./backend/cmd/migrate up --to 005
-go run ./backend/cmd/migrate verify --to 005
+echo "应用并验证迁移 (target 010)..."
+go run ./backend/cmd/migrate up --to 010
+go run ./backend/cmd/migrate verify --to 010
 
 echo "引导/刷新平台管理员 (${PLATFORM_ADMIN_EMAIL})..."
 go run ./backend/cmd/seed-admin
 
+go run ./backend/cmd/template-sync apply --package personal-site
 export BUILDER_PERSISTENCE_ENABLED="true"
 
 ensure_frontend_deps
 
 echo "启动 API (端口 ${PORT})..."
+node "${ROOT_DIR}/scripts/build-sites.mjs"
 go run ./backend/cmd/server &
 API_PID=$!
 

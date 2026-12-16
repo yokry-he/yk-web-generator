@@ -207,6 +207,15 @@ func ApplyCommand(input Document, r *Registry, c Command) (Document, Command, er
 	var inv Command
 	pageSortOrdersWereNormalized := hasNormalizedPageSortOrders(input)
 	switch c.Type {
+	case CommandSaveProjectComponent:
+		if err := saveProjectComponent(&doc, c); err != nil {
+			return Document{}, Command{}, err
+		}
+		old, err := CloneDocument(input)
+		if err != nil {
+			return Document{}, Command{}, err
+		}
+		inv = Command{Type: CommandRestoreSnapshot, Document: &old}
 	case CommandAddPage:
 		if c.Page == nil {
 			return Document{}, Command{}, fmt.Errorf("AddPage requires page")

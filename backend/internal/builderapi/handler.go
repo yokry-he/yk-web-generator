@@ -25,6 +25,9 @@ const (
 )
 
 type Service interface {
+	GetPublication(context.Context, builderapp.Actor, string) (*builderapp.Publication, error)
+	PublishVersion(context.Context, builderapp.Actor, string, string, string) (builderapp.Publication, error)
+	ListSiteProjects(context.Context, builderapp.Actor, builderapp.PageRequest) (builderapp.SiteProjectPage, error)
 	CreateDocument(context.Context, builderapp.Actor, builderapp.CreateDocumentRequest) (builderapp.DocumentResult, error)
 	GetDocument(context.Context, builderapp.Actor, string) (builderapp.DocumentResult, error)
 	ApplyCommandBatch(context.Context, builderapp.Actor, builderapp.CommandBatch) (builderapp.CommandBatchResult, error)
@@ -41,18 +44,21 @@ type Authenticator func(*http.Request) (builderapp.Actor, bool)
 type RequestIDGenerator func() (string, error)
 
 type Config struct {
-	Service      Service
-	Authenticate Authenticator
-	Limits       builderapp.Limits
-	NewRequestID RequestIDGenerator
+	// 独立 Go 部署可在首次发布时检查访客运行时，失败时保留原线上版本。
+	PreparePublication func() error
+	Service            Service
+	Authenticate       Authenticator
+	Limits             builderapp.Limits
+	NewRequestID       RequestIDGenerator
 }
 
 type Handler struct {
-	service      Service
-	authenticate Authenticator
-	newRequestID RequestIDGenerator
-	maxBodyBytes int64
-	maxCommands  int
+	preparePublication func() error
+	service            Service
+	authenticate       Authenticator
+	newRequestID       RequestIDGenerator
+	maxBodyBytes       int64
+	maxCommands        int
 }
 
 type CreateDocumentRequest struct {
@@ -98,6 +104,7 @@ type CloneTemplateRequest struct {
 }
 
 type documentResponse struct {
+	ProjectName   string            `json:"projectName,omitempty"`
 	Document      builder.Document  `json:"document"`
 	Revision      uint64            `json:"revision"`
 	PageRevisions map[string]uint64 `json:"pageRevisions"`
@@ -207,7 +214,7 @@ func NewHandler(config Config) (http.Handler, error) {
 	if maxCommands <= 0 || maxCommands > 100 {
 		maxCommands = 100
 	}
-	return &Handler{service: config.Service, authenticate: config.Authenticate, newRequestID: config.NewRequestID, maxBodyBytes: maxBody, maxCommands: maxCommands}, nil
+	return &Handler{preparePublication: config.PreparePublication, service: config.Service, authenticate: config.Authenticate, newRequestID: config.NewRequestID, maxBodyBytes: maxBody, maxCommands: maxCommands}, nil
 }
 
 func dependencyNil(value any) bool {
@@ -270,12 +277,23 @@ func (handler *Handler) match(path, method string) (route, []string, bool) {
 	}
 	var candidate route
 	switch {
+	case len(segments) == 3 && segments[2] == "projects":
+		candidate = route{method: http.MethodGet, permission: readPermission, allowQuery: true, handle: handler.listSiteProjects}
 	case len(segments) == 3 && segments[2] == "documents":
 		candidate = route{method: http.MethodPost, permission: editPermission, handle: handler.createDocument}
 	case len(segments) == 4 && segments[2] == "documents" && validPathID(segments[3]):
 		candidate = route{method: http.MethodGet, permission: readPermission, documentID: segments[3], handle: handler.getDocument}
 	case len(segments) == 5 && segments[2] == "documents" && validPathID(segments[3]) && segments[4] == "commands":
 		candidate = route{method: http.MethodPost, permission: editPermission, documentID: segments[3], handle: handler.commands}
+	case len(segments) == 5 && segments[2] == "documents" && validPathID(segments[3]) && segments[4] == "publication":
+		switch method {
+		case http.MethodGet:
+			candidate = route{method: http.MethodGet, permission: readPermission, documentID: segments[3], handle: handler.getPublication}
+		case http.MethodPut:
+			candidate = route{method: http.MethodPut, permission: editPermission, documentID: segments[3], handle: handler.publishVersion}
+		default:
+			return route{}, []string{http.MethodGet, http.MethodPut}, false
+		}
 	case len(segments) == 5 && segments[2] == "documents" && validPathID(segments[3]) && segments[4] == "versions":
 		switch method {
 		case http.MethodGet:
@@ -507,6 +525,20 @@ func (handler *Handler) saveTemplate(w http.ResponseWriter, request *http.Reques
 		return
 	}
 	handler.writeSuccessJSON(w, context.requestID, http.StatusCreated, storedTemplateVersionDTO(result), "")
+}
+
+func (handler *Handler) listSiteProjects(w http.ResponseWriter, r *http.Request, ctx requestContext) {
+	page, err := parsePage(r.URL.Query())
+	if err != nil {
+		handler.writeTransportError(w, ctx.requestID, err)
+		return
+	}
+	result, listErr := handler.service.ListSiteProjects(r.Context(), ctx.actor, page)
+	if listErr != nil {
+		handler.writeApplicationError(w, ctx.requestID, listErr)
+		return
+	}
+	handler.writeSuccessJSON(w, ctx.requestID, http.StatusOK, result, "")
 }
 
 func (handler *Handler) listTemplates(w http.ResponseWriter, request *http.Request, context requestContext) {
@@ -1067,9 +1099,9 @@ func statusForCode(code string) int {
 		return http.StatusForbidden
 	case "not_found":
 		return http.StatusNotFound
-	case "document_revision_conflict", "page_revision_conflict", "request_in_progress", "project_builder_exists", "repository_conflict", "template_immutable":
+	case "publication_conflict", "document_revision_conflict", "page_revision_conflict", "request_in_progress", "project_builder_exists", "repository_conflict", "template_immutable":
 		return http.StatusConflict
-	case "validation_failed", "command_scope_invalid", "idempotency_key_reused", "template_package_unsupported", "revision_out_of_range", "limit_exceeded":
+	case "management_action_unavailable", "business_query_unavailable", "validation_failed", "command_scope_invalid", "idempotency_key_reused", "template_package_unsupported", "revision_out_of_range", "limit_exceeded":
 		return http.StatusUnprocessableEntity
 	default:
 		return http.StatusServiceUnavailable
@@ -1086,6 +1118,12 @@ func publicMessage(code string) string {
 		return "The authenticated session cannot access this Builder resource."
 	case "not_found":
 		return "Builder resource was not found."
+	case "management_action_unavailable":
+		return "请在商品管理页放置表格或编辑表单，并将管理组件绑定到同一已启用的项目操作。"
+	case "business_query_unavailable":
+		return "请检查查询的访客权限、启用状态和绑定列。"
+	case "publication_conflict":
+		return "线上版本已更新，请刷新后重试。"
 	case "document_revision_conflict":
 		return "Builder document revision has changed."
 	case "page_revision_conflict":
@@ -1116,7 +1154,7 @@ func publicMessage(code string) string {
 }
 
 func documentDTO(result builderapp.DocumentResult) documentResponse {
-	return documentResponse{Document: result.Document, Revision: result.Revision, PageRevisions: result.PageRevisions}
+	return documentResponse{ProjectName: result.ProjectName, Document: result.Document, Revision: result.Revision, PageRevisions: result.PageRevisions}
 }
 
 func versionSummaryDTO(version builderapp.VersionSummary) versionSummaryResponse {

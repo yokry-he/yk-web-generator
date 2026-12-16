@@ -1,5 +1,25 @@
 package builder
 
+import (
+	_ "embed"
+	"encoding/json"
+	"slices"
+	"sync"
+)
+
+// Go 和访客渲染器使用同一份基础组件契约，保证草稿校验和静态导出采用相同的属性与插槽。
+//
+//go:embed personal_site_registry_primitives.json
+var personalPrimitiveJSON []byte
+
+var personalPrimitiveDescriptors = sync.OnceValue(func() []ComponentDescriptor {
+	var descriptors []ComponentDescriptor
+	if err := json.Unmarshal(personalPrimitiveJSON, &descriptors); err != nil {
+		panic(err)
+	}
+	return descriptors
+})
+
 // PersonalSiteRegistry returns the current production component contract for
 // the provisional personal-site template package. Each call constructs an
 // independently owned registry so request-scoped extensions cannot mutate the
@@ -169,6 +189,25 @@ func PersonalSiteRegistry() *Registry {
 			"items": list(30, object(map[string]PropertySchema{"id": text(true, 80), "src": asset(), "alt": text(true, 180), "width": number(1, 10000), "height": number(1, 10000), "caption": text(false, 320)})),
 		}, []string{"image-distortion"}, 2, true),
 	)
+	// 已有布局保留原有插槽规则，并接收新组件声明支持的父级。
+	primitives := personalPrimitiveDescriptors()
+	for i := range descriptors {
+		parent := &descriptors[i]
+		if parent.Type == "layout.grid" {
+			// 历史网格未保存 flow，渲染器沿用原有纵向排版；新插入的网格默认分栏。
+			parent.DefaultProps["flow"] = "columns"
+			parent.PropertySchemas["flow"] = PropertySchema{Kind: PropertyEnum, Values: []string{"stack", "columns"}}
+			parent.PropertySchemas["gap"] = number(0, 160)
+		}
+		for _, child := range primitives {
+			if slices.Contains(child.AllowedParents, parent.Type) {
+				slot := parent.Slots["default"]
+				slot.Accepts = append(slot.Accepts, child.Type)
+				parent.Slots["default"] = slot
+			}
+		}
+	}
+	descriptors = append(descriptors, primitives...)
 	for _, descriptor := range descriptors {
 		if err := registry.Register(descriptor); err != nil {
 			panic(err)

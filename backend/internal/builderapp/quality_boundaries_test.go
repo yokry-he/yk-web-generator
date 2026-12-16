@@ -38,6 +38,9 @@ func (readStoreFake) ListVersions(context.Context, string, PageRequest) ([]Versi
 func (readStoreFake) GetVersion(context.Context, string, string) (StoredVersion, error) {
 	return StoredVersion{}, nil
 }
+func (readStoreFake) GetPublication(context.Context, string) (Publication, error) {
+	return Publication{}, ErrNotFound
+}
 func (readStoreFake) ListTemplates(context.Context, TemplateFilter) ([]TemplateSummary, error) {
 	return nil, nil
 }
@@ -49,7 +52,7 @@ var _ ReadStore = readStoreFake{}
 
 func TestReadStoreMethodSetContainsOnlyPureReads(t *testing.T) {
 	typeOfReadStore := reflect.TypeOf((*ReadStore)(nil)).Elem()
-	want := []string{"GetDocument", "GetDocumentProject", "GetProject", "GetTemplateVersion", "GetVersion", "ListTemplates", "ListVersions"}
+	want := []string{"GetDocument", "GetDocumentProject", "GetProject", "GetPublication", "GetTemplateVersion", "GetVersion", "ListSiteProjects", "ListTemplates", "ListVersions"}
 	got := make([]string, typeOfReadStore.NumMethod())
 	for index := range got {
 		got[index] = typeOfReadStore.Method(index).Name
@@ -57,7 +60,7 @@ func TestReadStoreMethodSetContainsOnlyPureReads(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ReadStore methods = %v, want pure reads %v", got, want)
 	}
-	for _, forbidden := range []string{"CreateProject", "CreateDocument", "SaveDocument", "ReserveReceipt", "LockReceipt", "CompleteReceipt", "CreateVersion", "CreateTemplateVersion", "DeleteExpiredReceipts"} {
+	for _, forbidden := range []string{"CreateProject", "CreateDocument", "SaveDocument", "ReserveReceipt", "LockReceipt", "CompleteReceipt", "CreateVersion", "SetPublication", "CreateTemplateVersion", "DeleteExpiredReceipts"} {
 		if _, exists := typeOfReadStore.MethodByName(forbidden); exists {
 			t.Fatalf("ReadStore exposes mutating/locking method %s", forbidden)
 		}
@@ -90,4 +93,8 @@ func TestApplicationEnumsValidateOnlyDeclaredValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (readStoreFake) ListSiteProjects(context.Context, string, PageRequest) ([]SiteProject, error) {
+	return nil, ErrInvalidArgument
 }

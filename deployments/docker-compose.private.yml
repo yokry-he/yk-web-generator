@@ -32,7 +32,9 @@ services:
       - "${PORT:-8090}:8090"
     volumes:
       - yk_generated:/app/generated
+      - yk_source_projects:/app/source-projects
 
 volumes:
   yk_mysql_data:
   yk_generated:
+  yk_source_projects:

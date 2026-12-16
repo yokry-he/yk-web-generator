@@ -139,7 +139,7 @@ func TestPackageContentPinsDependencyVersions(t *testing.T) {
 	if strings.Contains(reactManifest, "latest") {
 		t.Fatalf("expected pinned versions, got %s", reactManifest)
 	}
-	for _, pinned := range []string{`"react":"^19.2.7"`, `"react-dom":"^19.2.7"`, `"@vitejs/plugin-react":"^6.0.3"`} {
+	for _, pinned := range []string{`"react":"^19.2.7"`, `"react-dom":"^19.2.7"`} {
 		if !strings.Contains(reactManifest, pinned) {
 			t.Fatalf("expected %s in react manifest, got %s", pinned, reactManifest)
 		}

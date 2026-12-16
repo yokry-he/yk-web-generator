@@ -1522,6 +1522,12 @@ func (storeFake) ListVersions(context.Context, string, PageRequest) ([]VersionSu
 func (storeFake) GetVersion(context.Context, string, string) (StoredVersion, error) {
 	return StoredVersion{}, nil
 }
+func (storeFake) SetPublication(context.Context, string, VersionSummary) error {
+	return ErrInvalidArgument
+}
+func (storeFake) GetPublication(context.Context, string) (Publication, error) {
+	return Publication{}, ErrNotFound
+}
 func (storeFake) GetLatestVersionSummary(context.Context, string) (VersionSummary, error) {
 	return VersionSummary{}, ErrNotFound
 }
@@ -1574,3 +1580,7 @@ func (registryProviderFake) RegistryFor(packageID, packageVersion string) (*buil
 type auditSinkFake struct{}
 
 func (auditSinkFake) Record(context.Context, AuditEvent) error { return nil }
+
+func (*serviceReadStoreFake) ListSiteProjects(context.Context, string, PageRequest) ([]SiteProject, error) {
+	return nil, ErrInvalidArgument
+}

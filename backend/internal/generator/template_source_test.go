@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,7 +111,7 @@ func TestDiskTemplatePipelineReportsMissingVariablesWithFileContext(t *testing.T
 
 func TestGenerateUsesCatalogSourceDirForDiskTemplate(t *testing.T) {
 	root := t.TempDir()
-	writeFixtureFile(t, root, "official-site-vue-go/manifest.json", []byte(`{"id":"official-site-vue-go","type":"official-site"}`))
+	writeFixtureFile(t, root, "official-site-vue-go/manifest.json", []byte(`{"id":"official-site-vue-go","type":"official-site","frontend":"vue","backend":"go","webRoot":"frontend"}`))
 	writeFixtureFile(t, root, "official-site-vue-go/source/index.html", []byte("<title>$M{brand.name}</title>"))
 	t.Setenv("TEMPLATES_DIR", root)
 
@@ -241,5 +242,40 @@ func TestRepositoryDiskTemplatesGenerateCleanly(t *testing.T) {
 		if !paths[testCase.tokensPath] {
 			t.Fatalf("expected injected theme tokens at %s for %s", testCase.tokensPath, testCase.template)
 		}
+	}
+}
+
+func TestSourceProjectStackAndBrandData(t *testing.T) {
+	for _, id := range []string{"official-site", "personal-homepage", "admin-system"} {
+		if _, err := Generate(ProjectRequest{Name: "wrong-stack", Template: id, Frontend: "react"}); err == nil {
+			t.Fatalf("%s accepted an incompatible stack", id)
+		}
+	}
+	const label = "O'Connor & 星"
+	bp, err := Generate(ProjectRequest{Name: "portfolio", Template: "personal-homepage", Variables: map[string]string{"profile.name": label, "profile.bio": "Line one\n第二行"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bp.Stack.Backend != "none" || len(bp.Routes) != 4 {
+		t.Fatalf("unexpected portfolio contract: %+v, %+v", bp.Stack, bp.Routes)
+	}
+	var config struct{ Values map[string]string }
+	for _, file := range bp.Files {
+		if file.Path == "public/site-settings.js" {
+			raw := strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(file.Content, "window.siteSettings = ")), ";")
+			if err := json.Unmarshal([]byte(raw), &config); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if file.Path == "index.html" && !strings.Contains(file.Content, "O&#39;Connor &amp; 星") {
+			t.Fatalf("incorrect HTML title: %s", file.Content)
+		}
+	}
+	if config.Values["profile.name"] != label || config.Values["profile.bio"] != "Line one\n第二行" {
+		t.Fatal("portfolio copy did not round-trip")
+	}
+	t.Setenv("TEMPLATES_DIR", t.TempDir())
+	if _, err := Generate(ProjectRequest{Name: "missing", Template: "official-site"}); err == nil {
+		t.Fatal("missing source should fail generation")
 	}
 }

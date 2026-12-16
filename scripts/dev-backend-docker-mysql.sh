@@ -7,6 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 source "${SCRIPT_DIR}/lib/common.sh"
+export YK_DEV_LOGIN_CATALOG="${ROOT_DIR}/frontend/.cache/login-themes.dev.json"
 
 DEPLOY_DIR="${ROOT_DIR}/deployments"
 ENV_FILE="${DEPLOY_DIR}/private.env"
@@ -110,11 +111,12 @@ wait_for_docker_mysql() {
 start_docker_mysql
 wait_for_docker_mysql
 
-echo "应用并验证 Builder persistence latest migration 005..."
-go run ./backend/cmd/migrate up --to 005
-go run ./backend/cmd/migrate verify --to 005
+echo "应用并验证 Builder persistence latest migration 010..."
+go run ./backend/cmd/migrate up --to 010
+go run ./backend/cmd/migrate verify --to 010
 go run ./backend/cmd/migrate status
 export BUILDER_PERSISTENCE_ENABLED="true"
 
 echo "启动 API (端口 ${PORT})，数据库 ${MYSQL_USER}@${MYSQL_HOST}:${MYSQL_PORT}/${MYSQL_DATABASE}..."
+build_visitor_runtime
 exec go run ./backend/cmd/server

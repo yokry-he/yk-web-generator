@@ -29,7 +29,7 @@ func TestDeploymentWorkerRunsLocalStaticDeployment(t *testing.T) {
 
 	blueprint, err := generator.Generate(generator.ProjectRequest{
 		Name:     "deploy-app",
-		Template: "official-site",
+		Template: "tool-site",
 		Frontend: "vue",
 		Backend:  "go",
 	})
@@ -68,7 +68,7 @@ func TestDeploymentWorkerStopsDeploymentRuntime(t *testing.T) {
 		Runtime: runtime,
 	})
 
-	blueprint, err := generator.Generate(generator.ProjectRequest{Name: "stop-deploy"})
+	blueprint, err := generator.Generate(generator.ProjectRequest{Template: "tool-site", Name: "stop-deploy"})
 	if err != nil {
 		t.Fatalf("generate blueprint: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestDeploymentWorkerRejectsPlannedTargets(t *testing.T) {
 		RootDir: t.TempDir(),
 		Runtime: &recordingDeploymentRuntime{},
 	})
-	blueprint, err := generator.Generate(generator.ProjectRequest{Name: "future-deploy"})
+	blueprint, err := generator.Generate(generator.ProjectRequest{Template: "tool-site", Name: "future-deploy"})
 	if err != nil {
 		t.Fatalf("generate blueprint: %v", err)
 	}

@@ -427,9 +427,10 @@ func clonePageWithIdentity(t *testing.T, page builder.Page, suffix string) build
 }
 
 type versionState struct {
-	project  StoredProject
-	document StoredDocument
-	versions []StoredVersion
+	project     StoredProject
+	document    StoredDocument
+	versions    []StoredVersion
+	publication Publication
 }
 
 func (state versionState) clone() (versionState, error) {
@@ -441,25 +442,27 @@ func (state versionState) clone() (versionState, error) {
 	for index := range state.versions {
 		versions[index] = state.versions[index].Clone()
 	}
-	return versionState{project: state.project.Clone(), document: document, versions: versions}, nil
+	return versionState{project: state.project.Clone(), document: document, versions: versions, publication: state.publication}, nil
 }
 
 type versionTransactionsFake struct {
-	mu                sync.Mutex
-	state             versionState
-	read              *versionReadFake
-	withinCalls       int
-	createCalls       int
-	saveCalls         int
-	versionReads      int
-	versionScans      int
-	latestCalls       int
-	checksumCalls     int
-	rejectVersionScan bool
-	summaryOverride   []VersionSummary
-	latestOverride    *VersionSummary
-	lockOrder         []string
-	lastSave          SaveSet
+	mu                  sync.Mutex
+	state               versionState
+	read                *versionReadFake
+	withinCalls         int
+	createCalls         int
+	saveCalls           int
+	publicationWrites   int
+	publicationWriteErr error
+	versionReads        int
+	versionScans        int
+	latestCalls         int
+	checksumCalls       int
+	rejectVersionScan   bool
+	summaryOverride     []VersionSummary
+	latestOverride      *VersionSummary
+	lockOrder           []string
+	lastSave            SaveSet
 }
 
 func newVersionTransactionsFake(state versionState) *versionTransactionsFake {

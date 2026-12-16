@@ -98,6 +98,7 @@ type StoredDocument struct {
 // before decoding the Builder aggregate JSON. It intentionally carries no
 // document or project payload fields that could fail domain validation.
 type DocumentProjectAccess struct {
+	ProjectName      string
 	DocumentID       string
 	ProjectID        string
 	ProjectCreatedBy string

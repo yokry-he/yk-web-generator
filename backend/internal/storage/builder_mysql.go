@@ -166,7 +166,7 @@ func (s *mySQLBuilderStore) GetDocumentProject(ctx context.Context, id string) (
 	}
 	var projection builderapp.DocumentProjectAccess
 	var createdBy sql.NullString
-	err := s.exec.QueryRowContext(ctx, `SELECT d.id,d.project_id,p.created_by FROM yk_builder_documents d JOIN yk_projects p ON p.id=d.project_id WHERE d.id=?`, id).Scan(&projection.DocumentID, &projection.ProjectID, &createdBy)
+	err := s.exec.QueryRowContext(ctx, `SELECT d.id,d.project_id,p.created_by,p.name FROM yk_builder_documents d JOIN yk_projects p ON p.id=d.project_id WHERE d.id=?`, id).Scan(&projection.DocumentID, &projection.ProjectID, &createdBy, &projection.ProjectName)
 	if err != nil {
 		return builderapp.DocumentProjectAccess{}, mapQueryError("get builder document project", err)
 	}

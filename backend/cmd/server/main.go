@@ -29,6 +29,7 @@ import (
 	"yk-web-generator/backend/internal/builder"
 	"yk-web-generator/backend/internal/builderapi"
 	"yk-web-generator/backend/internal/builderapp"
+	"yk-web-generator/backend/internal/businessdata"
 	"yk-web-generator/backend/internal/generator"
 	"yk-web-generator/backend/internal/platform"
 	"yk-web-generator/backend/internal/storage"
@@ -36,6 +37,7 @@ import (
 )
 
 type generationRecord struct {
+	ProjectID string    `json:"projectId"`
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	Template  string    `json:"template"`
@@ -102,11 +104,10 @@ type deploymentRunRequest struct {
 
 // builderMigrationTarget is the single server-side compatibility target for
 // explicit migration, startup verification, audit metadata, and responses.
-const builderMigrationTarget = "006"
+const builderMigrationTarget = "010"
 
 var (
-	// generationRecords 和 projectRecords 是当前本地开发版的内存运行记录。
-	// 私有化生产版本会逐步迁移到 MySQL 表 yk_generation_runs 和 yk_projects。
+	// Source project snapshots are restored at startup. Personal-site documents use MySQL.
 	recordsMu         sync.Mutex
 	generationRecords []generationRecord
 	projectsMu        sync.Mutex
@@ -168,6 +169,10 @@ func defaultPrivateMigrationWorkflow(ctx context.Context) (int, error) {
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	if err := openSourceArchive(os.Getenv("SOURCE_PROJECT_STORE_DIR")); err != nil {
+		logger.Error("open source project archive", "error", err)
+		os.Exit(1)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := runServer(ctx, logger, os.Getenv, defaultServerDependencies(logger)); err != nil {
@@ -183,10 +188,12 @@ type serverConfig struct {
 }
 
 type builderRuntime struct {
-	handler     http.Handler
-	authHandler http.Handler
-	themeStore  storage.ThemeStore
-	close       func() error
+	publishedSite   http.Handler
+	handler         http.Handler
+	authHandler     http.Handler
+	themeStore      storage.ThemeStore
+	loginAppearance loginAppearanceStore
+	close           func() error
 }
 
 type serverDependencies struct {
@@ -255,7 +262,7 @@ func runServer(ctx context.Context, logger *slog.Logger, getenv func(string) str
 		}
 	}
 
-	handler := newServerHTTPHandler(logger, runtime.handler, runtime.themeStore, runtime.authHandler)
+	handler := newServerHTTPHandler(logger, runtime)
 	// worker 生命周期：启动时清空历史预览/部署工作区残留，周期清理过期会话，
 	// 并在进程退出前停掉所有活跃会话，避免留下孤儿进程和端口占用。
 	lifecycle := startWorkerLifecycle(logger)
@@ -365,7 +372,7 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 	if err := verifyBuilderMigrations(ctx, db); err != nil {
 		return closeOnError(err)
 	}
-	// 主题内置目录与迁移台账同为启动前置条件：006 结构验收通过后幂等确保
+	// 主题内置目录与迁移台账同为启动前置条件：结构验收通过后幂等确保
 	// mist/sage/sky/rose/sand 五个内置主题存在，失败时拒绝启动（可安全重试）。
 	if err := storage.EnsureBuiltInThemes(ctx, db); err != nil {
 		return closeOnError(err)
@@ -384,10 +391,24 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 	if err != nil {
 		return closeOnError(err)
 	}
-	handler, err := newBuilderHTTPHandler(service, authenticateBuilderRequest)
+	runtimeDir := os.Getenv("SITE_VISITOR_RUNTIME_DIR")
+	if runtimeDir == "" {
+		runtimeDir = "frontend/public/site-visitor"
+	}
+	business := businessdata.NewService(db)
+	service.SetPublicationQueryColumns(business.PublicColumns)
+	service.SetPublicationActionCheck(func(ctx context.Context, docID, actionID string) error {
+		_, err := business.Action(ctx, docID, actionID)
+		return err
+	})
+	site := &publishedSite{readDocument: service.GetPublishedDocument, files: os.DirFS(runtimeDir), resolveQuery: business.Resolve}
+	handler, err := newBuilderHTTPHandler(service, authenticateBuilderRequest, site.prepare)
 	if err != nil {
 		return closeOnError(err)
 	}
+	handler = withBusinessRoutes(handler, business, transactions.ReadStore().GetDocumentProject, func(ctx context.Context, id string) (string, []string, builder.ManagementColumns, error) {
+		return publishedProductLayout(ctx, service.GetPublishedDocument, id)
+	})
 	authRepository, err := storage.NewMySQLAuthRepository(db)
 	if err != nil {
 		return closeOnError(err)
@@ -433,13 +454,13 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 	if err != nil {
 		return closeOnError(err)
 	}
-	return builderRuntime{handler: handler, authHandler: authHandler, themeStore: themeStore, close: db.Close}, nil
+	return builderRuntime{handler: handler, publishedSite: site, authHandler: authHandler, themeStore: themeStore, loginAppearance: authRepository, close: db.Close}, nil
 }
 
-func newBuilderHTTPHandler(service builderapi.Service, authenticate builderapi.Authenticator) (http.Handler, error) {
+func newBuilderHTTPHandler(service builderapi.Service, authenticate builderapi.Authenticator, preparePublication func() error) (http.Handler, error) {
 	ids := cryptoIDGenerator{}
 	return builderapi.NewHandler(builderapi.Config{
-		Service: service, Authenticate: authenticate, Limits: builderapp.DefaultLimits(),
+		Service: service, Authenticate: authenticate, Limits: builderapp.DefaultLimits(), PreparePublication: preparePublication,
 		NewRequestID: func() (string, error) { return ids.NewID("req_") },
 	})
 }
@@ -495,14 +516,22 @@ func disabledBuilderHandler() http.Handler {
 	})
 }
 
-func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, themeStore storage.ThemeStore, persistentAuth ...http.Handler) http.Handler {
+func newServerHTTPHandler(logger *slog.Logger, runtime builderRuntime) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/api/builder/", builderHandler)
+	mux.Handle("/api/builder/", runtime.handler)
+	mux.Handle("/api/manage/", runtime.handler)
+	site := runtime.publishedSite
+	if site == nil {
+		site = disabledBuilderHandler()
+	}
+	mux.Handle("GET /s/{documentID}", site)
 	authConfig := applicationSessionConfig{CookieName: authSessionCookieName}
 
 	mux.HandleFunc("GET /api/health", handleHealth)
-	if len(persistentAuth) > 0 && persistentAuth[0] != nil {
-		cookieAuth := persistentAuth[0]
+	appearance := loginAppearanceAPI{store: runtime.loginAppearance}
+	mux.HandleFunc("GET /api/auth/login-appearance", appearance.get)
+	mux.HandleFunc("PUT /api/settings/login-appearance", appearance.publish)
+	if cookieAuth := runtime.authHandler; cookieAuth != nil {
 		if source, ok := cookieAuth.(interface {
 			applicationSessionConfig() applicationSessionConfig
 		}); ok {
@@ -540,7 +569,7 @@ func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, them
 
 	// Theme Studio API：内置/公开/本人主题的读取走 theme.read，
 	// 创建、克隆、更新、删除走 theme.write；变更类请求由外层中间件统一校验 CSRF。
-	themes := themeAPI{store: themeStore}
+	themes := themeAPI{store: runtime.themeStore}
 	mux.HandleFunc("GET /api/themes", themes.handleList)
 	mux.HandleFunc("POST /api/themes", themes.handleCreate)
 	mux.HandleFunc("GET /api/themes/{id}", themes.handleGet)
@@ -554,6 +583,7 @@ func newServerHTTPHandler(logger *slog.Logger, builderHandler http.Handler, them
 	mux.HandleFunc("GET /api/generations", handleGenerationRecords)
 	mux.HandleFunc("GET /api/projects", handleProjects)
 	mux.HandleFunc("GET /api/projects/{id}/blueprint", handleProjectBlueprint)
+	mux.HandleFunc("GET /api/projects/{id}/package", handleSavedProjectPackage)
 	mux.HandleFunc("GET /api/projects/{id}/artifacts", handleProjectArtifacts)
 
 	// 预览和部署接口：围绕已保存的 blueprint 启动本地预览或部署任务。
@@ -669,7 +699,7 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	migration := generator.ThemeStudioMigration()
+	migration := generator.LoginAppearanceMigration()
 	tableCount := len(migration.Tables)
 	recordRequestAudit(r, "private_deployment.migrate", "migration", builderMigrationTarget, "success", map[string]string{
 		"tables":         strconv.Itoa(tableCount),
@@ -701,8 +731,10 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	addGenerationRecord(blueprint, "generate", "completed")
-	saveProjectBlueprint(blueprint, "generated")
+	if err := recordSourceProject(blueprint, "generate", "generated"); err != nil {
+		writeError(w, http.StatusInternalServerError, "project_store_failed", "Could not save the source project.")
+		return
+	}
 	recordRequestAudit(r, "projects.generate", "project", blueprint.ID, "success", map[string]string{
 		"name":     blueprint.Name,
 		"template": blueprint.Template.ID,
@@ -930,8 +962,10 @@ func handlePackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	addGenerationRecord(blueprint, "download", "completed")
-	saveProjectBlueprint(blueprint, "packaged")
+	if err := recordSourceProject(blueprint, "download", "packaged"); err != nil {
+		writeError(w, http.StatusInternalServerError, "project_store_failed", "Could not save the source project.")
+		return
+	}
 	recordRequestAudit(r, "projects.package", "project", blueprint.ID, "success", map[string]string{
 		"name":     blueprint.Name,
 		"template": blueprint.Template.ID,
@@ -982,8 +1016,10 @@ func handleWriteProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	addGenerationRecord(blueprint, "local", "completed")
-	saveProjectBlueprint(blueprint, "written")
+	if err := recordSourceProject(blueprint, "local", "written"); err != nil {
+		writeError(w, http.StatusInternalServerError, "project_store_failed", "Could not save the source project.")
+		return
+	}
 	recordRequestAudit(r, "projects.write", "project", blueprint.ID, "success", map[string]string{
 		"name":   blueprint.Name,
 		"target": target,
@@ -1002,62 +1038,6 @@ func failedQualityChecks(checks []generator.QualityCheck) []generator.QualityChe
 		}
 	}
 	return failed
-}
-
-func addGenerationRecord(blueprint generator.Blueprint, mode string, status string) {
-	recordsMu.Lock()
-	defer recordsMu.Unlock()
-
-	generationRecords = append([]generationRecord{{
-		ID:        blueprint.ID + "-" + time.Now().Format("20060102150405"),
-		Name:      blueprint.Name,
-		Template:  blueprint.Template.Label,
-		Mode:      mode,
-		Status:    status,
-		FileCount: len(blueprint.Files),
-		CreatedAt: time.Now(),
-	}}, generationRecords...)
-	if len(generationRecords) > 25 {
-		generationRecords = generationRecords[:25]
-	}
-}
-
-func saveProjectBlueprint(blueprint generator.Blueprint, status string) projectRecord {
-	projectsMu.Lock()
-	defer projectsMu.Unlock()
-
-	if projectBlueprints == nil {
-		projectBlueprints = map[string]generator.Blueprint{}
-	}
-
-	now := time.Now()
-	record := projectRecord{
-		ID:                blueprint.ID,
-		Name:              blueprint.Name,
-		Description:       blueprint.Summary,
-		TemplateID:        blueprint.Template.ID,
-		TemplateLabel:     blueprint.Template.Label,
-		IndustryPackID:    projectIndustryPackID(blueprint),
-		IndustryPackLabel: projectIndustryPackLabel(blueprint),
-		Frontend:          blueprint.Stack.Frontend,
-		Backend:           blueprint.Stack.Backend,
-		Status:            status,
-		FileCount:         len(blueprint.Files),
-		Presets:           presetIDs(blueprint.Presets),
-		Themes:            themeIDs(blueprint.Themes),
-		CreatedAt:         now,
-		UpdatedAt:         now,
-	}
-	for index, existing := range projectRecords {
-		if existing.ID == blueprint.ID {
-			record.CreatedAt = existing.CreatedAt
-			projectRecords = append(projectRecords[:index], projectRecords[index+1:]...)
-			break
-		}
-	}
-	projectRecords = append([]projectRecord{record}, projectRecords...)
-	projectBlueprints[blueprint.ID] = blueprint
-	return record
 }
 
 func findProjectBlueprint(projectID string) (generator.Blueprint, bool) {

@@ -60,7 +60,8 @@ func TestRenderTemplateReplacesMacroSyntax(t *testing.T) {
 
 func TestGenerateRendersNamespacedVariables(t *testing.T) {
 	blueprint, err := Generate(ProjectRequest{
-		Name: "macro-app",
+		Template: "tool-site",
+		Name:     "macro-app",
 		Variables: map[string]string{
 			"brand.name":       "Macro Studio",
 			"brand.headline":   "Build with macros",
@@ -73,13 +74,13 @@ func TestGenerateRendersNamespacedVariables(t *testing.T) {
 
 	var appContent string
 	for _, file := range blueprint.Files {
-		if file.Path == "frontend/src/App.vue" {
+		if file.Path == "frontend/src/brand.json" {
 			appContent = file.Content
 			break
 		}
 	}
 	if appContent == "" {
-		t.Fatal("expected frontend/src/App.vue content")
+		t.Fatal("expected frontend/src/brand.json content")
 	}
 	if strings.Contains(appContent, "$M{brand.name}") {
 		t.Fatalf("expected macros to be rendered, got %q", appContent)
@@ -91,6 +92,7 @@ func TestGenerateRendersNamespacedVariables(t *testing.T) {
 
 func TestGenerateIncludesSelectedThemeAssets(t *testing.T) {
 	blueprint, err := Generate(ProjectRequest{
+		Template: "tool-site",
 		Name:     "theme-app",
 		ThemeIDs: []string{"sage", "rose", "custom-brand"},
 		CustomThemes: []ThemeOption{{
@@ -125,6 +127,7 @@ func TestGenerateIncludesSelectedThemeAssets(t *testing.T) {
 
 func TestGenerateIncludesComponentLibraryThemeAsset(t *testing.T) {
 	blueprint, err := Generate(ProjectRequest{
+		Template: "tool-site",
 		Name:     "component-theme-app",
 		Frontend: "react",
 		ThemeIDs: []string{"custom-brand"},
@@ -172,6 +175,7 @@ func TestGenerateIncludesComponentLibraryThemeAsset(t *testing.T) {
 
 func TestGenerateIncludesMultipleComponentLibraryThemeAssets(t *testing.T) {
 	blueprint, err := Generate(ProjectRequest{
+		Template: "tool-site",
 		Name:     "multi-component-theme-app",
 		Frontend: "vue",
 		ThemeIDs: []string{"custom-brand"},
@@ -240,6 +244,7 @@ func TestGenerateIncludesMultipleComponentLibraryThemeAssets(t *testing.T) {
 
 func TestGenerateIncludesRuntimeThemeSwitcher(t *testing.T) {
 	blueprint, err := Generate(ProjectRequest{
+		Template: "tool-site",
 		Name:     "runtime-theme-app",
 		Frontend: "vue",
 		ThemeIDs: []string{"sky", "rose"},
@@ -268,6 +273,7 @@ func TestGenerateIncludesRuntimeThemeSwitcher(t *testing.T) {
 
 func TestGenerateFiltersMultiComponentThemeAssetsByFrontendStack(t *testing.T) {
 	blueprint, err := Generate(ProjectRequest{
+		Template: "tool-site",
 		Name:     "filtered-component-theme-app",
 		Frontend: "react",
 		ThemeIDs: []string{"custom-brand"},
@@ -317,6 +323,7 @@ func TestGenerateFiltersMultiComponentThemeAssetsByFrontendStack(t *testing.T) {
 
 func TestGenerateAssignsUUIDToCustomThemeWithoutID(t *testing.T) {
 	blueprint, err := Generate(ProjectRequest{
+		Template: "tool-site",
 		Name:     "uuid-theme-app",
 		Frontend: "react",
 		CustomThemes: []ThemeOption{{

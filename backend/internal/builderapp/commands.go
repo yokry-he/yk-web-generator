@@ -88,6 +88,19 @@ func classifyCommandScope(document builder.Document, commands []builder.Command)
 			}
 			commandPage = command.PageID
 			contentChanged = true
+		case builder.CommandSaveProjectComponent:
+			result.Global = true
+			// 捕获子树同时改写一个页面；定义编辑只写全局记录。
+			if command.SourceNodeID != "" {
+				id, err := pageFor(command.SourceNodeID)
+				if err != nil {
+					return commandScope{}, err
+				}
+				if result.ContentPageIDs == nil {
+					result.ContentPageIDs = map[string]struct{}{}
+				}
+				result.ContentPageIDs[id] = struct{}{}
+			}
 		case builder.CommandApplyTheme:
 			result.Global = true
 		case builder.CommandRestoreSnapshot:
@@ -395,7 +408,7 @@ func (service *Service) ApplyCommandBatch(ctx context.Context, actor Actor, requ
 func validatePublicCommandTypes(commands []builder.Command) error {
 	for _, command := range commands {
 		switch command.Type {
-		case builder.CommandApplyTheme, builder.CommandRestoreSnapshot, builder.CommandInsertNode, builder.CommandMoveNode,
+		case builder.CommandSaveProjectComponent, builder.CommandApplyTheme, builder.CommandRestoreSnapshot, builder.CommandInsertNode, builder.CommandMoveNode,
 			builder.CommandRemoveNode, builder.CommandDuplicateNode, builder.CommandUpdateProps,
 			builder.CommandUpdateResponsiveValue, builder.CommandBindDataSource, builder.CommandWrapNodes,
 			builder.CommandAddPage, builder.CommandUpdatePage, builder.CommandMovePage, builder.CommandRemovePage,
@@ -598,11 +611,19 @@ func (service *Service) planCommandBatchInStore(ctx context.Context, actor Actor
 		}
 		next.PageRevisions = revisions
 		save.Pages = PageWriteReplaceAll
-	} else if !scope.Global {
+	} else if len(scope.ContentPageIDs) > 0 {
 		next.PageRevisions = cloneRevisionMap(current.PageRevisions)
-		next.PageRevisions[scope.PageID]++
 		save.Pages = PageWriteChanged
-		save.ChangedPageIDs = []string{scope.PageID}
+		for _, page := range working.Pages {
+			if _, changed := scope.ContentPageIDs[page.ID]; !changed {
+				continue
+			}
+			if next.PageRevisions[page.ID] >= MaxJavaScriptSafeInteger {
+				return commandBatchPlan{}, ErrRevisionOutOfRange
+			}
+			next.PageRevisions[page.ID]++
+			save.ChangedPageIDs = append(save.ChangedPageIDs, page.ID)
+		}
 	}
 	owned, err := next.Clone()
 	if err != nil {

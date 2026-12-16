@@ -57,15 +57,15 @@ assert_no_recovery_mutation() {
 }
 
 for start_script in "${DOCKER_START_SCRIPT}" "${LOCAL_START_SCRIPT}"; do
-  assert_contains "${start_script}" "go run ./backend/cmd/migrate up --to 005"
-  assert_contains "${start_script}" "go run ./backend/cmd/migrate verify --to 005"
-  assert_contains "${start_script}" "latest migration 005"
+  assert_contains "${start_script}" "go run ./backend/cmd/migrate up --to 010"
+  assert_contains "${start_script}" "go run ./backend/cmd/migrate verify --to 010"
+  assert_contains "${start_script}" "latest migration 010"
   assert_not_contains "${start_script}" "--to 004"
 done
 
 for current_doc in "${ROOT_README}" "${BACKEND_README}" "${MIGRATION_RUNBOOK}"; do
-  assert_contains "${current_doc}" "migrate up --to 005"
-  assert_contains "${current_doc}" "migrate verify --to 005"
+  assert_contains "${current_doc}" "migrate up --to 010"
+  assert_contains "${current_doc}" "migrate verify --to 010"
   assert_contains "${current_doc}" "yk_auth_identities"
 done
 assert_contains "${MIGRATION_RUNBOOK}" "migrate recovery-plan"
@@ -181,6 +181,18 @@ if [[ "${arguments}" == *" port mysql 3306"* ]]; then
   else
     printf '0.0.0.0:3307\n'
   fi
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=post_005_tables"* && "${VERIFY_SCENARIO:-success}" == "newer_schema" ]]; then
+  printf '1\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=ledger_exists"* && "${VERIFY_SCENARIO:-success}" == "newer_ledger" ]]; then
+  printf '1\n'
+  exit 0
+fi
+if [[ "${arguments}" == *"phase=post_005_ledger"* && "${VERIFY_SCENARIO:-success}" == "newer_ledger" ]]; then
+  printf '1\n'
   exit 0
 fi
 if [[ "${arguments}" == *"phase=foreign_rows"* ]]; then
@@ -513,7 +525,7 @@ done
 for reference_column in user_id created_by config_id asset_id; do
   assert_contains "${CASE_EVENTS}" "BINARY ${reference_column}"
 done
-assert_contains "${CASE_EVENTS}" "go confirm=005 run ./backend/cmd/migrate down --to 001"
+assert_contains "${CASE_EVENTS}" "go confirm=010 run ./backend/cmd/migrate down --to 001"
 assert_sequence "${CASE_EVENTS}" \
   "go confirm= run ./backend/cmd/migrate up --to 005" \
   "go confirm= run ./backend/cmd/migrate verify --to 005" \
@@ -524,7 +536,7 @@ assert_sequence "${CASE_EVENTS}" \
   "phase=synthetic_integration" \
   "phase=writer_connections_final" \
   "phase=foreign_rows_final" \
-  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=010 run ./backend/cmd/migrate down --to 001" \
   "phase=after_down_schema" \
   "phase=after_down_auth_schema" \
   "phase=after_down_auth_columns" \
@@ -545,6 +557,13 @@ run_case missing_confirmation 0
 [[ "${CASE_STATUS}" -ne 0 ]] || fail "missing confirmation scenario unexpectedly succeeded"
 assert_contains "${CASE_OUTPUT}" "CONFIRM_BUILDER_MIGRATION_ROLLBACK=1"
 assert_not_contains "${CASE_EVENTS}" "down --to 001"
+
+for newer in newer_schema newer_ledger; do
+  run_case "${newer}" 1
+  [[ "${CASE_STATUS}" -ne 0 ]] || fail "${newer} was accepted by the 005 rehearsal"
+  assert_not_contains "${CASE_EVENTS}" "go confirm="
+  assert_not_contains "${CASE_EVENTS}" "phase=synthetic_cleanup"
+done
 
 run_case foreign 1
 [[ "${CASE_STATUS}" -ne 0 ]] || fail "foreign row scenario unexpectedly succeeded"
@@ -597,7 +616,7 @@ assert_contains "${CASE_OUTPUT}" "BUILDER_MIGRATION_ENV_FILE="
 assert_contains "${CASE_OUTPUT}" "host=127.0.0.1:3307 database=contract_builder"
 assert_not_contains "${CASE_OUTPUT}" "contract-secret"
 assert_sequence "${CASE_EVENTS}" \
-  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=010 run ./backend/cmd/migrate down --to 001" \
   "phase=after_down_schema" \
   "phase=writer_connections_recovery" \
   "phase=foreign_rows_recovery" \
@@ -607,7 +626,7 @@ assert_sequence "${CASE_EVENTS}" \
   "go confirm= run ./backend/cmd/migrate up --to 005" \
   "go confirm= run ./backend/cmd/migrate verify --to 005" \
   "go confirm= run ./backend/cmd/migrate status"
-assert_occurrence_count "${CASE_EVENTS}" 1 "go confirm=005 run ./backend/cmd/migrate down --to 001"
+assert_occurrence_count "${CASE_EVENTS}" 1 "go confirm=010 run ./backend/cmd/migrate down --to 001"
 assert_no_recovery_mutation "${CASE_EVENTS}"
 
 run_case api_running 1
@@ -848,7 +867,7 @@ assert_sequence "${RECOVERY_EVENTS}" \
   "go confirm= run ./backend/cmd/migrate recovery-plan" \
   "phase=recovery_005_ledger_before" \
   "phase=recovery_004_ledger_before" \
-  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=010 run ./backend/cmd/migrate down --to 001" \
   "phase=recovery_ledger" \
   "go confirm= run ./backend/cmd/migrate up --to 005" \
   "go confirm= run ./backend/cmd/migrate verify --to 005" \
@@ -967,7 +986,7 @@ assert_sequence "${RECOVERY_EVENTS}" \
   "phase=recovery_004_ledger" \
   "DELETE FROM yk_schema_migrations WHERE version = '005'" \
   "phase=recovery_005_ledger_after" \
-  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=010 run ./backend/cmd/migrate down --to 001" \
   "go confirm= run ./backend/cmd/migrate up --to 005" \
   "go confirm= run ./backend/cmd/migrate verify --to 005"
 
@@ -1016,7 +1035,7 @@ assert_sequence "${RECOVERY_EVENTS}" \
   "phase=recovery_003_boundary_columns" \
   "phase=recovery_003_boundary_ledger_present" \
   "phase=recovery_003_boundary_higher_ledger_after" \
-  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=010 run ./backend/cmd/migrate down --to 001" \
   "go confirm= run ./backend/cmd/migrate up --to 005" \
   "go confirm= run ./backend/cmd/migrate verify --to 005"
 
@@ -1053,7 +1072,7 @@ assert_sequence "${RECOVERY_EVENTS}" \
   "DELETE FROM yk_schema_migrations WHERE version = '004'" \
   "phase=recovery_004_ledger_after" \
   "phase=recovery_003_boundary_higher_ledger_after" \
-  "go confirm=005 run ./backend/cmd/migrate down --to 001" \
+  "go confirm=010 run ./backend/cmd/migrate down --to 001" \
   "go confirm= run ./backend/cmd/migrate up --to 005" \
   "go confirm= run ./backend/cmd/migrate verify --to 005"
 

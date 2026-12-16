@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"yk-web-generator/backend/internal/builderapp"
+	"yk-web-generator/backend/internal/personalsite"
 )
 
 func (s *mySQLBuilderStore) CreateDocument(ctx context.Context, stored builderapp.StoredDocument) error {
@@ -33,7 +35,11 @@ func (s *mySQLBuilderStore) CreateDocument(ctx context.Context, stored builderap
 			return err
 		}
 	}
-	return s.replaceAssetReferences(ctx, stored.Document.ID, derivedAssetReferences(stored), stored.UpdatedAt)
+	references, err := derivedAssetReferences(stored)
+	if err != nil {
+		return err
+	}
+	return s.replaceAssetReferences(ctx, stored.Document.ID, references, stored.UpdatedAt)
 }
 
 func mapCreateDocumentWriteError(err error) error {
@@ -157,7 +163,10 @@ func (s *mySQLBuilderStore) SaveDocument(ctx context.Context, stored builderapp.
 
 	references := save.AssetReferences
 	if references == nil {
-		references = derivedAssetReferences(stored)
+		references, err = derivedAssetReferences(stored)
+		if err != nil {
+			return err
+		}
 	}
 	return s.replaceAssetReferences(ctx, stored.Document.ID, references, stored.UpdatedAt)
 }
@@ -192,13 +201,46 @@ func (s *mySQLBuilderStore) replaceAssetReferences(ctx context.Context, document
 	return nil
 }
 
-func derivedAssetReferences(stored builderapp.StoredDocument) []builderapp.AssetReference {
-	assets := deduplicateSorted(stored.Document.AssetIDs)
+// Documents retain the package-local IDs used by the editor. Foreign keys use
+// the media IDs assigned during synchronization of the same package version.
+type packageMediaIndex struct {
+	version string
+	ids     map[string]string
+}
+
+var personalSiteMediaIndex = sync.OnceValues(func() (packageMediaIndex, error) {
+	catalog, err := personalsite.LoadCatalog()
+	if err != nil {
+		return packageMediaIndex{}, fmt.Errorf("load package media index: %w", err)
+	}
+	index := packageMediaIndex{version: catalog.PackageVersion, ids: make(map[string]string, len(catalog.Assets))}
+	for _, asset := range catalog.Assets {
+		index.ids[asset.ID] = builderapp.PackageAssetID(asset.ID)
+	}
+	return index, nil
+})
+
+func derivedAssetReferences(stored builderapp.StoredDocument) ([]builderapp.AssetReference, error) {
+	assets := append([]string(nil), stored.Document.AssetIDs...)
+	if stored.Document.TemplatePackageID == "personal-site" && len(assets) > 0 {
+		index, err := personalSiteMediaIndex()
+		if err != nil {
+			return nil, err
+		}
+		if stored.Document.TemplatePackageVersion == index.version {
+			for i, id := range assets {
+				if mediaID, ok := index.ids[id]; ok {
+					assets[i] = mediaID
+				}
+			}
+		}
+	}
+	assets = deduplicateSorted(assets)
 	references := make([]builderapp.AssetReference, 0, len(assets))
 	for _, assetID := range assets {
 		references = append(references, builderapp.AssetReference{DocumentID: stored.Document.ID, AssetID: assetID, CreatedAt: stored.UpdatedAt})
 	}
-	return references
+	return references, nil
 }
 
 func stableReferenceID(reference builderapp.AssetReference) string {

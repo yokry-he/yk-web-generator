@@ -1,0 +1,12 @@
+.git
+.worktrees
+.cache
+.run
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/.env
+**/release
+**/backend/generated
+deployments/private.env
+frontend/public/site-visitor

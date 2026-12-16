@@ -125,6 +125,11 @@ func (worker *PreviewWorker) StartPreview(ctx context.Context, blueprint generat
 	previewDir := filepath.Join(workspaceDir, "preview")
 	logPath := filepath.Join(workspaceDir, "worker.log")
 
+	defer func() {
+		if releaseSlot {
+			_ = os.RemoveAll(workspaceDir)
+		}
+	}()
 	if err := os.MkdirAll(sourceDir, 0o755); err != nil {
 		return PreviewSession{}, err
 	}
@@ -136,7 +141,10 @@ func (worker *PreviewWorker) StartPreview(ctx context.Context, blueprint generat
 			return PreviewSession{}, err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(previewDir, "index.html"), []byte(renderPreviewHTML(blueprint)), 0o644); err != nil {
+	if err := writeSiteArtifact(previewDir, blueprint); err != nil {
+		return PreviewSession{}, err
+	}
+	if err := os.WriteFile(filepath.Join(workspaceDir, "summary.html"), []byte(renderPreviewHTML(blueprint)), 0644); err != nil {
 		return PreviewSession{}, err
 	}
 	logs := fmt.Sprintf("preview session started\nproject=%s\nfiles=%d\nworkspace=%s\ncreatedAt=%s\n", blueprint.ID, len(blueprint.Files), workspaceDir, now.Format(time.RFC3339))
@@ -220,7 +228,7 @@ func (worker *PreviewWorker) PreviewHTML(id string) (string, error) {
 	if !ok {
 		return "", errors.New("preview session was not found")
 	}
-	payload, err := os.ReadFile(filepath.Join(session.WorkspaceDir, "preview", "index.html"))
+	payload, err := os.ReadFile(filepath.Join(session.WorkspaceDir, "summary.html"))
 	if err != nil {
 		return "", err
 	}

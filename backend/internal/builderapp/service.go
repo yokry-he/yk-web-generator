@@ -44,6 +44,7 @@ type CreateDocumentRequest struct {
 // DocumentResult is the API-neutral current aggregate. ETag is the unquoted
 // validator input; the HTTP layer is responsible for applying header syntax.
 type DocumentResult struct {
+	ProjectName   string
 	Document      builder.Document
 	Revision      uint64
 	PageRevisions map[string]uint64
@@ -63,13 +64,15 @@ func (result DocumentResult) Clone() (DocumentResult, error) {
 // Service coordinates Builder use cases without exposing repository locks or
 // transport concerns. Future Task 7+ methods reuse the same validated ports.
 type Service struct {
-	transactions Transactions
-	read         ReadStore
-	clock        Clock
-	ids          IDGenerator
-	registry     RegistryProvider
-	audit        AuditSink
-	limits       Limits
+	checkAction   func(context.Context, string, string) error
+	publicColumns func(context.Context, string, string) ([]string, error)
+	transactions  Transactions
+	read          ReadStore
+	clock         Clock
+	ids           IDGenerator
+	registry      RegistryProvider
+	audit         AuditSink
+	limits        Limits
 }
 
 // utcMicrosecond is the shared application/persistence time boundary. MySQL
@@ -396,7 +399,9 @@ func (service *Service) GetDocument(ctx context.Context, actor Actor, documentID
 	if stored.Document.ID != projection.DocumentID || stored.Document.ProjectID != projection.ProjectID {
 		return DocumentResult{}, ErrNotFound
 	}
-	return documentResult(stored)
+	result, err := documentResult(stored)
+	result.ProjectName = projection.ProjectName
+	return result, err
 }
 
 func (service *Service) actorCanAccessProject(actor Actor, project StoredProject) bool {

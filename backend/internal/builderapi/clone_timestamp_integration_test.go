@@ -126,6 +126,12 @@ func (cloneTimestampStoreDefaults) ListVersions(context.Context, string, builder
 func (cloneTimestampStoreDefaults) GetVersion(context.Context, string, string) (builderapp.StoredVersion, error) {
 	return builderapp.StoredVersion{}, builderapp.ErrNotFound
 }
+func (cloneTimestampStoreDefaults) GetPublication(context.Context, string) (builderapp.Publication, error) {
+	return builderapp.Publication{}, builderapp.ErrNotFound
+}
+func (cloneTimestampStoreDefaults) SetPublication(context.Context, string, builderapp.VersionSummary) error {
+	return builderapp.ErrInvalidArgument
+}
 func (cloneTimestampStoreDefaults) GetLatestVersionSummary(context.Context, string) (builderapp.VersionSummary, error) {
 	return builderapp.VersionSummary{}, builderapp.ErrNotFound
 }
@@ -216,6 +222,9 @@ func (cloneTimestampReadDefaults) GetDocument(context.Context, string) (buildera
 func (cloneTimestampReadDefaults) ListVersions(context.Context, string, builderapp.PageRequest) ([]builderapp.VersionSummary, error) {
 	return nil, builderapp.ErrNotFound
 }
+func (cloneTimestampReadDefaults) GetPublication(context.Context, string) (builderapp.Publication, error) {
+	return builderapp.Publication{}, builderapp.ErrNotFound
+}
 func (cloneTimestampReadDefaults) GetVersion(context.Context, string, string) (builderapp.StoredVersion, error) {
 	return builderapp.StoredVersion{}, builderapp.ErrNotFound
 }
@@ -283,3 +292,7 @@ func (*cloneTimestampStore) CreatePackageAsset(context.Context, builderapp.Packa
 var _ builderapp.Transactions = (*cloneTimestampTransactions)(nil)
 var _ builderapp.Store = (*cloneTimestampStore)(nil)
 var _ builderapp.ReadStore = cloneTimestampReadStore{}
+
+func (cloneTimestampReadDefaults) ListSiteProjects(context.Context, string, builderapp.PageRequest) ([]builderapp.SiteProject, error) {
+	return nil, builderapp.ErrInvalidArgument
+}

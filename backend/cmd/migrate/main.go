@@ -177,7 +177,7 @@ func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  migrate status")
 	fmt.Fprintln(w, "  migrate recovery-plan")
-	fmt.Fprintln(w, "  migrate verify --to 006")
-	fmt.Fprintln(w, "  migrate up --to 006")
-	fmt.Fprintln(w, "  CONFIRM_DESTRUCTIVE_MIGRATION=006 migrate down --to 001")
+	fmt.Fprintln(w, "  migrate verify --to 010")
+	fmt.Fprintln(w, "  migrate up --to 010")
+	fmt.Fprintln(w, "  CONFIRM_DESTRUCTIVE_MIGRATION=010 migrate down --to 001")
 }

@@ -150,6 +150,18 @@ func (state *clonePreflight) document(input Document, path *clonePath) error {
 	if err := state.dynamic(reflect.ValueOf(input.DataSources), path.field("dataSources"), 0); err != nil {
 		return err
 	}
+	definitionsPath := path.field("projectComponents")
+	if err := state.consumeValues(len(input.ProjectComponents), definitionsPath); err != nil {
+		return err
+	}
+	if err := state.claimMap(reflect.ValueOf(input.ProjectComponents), definitionsPath); err != nil {
+		return err
+	}
+	for key, definition := range input.ProjectComponents {
+		if err := state.projectComponent(definition, definitionsPath.key(key)); err != nil {
+			return err
+		}
+	}
 	stack := make([]nodePreflightVisit, 0, len(input.Pages))
 	for index := range input.Pages {
 		stack = append(stack, nodePreflightVisit{node: input.Pages[index].Root, path: path.field("pages").index(index).field("root")})
@@ -289,6 +301,11 @@ func appendResponsiveValues(values []struct {
 }
 
 func (state *clonePreflight) command(input Command, path *clonePath) error {
+	if input.Definition != nil {
+		if err := state.projectComponent(*input.Definition, path.field("definition")); err != nil {
+			return err
+		}
+	}
 	if err := state.consumeValues(len(input.NewIDs), path.field("newIds")); err != nil {
 		return err
 	}
@@ -529,6 +546,16 @@ func cloneDocumentAllocated(in Document) (Document, error) {
 	} else {
 		out.DataSources = dataSources.(map[string]any)
 	}
+	if in.ProjectComponents != nil {
+		out.ProjectComponents = make(ProjectComponents, len(in.ProjectComponents))
+		for id, definition := range in.ProjectComponents {
+			copy, err := cloneProjectComponentAllocated(definition)
+			if err != nil {
+				return Document{}, err
+			}
+			out.ProjectComponents[id] = copy
+		}
+	}
 	out.Pages = cloneSlice(in.Pages)
 	for index := range out.Pages {
 		out.Pages[index].Root, err = cloneNodeTreeAllocated(in.Pages[index].Root)
@@ -622,6 +649,13 @@ func cloneNodeTreeAllocated(root *Node) (*Node, error) {
 func cloneCommandAllocated(in Command) (Command, error) {
 	out := in
 	var err error
+	if in.Definition != nil {
+		copy, err := cloneProjectComponentAllocated(*in.Definition)
+		if err != nil {
+			return Command{}, err
+		}
+		out.Definition = &copy
+	}
 	out.Node, err = cloneNodeTreeAllocated(in.Node)
 	if err != nil {
 		return Command{}, err

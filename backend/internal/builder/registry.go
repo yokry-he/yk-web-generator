@@ -1,6 +1,7 @@
 package builder
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -40,6 +41,18 @@ type AssetDescriptor struct {
 	ID   string `json:"id"`
 	Path string `json:"path"`
 	Kind string `json:"kind"`
+}
+
+// inlineImage recognizes bounded JPEGs embedded in editable image fields.
+func inlineImage(value string) bool {
+	const prefix = "data:image/jpeg;base64,"
+	const maxBytes = 48 * 1024
+	data, ok := strings.CutPrefix(value, prefix)
+	if !ok || len(data) > base64.StdEncoding.EncodedLen(maxBytes) || !strings.HasPrefix(data, "/9j/") || strings.ContainsAny(data, "\r\n") {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(data)
+	return err == nil && len(raw) >= 5 && raw[len(raw)-2] == 0xff && raw[len(raw)-1] == 0xd9
 }
 
 func canonicalAssetKind(kind string) (string, bool) {
@@ -712,6 +725,9 @@ func propertyValueMatches(schema PropertySchema, value any, registries ...*Regis
 				return false
 			}
 			if assets != nil {
+				if contains(current.schema.Kinds, "image") && inlineImage(text) {
+					break
+				}
 				descriptor, found := assets.ResolveAsset(text)
 				if !found || !assetKindCompatible(current.schema.Kinds, descriptor.Kind) {
 					return false

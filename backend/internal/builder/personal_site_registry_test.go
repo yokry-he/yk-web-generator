@@ -457,3 +457,33 @@ func TestComponentPropertyValuesRequireOwnBusinessKeys(t *testing.T) {
 		})
 	}
 }
+
+func TestPersonalSiteComposableCardPlacementAndProps(t *testing.T) {
+	registry := PersonalSiteRegistry()
+	card, ok := registry.Get("layout.card", 1)
+	if !ok || card.NodeKind != NodeContainer || card.DefaultProps["tone"] != "surface" {
+		t.Fatal("缺少卡片容器描述符")
+	}
+	for _, child := range []string{"content.image", "content.heading", "content.text", "content.button", "project.instance"} {
+		for _, parent := range []string{"layout.container", "layout.grid", "layout.stack", "layout.slot", "layout.card"} {
+			if !registry.CanPlace(child, parent, "default") {
+				t.Errorf("%s 不能插入 %s", child, parent)
+			}
+		}
+	}
+	instance, _ := registry.Get("project.instance", 1)
+	if !registry.CanPlace("project.instance", "layout.section", "default") || len(instance.Slots) != 0 || instance.PropertySchemas["values"].MaxLength != 262144 {
+		t.Fatal("项目组件引用的容器或属性契约错误")
+	}
+	if registry.CanPlace("layout.card", "layout.card", "default") {
+		t.Fatal("卡片不允许直接包含卡片")
+	}
+}
+
+func TestPersonalSiteGridDefaultsAllowExistingPages(t *testing.T) {
+	registry := PersonalSiteRegistry()
+	grid, _ := registry.Get("layout.grid", 1)
+	if grid.DefaultProps["flow"] != "columns" || grid.PropertySchemas["gap"].Kind != PropertyNumber {
+		t.Fatal("新网格缺少分栏或间距契约")
+	}
+}

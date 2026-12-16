@@ -199,7 +199,7 @@ func themeHTTPCustom(id, ownerID string, visibility string) storage.Theme {
 
 func newThemeHTTPHandler(store storage.ThemeStore, userID string, permissions ...string) http.Handler {
 	actor := authn.NewApplicationActor(userID, "session-theme-test", authn.RoleSnapshot{ID: "role-test", Name: "creator"}, permissionSnapshots(permissions...))
-	return newServerHTTPHandler(testLogger(), disabledBuilderHandler(), store, &serverTestAuthHandler{actor: actor})
+	return newServerHTTPHandler(testLogger(), builderRuntime{handler: disabledBuilderHandler(), themeStore: store, authHandler: &serverTestAuthHandler{actor: actor}})
 }
 
 func doThemeRequest(t *testing.T, handler http.Handler, method, target, body string, withSession bool) *httptest.ResponseRecorder {

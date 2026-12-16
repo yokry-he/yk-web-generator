@@ -24,6 +24,9 @@ var (
 	ErrProjectBuilderExists       error = &codedError{"project_builder_exists", "项目已经存在 Builder 文档"}
 	ErrTemplatePackageUnsupported error = &codedError{"template_package_unsupported", "模板包不受支持"}
 	ErrDocumentConflict           error = &codedError{"document_revision_conflict", "文档已被其他操作更新"}
+	ErrManagementPublication      error = &codedError{"management_action_unavailable", "管理页需要有效的表格和项目操作绑定"}
+	ErrBusinessPublication        error = &codedError{"business_query_unavailable", "发布版本引用了不可公开的查询或列"}
+	ErrPublicationConflict        error = &codedError{"publication_conflict", "线上版本已被其他操作更新"}
 	ErrPageConflict               error = &codedError{"page_revision_conflict", "页面已被其他操作更新"}
 	ErrCommandScopeInvalid        error = &codedError{"command_scope_invalid", "命令作用域与请求不一致"}
 	// ErrCommandScope 是命令作用域错误的简洁名称。保留旧名称作为同一 sentinel

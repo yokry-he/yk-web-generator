@@ -109,6 +109,10 @@ func DefaultMigrations() []Migration {
 	packageVersions := generator.BuilderPackageVersionMigration()
 	authentication := generator.AuthenticationMigration()
 	themeStudio := generator.ThemeStudioMigration()
+	publication := generator.BuilderPublicationMigration()
+	business := generator.BusinessDataMigration()
+	management := generator.BusinessManagementMigration()
+	appearance := generator.LoginAppearanceMigration()
 	return []Migration{
 		{Version: baseline.Version, Name: "private_asset_model", Checksum: checksum(baseline.SQL), UpSQL: baseline.SQL, DownSQL: "", schemaTables: assetSchemaTables()},
 		{Version: builder.Version, Name: builder.Name, Checksum: builder.UpChecksum, UpSQL: builder.UpSQL, DownSQL: builder.DownSQL, schemaTables: builder.Tables, schemaAdoptionSafe: true},
@@ -116,6 +120,10 @@ func DefaultMigrations() []Migration {
 		{Version: packageVersions.Version, Name: packageVersions.Name, Checksum: packageVersions.UpChecksum, UpSQL: packageVersions.UpSQL, DownSQL: packageVersions.DownSQL, schemaTables: packageVersions.Tables},
 		{Version: authentication.Version, Name: authentication.Name, Checksum: authentication.UpChecksum, UpSQL: authentication.UpSQL, DownSQL: authentication.DownSQL, schemaTables: authentication.Tables, schemaAdoptionSafe: true},
 		{Version: themeStudio.Version, Name: themeStudio.Name, Checksum: themeStudio.UpChecksum, UpSQL: themeStudio.UpSQL, DownSQL: themeStudio.DownSQL, schemaTables: themeStudio.Tables, schemaAdoptionSafe: true},
+		{Version: publication.Version, Name: publication.Name, Checksum: publication.UpChecksum, UpSQL: publication.UpSQL, DownSQL: publication.DownSQL, schemaTables: publication.Tables, schemaAdoptionSafe: true},
+		{Version: business.Version, Name: business.Name, Checksum: business.UpChecksum, UpSQL: business.UpSQL, DownSQL: business.DownSQL, schemaTables: business.Tables, schemaAdoptionSafe: true},
+		{Version: management.Version, Name: management.Name, Checksum: management.UpChecksum, UpSQL: management.UpSQL, DownSQL: management.DownSQL, schemaTables: management.Tables, schemaAdoptionSafe: true},
+		{Version: appearance.Version, Name: appearance.Name, Checksum: appearance.UpChecksum, UpSQL: appearance.UpSQL, DownSQL: appearance.DownSQL, schemaTables: appearance.Tables, schemaAdoptionSafe: true},
 	}
 }
 
@@ -154,10 +162,8 @@ func (r *MigrationRunner) Status(ctx context.Context) (statuses []MigrationStatu
 	return statuses, err
 }
 
-// Verify confirms that target is present in the immutable migration catalog,
-// recorded with the current checksums, and represented by the expected live
-// schema. It never executes target DDL or inserts a migration ledger row, so a
-// server startup check cannot silently upgrade an outdated deployment.
+// Verify 只读验收到目标版本为止的完整台账与最终表结构。后续迁移可能重新定义表，
+// 每张表只检查截至目标版本最新的契约，避免遗漏早期表或使用已经过时的结构。
 func (r *MigrationRunner) Verify(ctx context.Context, target string) error {
 	catalog, err := r.validCatalog()
 	if err != nil {
@@ -174,15 +180,25 @@ func (r *MigrationRunner) Verify(ctx context.Context, target string) error {
 		if err := validateAppliedChecksums(catalog, applied, true); err != nil {
 			return err
 		}
-		if _, ok := applied[target]; !ok {
-			return fmt.Errorf("%w: %s", ErrMigrationTargetNotApplied, target)
-		}
+		var required []generator.SchemaTable
+		positions := make(map[string]int)
 		for _, migration := range catalog {
-			if migration.Version == target {
-				return verifyMigrationSchema(ctx, conn, migration.Version, migration.schemaTables)
+			if migration.Version > target {
+				break
+			}
+			if _, ok := applied[migration.Version]; !ok {
+				return fmt.Errorf("%w: %s", ErrMigrationTargetNotApplied, migration.Version)
+			}
+			for _, table := range migration.schemaTables {
+				if i, exists := positions[table.Name]; exists {
+					required[i] = table
+					continue
+				}
+				positions[table.Name] = len(required)
+				required = append(required, table)
 			}
 		}
-		return fmt.Errorf("%w: %q", ErrUnknownMigrationTarget, target)
+		return verifyMigrationSchema(ctx, conn, target, required)
 	})
 }
 

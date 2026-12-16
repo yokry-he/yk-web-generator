@@ -254,3 +254,25 @@ func TestSnapshotLogicalLimitRejectsOversizedInnerAndOuter(t *testing.T) {
 		t.Fatalf("overflowing outer limit error = %v", err)
 	}
 }
+
+func TestProjectComponentsRoundTripThroughMySQLDraftCodec(t *testing.T) {
+	doc := builder.FixtureDocument()
+	root := doc.Pages[0].Root.Children["default"][0].Children["default"][0]
+	root.Responsive["precision"] = builder.ResponsiveValue{Base: json.Number("900719925474099312345")}
+	saved, _, err := builder.ApplyCommand(doc, builder.FixtureRegistry(), builder.Command{Type: builder.CommandSaveProjectComponent, DefinitionID: "hero", SourceNodeID: root.ID, Definition: &builder.ProjectComponent{Name: "横幅", Root: root, Fields: []builder.ProjectField{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := builderapp.StoredDocument{Document: saved, Status: builderapp.DocumentDraft, PageRevisions: map[string]uint64{"home-page": 0}}
+	encoded, err := encodeStoredDocument(stored, builderapp.DefaultLimits(), fixtureRegistryProvider{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if encoded.document.globalSettingsJSON[0] != '"' {
+		t.Fatal("未使用无损数值信封")
+	}
+	decoded, err := assembleStoredDocument(encoded.document, encoded.pages, fixtureRegistryProvider{}, builderapp.DefaultLimits())
+	if err != nil || !reflect.DeepEqual(stored, decoded) {
+		t.Fatalf("项目组件草稿不能无损往返: %v", err)
+	}
+}

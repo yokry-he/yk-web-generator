@@ -2153,6 +2153,24 @@ func TestMySQLBuilderServiceSavesAndClonesPersonalTemplateAtomically(t *testing.
 		t.Fatalf("persisted clone=%#v err=%v", persisted, err)
 	}
 
+	page, err := cloneService.ListSiteProjects(t.Context(), builderapp.NewActor("user_test", nil), builderapp.PageRequest{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := false
+	for _, site := range page.Projects {
+		if site.DocumentID == clone.Document.Document.ID {
+			listed = site.Name == cloneRequest.ProjectName && site.ProjectID == clone.Document.Document.ProjectID && site.PageCount == len(persisted.Document.Pages) && site.LatestVersion == 0
+		}
+	}
+	if !listed {
+		t.Fatalf("created project missing or incorrect: %#v", page)
+	}
+	other, err := cloneService.ListSiteProjects(t.Context(), builderapp.NewActor("other_owner", nil), builderapp.PageRequest{Limit: 1})
+	if err != nil || len(other.Projects) != 0 {
+		t.Fatalf("unexpected projects for another user: %#v, %v", other, err)
+	}
+
 	rollbackIDs := []string{"bcrec_task10_rollback", "bcrec_task10_rollback_token", "project_task10_rollback", clone.Document.Document.ID, "bpage_task10_rollback", "bnode_task10_rollback_root", "bnode_task10_rollback_section", "bnode_task10_rollback_container", "bnode_task10_rollback_hero"}
 	rollbackService, err := builderapp.NewService(transactions, integrationClock{now.Add(2 * time.Minute)}, &integrationIDGenerator{values: rollbackIDs}, fixtureRegistryProvider{}, integrationAuditSink{}, builderapp.DefaultLimits())
 	if err != nil {

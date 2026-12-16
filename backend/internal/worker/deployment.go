@@ -176,6 +176,11 @@ func (worker *DeploymentWorker) Run(ctx context.Context, targetID string, bluepr
 	artifactDir := filepath.Join(workspaceDir, "artifact")
 	logPath := filepath.Join(workspaceDir, "deployment.log")
 
+	defer func() {
+		if releaseSlot {
+			_ = os.RemoveAll(workspaceDir)
+		}
+	}()
 	if err := os.MkdirAll(sourceDir, 0o755); err != nil {
 		return DeploymentRun{}, err
 	}
@@ -187,7 +192,7 @@ func (worker *DeploymentWorker) Run(ctx context.Context, targetID string, bluepr
 			return DeploymentRun{}, err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(artifactDir, "index.html"), []byte(renderPreviewHTML(blueprint)), 0o644); err != nil {
+	if err := writeSiteArtifact(artifactDir, blueprint); err != nil {
 		return DeploymentRun{}, err
 	}
 	logs := fmt.Sprintf("deployment run started\nproject=%s\ntarget=%s\nfiles=%d\nworkspace=%s\ncreatedAt=%s\n", blueprint.ID, target.ID, len(blueprint.Files), workspaceDir, now.Format(time.RFC3339))

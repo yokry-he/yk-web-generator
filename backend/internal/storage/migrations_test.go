@@ -422,8 +422,14 @@ func TestMigrationRunnerStatusSortedAndExecutionMSClamped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(statuses) != 6 || statuses[0].Version != "001" || statuses[1].Version != "002" || statuses[2].Version != "003" || statuses[3].Version != "004" || statuses[4].Version != "005" || statuses[5].Version != "006" || !statuses[0].Applied || statuses[1].Applied || statuses[2].Applied || statuses[3].Applied || statuses[4].Applied || statuses[5].Applied {
-		t.Fatalf("unexpected sorted statuses: %+v", statuses)
+	wantVersions := []string{"001", "002", "003", "004", "005", "006", "007", "008", "009", "010"}
+	if len(statuses) != len(wantVersions) {
+		t.Fatalf("unexpected statuses: %+v", statuses)
+	}
+	for i, status := range statuses {
+		if status.Version != wantVersions[i] || status.Applied != (i == 0) {
+			t.Fatalf("unexpected status at index %d: %+v", i, status)
+		}
 	}
 	fake.assertDone(t)
 
@@ -455,9 +461,9 @@ func TestMigrationRunnerStatusSortedAndExecutionMSClamped(t *testing.T) {
 	}
 }
 
-func TestDefaultMigrationsIncludesThemeStudioAsLatest(t *testing.T) {
+func TestDefaultMigrationsIncludesLoginAppearanceAsLatest(t *testing.T) {
 	migrations := DefaultMigrations()
-	wantVersions := []string{"001", "002", "003", "004", "005", "006"}
+	wantVersions := []string{"001", "002", "003", "004", "005", "006", "007", "008", "009", "010"}
 	gotVersions := make([]string, 0, len(migrations))
 	for _, migration := range migrations {
 		gotVersions = append(gotVersions, migration.Version)
@@ -469,19 +475,34 @@ func TestDefaultMigrationsIncludesThemeStudioAsLatest(t *testing.T) {
 		t.Fatalf("migration versions=%v want=%v", gotVersions, wantVersions)
 	}
 	latest := migrations[len(migrations)-1]
-	if latest.Name != "theme_studio" || len(latest.schemaTables) != 2 {
+	if latest.Name != "login_appearance" || len(latest.schemaTables) != 1 {
 		t.Fatalf("unexpected latest migration: version=%s name=%s tables=%d", latest.Version, latest.Name, len(latest.schemaTables))
 	}
 }
 
+func TestMigrationRunnerVerifyPublicationRequiresThemeMigration(t *testing.T) {
+	var ledger [][]driver.Value
+	for _, migration := range DefaultMigrations() {
+		if migration.Version != "006" {
+			ledger = append(ledger, []driver.Value{migration.Version, migration.Name, migration.Checksum, checksum(migration.DownSQL), time.Unix(1, 0), int64(1)})
+		}
+	}
+	runner, fake := newScriptedMigrationRunner(t, []dbStep{acquireStep(), ledgerStep(ledger), releaseStep()})
+	if err := runner.Verify(t.Context(), "007"); !errors.Is(err, ErrMigrationTargetNotApplied) {
+		t.Fatalf("缺少 006 台账的数据库通过了 007 验收：%v", err)
+	}
+	fake.assertDone(t)
+}
+
 func TestMigrationRunnerVerifyRequiresAppliedTargetAndValidSchemaWithoutDDL(t *testing.T) {
 	migrations := DefaultMigrations()
+	required := append(migrations[0].schemaTables, migrations[1].schemaTables...)
 	ledger := [][]driver.Value{
 		{migrations[0].Version, migrations[0].Name, migrations[0].Checksum, checksum(migrations[0].DownSQL), time.Unix(1, 0), int64(1)},
 		{migrations[1].Version, migrations[1].Name, migrations[1].Checksum, checksum(migrations[1].DownSQL), time.Unix(2, 0), int64(2)},
 	}
 	steps := []dbStep{acquireStep(), ledgerStep(ledger)}
-	steps = append(steps, schemaVerificationSteps(migrations[1].schemaTables)...)
+	steps = append(steps, schemaVerificationSteps(required)...)
 	steps = append(steps, releaseStep())
 	runner, fake := newScriptedMigrationRunner(t, steps)
 	if err := runner.Verify(context.Background(), "002"); err != nil {
@@ -512,6 +533,7 @@ func TestMigrationRunnerVerifyRequiresAppliedTargetAndValidSchemaWithoutDDL(t *t
 
 func TestMigrationRunnerVerifyErrorPathsNeverExecuteWrites(t *testing.T) {
 	migrations := DefaultMigrations()
+	required := append(migrations[0].schemaTables, migrations[1].schemaTables...)
 	validLedger := [][]driver.Value{
 		{migrations[0].Version, migrations[0].Name, migrations[0].Checksum, checksum(migrations[0].DownSQL), time.Unix(1, 0), int64(1)},
 		{migrations[1].Version, migrations[1].Name, migrations[1].Checksum, checksum(migrations[1].DownSQL), time.Unix(2, 0), int64(2)},
@@ -520,13 +542,13 @@ func TestMigrationRunnerVerifyErrorPathsNeverExecuteWrites(t *testing.T) {
 	releaseFailure := errors.New("release failed")
 
 	schemaMismatchSteps := []dbStep{acquireStep(), ledgerStep(validLedger)}
-	invalidSchema := schemaVerificationSteps(migrations[1].schemaTables)
+	invalidSchema := schemaVerificationSteps(required)
 	invalidSchema[1].rows = nil
 	schemaMismatchSteps = append(schemaMismatchSteps, invalidSchema...)
 	schemaMismatchSteps = append(schemaMismatchSteps, releaseStep())
 
 	validThenReleaseFailure := []dbStep{acquireStep(), ledgerStep(validLedger)}
-	validThenReleaseFailure = append(validThenReleaseFailure, schemaVerificationSteps(migrations[1].schemaTables)...)
+	validThenReleaseFailure = append(validThenReleaseFailure, schemaVerificationSteps(required)...)
 	validThenReleaseFailure = append(validThenReleaseFailure, dbStep{kind: "query_row", contains: "SELECT RELEASE_LOCK(?)", args: []driver.Value{migrationLockName}, err: releaseFailure})
 
 	badChecksum := cloneDriverRows(validLedger)

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"yk-web-generator/backend/internal/authn"
+	"yk-web-generator/backend/internal/builderapp"
 )
 
 type applicationRequestAuthorizer interface {
@@ -29,7 +30,9 @@ func isPublicEndpoint(r *http.Request) bool {
 	}
 	method, path := r.Method, r.URL.Path
 	switch {
-	case method == http.MethodGet && (path == "/api/health" || path == "/api/auth/config" || path == "/api/auth/session"):
+	case (method == http.MethodGet || method == http.MethodHead) && strings.HasPrefix(path, "/s/"):
+		return builderapp.ValidRepositoryID(strings.TrimPrefix(path, "/s/"))
+	case method == http.MethodGet && (path == "/api/health" || path == "/api/auth/config" || path == "/api/auth/login-appearance" || path == "/api/auth/session"):
 		return true
 	case method == http.MethodGet && path == "/api/auth/dev/inbox":
 		return true

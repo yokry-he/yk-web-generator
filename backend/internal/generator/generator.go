@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -100,10 +101,13 @@ type TemplateOption struct {
 	SupportedComponentLibraries []string `json:"supportedComponentLibraries,omitempty"`
 	// SourceDir 指向 templates/ 下的磁盘模板目录（内含 source/ 源码树）。
 	// 设置后生成走真实模板管线；未设置时回退到内置骨架管线。
-	SourceDir string           `json:"sourceDir,omitempty"`
-	Example   *TemplateExample `json:"example,omitempty"`
-	Files     []TemplateFile   `json:"files"`
-	Quality   []QualityCheck   `json:"quality"`
+	SourceStack  *StackSelection  `json:"sourceStack,omitempty"`
+	SourceRoutes []Route          `json:"sourceRoutes,omitempty"`
+	WebRoot      string           `json:"webRoot,omitempty"`
+	SourceDir    string           `json:"sourceDir,omitempty"`
+	Example      *TemplateExample `json:"example,omitempty"`
+	Files        []TemplateFile   `json:"files"`
+	Quality      []QualityCheck   `json:"quality"`
 }
 
 type TemplateExample struct {
@@ -256,6 +260,8 @@ func StackCatalog() StackCatalogResponse {
 			{ID: "react", Label: "React", Description: "TypeScript SPA with component-first architecture.", Tags: []string{"supported"}},
 		},
 		Backends: []StackOption{
+			{ID: "none", Label: "Static", Description: "Standalone frontend without a backend."},
+			{ID: "nestjs", Label: "NestJS", Description: "NestJS, Prisma and MySQL."},
 			{ID: "go", Label: "Go", Description: "Fast standard-library API server with clear module boundaries.", Tags: []string{"recommended", "api"}},
 			{ID: "python", Label: "Python", Description: "FastAPI-oriented service for data-heavy apps.", Tags: []string{"supported"}},
 			{ID: "java", Label: "Java", Description: "Spring Boot-oriented backend for enterprise workflows.", Tags: []string{"supported"}},
@@ -327,6 +333,27 @@ func generateWithResolved(req ProjectRequest, resolved []ThemeOption) (Blueprint
 	backend := normalizeChoice(req.Backend, "go", []string{"go", "java", "python"})
 	features := normalizeFeatures(req.Features)
 	template := selectTemplate(req.Template)
+	if req.Template != "" && template.ID != req.Template {
+		return Blueprint{}, fmt.Errorf("unknown template %q", req.Template)
+	}
+	if template.SourceDir != "" && template.SourceStack == nil {
+		return Blueprint{}, fmt.Errorf("source manifest unavailable for %s", template.ID)
+	}
+	if stack := template.SourceStack; stack != nil {
+		if (req.Frontend != "" && req.Frontend != stack.Frontend) || (req.Backend != "" && req.Backend != stack.Backend) {
+			return Blueprint{}, fmt.Errorf("template %s requires %s / %s", template.ID, stack.Frontend, stack.Backend)
+		}
+		frontend, backend = stack.Frontend, stack.Backend
+		features = nil
+		if len(req.Features) > 0 {
+			return Blueprint{}, fmt.Errorf("template %s has a fixed feature set", template.ID)
+		}
+		for _, id := range req.Presets {
+			if !contains(template.Presets, id) {
+				return Blueprint{}, fmt.Errorf("unsupported preset %s for %s", id, template.ID)
+			}
+		}
+	}
 	industryPack, hasIndustryPack := selectIndustryPack(req.IndustryPack)
 	if strings.TrimSpace(req.IndustryPack) != "" && !hasIndustryPack {
 		return Blueprint{}, fmt.Errorf("industry pack %q was not found", strings.TrimSpace(req.IndustryPack))
@@ -335,7 +362,7 @@ func generateWithResolved(req ProjectRequest, resolved []ThemeOption) (Blueprint
 		return Blueprint{}, fmt.Errorf("industry pack %q is not compatible with template %q", industryPack.ID, template.ID)
 	}
 	presetIDs := mergeIDs(req.Presets, template.RequiredPresets)
-	if hasIndustryPack {
+	if hasIndustryPack && template.SourceStack == nil {
 		presetIDs = mergeIDs(presetIDs, industryPack.Presets)
 	}
 	presets := selectPresets(presetIDs)
@@ -390,6 +417,19 @@ func generateWithResolved(req ProjectRequest, resolved []ThemeOption) (Blueprint
 		DesignDecision: designDecision(req.DesignMode),
 	}
 
+	if template.SourceStack != nil {
+		blueprint.Routes = template.SourceRoutes
+		blueprint.Modules = []Module{{Name: template.Label, Responsibility: template.Description, Includes: template.Presets}}
+		blueprint.NextSteps = []string{"Follow README.md in the exported project."}
+		blueprint.Preview.Sections = nil
+		for _, route := range template.SourceRoutes {
+			blueprint.Preview.Sections = append(blueprint.Preview.Sections, route.Purpose)
+		}
+		blueprint.Template.Files = make([]TemplateFile, 0, len(files))
+		for _, f := range files {
+			blueprint.Template.Files = append(blueprint.Template.Files, TemplateFile{Path: f.Path, Purpose: f.Purpose, Required: true, Variables: []string{}})
+		}
+	}
 	return blueprint, nil
 }
 
@@ -532,10 +572,13 @@ func filesFor(projectID, template, frontend, backend string, features []string, 
 	if source, ok := resolveTemplateSource(template); ok {
 		return filesFromTemplateSource(source, values, themes)
 	}
+	if selectTemplate(template).SourceDir != "" {
+		return nil, fmt.Errorf("source directory unavailable for %s", template)
+	}
 	files := []FilePlan{
 		{Path: "README.md", Purpose: "Run instructions and project conventions.", Content: readmeContent(projectID, template, frontend, backend, presets)},
 		{Path: "frontend/package.json", Purpose: "Generated frontend package manifest.", Content: packageContent(projectID, frontend)},
-		{Path: "frontend/index.html", Purpose: "Frontend HTML entry.", Content: indexContent()},
+		{Path: "frontend/index.html", Purpose: "Frontend HTML entry.", Content: strings.Replace(indexContent(), "/src/main.ts", "/"+strings.TrimPrefix(frontendMainPath(frontend), "frontend/"), 1)},
 		{Path: frontendMainPath(frontend), Purpose: "Frontend bootstrap entry.", Content: mainContent(frontend)},
 		{Path: backendPath(backend), Purpose: "Backend entrypoint and HTTP API.", Content: backendContent(backend)},
 		{Path: frontendPath(frontend), Purpose: "Generated template application entry.", Content: appContent(frontend, template, presets)},
@@ -543,6 +586,18 @@ func filesFor(projectID, template, frontend, backend string, features []string, 
 		{Path: "frontend/src/theme/tokens.css", Purpose: "Selected theme CSS tokens.", Content: themeCSSContent(themes)},
 		{Path: "frontend/src/theme/themes.ts", Purpose: "Selected theme metadata.", Content: themeTSContent(themes)},
 		{Path: "frontend/src/presets.ts", Purpose: "Enabled feature preset metadata.", Content: presetContent(presets)},
+	}
+	if frontend == "vue" {
+		files = append(files, FilePlan{Path: "frontend/vite.config.ts", Purpose: "Vue SFC support.", Content: "import {defineConfig} from 'vite'\nimport vue from '@vitejs/plugin-vue'\nexport default defineConfig({plugins:[vue()]})\n"},
+			FilePlan{Path: "frontend/tsconfig.json", Purpose: "Vue type checking.", Content: `{"compilerOptions":{"target":"ES2022","module":"ESNext","moduleResolution":"Bundler","strict":true,"skipLibCheck":true,"resolveJsonModule":true},"include":["src/**/*.ts","src/**/*.vue"]}`})
+	} else {
+		files = append(files, FilePlan{Path: "frontend/vite.config.ts", Purpose: "React JSX transform.", Content: "import {defineConfig} from 'vite'\nexport default defineConfig({esbuild:{jsx:'automatic'}})\n"})
+	}
+	if backend == "go" {
+		files = append(files, FilePlan{Path: "backend/go.mod", Purpose: "Independent Go module.", Content: "module " + projectID + "/api\n\ngo 1.22\n"})
+	}
+	if backend == "python" {
+		files = append(files, FilePlan{Path: "backend/requirements.txt", Purpose: "API dependencies.", Content: "fastapi\nuvicorn\n"})
 	}
 	files = append(files, componentThemeFiles(frontend, themes)...)
 	if contains(features, "api-client") {
@@ -555,12 +610,21 @@ func filesFor(projectID, template, frontend, backend string, features []string, 
 		if strings.TrimSpace(file.Content) == "" {
 			continue
 		}
-		rendered, err := RenderTemplate(file.Content, values)
+		rendered, err := renderSourceFile(file.Path, file.Content, values, themes)
 		if err != nil {
 			return nil, err
 		}
 		files[index].Content = rendered
 	}
+	brand := map[string]string{}
+	for _, key := range []string{"name", "headline", "tagline", "primaryCta", "contactEmail"} {
+		brand[key] = values["brand."+key]
+	}
+	payload, err := json.MarshalIndent(brand, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	files = append(files, FilePlan{Path: "frontend/src/brand.json", Purpose: "Editable brand copy.", Content: string(payload) + "\n"})
 	return files, nil
 }
 
@@ -627,25 +691,34 @@ func templateCatalog() []TemplateOption {
 		commercialTemplate("lottery-campaign", "playful-interactive", "interactive-page", "Lottery Campaign", "Campaign microsite with draw, share, prize, and result states.", "趣味互动", []string{"campaign", "interactive"}, "draft", "0.9.0", "Creative Lab", "medium", []string{"vue", "react"}, defaultVariables, []string{"campaign.prizeName", "share.description"}, []string{"theme-switch", "responsive-nav", "analytics-cards"}, []string{}, defaultThemes, allIndustries),
 	}
 	for index := range templates {
-		if templates[index].ID == "admin-system" {
-			templates[index].Example = &TemplateExample{
-				Path:       "template-examples/admin-system",
-				PreviewURL: "/template-examples/admin-system/preview/",
-				OpenLabel:  "Admin Bloom",
-			}
-		}
-		// 打通磁盘模板：这两个模板在 templates/ 下有真实源码树，
-		// 生成时优先走模板目录管线，其余 metadata-only 模板保持骨架 fallback。
 		switch templates[index].ID {
 		case "official-site":
 			templates[index].SourceDir = "official-site-vue-go"
-			templates[index].OptionalVars = mergeIDs(templates[index].OptionalVars, []string{"brand.secondaryCta", "brand.websiteUrl"})
 		case "personal-homepage":
 			templates[index].SourceDir = "personal-homepage-vue"
-			templates[index].Variables = []string{"profile.name", "profile.title", "profile.bio", "profile.email"}
-			templates[index].OptionalVars = []string{"profile.location", "profile.headline", "profile.availability", "profile.social.github", "profile.social.x", "profile.social.linkedin"}
+		case "admin-system":
+			templates[index].SourceDir = "admin-system-vue-nest"
 		}
 		templates[index].Files = templateFilesFor(templates[index].ID, templates[index].FamilyID)
+		if dir := templates[index].SourceDir; dir != "" {
+			manifest, ok := readTemplateManifest(filepath.Join(templatesDirResolver(), dir, "manifest.json"))
+			if ok && manifest.WebRoot != "" {
+				entry := &templates[index]
+				entry.SourceStack = &StackSelection{Frontend: manifest.Frontend, Backend: manifest.Backend}
+				entry.Compatibility = []string{manifest.Frontend, manifest.Backend}
+				entry.SourceRoutes = manifest.Routes
+				entry.Files = nil
+				for _, file := range manifest.EntryFiles {
+					entry.Files = append(entry.Files, TemplateFile{Path: file, Required: true, Purpose: templateSourceFilePurpose(file)})
+				}
+				entry.WebRoot = manifest.WebRoot
+				entry.Version = manifest.Version
+				entry.Variables = manifest.RequiredVariables
+				entry.OptionalVars = append([]string{}, manifest.OptionalVariables...)
+				entry.RequiredPresets = append([]string{}, manifest.SupportedPresets...)
+				entry.Presets = entry.RequiredPresets
+			}
+		}
 		templates[index].Files = normalizeTemplateFiles(templates[index].Files)
 		templates[index].Quality = templateGovernanceChecks(templates[index])
 	}
@@ -837,13 +910,20 @@ func themeTokens(bg, surface, ink, muted, line, accent, accent2 string) map[stri
 func defaultVariables(input map[string]string) []Variable {
 	input = normalizeVariableInput(input)
 	values := map[string]string{
-		"brand.name":              "Yokry Studio",
-		"brand.headline":          "Launch useful web experiences faster",
-		"brand.tagline":           "A generated project with thoughtful defaults.",
-		"brand.primaryCta":        "Get started",
-		"brand.secondaryCta":      "Learn more",
-		"brand.contactEmail":      "hello@example.com",
-		"brand.websiteUrl":        "https://example.com",
+		"brand.name":         "Yokry Studio",
+		"brand.headline":     "Launch useful web experiences faster",
+		"brand.tagline":      "A generated project with thoughtful defaults.",
+		"brand.primaryCta":   "Get started",
+		"brand.secondaryCta": "Learn more",
+		"brand.contactEmail": "hello@example.com",
+		"brand.websiteUrl":   "https://example.com",
+		"brand.primaryHref":  "#workflow",
+		"case.title":         "YK Web Generator 项目交付工作台",
+		"case.summary":       "把官网、作品集和管理后台的常用交付流程放进一个工作台。",
+		"case.challenge":     "不同项目各自维护配置、页面和主题，交付时需要逐项核对。",
+		"case.approach":      "以模板清单声明技术栈、变量和路由，同一份配置驱动预览和源码导出。",
+		"case.result":        "官网与管理后台可独立构建；个人站点的已保存版本可以直接导出为单文件网页。",
+
 		"profile.name":            "Yokry",
 		"profile.title":           "Frontend Engineer / Product Builder",
 		"profile.location":        "Shanghai, China",
@@ -851,9 +931,9 @@ func defaultVariables(input map[string]string) []Variable {
 		"profile.bio":             "I focus on Vue, TypeScript, design systems, and AI workflows, turning product problems into deliverable interfaces.",
 		"profile.email":           "hello@example.com",
 		"profile.availability":    "Available for select product and frontend engagements.",
-		"profile.social.github":   "https://github.com/",
-		"profile.social.x":        "https://x.com/",
-		"profile.social.linkedin": "https://www.linkedin.com/",
+		"profile.social.github":   "",
+		"profile.social.x":        "",
+		"profile.social.linkedin": "",
 	}
 	for key, value := range input {
 		if strings.TrimSpace(value) != "" {
@@ -1348,13 +1428,15 @@ Generated from the %s template.
 
 ## Run
 
-Install dependencies and start the generated project with your preferred package manager.
-`, titleFromSlug(projectID), template, label(frontend), label(backend), strings.Join(presetIDs(presets), ", "))
+From frontend/ run npm install and npm run dev. For a release run npm run build.
+
+%s
+`, titleFromSlug(projectID), template, label(frontend), label(backend), strings.Join(presetIDs(presets), ", "), map[string]string{"go": "From backend/ run go run ./cmd/server.", "python": "From backend/ install requirements.txt and run python -m uvicorn main:app.", "java": "From backend/ run java src/main/java/App.java with JDK 17 or newer."}[backend])
 }
 
 func packageContent(projectID, frontend string) string {
 	if frontend == "react" {
-		return fmt.Sprintf(`{"name":%q,"private":true,"type":"module","scripts":{"dev":"vite","build":"vite build"},"dependencies":{"@vitejs/plugin-react":"^6.0.3","vite":"^7.2.4","react":"^19.2.7","react-dom":"^19.2.7","typescript":"^5.9.3"}}`, projectID)
+		return fmt.Sprintf(`{"name":%q,"private":true,"type":"module","scripts":{"dev":"vite","build":"vite build"},"dependencies":{"vite":"^7.2.4","react":"^19.2.7","react-dom":"^19.2.7","typescript":"^5.9.3"}}`, projectID)
 	}
 	return fmt.Sprintf(`{"name":%q,"private":true,"type":"module","scripts":{"dev":"vite","build":"vue-tsc -b && vite build"},"dependencies":{"@vitejs/plugin-vue":"^6.0.1","vite":"^7.2.4","vue":"^3.5.25","vue-router":"^5.1.0","typescript":"^5.9.3","vue-tsc":"^3.1.5"}}`, projectID)
 }
@@ -1364,7 +1446,7 @@ func backendContent(backend string) string {
 	case "python":
 		return `from fastapi import FastAPI
 
-app = FastAPI(title="$M{brand.name}")
+app = FastAPI(title="Project API")
 
 @app.get("/health")
 def health():
@@ -1373,7 +1455,16 @@ def health():
 	case "java":
 		return `public class App {
   public static void main(String[] args) {
-    System.out.println("$M{brand.name} API ready");
+    try {
+      var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(8080), 0);
+      server.createContext("/health", exchange -> {
+        byte[] data = "{\"status\":\"ok\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(200, data.length);
+        try (var body = exchange.getResponseBody()) { body.write(data); }
+      });
+      server.start();
+    } catch (java.io.IOException error) { throw new IllegalStateException(error); }
   }
 }
 `
@@ -1387,7 +1478,7 @@ import (
 
 func main() {
 	http.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "name": "$M{brand.name}"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
 	_ = http.ListenAndServe(":8080", nil)
 }
@@ -1447,6 +1538,7 @@ createApp(App).mount('#app')
 func appContent(frontend, template string, presets []PresetOption) string {
 	if frontend == "react" {
 		return fmt.Sprintf(`import { useEffect, useMemo, useState } from 'react'
+import brand from './brand.json'
 import { generatedThemes } from './theme/themes'
 
 const themeStorageKey = 'generated-project-theme'
@@ -1487,10 +1579,10 @@ export default function App() {
           ))}
         </select>
       </label>
-      <p className="eyebrow">$M{brand.name}</p>
-      <h1>$M{brand.headline}</h1>
-      <p>$M{brand.tagline}</p>
-      <button>$M{brand.primaryCta}</button>
+      <p className="eyebrow">{brand.name}</p>
+      <h1>{brand.headline}</h1>
+      <p>{brand.tagline}</p>
+      <a href={'mailto:' + brand.contactEmail}>{brand.primaryCta}</a>
       <small>Active theme: {activeThemeLabel}</small>
     </main>
   )
@@ -1499,6 +1591,7 @@ export default function App() {
 	}
 	return fmt.Sprintf(`<script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import brand from './brand.json'
 import { generatedThemes } from './theme/themes'
 
 const presets = %q
@@ -1545,10 +1638,10 @@ watch(activeTheme, applyTheme)
         </option>
       </select>
     </label>
-    <p class="eyebrow">$M{brand.name}</p>
-    <h1>$M{brand.headline}</h1>
-    <p>$M{brand.tagline}</p>
-    <button>$M{brand.primaryCta}</button>
+    <p class="eyebrow">{{ brand.name }}</p>
+    <h1>{{ brand.headline }}</h1>
+    <p>{{ brand.tagline }}</p>
+    <a :href="'mailto:' + brand.contactEmail">{{ brand.primaryCta }}</a>
     <small>Active theme: {{ activeThemeLabel }}</small>
   </main>
 </template>
@@ -1994,7 +2087,7 @@ func qualityChecks(files []FilePlan, variables []Variable, themes []ThemeOption)
 
 	var requiredMissing []string
 	for _, variable := range variables {
-		if strings.TrimSpace(variable.Value) == "" {
+		if strings.TrimSpace(variable.Value) == "" && !strings.HasPrefix(variable.Key, "profile.social.") {
 			requiredMissing = append(requiredMissing, variable.Key)
 		}
 	}

@@ -62,6 +62,7 @@ type persistedRawDocument struct {
 	GlobalSettings         json.RawMessage   `json:"globalSettings"`
 	DataSources            json.RawMessage   `json:"dataSources"`
 	AssetIDs               json.RawMessage   `json:"assetIds"`
+	ProjectComponents      json.RawMessage   `json:"projectComponents,omitempty"`
 	Pages                  []json.RawMessage `json:"pages"`
 }
 
@@ -104,6 +105,21 @@ func encodeStoredDocument(stored builderapp.StoredDocument, limits builderapp.Li
 	globalJSON, err := json.Marshal(owned.Document.GlobalSettings)
 	if err != nil {
 		return encodedStoredDocument{}, validationError("marshal global settings", err)
+	}
+	// 旧草稿的 global_settings_json 直接保存设置。有项目组件时，以无损 JSON
+	// 信封存放设置及定义，避免 MySQL 改写定义中响应式数值的精度。
+	if len(owned.Document.ProjectComponents) > 0 {
+		globalJSON, err = json.Marshal(struct {
+			Settings    json.RawMessage           `json:"globalSettings"`
+			Definitions builder.ProjectComponents `json:"projectComponents"`
+		}{globalJSON, owned.Document.ProjectComponents})
+		if err != nil {
+			return encodedStoredDocument{}, validationError("marshal project component globals", err)
+		}
+		globalJSON, err = encodeLosslessJSONWithinLimit(globalJSON, limits.MaxSnapshotJSONBytes)
+		if err != nil {
+			return encodedStoredDocument{}, validationError("encode project component globals", err)
+		}
 	}
 	dataJSON, err := json.Marshal(owned.Document.DataSources)
 	if err != nil {
@@ -164,6 +180,18 @@ func assembleStoredDocument(row builderDocumentRow, pageRows []builderPageRow, p
 	if err != nil {
 		return builderapp.StoredDocument{}, validationError("decode global settings", err)
 	}
+	var globals map[string]json.RawMessage
+	if err := json.Unmarshal(globalJSON, &globals); err != nil {
+		return builderapp.StoredDocument{}, validationError("decode document globals", err)
+	}
+	var definitions json.RawMessage
+	if settings, wrapped := globals["globalSettings"]; wrapped {
+		definitions = globals["projectComponents"]
+		if len(globals) != 2 || len(definitions) == 0 || len(globalJSON) > limits.MaxSnapshotJSONBytes {
+			return builderapp.StoredDocument{}, validationError("invalid project component globals", nil)
+		}
+		globalJSON = settings
+	}
 	dataSourcesJSON, err := decodeLosslessJSON(row.dataSourcesJSON)
 	if err != nil {
 		return builderapp.StoredDocument{}, validationError("decode data sources", err)
@@ -181,7 +209,7 @@ func assembleStoredDocument(row builderDocumentRow, pageRows []builderPageRow, p
 	raw := persistedRawDocument{
 		ID: row.id, ProjectID: row.projectID, TemplatePackageID: row.templatePackageID,
 		SchemaVersion: row.schemaVersion, Revision: revision,
-		GlobalSettings: globalJSON, DataSources: dataSourcesJSON, AssetIDs: assetIDsJSON,
+		GlobalSettings: globalJSON, ProjectComponents: definitions, DataSources: dataSourcesJSON, AssetIDs: assetIDsJSON,
 		Pages: make([]json.RawMessage, 0, len(pageRows)),
 	}
 	if row.schemaVersion >= 2 {

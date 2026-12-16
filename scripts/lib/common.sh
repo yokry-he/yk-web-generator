@@ -26,6 +26,12 @@ ensure_frontend_deps() {
   fi
 }
 
+build_visitor_runtime() {
+  require_command npm
+  ensure_frontend_deps
+  npm --prefix "${ROOT_DIR}/frontend" run build:visitor
+}
+
 wait_for_api() {
   local url="http://127.0.0.1:${PORT}/api/health"
   local attempts=30

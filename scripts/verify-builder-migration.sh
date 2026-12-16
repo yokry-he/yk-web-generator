@@ -460,7 +460,7 @@ complete_latest_recovery() {
   complete_interrupted_005_down || return 1
   complete_interrupted_004_down || return 1
   echo "Completing migrations 003 and 002 down in version order before recovery..." >&2
-  CONFIRM_DESTRUCTIVE_MIGRATION=005 migrate down --to 001 || return 1
+  CONFIRM_DESTRUCTIVE_MIGRATION=010 migrate down --to 001 || return 1
   ledger_rows="$(mysql_query "/* phase=recovery_ledger */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version IN ('002','003','004','005');")" || return 1
   [[ "${ledger_rows}" == "0" ]] || { echo "recovery could not confirm deletion of migration 002/003/004/005 ledger rows" >&2; return 1; }
   migrate up --to 005 || return 1
@@ -508,6 +508,20 @@ container_database="$(mysql_query "/* phase=target_database */ SELECT DATABASE()
 if [[ "${CONFIRM_BUILDER_MIGRATION_ROLLBACK:-}" != "1" ]]; then
   fail "destructive rollback verification requires CONFIRM_BUILDER_MIGRATION_ROLLBACK=1"
 fi
+
+# 本脚本演练 005 的认证与 Builder 回滚。新版 CLI 会将所有较高版本一并
+# 降级，先排除 006/007/008/009/010 的台账和可能尚未记账的表，避免删除主题与发布记录。
+post_005_tables="$(mysql_query "/* phase=post_005_tables */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('themes','theme_versions','yk_builder_publications','yk_business_connections','yk_business_queries','yk_business_actions','yk_business_members','yk_login_appearance');")"
+[[ "${post_005_tables}" == "0" ]] || fail "005 rollback rehearsal requires a database without 006/007/008/009/010-owned tables"
+ledger_exists="$(mysql_query "/* phase=ledger_exists */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='yk_schema_migrations';")"
+case "${ledger_exists}" in
+  0) ;;
+  1)
+    post_005_ledger="$(mysql_query "/* phase=post_005_ledger */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version > '005';")"
+    [[ "${post_005_ledger}" == "0" ]] || fail "005 rollback rehearsal requires a database without newer migrations"
+    ;;
+  *) fail "cannot establish migration ledger presence" ;;
+esac
 
 if [[ "${MODE}" == "recover" ]]; then
   echo "Completing interrupted rollback and restoring latest migration 005..."
@@ -712,7 +726,7 @@ final_auth_metadata_rows="$(auth_metadata_row_count auth_metadata_rows_final)"
 
 echo "Rolling migrations 005, 004, 003, and 002 down to 001..."
 MIGRATION_DOWN=1
-CONFIRM_DESTRUCTIVE_MIGRATION=005 migrate down --to 001
+CONFIRM_DESTRUCTIVE_MIGRATION=010 migrate down --to 001
 
 after_schema_count="$(mysql_query "/* phase=after_down_schema */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (${builder_tables});")"
 [[ "${after_schema_count}" == "0" ]] || fail "Builder tables remain after rollback: ${after_schema_count}"

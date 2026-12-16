@@ -406,23 +406,26 @@ func (g *GlobalSettings) UnmarshalJSON(data []byte) error {
 // explicit migrations. Revision is instead the optimistic-concurrency counter
 // for edits within the same schema version.
 type Document struct {
-	ID                     string         `json:"id"`
-	ProjectID              string         `json:"projectId"`
-	TemplatePackageID      string         `json:"templatePackageId"`
-	TemplatePackageVersion string         `json:"templatePackageVersion"`
-	SchemaVersion          int            `json:"schemaVersion"`
-	Revision               int            `json:"revision"`
-	GlobalSettings         GlobalSettings `json:"globalSettings"`
-	DataSources            map[string]any `json:"dataSources"`
-	AssetIDs               []string       `json:"assetIds"`
-	Pages                  []Page         `json:"pages"`
+	// 仅 MaterializeBusinessLists 的访客副本设置此标志；JSON 和持久化文档不携带它。
+	businessMaterialized   bool
+	ID                     string            `json:"id"`
+	ProjectID              string            `json:"projectId"`
+	TemplatePackageID      string            `json:"templatePackageId"`
+	TemplatePackageVersion string            `json:"templatePackageVersion"`
+	SchemaVersion          int               `json:"schemaVersion"`
+	Revision               int               `json:"revision"`
+	GlobalSettings         GlobalSettings    `json:"globalSettings"`
+	DataSources            map[string]any    `json:"dataSources"`
+	AssetIDs               []string          `json:"assetIds"`
+	Pages                  []Page            `json:"pages"`
+	ProjectComponents      ProjectComponents `json:"projectComponents,omitempty"`
 }
 
 // UnmarshalJSON rejects absent revision/schema fields before zero values can
 // hide the difference. Revision zero is valid for a new document, so presence
 // cannot be inferred from its decoded numeric value.
 func (d *Document) UnmarshalJSON(data []byte) error {
-	if err := requireJSONFields(data, "builder document", "id", "projectId", "templatePackageId", "templatePackageVersion", "schemaVersion", "revision", "globalSettings", "dataSources", "assetIds", "pages"); err != nil {
+	if err := requireJSONFieldsWithOptional(data, "builder document", []string{"projectComponents"}, "id", "projectId", "templatePackageId", "templatePackageVersion", "schemaVersion", "revision", "globalSettings", "dataSources", "assetIds", "pages"); err != nil {
 		return err
 	}
 	if err := rejectNullArrayElements(data, "builder document", "assetIds"); err != nil {
@@ -576,6 +579,7 @@ func validateEffectOptions(data []byte) error {
 type CommandType string
 
 const (
+	CommandSaveProjectComponent      CommandType = "SaveProjectComponent"
 	CommandAddPage                   CommandType = "AddPage"
 	CommandUpdatePage                CommandType = "UpdatePage"
 	CommandMovePage                  CommandType = "MovePage"
@@ -637,6 +641,9 @@ func (p *PagePatch) UnmarshalJSON(data []byte) error {
 // full snapshot. Binding=nil means remove the binding.
 type Command struct {
 	Type                    CommandType       `json:"type"`
+	DefinitionID            string            `json:"definitionId,omitempty"`
+	Definition              *ProjectComponent `json:"definition,omitempty"`
+	SourceNodeID            string            `json:"sourceNodeId,omitempty"`
 	Page                    *Page             `json:"page,omitempty"`
 	PageID                  string            `json:"pageId,omitempty"`
 	PagePatch               *PagePatch        `json:"-"`
@@ -688,12 +695,21 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 	if err := unmarshalJSONUseNumber(typeRaw, &typ); err != nil {
 		return err
 	}
-	required := map[CommandType][]string{CommandAddPage: {"page"}, CommandUpdatePage: {"pageId", "patch"}, CommandMovePage: {"pageId", "index"}, CommandRemovePage: {"pageId"}, CommandUpdateVisibility: {"nodeId", "visibility"}, CommandUpdateEffects: {"nodeId", "effects"}, CommandInsertNode: {"parentId", "slot", "index", "node"}, CommandMoveNode: {"nodeId", "parentId", "slot", "index"}, CommandRemoveNode: {"nodeId"}, CommandDuplicateNode: {"nodeId", "newIds"}, CommandWrapNodes: {"nodeIds", "parentId", "slot", "index", "wrapper"}, CommandUpdateProps: {"nodeId", "patch"}, CommandUpdateResponsiveValue: {"nodeId", "property", "breakpoint"}, CommandBindDataSource: {"nodeId", "property", "binding"}, CommandApplyTheme: {"themeId"}, CommandRestoreSnapshot: {"document"}, CommandRestoreProps: {"nodeId", "props"}, CommandRestoreResponsiveProperty: {"nodeId", "property", "existed"}, CommandRestoreBindingProperty: {"nodeId", "property", "existed"}, CommandUnwrapNodes: {"wrapperId", "parentId", "slot", "wrapperIndex", "startIndex", "nodeIds", "wrapperComponentType", "wrapperComponentVersion"}}
+	required := map[CommandType][]string{CommandSaveProjectComponent: {"definitionId", "definition"}, CommandAddPage: {"page"}, CommandUpdatePage: {"pageId", "patch"}, CommandMovePage: {"pageId", "index"}, CommandRemovePage: {"pageId"}, CommandUpdateVisibility: {"nodeId", "visibility"}, CommandUpdateEffects: {"nodeId", "effects"}, CommandInsertNode: {"parentId", "slot", "index", "node"}, CommandMoveNode: {"nodeId", "parentId", "slot", "index"}, CommandRemoveNode: {"nodeId"}, CommandDuplicateNode: {"nodeId", "newIds"}, CommandWrapNodes: {"nodeIds", "parentId", "slot", "index", "wrapper"}, CommandUpdateProps: {"nodeId", "patch"}, CommandUpdateResponsiveValue: {"nodeId", "property", "breakpoint"}, CommandBindDataSource: {"nodeId", "property", "binding"}, CommandApplyTheme: {"themeId"}, CommandRestoreSnapshot: {"document"}, CommandRestoreProps: {"nodeId", "props"}, CommandRestoreResponsiveProperty: {"nodeId", "property", "existed"}, CommandRestoreBindingProperty: {"nodeId", "property", "existed"}, CommandUnwrapNodes: {"wrapperId", "parentId", "slot", "wrapperIndex", "startIndex", "nodeIds", "wrapperComponentType", "wrapperComponentVersion"}}
 	fields, ok := required[typ]
 	if !ok {
 		return fmt.Errorf("unsupported builder command %q", typ)
 	}
 	allowedFields := append([]string{"type"}, fields...)
+	if typ == CommandSaveProjectComponent {
+		allowedFields = append(allowedFields, "sourceNodeId")
+		if source, ok := raw["sourceNodeId"]; ok {
+			var id string
+			if err := unmarshalJSONUseNumber(source, &id); err != nil || id == "" {
+				return fmt.Errorf("sourceNodeId must be a non-empty string")
+			}
+		}
+	}
 	if typ == CommandUpdateProps {
 		allowedFields = append(allowedFields, "removeKeys")
 	}
@@ -853,6 +869,11 @@ func (c *Command) UnmarshalJSON(data []byte) error {
 func (c Command) MarshalJSON() ([]byte, error) {
 	m := map[string]any{"type": c.Type}
 	switch c.Type {
+	case CommandSaveProjectComponent:
+		m["definitionId"], m["definition"] = c.DefinitionID, c.Definition
+		if c.SourceNodeID != "" {
+			m["sourceNodeId"] = c.SourceNodeID
+		}
 	case CommandAddPage:
 		m["page"] = c.Page
 	case CommandUpdatePage:

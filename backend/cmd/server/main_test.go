@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -21,6 +23,7 @@ import (
 	"yk-web-generator/backend/internal/builder"
 	"yk-web-generator/backend/internal/builderapi"
 	"yk-web-generator/backend/internal/builderapp"
+	"yk-web-generator/backend/internal/generator"
 	"yk-web-generator/backend/internal/platform"
 	"yk-web-generator/backend/internal/storage"
 	"yk-web-generator/backend/internal/worker"
@@ -142,7 +145,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("outdated deployment detail: %w", storage.ErrMigrationTargetNotApplied)
 			},
-			wantError: "Builder persistence requires applied migration 006",
+			wantError: "Builder persistence requires applied migration 010",
 		},
 		{
 			name: "schema outdated",
@@ -155,7 +158,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("unsafe table detail: %w", storage.ErrMigrationSchemaMismatch)
 			},
-			wantError: "Builder persistence migration 006 verification failed",
+			wantError: "Builder persistence migration 010 verification failed",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -184,7 +187,7 @@ func TestBuilderPersistenceInjectedHandlerUsesCookieContextActor(t *testing.T) {
 	var listenerErr error
 	dependencies := serverDependencies{
 		openBuilder: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
-			handler, err := newBuilderHTTPHandler(service, authenticateBuilderRequest)
+			handler, err := newBuilderHTTPHandler(service, authenticateBuilderRequest, nil)
 			return builderRuntime{handler: handler, authHandler: authHandler}, err
 		},
 		listen: func(server *http.Server) error {
@@ -223,7 +226,7 @@ func TestBuilderCORSAllowsConditionalHeadersAndExposesResponseMetadata(t *testin
 		w.WriteHeader(http.StatusOK)
 	})
 	authHandler := &serverTestAuthHandler{actor: authn.NewApplicationActor("cors-user", "cors-session", authn.RoleSnapshot{ID: "cors-role", Name: "creator"}, nil), publicOrigin: "http://localhost:5173"}
-	handler := newServerHTTPHandler(testLogger(), builderHandler, nil, authHandler)
+	handler := newServerHTTPHandler(testLogger(), builderRuntime{handler: builderHandler, authHandler: authHandler})
 
 	preflight := httptest.NewRequest(http.MethodOptions, "/api/builder/documents/bdoc_api/commands", nil)
 	preflight.Header.Set("Origin", "http://localhost:5173")
@@ -363,7 +366,7 @@ func TestServerCancellationShutsListenerBeforeClosingBuilderRuntime(t *testing.T
 
 func TestBuilderPersistenceAuthenticationAndPermissionFailures(t *testing.T) {
 	service := newCaptureBuilderService()
-	handler, err := newBuilderHTTPHandler(service, authenticateBuilderRequest)
+	handler, err := newBuilderHTTPHandler(service, authenticateBuilderRequest, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +378,7 @@ func TestBuilderPersistenceAuthenticationAndPermissionFailures(t *testing.T) {
 
 	handler, err = newBuilderHTTPHandler(service, func(*http.Request) (builderapp.Actor, bool) {
 		return builderapp.NewActor("viewer", []string{"builder.read"}), true
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +445,7 @@ func TestBuilderMutationFlowsThroughServerIntoPlatformAudit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := newBuilderHTTPHandler(service, authenticateBuilderRequest)
+	handler, err := newBuilderHTTPHandler(service, authenticateBuilderRequest, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -595,6 +598,12 @@ func (service *captureBuilderService) ListVersions(context.Context, builderapp.A
 func (service *captureBuilderService) GetVersion(context.Context, builderapp.Actor, string, string) (builderapp.StoredVersion, error) {
 	return builderapp.StoredVersion{}, errors.New("unexpected GetVersion")
 }
+func (service *captureBuilderService) GetPublication(context.Context, builderapp.Actor, string) (*builderapp.Publication, error) {
+	return nil, errors.New("unexpected GetPublication")
+}
+func (service *captureBuilderService) PublishVersion(context.Context, builderapp.Actor, string, string, string) (builderapp.Publication, error) {
+	return builderapp.Publication{}, errors.New("unexpected PublishVersion")
+}
 func (service *captureBuilderService) RestoreVersion(context.Context, builderapp.Actor, string, string, builderapp.RestoreVersionRequest) (builderapp.DocumentResult, error) {
 	return builderapp.DocumentResult{}, errors.New("unexpected RestoreVersion")
 }
@@ -649,10 +658,10 @@ func TestPrivateDeploymentMigrationUsesVersionedRunner(t *testing.T) {
 	if response.Code != http.StatusOK || !called {
 		t.Fatalf("expected runner success, code=%d called=%v body=%s", response.Code, called, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"version":"006"`) {
-		t.Fatalf("expected 006 response, got %s", response.Body.String())
+	if !strings.Contains(response.Body.String(), `"version":"010"`) {
+		t.Fatalf("expected 010 response, got %s", response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/006_theme_studio.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":2`) {
+	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/010_login_appearance.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":1`) {
 		t.Fatalf("expected latest migration response metadata, got %s", response.Body.String())
 	}
 	wantSeedCount := fmt.Sprintf(`"seedStatements":%d`, len(storage.PrivateAssetSeedPlan().Statements))
@@ -673,7 +682,7 @@ func TestServerUsesLatestBuilderMigrationForApplyAndStartupVerify(t *testing.T) 
 	if err := verifyBuilderMigrations(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if upTarget != "006" || verifyTarget != "006" || builderMigrationTarget != "006" {
+	if upTarget != "010" || verifyTarget != "010" || builderMigrationTarget != "010" {
 		t.Fatalf("migration targets apply=%q verify=%q server=%q", upTarget, verifyTarget, builderMigrationTarget)
 	}
 }
@@ -888,7 +897,7 @@ func TestProjectPreviewCreatesSessionAndLog(t *testing.T) {
 	restorePreview := resetPreviewWorkerForTest(t.TempDir(), runtime)
 	t.Cleanup(restorePreview)
 
-	generateRequest := httptest.NewRequest(http.MethodPost, "/api/projects/generate", strings.NewReader(`{"name":"preview-app","template":"official-site","frontend":"vue","backend":"go"}`))
+	generateRequest := httptest.NewRequest(http.MethodPost, "/api/projects/generate", strings.NewReader(`{"name":"preview-app","template":"tool-site","frontend":"vue","backend":"go"}`))
 	generateResponse := httptest.NewRecorder()
 	handleGenerate(generateResponse, generateRequest)
 	if generateResponse.Code != http.StatusOK {
@@ -946,7 +955,7 @@ func TestProjectDeploymentCreatesRunAndLog(t *testing.T) {
 	restoreDeployment := resetDeploymentWorkerForTest(t.TempDir(), runtime)
 	t.Cleanup(restoreDeployment)
 
-	generateRequest := httptest.NewRequest(http.MethodPost, "/api/projects/generate", strings.NewReader(`{"name":"deploy-api","template":"official-site","frontend":"vue","backend":"go"}`))
+	generateRequest := httptest.NewRequest(http.MethodPost, "/api/projects/generate", strings.NewReader(`{"name":"deploy-api","template":"tool-site","frontend":"vue","backend":"go"}`))
 	generateResponse := httptest.NewRecorder()
 	handleGenerate(generateResponse, generateRequest)
 	if generateResponse.Code != http.StatusOK {
@@ -1027,7 +1036,7 @@ func (runtime *serverRecordingRuntime) Stop(_ context.Context, _ worker.RuntimeP
 
 func TestPersistentAuthDisablesLegacyBearerRoutesAndReservesExchange(t *testing.T) {
 	persistent := &serverTestAuthHandler{actor: authn.NewApplicationActor("user-1", "session-1", authn.RoleSnapshot{ID: "role", Name: "creator"}, nil)}
-	handler := newServerHTTPHandler(testLogger(), disabledBuilderHandler(), nil, persistent)
+	handler := newServerHTTPHandler(testLogger(), builderRuntime{handler: disabledBuilderHandler(), authHandler: persistent})
 	login := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"email":"owner@example.com","password":"secret"}`))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, login)
@@ -1099,7 +1108,7 @@ func TestServerGovernanceRoutesUseTheSameCookieContextActor(t *testing.T) {
 	restore := setPlatformServiceForTest(service)
 	t.Cleanup(restore)
 	authHandler := &serverTestAuthHandler{actor: authn.NewApplicationActor("admin-user", "session-admin", authn.RoleSnapshot{ID: "admin", Name: "admin"}, permissionSnapshots("users.manage", "roles.manage", "audit.read"))}
-	handler := newServerHTTPHandler(testLogger(), disabledBuilderHandler(), nil, authHandler)
+	handler := newServerHTTPHandler(testLogger(), builderRuntime{handler: disabledBuilderHandler(), authHandler: authHandler})
 	for _, path := range []string{"/api/users", "/api/roles", "/api/audit-events"} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
 		request.AddCookie(&http.Cookie{Name: authSessionCookieName, Value: "cookie-secret"})
@@ -1119,7 +1128,7 @@ func TestServerGovernanceRoutesUseTheSameCookieContextActor(t *testing.T) {
 	}
 
 	limited := &serverTestAuthHandler{actor: authn.NewApplicationActor("limited-user", "session-limited", authn.RoleSnapshot{ID: "creator", Name: "creator"}, nil)}
-	handler = newServerHTTPHandler(testLogger(), disabledBuilderHandler(), nil, limited)
+	handler = newServerHTTPHandler(testLogger(), builderRuntime{handler: disabledBuilderHandler(), authHandler: limited})
 	request = httptest.NewRequest(http.MethodGet, "/api/users", nil)
 	request.AddCookie(&http.Cookie{Name: authSessionCookieName, Value: "cookie-secret"})
 	response = httptest.NewRecorder()
@@ -1333,4 +1342,68 @@ func TestScanTemplateContentModeStillWorks(t *testing.T) {
 	if report.Coverage != 40 || len(report.MissingVariables) != 3 {
 		t.Fatalf("expected catalog-based coverage for content mode, got %+v", report)
 	}
+}
+
+func TestOfficialCaseDownloadMatchesConfiguredSite(t *testing.T) {
+	req := generator.ProjectRequest{Name: "studio-case", Template: "official-site", ThemeIDs: []string{"sage", "rose"}, Variables: map[string]string{
+		"brand.name": "YK & Studio", "case.title": "A < B", "brand.primaryCta": "Read the case", "brand.primaryHref": "/cases", "brand.contactEmail": "studio@example.test",
+	}}
+	bp, err := generator.Generate(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := zipBlueprint(bp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := zip.NewReader(bytes.NewReader(payload), int64(len(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		t.Helper()
+		f, err := reader.Open(bp.ID + "/frontend/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		data, err := io.ReadAll(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if html := read("cases/index.html"); !strings.Contains(html, "A &lt; B · YK &amp; Studio") {
+		t.Fatal("Missing static case metadata")
+	}
+	var settings struct {
+		Values map[string]string
+		Themes []struct{ ID string }
+	}
+	raw := strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(read("public/site-settings.js"), "window.siteSettings = ")), ";")
+	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range req.Variables {
+		if settings.Values[key] != value {
+			t.Errorf("Settings mismatch for %s", key)
+		}
+	}
+	css := read("src/theme/generated-tokens.css")
+	if len(settings.Themes) != 2 {
+		t.Fatalf("Got %d themes", len(settings.Themes))
+	}
+	for i, theme := range settings.Themes {
+		selector := ".theme-" + theme.ID
+		if i == 0 {
+			selector = ":root"
+		}
+		if theme.ID != req.ThemeIDs[i] || !strings.Contains(css, selector+" {") {
+			t.Errorf("Missing selected theme %s", theme.ID)
+		}
+	}
+}
+
+func (*captureBuilderService) ListSiteProjects(context.Context, builderapp.Actor, builderapp.PageRequest) (builderapp.SiteProjectPage, error) {
+	return builderapp.SiteProjectPage{}, builderapp.ErrInvalidArgument
 }

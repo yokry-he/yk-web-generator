@@ -79,7 +79,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - `PLATFORM_ADMIN_NAME`：平台初始管理员显示名称。
 - `PLATFORM_ADMIN_PASSWORD`：平台初始管理员密码。生产或演示环境必须显式设置。
 - `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`：MySQL 连接配置。
-- `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有最新 005 已应用且 `verify --to 005` 成功后才可设为 `true`。
+- `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有最新 010 已应用且 `verify --to 010` 成功后才可设为 `true`。
 - `AUTH_ALLOW_INSECURE_LOOPBACK`：默认不启用，认证 Cookie 始终设置 `Secure`；仅本机 HTTP 开发且请求主机明确为 `localhost` 或 loopback IP 时可设为 `true`。生产环境禁止启用。
 - `AUTH_PUBLIC_ORIGIN`：反向代理或独立前端开发服务部署时显式配置浏览器可见的唯一绝对 `http/https` origin（不得含路径、查询、用户信息）。该值同时用于严格 CSRF 与 credentialed CORS；响应不会使用 `*`。直连同源部署可留空并使用实际 TLS 与 Host。
 - `AUTH_TRUSTED_PROXY_CIDRS`：以逗号分隔、允许提供 `X-Forwarded-For` 的反向代理网段（例如 `10.20.0.0/16,2001:db8:1234::/48`）。仅当直连对端位于受信网段时才解析转发链，并从右向左选择首个不受信地址；直连部署留空，生产环境不得配置全网段。
@@ -107,9 +107,19 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - 项目管理：`GET /api/projects`、`GET /api/projects/{id}/blueprint`、`GET /api/projects/{id}/artifacts`
 - 预览和部署：`POST /api/projects/{id}/preview`、`POST /api/projects/{id}/deployments`、`GET /api/jobs/{id}/logs`
 - Builder persistence：`POST /api/builder/documents`、`GET /api/builder/documents/{id}`、`POST /api/builder/documents/{id}/commands`、`GET|POST /api/builder/documents/{id}/versions`、`GET /api/builder/documents/{id}/versions/{versionId}`、`POST /api/builder/documents/{id}/versions/{versionId}/restore`、`POST /api/builder/documents/{id}/templates`、`GET /api/builder/templates`、`POST /api/builder/templates/{id}/clone`
+- 个人站发布通过 `GET|PUT /api/builder/documents/{id}/publication` 查看或切换线上版本。访客通过 `/s/{documentId}` 访问，未发布的文档返回 404。
+- 管理动作使用 `/api/builder/documents/{id}/business/actions`。GET 返回当前文档动作目录，管理员 POST 登记固定表及五列映射。已获授权的文档作者可用 `GET actions/{actionID}/preview` 在发布前只读预览真实商品行。
+- 管理页成员由管理员通过同一 `business` 前缀下的 `GET members?search=...` 查找启用的持久化平台账号，使用 `PUT members/{userID}` 设置 `access` 为 `read`、`edit` 或 `none`。
+- 线上商品通过 `GET /api/manage/{documentID}/products` 读取动作名称、修订 ID、发布组件顺序、三个断点的列数、有效编辑权限及商品。有下一页时返回 `nextCursor`，作为下一次 GET 的 `after` 参数。编辑成员提交 `POST /api/manage/{documentID}/products/{rowID}`，请求携带 `actionId`、`expectedRevision`、`priceCents` 和 `listed`。保存成功返回新行，遇到 409 或状态不确定应重新读取。业务权限按文档授予，工作台管理员具有管理权限。
 - Theme Studio：`GET|POST /api/themes`、`GET|PATCH|DELETE /api/themes/{id}`、`GET /api/themes/{id}/export`、`GET /api/themes/{id}/versions`
 
+## 认证状态清理生命周期
+
+服务启动后立即清理一轮认证状态，之后每 10 分钟运行；限流状态删除 `expires_at <= now` 的记录，挑战只删除 `expires_at <= now-7d` 的记录。每类最多 4 批、每批 500 行，按清理索引稳定排序并使用有界删除。服务停止时先取消根 context、等待清理 worker 退出，再关闭数据库连接；清理错误仅记录脱敏结构化错误码。
+
 ## 数据库迁移说明
+
+认证表结构由 `backend/internal/generator/auth_schema.go` 定义，第 005 版迁移将其写入数据库。
 
 MySQL 建表脚本位于：
 
@@ -125,29 +135,49 @@ deployments/mysql/005_authentication_and_login_branding.up.sql
 deployments/mysql/005_authentication_and_login_branding.down.sql
 deployments/mysql/006_theme_studio.up.sql
 deployments/mysql/006_theme_studio.down.sql
+deployments/mysql/007_builder_publications.up.sql
+deployments/mysql/007_builder_publications.down.sql
+deployments/mysql/008_builder_business_data.up.sql
+deployments/mysql/008_builder_business_data.down.sql
+deployments/mysql/009_builder_business_management.up.sql
+deployments/mysql/009_builder_business_management.down.sql
+deployments/mysql/010_login_appearance.up.sql
+deployments/mysql/010_login_appearance.down.sql
 ```
 
-后端执行的 schema 由 `internal/generator/asset_schema.go`、`builder_schema.go`、`builder_creation_receipt_schema.go`、`builder_package_version_schema.go`、`auth_schema.go` 和 `theme_schema.go` 的静态契约生成；测试锁定生成 SQL 与 `deployments/mysql` 审计副本逐字一致，禁止只修改其中一份。
+后端执行的 schema 由 `internal/generator/asset_schema.go`、`builder_schema.go`、`builder_creation_receipt_schema.go`、`builder_package_version_schema.go`、`auth_schema.go`、`theme_schema.go`、`builder_publication_schema.go`、`business_data_schema.go`、`business_management_schema.go` 和 `login_appearance_schema.go` 的静态契约生成；测试锁定生成 SQL 与 `deployments/mysql` 审计副本逐字一致，禁止只修改其中一份。
 
 Builder API 启用前的标准命令是：
 
 ```bash
-go run ./backend/cmd/migrate up --to 006
-go run ./backend/cmd/migrate verify --to 006
+go run ./backend/cmd/migrate up --to 010
+go run ./backend/cmd/migrate verify --to 010
 go run ./backend/cmd/migrate status
 ```
 
-`verify` 不执行 DDL，也不创建 ledger；它只检查截至 006 的版本已记账、checksum 未漂移且 live schema 符合契约。006 新增 `themes`、`theme_versions` 两张 Theme Studio 表；005 新增 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表，并在账号、会话和媒体表增加 23 个认证列。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空数据库中运行：
+`verify` 不执行 DDL，也不创建 ledger；它只检查截至 010 的版本已记账、checksum 未漂移且各表的最终结构符合契约。009 新增管理动作与按文档授权的成员表，操作账户与回滚见运维手册第 2.5 节。008 新增项目业务连接与命名查询两张表，迁移和凭据配置见运维手册第 2.4 节。007 新增 `yk_builder_publications`，保存固定访客地址 `/s/{documentId}` 当前公开的不可变版本。已有草稿和已保存版本均需显式发布。006 新增 `themes`、`theme_versions` 两张 Theme Studio 表；005 新增 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表，并在账号、会话和媒体表增加 23 个认证列。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空数据库中运行：
 
 ```bash
 CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 ./scripts/verify-builder-migration.sh
 ```
 
-脚本会拒绝任何非 `phase2_verify_` Builder/媒体业务行及非空认证元数据，并在 down 后异常退出时恢复完整 latest 链到 005。`--recover-002` 仅是 `--recover-latest` 的兼容别名。生产回滚应用代码时应保留 002/003/004/005 数据结构，只回滚应用，不要运行破坏性的 migration down。
+该 005 专项脚本会拒绝 006/007/008/009/010 结构、任何非 `phase2_verify_` Builder/媒体业务行及非空认证元数据，并在 down 后异常退出时恢复本演练的 005 结构。`--recover-002` 仅是 `--recover-latest` 的兼容别名。使用认识 007 的兼容构建可保留发布数据。回退到原版 006 的备份、降级命令和固定地址恢复步骤见运维手册第 2.2 节。
+
+### 010 登录页主题发布
+
+匿名访问 `GET /api/auth/login-appearance` 可读取当前登录页的有序主题列表、默认主题和版本。首次发布前返回主题目录 internal/authn/login-themes.json 里的全部主题和默认 ID，版本为 0。接口仅返回随前端分发的资源 ID，响应使用 `Cache-Control: no-store`。
+
+本地开发启动器设置 `YK_DEV_LOGIN_CATALOG` 后，API 逐请求读取 Vite 在图片校验后原子写入的本地快照。新增 ID 可立即参与发布校验。正式服务省略此变量并使用内嵌目录。
+
+具有 `settings.manage` 权限的账号使用 Cookie 会话、同源请求和 `X-CSRF-Token` 调用 `PUT /api/settings/login-appearance`。例如，可提交 `{"enabledIds":["login-paper","login-ink"],"defaultId":"login-ink","revision":0}` 完成首次发布。成功响应为同一快照，版本为 1。缺少版本、未知或重复 ID、启用列表为空、默认主题未启用均返回 400。两个管理员以同一版本提交时，后提交者收到 409，需重新读取并核对更改后提交。
+
+迁移 010 创建 `yk_login_appearance`，与已有品牌配置及媒体引用独立。全部列均非空且没有数据库默认值。唯一主键 `id TINYINT UNSIGNED` 固定为 1，用于读取及首次竞争插入。`enabled_ids_json JSON` 保存有序字符串数组，`default_id VARCHAR(64)` 必须引用数组成员，两者由服务端针对内置目录验证。`revision INT UNSIGNED` 从 1 起递增，修改时与主键一起用于条件更新。表不引用其他业务表，无关联删除和额外索引。升级只创建空表，旧部署无需回填，升级后的首发由数据库主键防止重复提交。
+
+升级使用上面的 `up --to 010` 和 `verify --to 010`。必须降级到原版 009 时先停止工作台写入，备份工作台数据库并记录 `GET /api/auth/login-appearance` 的返回值。运行 `CONFIRM_DESTRUCTIVE_MIGRATION=010 go run ./backend/cmd/migrate down --to 009` 后执行 `go run ./backend/cmd/migrate verify --to 009`，再启动 009 服务。降级会删除登录主题发布记录。再次升级后，可通过管理员接口以版本 0 重新发布已备份的主题列表与默认值；恢复原修订号需恢复包含该行的数据库备份。
 
 ### 官方 personal-site 模板同步
 
-官方模板不会在 API 启动或 migration 中隐式写入。确认 005 已应用并通过 verify 后，由运维人员
+官方模板不会在 API 启动或 migration 中隐式写入。确认 010 已应用并通过 verify 后，由运维人员
 显式运行同步 CLI；它复用上面的 `MYSQL_*` 环境变量，并且不会输出 DSN、密码或模板快照：
 
 ```bash
@@ -164,7 +194,7 @@ go run ./backend/cmd/template-sync apply --package personal-site
 CLI 会先完整校验内嵌 manifest、六个模板、八个资产字节、SHA-256、JSON/SVG 安全边界和 Builder
 registry，之后才连接数据库。资产以固定 owner `system_personal_site` 登记到现有
 `yk_media_assets` 表；ID、owner、hash、storage provider/object key、尺寸和 metadata 均不可变，
-同步器没有 update/delete 端口。当前服务启动前必须通过 005 验收；002/003 已包含同步所需的
+同步器没有 update/delete 端口。当前服务启动前必须通过 010 验收；002/003 已包含同步所需的
 媒体、模板及创建回执结构，004 额外固定 document/template/version 的模板包版本。同步器自身不再
 创建额外 migration。
 
@@ -220,7 +250,7 @@ go test -count=1 ./backend/internal/storage -run TestAuthMySQLAdapterRoundTripOn
 ```
 
 上面的 `BUILDER_MYSQL_TEST_DSN` 命令会在同一隔离库上运行 Builder repository/service 并发测试，以及迁移测试自身的
-`004 -> 002 -> 004`、`004 -> 001 -> 004` roundtrip、ledger、9 表恢复和失败清理合同。004
+`004 -> 002 -> 004`、`004 -> 001 -> 004` roundtrip、ledger、9 表恢复和失败清理合同。007 测试从已有草稿和版本的 006 库升级，验证旧草稿默认私有、发布隔离及并发读、复合外键、主题索引漂移识别，并在降回 006 后逐条读取原版本。004
 还会从真实 003 schema 构造有效的 schema-v1 `personal-site` 文档、页面与模板快照，以及未知模板包
 的历史 document/template/version 行；验证 personal-site 回填 `1.0.0` 后可经注册迁移读取为
 schema-v2，未知包保持 `NULL` 并在 repository 读取时 fail closed；随后

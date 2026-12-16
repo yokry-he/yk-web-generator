@@ -21,7 +21,7 @@ func TestPreviewWorkerCreatesWorkspaceAndLogs(t *testing.T) {
 	})
 	blueprint, err := generator.Generate(generator.ProjectRequest{
 		Name:     "preview-app",
-		Template: "official-site",
+		Template: "tool-site",
 	})
 	if err != nil {
 		t.Fatalf("Generate returned error: %v", err)
@@ -72,7 +72,7 @@ func TestPreviewWorkerCleansExpiredSessions(t *testing.T) {
 		TTL:     time.Nanosecond,
 		Runtime: &recordingRuntime{},
 	})
-	blueprint, err := generator.Generate(generator.ProjectRequest{Name: "expired-preview"})
+	blueprint, err := generator.Generate(generator.ProjectRequest{Template: "tool-site", Name: "expired-preview"})
 	if err != nil {
 		t.Fatalf("Generate returned error: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestPreviewWorkerStopsRuntimeProcess(t *testing.T) {
 		TTL:     time.Hour,
 		Runtime: runtime,
 	})
-	blueprint, err := generator.Generate(generator.ProjectRequest{Name: "stoppable-preview"})
+	blueprint, err := generator.Generate(generator.ProjectRequest{Template: "tool-site", Name: "stoppable-preview"})
 	if err != nil {
 		t.Fatalf("Generate returned error: %v", err)
 	}

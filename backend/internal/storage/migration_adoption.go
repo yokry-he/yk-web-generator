@@ -3,11 +3,11 @@ package storage
 import "strings"
 
 // schemaAdoptionVersionAllowed 是 deliberate allowlist，不从 migration 编号或 SQL
-// 形状推断权限。002/003/005/006 已审计为纯 schema DDL；004 含 UPDATE backfill，不能只凭
+// 形状推断权限。002/003/005/006/007/008/009/010 已审计为纯 schema DDL；004 含 UPDATE backfill，不能只凭
 // information_schema 证明其数据后置条件。
 func schemaAdoptionVersionAllowed(version string) bool {
 	switch version {
-	case "002", "003", "005", "006":
+	case "002", "003", "005", "006", "007", "008", "009", "010":
 		return true
 	default:
 		return false

@@ -7,6 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 source "${SCRIPT_DIR}/lib/common.sh"
+export YK_DEV_LOGIN_CATALOG="${ROOT_DIR}/frontend/.cache/login-themes.dev.json"
 
 cd "${ROOT_DIR}"
 
@@ -44,6 +45,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "启动 API (端口 ${PORT})..."
+node "${ROOT_DIR}/scripts/build-sites.mjs"
 go run ./backend/cmd/server &
 API_PID=$!
 

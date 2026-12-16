@@ -3,10 +3,13 @@ package storage
 import (
 	"encoding/json"
 	"errors"
+	"slices"
+	"sort"
 	"testing"
 	"time"
 
 	"yk-web-generator/backend/internal/builderapp"
+	"yk-web-generator/backend/internal/personalsite"
 )
 
 func packageAssetRecordFixture() builderapp.PackageAssetRecord {
@@ -44,5 +47,47 @@ func TestPackageAssetPersistenceValidationRejectsMutableIdentityStorageAndHash(t
 				t.Fatalf("err=%v", err)
 			}
 		})
+	}
+}
+
+func TestDerivedAssetReferencesUseSynchronizedPersonalSiteMedia(t *testing.T) {
+	catalog, err := personalsite.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, template := range catalog.Templates {
+		t.Run(template.Slug, func(t *testing.T) {
+			doc := template.Document
+			original := append([]string(nil), doc.AssetIDs...)
+			refs, err := derivedAssetReferences(builderapp.StoredDocument{Document: doc})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := make([]string, 0, len(original))
+			for _, id := range original {
+				want = append(want, builderapp.PackageAssetID(id))
+			}
+			sort.Strings(want)
+			got := make([]string, 0, len(refs))
+			for _, ref := range refs {
+				got = append(got, ref.AssetID)
+			}
+			if !slices.Equal(got, want) || !slices.Equal(doc.AssetIDs, original) {
+				t.Fatalf("references = %v, want %v; document = %v", got, want, doc.AssetIDs)
+			}
+		})
+	}
+	doc := catalog.Templates[0].Document
+	local := doc.AssetIDs[0]
+	mediaID := builderapp.PackageAssetID(local)
+	doc.AssetIDs = []string{local, mediaID, "uploaded-image"}
+	refs, err := derivedAssetReferences(builderapp.StoredDocument{Document: doc})
+	if err != nil || len(refs) != 2 || refs[0].AssetID != mediaID || refs[1].AssetID != "uploaded-image" {
+		t.Fatalf("mixed references = %v, err = %v", refs, err)
+	}
+	doc.TemplatePackageID = "another-package"
+	refs, err = derivedAssetReferences(builderapp.StoredDocument{Document: doc})
+	if err != nil || len(refs) != 3 {
+		t.Fatalf("other package references = %v, err = %v", refs, err)
 	}
 }

@@ -392,13 +392,20 @@ func validVersionChecksum(checksum string) bool {
 	return err == nil && len(decoded) == sha256.Size
 }
 
-func decodeAndVerifyStoredVersion(version StoredVersion, documentID string) (builder.RawDocumentMetadata, error) {
+func verifyStoredVersionIntegrity(version StoredVersion, documentID string) error {
 	if err := validateVersionSummary(version.VersionSummary, documentID); err != nil || len(version.DocumentJSON) == 0 {
-		return builder.RawDocumentMetadata{}, fmt.Errorf("builder version metadata is invalid: %w", ErrValidation)
+		return fmt.Errorf("builder version metadata is invalid: %w", ErrValidation)
 	}
 	digest := sha256.Sum256(version.DocumentJSON)
 	if version.ContentSHA256 != hex.EncodeToString(digest[:]) {
-		return builder.RawDocumentMetadata{}, fmt.Errorf("builder version checksum mismatch: %w", ErrValidation)
+		return fmt.Errorf("builder version checksum mismatch: %w", ErrValidation)
+	}
+	return nil
+}
+
+func decodeAndVerifyStoredVersion(version StoredVersion, documentID string) (builder.RawDocumentMetadata, error) {
+	if err := verifyStoredVersionIntegrity(version, documentID); err != nil {
+		return builder.RawDocumentMetadata{}, err
 	}
 	metadata, canonical, err := builder.InspectRawDocumentJSON(version.DocumentJSON)
 	if err != nil {

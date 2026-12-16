@@ -36,6 +36,9 @@ type Store interface {
 	CreateVersion(context.Context, StoredVersion) error
 	ListVersions(context.Context, string, PageRequest) ([]VersionSummary, error)
 	GetVersion(context.Context, string, string) (StoredVersion, error)
+	GetPublication(context.Context, string) (Publication, error)
+	// SetPublication 仅在已锁定所属文档的事务内更新公开版本，不改变草稿或历史快照。
+	SetPublication(context.Context, string, VersionSummary) error
 	GetLatestVersionSummary(context.Context, string) (VersionSummary, error)
 	GetVersionByChecksum(context.Context, string, string) (StoredVersion, error)
 	CreateTemplateVersion(context.Context, StoredTemplate, StoredTemplateVersion) error
@@ -52,11 +55,13 @@ type Store interface {
 // neither LockMode nor any mutation/lease method, so callers cannot request a
 // write lock or persist data through a read-only dependency by mistake.
 type ReadStore interface {
+	ListSiteProjects(context.Context, string, PageRequest) ([]SiteProject, error)
 	GetProject(context.Context, string) (StoredProject, error)
 	GetDocumentProject(context.Context, string) (DocumentProjectAccess, error)
 	GetDocument(context.Context, string) (StoredDocument, error)
 	ListVersions(context.Context, string, PageRequest) ([]VersionSummary, error)
 	GetVersion(context.Context, string, string) (StoredVersion, error)
+	GetPublication(context.Context, string) (Publication, error)
 	ListTemplates(context.Context, TemplateFilter) ([]TemplateSummary, error)
 	GetTemplateVersion(context.Context, string, *uint64) (StoredTemplateVersion, error)
 }

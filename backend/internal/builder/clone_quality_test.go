@@ -313,7 +313,7 @@ func TestCloneCommandFieldInventoryGuardsMutableFieldDrift(t *testing.T) {
 		got[index] = typeOfCommand.Field(index).Name
 	}
 	want := []string{
-		"Type", "Page", "PageID", "PagePatch", "Visibility", "Effects", "ParentID", "Slot", "Index", "Node", "NodeID", "NewIDs", "NodeIDs", "Wrapper",
+		"Type", "DefinitionID", "Definition", "SourceNodeID", "Page", "PageID", "PagePatch", "Visibility", "Effects", "ParentID", "Slot", "Index", "Node", "NodeID", "NewIDs", "NodeIDs", "Wrapper",
 		"Patch", "RemoveKeys", "Property", "Breakpoint", "Value", "Clear", "Binding", "ThemeID", "Document",
 		"Props", "Existed", "WrapperID", "WrapperIndex", "StartIndex", "WrapperComponentType",
 		"WrapperComponentVersion", "containerWasNil",

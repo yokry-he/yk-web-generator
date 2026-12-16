@@ -22,24 +22,26 @@ const testApplicationActorMarker = "X-Test-Application-Actor-Context"
 const testTemplatePackageVersion = "1.0.0"
 
 type fakeService struct {
-	calls          []string
-	errByCall      map[string]error
-	document       builderapp.DocumentResult
-	command        builderapp.CommandBatchResult
-	version        builderapp.StoredVersion
-	versions       builderapp.VersionPage
-	template       builderapp.StoredTemplateVersion
-	templates      builderapp.TemplatePage
-	clone          builderapp.CloneTemplateResult
-	lastActor      builderapp.Actor
-	lastCommand    builderapp.CommandBatch
-	lastPage       builderapp.PageRequest
-	lastFilter     builderapp.TemplateFilter
-	lastCreate     builderapp.CreateDocumentRequest
-	lastSave       builderapp.SavePersonalTemplateRequest
-	lastClone      builderapp.CloneTemplateRequest
-	lastVersionReq builderapp.CreateVersionRequest
-	lastRestore    builderapp.RestoreVersionRequest
+	publication      *builderapp.Publication
+	publicationInput []string
+	calls            []string
+	errByCall        map[string]error
+	document         builderapp.DocumentResult
+	command          builderapp.CommandBatchResult
+	version          builderapp.StoredVersion
+	versions         builderapp.VersionPage
+	template         builderapp.StoredTemplateVersion
+	templates        builderapp.TemplatePage
+	clone            builderapp.CloneTemplateResult
+	lastActor        builderapp.Actor
+	lastCommand      builderapp.CommandBatch
+	lastPage         builderapp.PageRequest
+	lastFilter       builderapp.TemplateFilter
+	lastCreate       builderapp.CreateDocumentRequest
+	lastSave         builderapp.SavePersonalTemplateRequest
+	lastClone        builderapp.CloneTemplateRequest
+	lastVersionReq   builderapp.CreateVersionRequest
+	lastRestore      builderapp.RestoreVersionRequest
 }
 
 func newFakeService() *fakeService {
@@ -94,6 +96,14 @@ func (service *fakeService) ListVersions(_ context.Context, actor builderapp.Act
 }
 func (service *fakeService) GetVersion(_ context.Context, actor builderapp.Actor, _, _ string) (builderapp.StoredVersion, error) {
 	return service.version, service.record("getVersion", actor)
+}
+func (service *fakeService) GetPublication(_ context.Context, actor builderapp.Actor, documentID string) (*builderapp.Publication, error) {
+	service.publicationInput = []string{documentID}
+	return service.publication, service.record("getPublication", actor)
+}
+func (service *fakeService) PublishVersion(_ context.Context, actor builderapp.Actor, documentID, versionID, expectedVersionID string) (builderapp.Publication, error) {
+	service.publicationInput = []string{documentID, versionID, expectedVersionID}
+	return builderapp.Publication{VersionID: versionID, VersionNumber: 2}, service.record("publishVersion", actor)
 }
 func (service *fakeService) RestoreVersion(_ context.Context, actor builderapp.Actor, _, _ string, request builderapp.RestoreVersionRequest) (builderapp.DocumentResult, error) {
 	service.lastRestore = request
@@ -686,3 +696,7 @@ func assertError(t *testing.T, response *httptest.ResponseRecorder, status int, 
 }
 
 var _ Service = (*fakeService)(nil)
+
+func (*fakeService) ListSiteProjects(context.Context, builderapp.Actor, builderapp.PageRequest) (builderapp.SiteProjectPage, error) {
+	return builderapp.SiteProjectPage{}, builderapp.ErrInvalidArgument
+}

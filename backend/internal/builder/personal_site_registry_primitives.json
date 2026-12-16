@@ -1,0 +1,317 @@
+[
+  {
+    "type": "layout.card",
+    "version": 1,
+    "nodeKind": "container",
+    "allowedParents": [
+      "layout.section",
+      "layout.container",
+      "layout.stack",
+      "layout.slot",
+      "layout.grid"
+    ],
+    "slots": {
+      "default": {
+        "accepts": [
+          "content.image",
+          "content.heading",
+          "content.text",
+          "content.button",
+          "project.instance"
+        ],
+        "min": 0
+      }
+    },
+    "defaultProps": {
+      "tone": "surface",
+      "spacing": "regular"
+    },
+    "propertySchemas": {
+      "tone": {
+        "kind": "enum",
+        "values": [
+          "surface",
+          "outline",
+          "accent"
+        ]
+      },
+      "spacing": {
+        "kind": "enum",
+        "values": [
+          "compact",
+          "regular",
+          "spacious"
+        ]
+      }
+    },
+    "allowedEffects": [],
+    "accessibility": {
+      "label": "卡片容器",
+      "requiresAltText": false,
+      "keyboardOperable": false
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "content.image",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot",
+      "layout.grid",
+      "layout.card"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "src": "/personal-site/v1/assets/project-atlas.svg",
+      "alt": "蓝色画布上的地图界面设计",
+      "aspectRatio": "4:3",
+      "fit": "cover"
+    },
+    "propertySchemas": {
+      "src": {
+        "kind": "asset",
+        "kinds": [
+          "image"
+        ]
+      },
+      "alt": {
+        "kind": "text",
+        "required": true,
+        "maxLength": 180
+      },
+      "aspectRatio": {
+        "kind": "enum",
+        "values": [
+          "natural",
+          "16:9",
+          "4:3",
+          "1:1",
+          "3:4"
+        ]
+      },
+      "fit": {
+        "kind": "enum",
+        "values": [
+          "cover",
+          "contain"
+        ]
+      }
+    },
+    "allowedEffects": [],
+    "accessibility": {
+      "label": "图片",
+      "requiresAltText": true,
+      "keyboardOperable": false
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "content.heading",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot",
+      "layout.grid",
+      "layout.card"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "text": "设计手记",
+      "level": "h2"
+    },
+    "propertySchemas": {
+      "text": {
+        "kind": "text",
+        "required": true,
+        "maxLength": 140
+      },
+      "level": {
+        "kind": "enum",
+        "values": [
+          "h1",
+          "h2",
+          "h3",
+          "h4"
+        ]
+      }
+    },
+    "allowedEffects": [],
+    "accessibility": {
+      "label": "标题",
+      "requiresAltText": false,
+      "keyboardOperable": false
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "content.text",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot",
+      "layout.grid",
+      "layout.card"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "text": "从草图到成品，记录项目中的观察、选择与收获。"
+    },
+    "propertySchemas": {
+      "text": {
+        "kind": "text",
+        "required": true,
+        "maxLength": 2400
+      }
+    },
+    "allowedEffects": [],
+    "accessibility": {
+      "label": "正文",
+      "requiresAltText": false,
+      "keyboardOperable": false
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "content.button",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot",
+      "layout.grid",
+      "layout.card"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "label": "查看作品",
+      "href": "/projects"
+    },
+    "propertySchemas": {
+      "label": {
+        "kind": "text",
+        "required": true,
+        "maxLength": 80
+      },
+      "href": {
+        "kind": "text",
+        "required": true,
+        "maxLength": 500
+      }
+    },
+    "allowedEffects": [],
+    "accessibility": {
+      "label": "链接按钮",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "project.instance",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.section",
+      "layout.container",
+      "layout.stack",
+      "layout.slot",
+      "layout.grid",
+      "layout.card"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "definitionId": "component",
+      "values": "{}"
+    },
+    "propertySchemas": {
+      "definitionId": {
+        "kind": "text",
+        "required": true,
+        "maxLength": 128
+      },
+      "values": {
+        "kind": "text",
+        "required": true,
+        "maxLength": 262144
+      },
+      "repeat": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 16384
+      }
+    },
+    "allowedEffects": [],
+    "accessibility": {
+      "label": "项目组件",
+      "requiresAltText": false,
+      "keyboardOperable": false
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "business.table",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot",
+      "layout.grid"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "actionId": ""
+    },
+    "propertySchemas": {
+      "actionId": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 128
+      }
+    },
+    "allowedEffects": [],
+    "accessibility": {
+      "label": "商品表格",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  },
+  {
+    "type": "business.edit-form",
+    "version": 1,
+    "nodeKind": "component",
+    "allowedParents": [
+      "layout.container",
+      "layout.stack",
+      "layout.slot",
+      "layout.grid"
+    ],
+    "slots": {},
+    "defaultProps": {
+      "actionId": ""
+    },
+    "propertySchemas": {
+      "actionId": {
+        "kind": "text",
+        "required": false,
+        "maxLength": 128
+      }
+    },
+    "allowedEffects": [],
+    "accessibility": {
+      "label": "商品编辑表单",
+      "requiresAltText": false,
+      "keyboardOperable": true
+    },
+    "performanceTier": 1
+  }
+]

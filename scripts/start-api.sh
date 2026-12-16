@@ -12,6 +12,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 source "${SCRIPT_DIR}/lib/common.sh"
+export YK_DEV_LOGIN_CATALOG="${ROOT_DIR}/frontend/.cache/login-themes.dev.json"
 
 cd "${ROOT_DIR}"
 require_command go
@@ -50,6 +51,8 @@ EOF
   esac
 done
 
+node "${ROOT_DIR}/scripts/build-sites.mjs"
+
 case "${MYSQL_MODE}" in
   local)
     exec "${SCRIPT_DIR}/dev-backend-local-mysql.sh"
@@ -65,5 +68,6 @@ case "${MYSQL_MODE}" in
     ;;
 esac
 
+if [[ "${BUILDER_PERSISTENCE_ENABLED:-false}" == "true" ]]; then build_visitor_runtime; fi
 echo "启动 API (端口 ${PORT})..."
 exec go run ./backend/cmd/server
