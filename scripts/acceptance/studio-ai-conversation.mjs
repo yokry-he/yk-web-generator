@@ -142,7 +142,7 @@ try {
   await page.getByText('样式令牌', { exact: true }).click()
   await click('AI 全站换肤')
   await click('方案记录 · 1')
-  await page.locator('.thread-entry').getByRole('button').click()
+  await page.locator('.thread-entry').getByRole('button', { name: /^审阅方案/ }).click()
   await page.locator('.theme-ai-row').first().waitFor()
   assert.equal(await page.locator('.theme-ai-row [aria-checked=true]').count(), 0)
   assert.deepEqual(errors, [])

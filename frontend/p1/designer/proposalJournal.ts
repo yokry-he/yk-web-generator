@@ -64,6 +64,17 @@ export function compareVersions(a: ProposalVersion, b: ProposalVersion) {
   })
 }
 
+// 同一份提案可从不同分支重复命中；只沿原始父链回溯，不把兄弟方案混入上下文。
+export function conversation(versions: ProposalVersion[], tip?: ProposalVersion) {
+  const turns: ProposalVersion[] = []
+  for (let current = tip; current && versions.includes(current) && !turns.includes(current);) {
+    turns.unshift(current)
+    const parent = current.parent
+    current = versions.find((v) => v.id === parent && v.scope === tip?.scope)
+  }
+  return turns
+}
+
 // 只在明确选择续改后发送上一版已校验的完整方案，不附加历史指令、真实图层 ID 或 UI 标签。
 export function revisionRequest(request: string, base: ReviewedProposal) {
   const text = [

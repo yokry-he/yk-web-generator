@@ -3,6 +3,7 @@ import type { DesignNode } from './model'
 
 export type DesignFinding =
   | { kind: 'contrast'; ink: string; paper: string; minimum: 3 | 4.5 }
+  | { kind: 'small-text'; fontSize: number }
   | { kind: 'hierarchy'; heading: number; body: number }
   | { kind: 'consistency'; radius: number; common: number }
 
@@ -98,6 +99,9 @@ export function designGroup(parent: HTMLElement, report: Report) {
     const weight = text.fontWeight === 'bold' ? 700 : Number(text.fontWeight) || 400
     const ink = solid(text.color)
     if (!(size > 0)) return
+    // 按排版像素提示，不把画布缩放当作小字号，也不把经验值当作合规结论。
+    if (node.kind === 'text' && size < 12)
+      report(target, { kind: 'small-text', fontSize: size }, `正文 ${size} px，建议至少 12 px`)
     if (paper && ink) {
       checked++
       const minimum = size >= 24 || (size >= 14 * 96 / 72 && weight >= 700) ? 3 : 4.5

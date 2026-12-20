@@ -5,7 +5,7 @@ import { IconHistory, IconSwap, IconSend, IconUndo } from '@arco-design/web-vue/
 import type { CreationTask } from './creationPlan'
 import CreationSource from './CreationSource.vue'
 import {
-  compareVersions, createJournal, journalKey, journalScopeKey, revisionRequest,
+  compareVersions, conversation, createJournal, journalKey, journalScopeKey, revisionRequest,
   type ProposalVersion, type ReviewedProposal,
 } from './proposalJournal'
 
@@ -65,6 +65,8 @@ function explore(seed?: ProposalVersion) {
     variantError.value = (e as Error).message
   }
 }
+const timeline = ref(false)
+const turns = computed(() => conversation(versions.value, active.value ?? base.value ?? versions.value[0]))
 const left = ref(0)
 const right = ref(0)
 const mount = ref(0)
@@ -100,6 +102,7 @@ function onResult(raw: string) {
   expanded.value = false
 }
 function toggle() {
+  timeline.value = false
   if (!expanded.value) {
     right.value = active.value?.id ?? versions.value[0].id
     left.value = versions.value.find((v) => v.id !== right.value)?.id ?? 0
@@ -107,11 +110,12 @@ function toggle() {
   expanded.value = !expanded.value
 }
 async function restart(parent?: ProposalVersion) {
-  if (busy.value) return
+  if (busy.value || (parent && !versions.value.includes(parent))) return
   const previous = source.value?.mode
   initialMode.value = parent ? (previous === 'rules' && !props.refine ? 'manual' : previous) : props.initialMode
   reset()
   base.value = parent
+  timeline.value = false
   expanded.value = false
   instruction.value = ''
   mount.value++
@@ -144,6 +148,10 @@ defineExpose({ cancel: () => source.value?.cancel() })
         <span>{{ base.title }} · {{ base.lines.length }} 项改动</span>
       </span>
       <NButton text type="primary" size="small" :disabled="busy" @click="restart()">独立创作</NButton>
+    </div>
+    <div v-if="base && !active && refine && source?.mode === 'rules'" class="thread-actions">
+      <NButton v-for="text in ['标题居中', '标题加粗', '正文左对齐']" :key="text" size="tiny"
+        :disabled="busy || !!instruction.trim()" @click="instruction = text">{{ text }}</NButton>
     </div>
     <CreationSource
       :key="mount"
@@ -188,6 +196,9 @@ defineExpose({ cancel: () => source.value?.cancel() })
         <NButton size="small" text :aria-expanded="expanded" @click="toggle">
           <template #icon><IconHistory /></template>方案记录 · {{ versions.length }}
         </NButton>
+        <NButton size="small" text :aria-expanded="timeline" @click="timeline = !timeline; expanded = false">
+          修改脉络
+        </NButton>
         <NButton v-if="versions.length > 1 && !expanded" size="small" text type="primary" @click="toggle">
           <template #icon><IconSwap /></template>对比方案
         </NButton>
@@ -197,6 +208,20 @@ defineExpose({ cancel: () => source.value?.cancel() })
       </div>
       <div v-if="active" class="thread-reply" role="status">
         <span v-if="active.parent">方案 {{ active.parent }} → </span>方案 {{ active.id }} · {{ active.title }} · {{ active.lines.length }} 项改动
+      </div>
+      <div v-if="timeline" class="thread-diffs thread-history" role="region" aria-label="当前方案的修改脉络" tabindex="0">
+        <span v-if="turns[0]?.parent" class="thread-note">更早的方案已移出记录</span>
+        <div v-for="turn in turns" :key="turn.id" class="thread-turn">
+          <strong>{{ turn.title }}</strong>
+          <div class="thread-controls">
+            <span>方案 {{ turn.id }} · {{ turn.lines.length }} 项改动</span>
+            <NButton text type="primary" size="small" :disabled="busy" :aria-label="'从方案 ' + turn.id + ' 续改'"
+              @click="restart(turn)">从此续改</NButton>
+          </div>
+          <span v-for="line in turn.lines.slice(0,2)" :key="line.key" class="thread-note">
+            {{ line.label.slice(0,40) }} · {{ line.after.slice(0,80) }}{{ line.after.length > 80 ? '…' : '' }}
+          </span>
+        </div>
       </div>
       <div v-if="expanded" class="thread-log">
         <div v-if="versions.length > 1" class="thread-pair">
@@ -217,6 +242,8 @@ defineExpose({ cancel: () => source.value?.cancel() })
             <strong>方案 {{ entry.id }}<template v-if="entry.parent"> · 基于方案 {{ entry.parent }}</template></strong>
             <span>{{ entry.title }}</span>
           </span>
+          <NButton text size="small" :aria-label="'基于方案 ' + entry.id + ' 新建分支'" :disabled="busy"
+            @click="restart(entry)">分支续改</NButton>
           <NButton size="small" :aria-label="'审阅方案 ' + entry.id" :disabled="busy" @click="restore(entry)">
             <template #icon><IconUndo /></template>重新审阅
           </NButton>
@@ -240,6 +267,13 @@ defineExpose({ cancel: () => source.value?.cancel() })
 }
 .proposal-thread { container-type: inline-size; }
 .thread-generate { margin-block: 10px; }
+.thread-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.thread-history { padding: 2px 6px; }
+.thread-turn {
+  display:grid; gap:5px; padding:8px 12px; color:var(--body);
+  border-inline-start:2px solid var(--line);
+}
+.thread-turn:last-child { border-color:var(--accent); background:var(--subtle); }
 .thread-note { font-size: 12px; color: var(--muted); }
 .thread-options { scroll-margin-top: 12px; display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 6px; }
 .thread-journal, .thread-context {

@@ -2,6 +2,9 @@ import { copyStyle, corners, isHexColor } from './appearance'
 import { deviceStyle, labels } from './canvasStyle'
 import { gridTrackKeys } from './model'
 import { applyCommand } from './engine'
+import {
+  containsPrivateTerm, invalidSelectionRef, selectionPrivateTerms, selectionStructure, type SelectionStructure,
+} from './selectionQuickAi'
 import type { Command, DesignDoc, DesignNode, DesignPage, Device, NodeStyle } from './model'
 
 // 依次为浅色画布、标题墨色和主按钮。色板与草拟共用，避免预览色与实际写入脱节。
@@ -87,6 +90,7 @@ interface Layer {
   maxColumns?: number
   current: Style
   allowed: readonly Field[]
+  structure: SelectionStructure
 }
 export interface StyleTargets {
   device: Device
@@ -105,12 +109,13 @@ export interface StyleRow {
 
 // 真实节点只保留在当前审阅会话中。冻结公开快照和审阅行，Vue ref 也能保留行身份。
 interface Scope {
+  doc?: DesignDoc
   page: DesignPage
   selection: string[]
   nodes: DesignNode[]
   snapshot: string
   reviewed: WeakSet<StyleRow>
-  privateTerms?: string[]
+  privateTerms?: Set<string>
 }
 const scopes = new WeakMap<StyleTargets, Scope>()
 const typography: Field[] = ['color', 'fontSize', 'weight', 'lineHeight', 'fontFamily', 'textAlign']
@@ -191,10 +196,12 @@ function toneOf(node: DesignNode, style: NodeStyle, inherited: Layer['tone']): L
   return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.5 ? 'dark' : 'light'
 }
 
-export function styleTargets(page: DesignPage, selection: readonly string[], device: Device): StyleTargets {
+export function styleTargets(page: DesignPage, selection: readonly string[], device: Device, doc?: DesignDoc): StyleTargets {
   const wanted = new Set(selection)
   const layers: Layer[] = []
   const nodes: DesignNode[] = []
+  const parents: (string | undefined)[] = []
+  const structure = selectionStructure(page, device)
   let skipped = 0
   let truncated = false
   function visit(
@@ -205,6 +212,9 @@ export function styleTargets(page: DesignPage, selection: readonly string[], dev
     inherited: Style,
     tone: Layer['tone'],
     constrained: boolean,
+    index: number,
+    parent?: DesignNode,
+    parentKey?: string,
   ) {
     const include = inside || wanted.has(node.id)
     if (!include && !node.children.length) return
@@ -224,6 +234,7 @@ export function styleTargets(page: DesignPage, selection: readonly string[], dev
       if (style[key] !== undefined) Object.assign(text, { [key]: style[key] })
       if (node.tokenRefs?.some((ref) => ref.field === key)) delete text[key]
     }
+    let key: string | undefined
     if (include) {
       const allowed = protectedTree ? [] : editable(node, style, constrained, device)
       if (!allowed.length) skipped++
@@ -245,7 +256,7 @@ export function styleTargets(page: DesignPage, selection: readonly string[], dev
           const value = effective[key]
           if (value !== undefined) Object.assign(current, { [key]: value })
         }
-        const key = 'L' + (layers.length + 1)
+        key = 'L' + (layers.length + 1)
         const localName = node.name?.trim() || node.text.trim()
         const label =
           labels[node.kind] + (localName ? ' · ' + [...localName.slice(0, 72)].slice(0, 36).join('') : '')
@@ -255,6 +266,7 @@ export function styleTargets(page: DesignPage, selection: readonly string[], dev
             label: key + ' · ' + label,
             kind: node.kind,
             depth,
+            structure: structure(node, index, parent, parentKey, constrained),
             ...(allowed.includes('columns') ? {
               maxColumns: node.children.every((n) => n.kind === node.children[0].kind)
                 ? Math.min(node.children.length, maximum('columns', device)) : 1,
@@ -265,10 +277,11 @@ export function styleTargets(page: DesignPage, selection: readonly string[], dev
           }),
         )
         nodes.push(node)
+        parents.push(parent?.id)
       }
     }
     if (node.kind === 'section') {
-      for (const child of node.children)
+      for (const [i, child] of node.children.entries())
         visit(
           child,
           include,
@@ -277,11 +290,12 @@ export function styleTargets(page: DesignPage, selection: readonly string[], dev
           text,
           backdrop,
           !!(constrained || style.freeLayout || style.heightMode === 'fixed'),
+          i, node, key,
         )
     }
   }
-  if (wanted.size && ['desktop', 'tablet', 'mobile'].includes(device))
-    for (const node of page.nodes) visit(node, false, false, 0, baseText, 'light', false)
+  if (wanted.size && (!doc || doc.pages.includes(page)) && ['desktop', 'tablet', 'mobile'].includes(device))
+    for (const [i, node] of page.nodes.entries()) visit(node, false, false, 0, baseText, 'light', false, i)
 
   const notice = truncated
     ? `本次仅处理前 ${limit} 个可改图层，另有 ${skipped} 层未纳入。`
@@ -293,9 +307,10 @@ export function styleTargets(page: DesignPage, selection: readonly string[], dev
   const snapshot = JSON.stringify([
     page.id,
     targets,
+    parents,
     nodes.map((n) => [n.id, n.text, n.style, n.tablet, n.mobile, n.tokenRefs]),
   ])
-  scopes.set(targets, { page, selection: [...wanted], nodes, snapshot, reviewed: new WeakSet() })
+  scopes.set(targets, { doc, page, selection: [...wanted], nodes, snapshot, reviewed: new WeakSet() })
   return targets
 }
 
@@ -303,51 +318,6 @@ function scopeOf(targets: StyleTargets) {
   const scope = scopes.get(targets)
   if (!scope || !targets.layers.length) throw Error('请先选择可改版的图层')
   return scope
-}
-
-// 只用本地快照检查指令，页面内容、素材和引用本身不能成为请求上下文。
-function privateTerms(page: DesignPage) {
-  const terms = new Set<string>()
-  function collect(value: unknown) {
-    if (typeof value === 'string') {
-      const term = value.normalize('NFKC').toLowerCase().trim()
-      if (term && term !== '#' && term.length <= 600) terms.add(term)
-    } else if (Array.isArray(value)) value.forEach(collect)
-    else if (record(value)) Object.values(value).forEach(collect)
-  }
-  function visit(node: DesignNode) {
-    collect([
-      node.id,
-      node.name,
-      node.text,
-      node.asset,
-      node.href,
-      node.sourceId,
-      node.customText,
-      node.toggleTarget,
-      node.textOverrides,
-      node.tokenRefs?.map((ref) => ref.tokenId),
-      node.variantId,
-      node.variants?.map((v) => [v.id, v.name]),
-      node.componentProps,
-      node.propValues,
-      node.style.backgroundImage,
-      node.mobile?.backgroundImage,
-      node.tablet?.backgroundImage,
-      node.steps?.map((step) => [step.target, step.condition?.sectionId]),
-      node.widget?.items,
-      node.widget?.dataset?.label,
-      node.widget?.dataset?.value,
-      node.form?.records?.name,
-      node.form?.fields.map((field) => [field.id, field.label]),
-      node.form?.submit,
-      node.form?.success,
-    ])
-    node.children.forEach(visit)
-  }
-  collect([page.id, page.name])
-  page.nodes.forEach(visit)
-  return [...terms]
 }
 
 const unsafeInput =
@@ -366,15 +336,12 @@ export function validStyleInstruction(targets: StyleTargets, instruction: string
   )
     return false
   const input = instruction.normalize('NFKC').toLowerCase()
+  if (invalidSelectionRef(input, targets.layers)) return false
   const compact = input.replace(/\r?\n|\p{Z}/gu, '')
   if (unsafeInput.test(compact) || privateInput.test(compact)) return false
   if (/\d{7}/.test(compact.replace(/#[a-f\d]{6}(?![a-f\d])/g, '').replace(/[().+-]/g, ''))) return false
-  scope.privateTerms ??= privateTerms(scope.page)
-  // 短英文标识只按完整词匹配，避免页面 id 为 p 时误拦 padding、px 等单位。
-  const words = new Set(input.match(/[a-z0-9_]+/g))
-  return !scope.privateTerms.some((term) =>
-    /^[a-z0-9_]{1,3}$/.test(term) ? words.has(term) : input.includes(term),
-  )
+  scope.privateTerms ??= selectionPrivateTerms(scope.doc?.pages ?? [scope.page], scope.doc)
+  return !containsPrivateTerm(input, scope.privateTerms)
 }
 
 // 离线模式只解释有明确映射的设计偏好。
@@ -429,11 +396,12 @@ export function styleRequest(targets: StyleTargets, instruction: string): string
   if (!targets.layers.length) return ''
   scopeOf(targets)
   const { device } = targets
-  const layers = targets.layers.map(({ key, kind, depth, tone, current, allowed, maxColumns }) => ({
+  const layers = targets.layers.map(({ key, kind, depth, tone, current, allowed, maxColumns, structure }) => ({
     maxColumns,
     key,
     kind,
     depth,
+    ...structure,
     tone,
     allowed,
     current: Object.fromEntries(
@@ -446,6 +414,8 @@ export function styleRequest(targets: StyleTargets, instruction: string): string
     'background/color 为 #RRGGBB，shadow 为 none/sm/md，fontFamily 为 sans/serif，textAlign 为 left/center/right。',
     `整数范围：gap 0–${maximum('gap', device)}，padding 0–${maximum('padding', device)}，radius 0–32，fontSize 12–${maximum('fontSize', device)}，weight 400/500/600/700；lineHeight 为 1.15–2。`,
     '智能排版：按层级安排标题、正文和留白。仅在需要改变布局时使用 columns（整数 1 到该层 maxColumns）；不要把标题和正文分到不同列。只改当前设备。',
+    '范围：仅可修改所列 L 编号的 allowed 字段。parent 为直接父级，null 为页根，G 编号仅作只读参照。order 为同级序号，siblings 为同级总数。遵守布局约束，不返回结构信息。' +
+      (targets.truncated ? '范围已截断，不要补全其他层。' : ''),
     '设计偏好：' +
       (validStyleInstruction(targets, instruction)
         ? instruction
@@ -546,6 +516,8 @@ export function draftStyle(targets: StyleTargets, preset: Preset, instruction = 
 
 // 离线续改只调整能明确识别的属性，不能重新套用整套预设覆盖上一轮。
 export function refineStyle(targets: StyleTargets, json: string, instruction: string) {
+  if (typeof instruction === 'string' && invalidSelectionRef(instruction, targets.layers))
+    throw Error('图层编号不在当前选区内')
   if (!validStyleInstruction(targets, instruction)) throw Error('请检查修改要求')
   const previous = new Map(readStyle(json, targets).map((row) => [row.key, row.style]))
   const text = instruction.normalize('NFKC')
@@ -687,8 +659,8 @@ export function prepareStyle(doc: DesignDoc, page: DesignPage, targets: StyleTar
   const scope = scopeOf(targets)
   if (!rows.length || rows.length > targets.layers.length) throw Error('请选择有效的样式改动')
   const stale = '图层已变化，请重新生成样式提案'
-  if (page !== scope.page || !doc.pages.includes(page)) throw Error(stale)
-  const current = styleTargets(page, scope.selection, targets.device)
+  if ((scope.doc && doc !== scope.doc) || page !== scope.page || !doc.pages.includes(page)) throw Error(stale)
+  const current = styleTargets(page, scope.selection, targets.device, scope.doc)
   const fresh = scopes.get(current)!
   if (fresh.snapshot !== scope.snapshot || fresh.nodes.some((node, i) => node !== scope.nodes[i]))
     throw Error(stale)

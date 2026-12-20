@@ -31,6 +31,11 @@ function changeFor(node: DesignNode, issue: LayoutIssue): Change | undefined {
       return { summary: `标题字号：${issue.heading} → ${fontSize} px`, style: { fontSize } }
     return
   }
+  if (issue.kind === 'small-text') {
+    if (issue.fontSize > 0 && issue.fontSize < 12)
+      return { summary: `正文字号：${issue.fontSize} → 12 px`, style: { fontSize: 12 } }
+    return
+  }
   if (issue.kind === 'consistency') {
     const radius = issue.common
     if (Math.abs(radius - issue.radius) >= 4 && radius >= 0 && radius <= 200)
@@ -89,28 +94,48 @@ export function layoutActions(layers: ReturnType<typeof indexLayers>, issue: Lay
   if (issue.kind === 'contrast' && (bound('color') || !['heading', 'text', 'button'].includes(node.kind) ||
     (node.kind === 'button' && (style.buttonMode === 'disabled' || style.buttonMode === 'selected' ||
       style.hoverBackground || style.selectedBackground)))) return
-  if (issue.kind === 'hierarchy' && (node.kind !== 'heading' || bound('fontSize') || style.heightMode === 'fixed')) return
+  const resizeText = issue.kind === 'hierarchy' || issue.kind === 'small-text'
+  if (resizeText && (node.kind !== (issue.kind === 'hierarchy' ? 'heading' : 'text') ||
+    bound('fontSize') || style.heightMode === 'fixed')) return
   if (issue.kind === 'consistency' && (node.kind !== 'button' || bound('radius') ||
     corners.some((corner) => bound(corner) || style[corner] != null))) return
   for (let parent = layer.parent; parent; parent = parent.parent) {
     const parentStyle = deviceStyle(parent.node, issue.device)
-    if (issue.kind === 'hierarchy' && parentStyle.heightMode === 'fixed') return
+    if (resizeText && parentStyle.heightMode === 'fixed') return
     if (parentStyle.freeLayout) return { change: undefined }
   }
   return { change: changeFor(node, issue) }
 }
 
-export function previewRepair(doc: DesignDoc, page: DesignPage, issue: LayoutIssue) {
-  if (!doc.pages.includes(page)) return
+export function previewRepairs(doc: DesignDoc, page: DesignPage, issues: readonly LayoutIssue[]) {
+  if (!issues.length || !doc.pages.includes(page)) return
+  const device = issues[0].device
+  const field = device === 'desktop' ? 'style' : device
   const layers = indexLayers(page.nodes)
-  const change = layoutActions(layers, issue)?.change
-  if (!change) return
-  const node = layers.get(issue.id)!.node
-  const field = issue.device === 'desktop' ? 'style' : issue.device
-  // 引擎按端替换整个样式对象。只合并本端覆盖，不把桌面继承值固化到小屏。
-  const command: Command = {
-    type: 'patch', id: node.id, patch: { [field]: { ...node[field], ...change.style } },
+  const edits = new Map<string, NodeStyle>()
+  const rows: { issue: LayoutIssue; summary: string }[] = []
+  for (const issue of issues) {
+    if (issue.device !== device) return
+    const change = layoutActions(layers, issue)?.change
+    if (!change) return
+    // 同层可同时修复多个属性；同一字段被重复提议时整批拒绝，不能依赖勾选顺序覆盖。
+    const delta = edits.get(issue.id) ?? {}
+    if (Object.keys(change.style).some((key) => Object.hasOwn(delta, key))) return
+    edits.set(issue.id, { ...delta, ...change.style })
+    rows.push({ issue, summary: change.summary })
   }
+  // 引擎按端替换整个样式对象。每层仅生成一个补丁，保留本端覆盖且不固化继承值。
+  const commands: Command[] = []
+  for (const [id, delta] of edits) {
+    const node = layers.get(id)!.node
+    commands.push({ type: 'patch', id, patch: { [field]: { ...node[field], ...delta } } })
+  }
+  const command: Command = rows.length === 1 ? commands[0] : { type: 'batch', commands }
   const draft = applyCommand(doc, page.id, command)
-  if (draft !== doc) return { doc, page, issue, command, draft, summary: change.summary }
+  if (draft !== doc) return { doc, page, rows, ids: [...edits.keys()], command, draft }
+}
+
+export function previewRepair(doc: DesignDoc, page: DesignPage, issue: LayoutIssue) {
+  const proposal = previewRepairs(doc, page, [issue])
+  if (proposal) return { ...proposal, ...proposal.rows[0] }
 }

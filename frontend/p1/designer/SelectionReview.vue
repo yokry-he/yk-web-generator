@@ -12,9 +12,10 @@ import {
   type InputInst,
   useMessage,
 } from 'naive-ui'
-import type { Command, DesignDoc, DesignNode, DesignPage, Device } from './model'
+import type { Command, DesignDoc, DesignNode, DesignPage, Device, FlowStep } from './model'
 import { labels } from './canvasStyle'
 import ProposalThread from './ProposalThread.vue'
+import { invalidSelectionRef } from './selectionQuickAi'
 import { styleAlternatives } from './styleAlternatives'
 import { repairInstruction, type LayoutIssue } from './layoutAudit'
 import {
@@ -75,6 +76,8 @@ function setBusy(value: boolean) {
 const instruction = ref(props.repair
   ? repairInstruction(props.repair)
   : '')
+// 整组排版不接受单层编号。切换来源保留各自草稿，避免精确指令污染预设，也不自动外发本地要求。
+const layoutInstruction = ref('')
 const palette = ref<Parameters<typeof draftStyle>[1]>('clean')
 const action = ref<Parameters<typeof draftFlow>[1]>('notice')
 const steps = [
@@ -107,9 +110,16 @@ function initialIds() {
 }
 const ids = ref(initialIds())
 const range = computed(() => JSON.stringify([device.value, ids.value]))
-const styles = computed(() => styleTargets(original.page, ids.value, device.value))
-const flows = computed(() => flowTargets(original.doc, original.page, ids.value))
-const eligible = computed(() => (design ? styles.value.layers.length : flows.value.triggers.length))
+const styles = computed(() => styleTargets(original.page, ids.value, device.value, original.doc))
+const flows = computed(() => flowTargets(original.doc, original.page, ids.value, device.value))
+const contextRows = computed(() => design ? styles.value.layers : flows.value.triggers)
+const eligible = computed(() => contextRows.value.length)
+const referenceEntries = computed(() => design
+  ? styles.value.layers
+  : [...flows.value.triggers, ...flows.value.sections, ...flows.value.pages])
+const invalidRef = computed(() => invalidSelectionRef(instruction.value, referenceEntries.value))
+const invalidLayoutRef = computed(() => invalidSelectionRef(layoutInstruction.value, referenceEntries.value))
+const rangeWarning = '编号不在本次范围内，请核对匿名结构或重新插入编号。'
 const destinations = computed(() =>
   (action.value === 'navigate' ? flows.value.pages.filter((p) => !p.current) : flows.value.sections).map(
     ({ key, label }) => ({
@@ -124,7 +134,7 @@ const target = computed(() => {
   return flows.value.sections.find((s) => s.hidden)?.key ?? destinations.value[0]?.value
 })
 const offlineDisabled = computed(
-  () => !design && (action.value === 'notice' ? !notice.value.trim() : !target.value),
+  () => design ? invalidLayoutRef.value : action.value === 'notice' ? !notice.value.trim() : !target.value,
 )
 const request = computed(() =>
   design ? styleRequest(styles.value, instruction.value) : flowRequest(flows.value, instruction.value),
@@ -136,12 +146,7 @@ const canSend = computed(
       ? validStyleInstruction(styles.value, instruction.value)
       : validFlowInstruction(flows.value, instruction.value)),
 )
-const references = computed(() => {
-  const entries = design
-    ? styles.value.layers
-    : [...flows.value.triggers, ...flows.value.sections, ...flows.value.pages]
-  return entries.map(({ key, label }) => ({ value: key, label }))
-})
+const references = computed(() => referenceEntries.value.map(({ key, label }) => ({ value: key, label })))
 const prompt = ref<InputInst | null>(null)
 async function insertReference(key: string) {
   const input = prompt.value?.textareaElRef
@@ -155,7 +160,7 @@ async function insertReference(key: string) {
   input.setSelectionRange(start + key.length, start + key.length)
 }
 function alternatives(reviewed?: string) {
-  return styleAlternatives(styles.value, palette.value, instruction.value, reviewed)
+  return styleAlternatives(styles.value, palette.value, layoutInstruction.value, reviewed)
 }
 function selectPage() {
   ids.value = original.page.nodes.filter((item) =>
@@ -163,7 +168,7 @@ function selectPage() {
 }
 function offline() {
   return design
-    ? instruction.value.trim() ? alternatives()[0]?.json ?? '{"styles":[]}' : draftStyle(styles.value, palette.value)
+    ? layoutInstruction.value.trim() ? alternatives()[0]?.json ?? '{"styles":[]}' : draftStyle(styles.value, palette.value)
     : draftFlow(flows.value, action.value, target.value ?? '', notice.value)
 }
 
@@ -179,16 +184,15 @@ function clear() {
 }
 watch(range, () => {
   // 改版范围内的编号会重新分配，沿用旧指令会让相同的 L1/T1 指向不同的对象。
-  if (/[LTSP][1-9]\d*/i.test(instruction.value.normalize('NFKC'))) {
-    instruction.value = ''
-    message.info('范围已更改，请重新指定指令中的对象编号')
-  }
+  const staleDrafts = [instruction, layoutInstruction].filter((draft) => /[LTSPG]\d+/i.test(draft.value.normalize('NFKC')))
+  for (const draft of staleDrafts) draft.value = ''
+  if (staleDrafts.length) message.info('范围已更改，请重新指定指令中的对象编号')
 })
 watch([ids, device, action], () => {
   destination.value = null
   clear()
 })
-watch([palette, notice, destination, instruction], clear)
+watch([palette, notice, destination, instruction, layoutInstruction], clear)
 watch(stale, (expired) => {
   if (expired) {
     source.value?.cancel()
@@ -217,10 +221,20 @@ function review(raw: string, keepChoices = false) {
     // 原链接和原步骤只能逐项确认替换，不能由“全选新增”隐式覆盖。
     accepted.value = defaults.value.filter((key) => !skipped.has(key))
     // 交互审阅行带有本机标签；续改只回传已校验的匿名步骤，绝不序列化原生命令。
-    const json = proposal.mode === 'redesign'
-      ? JSON.stringify({ styles: proposal.rows.map(({ key, style }) => ({ key, style })) })
-      : JSON.stringify({ flows: JSON.parse(raw).flows.filter((item: { key: string }) =>
-          proposal.rows.some((row) => row.key === item.key)) })
+    let json: string
+    if (proposal.mode === 'redesign') {
+      json = JSON.stringify({ styles: proposal.rows.map(({ key, style }) => ({ key, style })) })
+    } else {
+      const items: { key: string; steps: Pick<FlowStep, 'action' | 'target'>[] }[] = JSON.parse(raw).flows
+      const changed = items.filter((item) => proposal.rows.some((row) => row.key === item.key))
+      // 手动导入或离线提示可能包含本机原文。保留本次采纳能力，但不让它随上一版 JSON 进入下一轮。
+      if (changed.some(({ steps }) => steps.some((step) =>
+        step.action === 'notice' && !validFlowInstruction(flows.value, step.target)))) {
+        message.info('提示内容仅限本机审阅，未加入续改记录')
+        return
+      }
+      json = JSON.stringify({ flows: changed })
+    }
     return { json, lines: proposal.rows.map(({ key, label, after }) => ({ key, label, after })) }
   } catch (e) {
     error.value = e instanceof Error ? e.message : '提案格式不正确'
@@ -322,6 +336,28 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
         <span v-if="!design && flows.truncated" class="selection-info"
           >已包含前 {{ eligible }} 个触发图层，其余请分批编排。</span
         >
+        <details class="selection-context" :key="range">
+          <summary class="selection-summary">
+            匿名结构 · {{ contextRows[0].key }}{{ eligible > 1 ? ' 至 ' + contextRows[eligible - 1].key : '' }}
+            · {{ design ? '当前断点' : '跨端交互' }}
+          </summary>
+          <div class="selection-structure">
+            <span v-if="!design" class="selection-info">
+              仅修改 T 编号。可引用 {{ flows.sections.length }} 个容器（S）和 {{ flows.pages.length }} 个页面（P）。
+            </span>
+            <span v-else-if="contextRows.some(row => row.structure.parent?.startsWith('G'))" class="selection-info">
+              G 为范围外父级，只读。
+            </span>
+            <div v-for="row in contextRows" :key="row.key" class="selection-info">
+              <strong>{{ row.key }} {{ labels[row.kind] }}</strong>
+              · {{ row.structure.parent ?? '页根' }} {{ row.structure.parentLayout }}
+              · 第 {{ row.structure.order }}/{{ row.structure.siblings }} 项
+              <template v-if="row.structure.layout"> · {{ row.structure.layout }}，{{ row.structure.children }} 项</template>
+              <template v-if="row.structure.constraints"> · {{ row.structure.constraints.join('、') }}</template>
+              <template v-if="'replaces' in row && row.replaces"> · 已有交互</template>
+            </div>
+          </div>
+        </details>
         <ProposalThread
           :key="range"
           :reviewing="!!result"
@@ -367,9 +403,10 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
                 </span>
               </NButton>
             </div>
-            <NInput v-model:value="instruction" type="textarea" :maxlength="600" :disabled="busy"
+            <NInput v-model:value="layoutInstruction" type="textarea" :maxlength="600" :disabled="busy"
               :autosize="{ minRows: 2, maxRows: 5 }" placeholder="例如：极简、标题居中、增加留白、单列"
               :input-props="{ 'aria-label': '智能排版要求', class: 'proposal-input' }" />
+            <NAlert v-if="invalidLayoutRef" type="warning" :show-icon="false" role="alert">{{ rangeWarning }}</NAlert>
             </template>
             <div v-else class="selection-flow">
               <NSelect v-model:value="action" :options="steps" size="small" aria-label="交互预设" />
@@ -420,7 +457,7 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
               "
             />
             <NAlert v-if="instruction.trim() && !canSend" type="warning" :show-icon="false" role="alert">
-              要求中可能包含链接、私有内容或不支持的字符，请改用对象编号。
+              {{ invalidRef ? rangeWarning : '要求中可能包含链接、私有内容或不支持的字符，请改用对象编号。' }}
             </NAlert>
           </template>
         </ProposalThread>
@@ -500,6 +537,17 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
   overflow-wrap: anywhere;
   color: var(--muted);
   line-height: 1.55;
+}
+.selection-summary {
+  cursor: pointer;
+  line-height: 1.7;
+  color: var(--body);
+}
+.selection-structure {
+  display: grid;
+  gap: 6px;
+  padding-top: 6px;
+  font-size: 12px;
 }
 .selection-palettes,
 .selection-flow {

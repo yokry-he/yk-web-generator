@@ -15,6 +15,7 @@ import {
   type StudioModel,
   type Usage,
 } from './aiProvider'
+import { meterFor } from './generationMeter'
 import { createHandoff, handoffLimit, handoffTooLong, readHandoff } from './handoff'
 
 const props = defineProps<{
@@ -60,7 +61,16 @@ const pending = ref(false)
 const length = ref(0)
 const usage = ref<Usage>()
 const remote = computed(() => mode.value === 'remote')
-const canGenerate = computed(() => props.ready && (remote.value ? model.value && consent.value : local.value))
+const meter = meterFor(owner)
+const stats = meter.state
+const limits = [
+  { label: '不限', value: 0 },
+  ...[5000, 20000, 50000, 100000].map(value => ({ label: value.toLocaleString('zh-CN') + ' tokens', value })),
+]
+const canGenerate = computed(() => props.ready && (remote.value
+  ? model.value && consent.value && !stats.blocked && !stats.running : local.value))
+let finish: ReturnType<typeof meter.begin>
+let timeout: ReturnType<typeof setTimeout> | undefined
 let task: AbortController | undefined
 let probe: AbortController | undefined
 let copyVersion = 0
@@ -94,6 +104,10 @@ function chooseModel(value: StudioModel) {
 }
 function cancel() {
   copyVersion++
+  clearTimeout(timeout)
+  finish?.('stopped')
+  finish = undefined
+  consent.value = false
   task?.abort()
   task = undefined
   pending.value = false
@@ -159,6 +173,16 @@ function propose() {
 }
 async function generate() {
   if (!canGenerate.value || pending.value) return
+  if (remote.value) {
+    if (owner !== authSession.state.value.session?.user.id) {
+      consent.value = false
+      error.value = '登录状态已变更，请重新打开创作面板'
+      return
+    }
+    finish = meter.begin()
+    if (!finish) return
+    consent.value = false
+  }
   emit('reset')
   error.value = ''
   usage.value = undefined
@@ -166,8 +190,9 @@ async function generate() {
   pending.value = true
   emit('busy', true)
   const controller = (task = new AbortController())
-  const timer = setTimeout(() => {
+  timeout = setTimeout(() => {
     if (task !== controller) return
+    finish?.('failed')
     cancel()
     error.value = '生成超时，请重试或手动导入提案'
   }, 60000)
@@ -184,13 +209,14 @@ async function generate() {
       },
     })
     if (task !== controller) return
+    finish?.('done', result.usage)
     usage.value = result.usage
     emit('result', result.json)
   } catch (e) {
-    if (task === controller)
-      error.value = e instanceof ProposalError ? e.message : '生成失败，请重试或手动导入提案'
+    if (task !== controller) return
+    finish?.('failed')
+    error.value = e instanceof ProposalError ? e.message : '生成失败，请重试或手动导入提案'
   } finally {
-    clearTimeout(timer)
     if (task === controller) cancel()
   }
 }
@@ -286,6 +312,17 @@ function reviewImport() {
         <span>{{ checking ? '检查服务…' : '远端模型未配置或暂不可用' }}</span>
         <NButton v-if="!checking" text size="small" @click="checkModel">重新检测</NButton>
       </div>
+      <details v-if="model" class="creation-usage">
+        <summary class="creation-details">本页远端 · {{ stats.calls }} 次 · 已知 {{ stats.tokens }} tokens</summary>
+        <div class="creation-model">
+          <strong>暂停阈值</strong>
+          <NSelect size="small" aria-label="本页远端累计用量暂停阈值" :options="limits" :disabled="pending"
+            :value="stats.limit ?? 0" @update:value="stats.limit = $event || null; consent = false" />
+        </div>
+        <span>失败 {{ stats.failed }} · 停止 {{ stats.stopped }} · 用量未知 {{ stats.unknown }}</span>
+        <p class="creation-privacy">累计用量达到阈值后暂停新请求。单次可能超出，停止或断流也可能计费。刷新后清零，以服务商账单为准。</p>
+      </details>
+      <NAlert v-if="stats.blocked" role="status" type="warning" :show-icon="false">已达到本页暂停阈值，可调整阈值或切换至本机生成。</NAlert>
     </template>
     <NButton v-else-if="mode === 'manual'" size="small" :disabled="!ready" @click="copyRequest"
       ><template #icon><IconCopy /></template>复制请求</NButton
@@ -317,7 +354,7 @@ function reviewImport() {
       >
     </template>
     <template v-else-if="mode !== 'rules'">
-      <NCheckbox v-if="remote && model" v-model:checked="consent" :disabled="pending || !props.ready"
+      <NCheckbox v-if="remote && model" v-model:checked="consent" :disabled="pending || !props.ready || stats.blocked || stats.running"
         >同意将本次请求发送至 DeepSeek，可能产生费用</NCheckbox
       >
       <div class="creation-line">
@@ -340,6 +377,8 @@ function reviewImport() {
   </div>
 </template>
 <style scoped>
+.creation-usage { font-size: 12px; overflow-wrap: anywhere; }
+.creation-usage[open] .creation-model { margin-block: 8px; }
 .creation-source {
   display: grid;
   container-type: inline-size;

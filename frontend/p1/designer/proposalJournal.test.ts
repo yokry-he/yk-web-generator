@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compareVersions, createJournal, revisionRequest } from './proposalJournal'
+import { compareVersions, conversation, createJournal, revisionRequest } from './proposalJournal'
 import type { DesignDoc } from './model'
 
 const doc: DesignDoc = { schemaVersion: 2, pages: [] }
@@ -33,6 +33,9 @@ describe('创作方案记录', () => {
     const b = journal.add('a', result('新'), '调整', a.id)
     const c = journal.add('a', result('其他'), '调整', a.id)
     expect(b.parent).toBe(c.parent)
+    expect(conversation(journal.list('a'), c)).toEqual([a,c])
+    expect(conversation([b,c], c)).toEqual([c])
+    expect(conversation(journal.list('b'), c)).toEqual([])
     for (let i = 0; i < 6; i++) journal.add('b', result(String(i)), '其他任务')
     expect(journal.list('a')).toEqual([c, b])
   })

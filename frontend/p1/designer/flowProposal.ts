@@ -1,6 +1,9 @@
 import { diagnoseFlow, flowSections } from './flowDiagnostics'
 import { applyCommand } from './engine'
-import type { Command, DesignDoc, DesignNode, DesignPage, FlowStep, NodePatch } from './model'
+import {
+  containsPrivateTerm, invalidSelectionRef, selectionPrivateTerms, selectionStructure, type SelectionStructure,
+} from './selectionQuickAi'
+import type { Command, DesignDoc, DesignNode, DesignPage, Device, FlowStep, NodePatch } from './model'
 
 const limit = 12
 const actions: Record<FlowStep['action'], string> = {
@@ -55,7 +58,7 @@ export const flowSchema = {
 }
 
 type Target = { key: string; label: string; id: string }
-type Trigger = Target & { kind: 'button' | 'form' }
+type Trigger = Target & { kind: 'button' | 'form'; structure: SelectionStructure; replaces: boolean }
 export interface FlowTargets {
   triggers: Trigger[]
   sections: (Target & { hidden: boolean })[]
@@ -78,6 +81,7 @@ export type FlowPreset = 'reveal' | 'toggle' | 'navigate' | 'notice'
 // 原链接、表单和补丁仅在本次审阅有效。冻结展示行使 Vue 不会代理行身份，也不能改掉替换标记。
 interface Scope {
   doc: DesignDoc
+  device: Device
   page: DesignPage
   selection: string[]
   nodes: Map<string, DesignNode>
@@ -87,14 +91,15 @@ interface Scope {
 }
 const scopes = new WeakMap<FlowTargets, Scope>()
 
-export function flowTargets(doc: DesignDoc, page: DesignPage, selection: readonly string[]): FlowTargets {
+export function flowTargets(doc: DesignDoc, page: DesignPage, selection: readonly string[], device: Device = 'desktop'): FlowTargets {
   const result: FlowTargets = { triggers: [], sections: [], pages: [], truncated: false }
-  if (!selection.length || !doc.pages.includes(page)) return result
+  if (!selection.length || !doc.pages.includes(page) || !['desktop', 'tablet', 'mobile'].includes(device)) return result
   const wanted = new Set(selection)
+  const structure = selectionStructure(page, device)
   const { triggers, sections } = result
   const selectedNodes = new Map<string, DesignNode>()
-  function visit(nodes: DesignNode[], inside: boolean) {
-    for (const node of nodes) {
+  function visit(nodes: DesignNode[], inside: boolean, parent?: DesignNode, parentKey?: string) {
+    for (const [index, node] of nodes.entries()) {
       const { id, kind, hidden } = node
       if (node.locked || node.reusable || node.sourceId || kind === 'instance') continue
       const selected = inside || wanted.has(id)
@@ -104,7 +109,7 @@ export function flowTargets(doc: DesignDoc, page: DesignPage, selection: readonl
         const key = 'S' + (sections.length + 1)
         const label = key + ' · ' + (name || '容器') + (hidden ? '（初始隐藏）' : '')
         sections.push({ key, id, label, hidden: !!hidden })
-        if (!hidden) visit(node.children, selected)
+        if (!hidden) visit(node.children, selected, node, key)
       } else if (selected && !hidden && (kind === 'button' || kind === 'form')) {
         if (triggers.length === limit) {
           result.truncated = true
@@ -112,7 +117,8 @@ export function flowTargets(doc: DesignDoc, page: DesignPage, selection: readonl
         }
         const key = 'T' + (triggers.length + 1)
         const label = key + ' · ' + (kind === 'button' ? '按钮' : '表单') + (name ? ' · ' + name : '')
-        triggers.push({ key, id, kind, label })
+        const replaces = !!(node.steps?.length || node.toggleTarget || (node.href && node.href !== '#'))
+        triggers.push({ key, id, kind, label, structure: structure(node, index, parent, parentKey), replaces })
         selectedNodes.set(key, node)
       }
     }
@@ -134,6 +140,7 @@ export function flowTargets(doc: DesignDoc, page: DesignPage, selection: readonl
   ])
   scopes.set(result, {
     doc,
+    device,
     page,
     selection: [...wanted],
     nodes: selectedNodes,
@@ -153,52 +160,11 @@ function sensitive(text: string) {
   return unsafeText.test(normalized) || contact.test(normalized)
 }
 
-// 仅在首次检查自由输入时收集，避免为离线预设或每次勾选扫描数据集。不要复制素材的二进制内容。
-function privateTerms(doc: DesignDoc) {
-  const terms = new Set<string>()
-  function add(...values: (string | undefined)[]) {
-    for (const value of values) {
-      if (!value || value.length > 1200 || value === '#') continue
-      const term = value.normalize('NFKC').trim().toLowerCase()
-      if (term) terms.add(term)
-    }
-  }
-  function visit(node: DesignNode) {
-    add(
-      node.id,
-      node.name,
-      node.text,
-      node.href,
-      node.asset,
-      node.sourceId,
-      node.customText,
-      node.form?.records?.name,
-      node.form?.submit,
-      node.form?.success,
-      node.style.backgroundImage,
-      node.tablet?.backgroundImage,
-      node.mobile?.backgroundImage,
-    )
-    node.form?.fields.forEach((field) => add(field.id, field.label))
-    node.steps?.forEach((step) => add(step.target, step.condition?.sectionId))
-    node.widget?.items.forEach((item) => add(item.label, item.value, item.asset))
-    node.textOverrides?.forEach((item) => add(item.id, item.text))
-    node.children.forEach(visit)
-  }
-  for (const page of doc.pages) {
-    add(page.id, page.name)
-    page.nodes.forEach(visit)
-  }
-  doc.media?.forEach((item) => add(item.id, item.name))
-  doc.variables?.forEach((item) => add(item.key, item.value))
-  doc.styleTokens?.forEach((item) => add(item.id, item.name))
-  return terms
-}
-
 export function validFlowInstruction(targets: FlowTargets, instruction: string): boolean {
   const scope = scopes.get(targets)
   if (
     !scope ||
+    !targets.triggers.length ||
     typeof instruction !== 'string' ||
     instruction.length > 1200 ||
     !instruction.trim() ||
@@ -206,29 +172,32 @@ export function validFlowInstruction(targets: FlowTargets, instruction: string):
   )
     return false
   const text = instruction.normalize('NFKC').replace(/\r?\n/g, ' ').toLowerCase()
+  if (invalidSelectionRef(text, [...targets.triggers, ...targets.sections, ...targets.pages])) return false
   if (
     sensitive(text) ||
     /电话|微信|手机号|邮箱|联系方式|身份证|密码|密钥|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/u.test(text)
   )
     return false
-  scope.privateTerms ??= privateTerms(scope.doc)
-  const words = new Set(text.match(/[a-z0-9_]+/g))
-  for (const term of scope.privateTerms) {
-    // 短标识按完整单词匹配，避免将匿名编号中的字母或数字误判为内部 ID。
-    if (/^[a-z0-9_]+$/.test(term) ? words.has(term) : text.includes(term)) return false
-  }
-  return true
+  scope.privateTerms ??= selectionPrivateTerms(scope.doc.pages, scope.doc)
+  return !containsPrivateTerm(text, scope.privateTerms)
 }
 
 export function flowRequest(targets: FlowTargets, instruction: string): string {
   // 不序列化图层、名称、表单或旧编排。匿名编号供用户在要求中指定，提示词中也不回传敏感输入。
+  const scope = scopes.get(targets)
+  if (!scope || !targets.triggers.length) return ''
   const { triggers, sections, pages } = targets
   const text = validFlowInstruction(targets, instruction) ? instruction.trim() : ''
   return [
-    '为所选按钮点击或表单提交成功编排交互。只返回 JSON，例如 {"flows":[{"key":"T1","steps":[{"action":"show","target":"S1","condition":{"section":"S1","state":"hidden"}}]}]}。',
+    '为所选按钮点击或表单提交成功编排交互。只返回 JSON，例如 ' + (sections.length
+      ? '{"flows":[{"key":"T1","steps":[{"action":"show","target":"S1","condition":{"section":"S1","state":"hidden"}}]}]}。'
+      : '{"flows":[{"key":"T1","steps":[{"action":"notice","target":"已完成"}]}]}。'),
     '只使用下列编号，每个触发器最多出现一次，每条 1 至 8 步，按顺序执行。show、hide、toggle、scroll 的 target 是容器编号，navigate 是页面编号，跳转即结束。notice 是 1 至 120 字的纯文字，禁止链接、代码、标签、变量和联系方式。',
     '每步可选 condition，仅含 section 容器编号和 state（visible 或 hidden），按当时状态判断。禁止其他字段。',
-    '触发器：' + JSON.stringify(triggers.map(({ key, kind }) => ({ key, kind }))),
+    '范围：仅可改所列 T 编号；S 和 P 仅作引用。parent 为直接父容器，null 为页根。order 为同级序号，siblings 为同级总数。replaces 表示已有交互，勿无故覆盖。结构只读，交互跨端生效。' +
+      (targets.truncated ? '触发器已截断，不要补全其他层。' : ''),
+    '布局断点：' + scope.device,
+    '触发器：' + JSON.stringify(triggers.map(({ key, kind, structure, replaces }) => ({ key, kind, ...structure, replaces }))),
     '容器：' + JSON.stringify(sections.map(({ key }) => key)),
     '初始隐藏：' + JSON.stringify(sections.filter((s) => s.hidden).map((s) => s.key)),
     '页面：' +
@@ -380,7 +349,7 @@ export function prepareFlow(doc: DesignDoc, page: DesignPage, targets: FlowTarge
     !scope ||
     doc !== scope.doc ||
     page !== scope.page ||
-    scopes.get(flowTargets(doc, page, scope.selection))?.snapshot !== scope.snapshot
+    scopes.get(flowTargets(doc, page, scope.selection, scope.device))?.snapshot !== scope.snapshot
   )
     throw Error('图层或交互已变化，请重新生成提案')
   const seen = new Set<string>()

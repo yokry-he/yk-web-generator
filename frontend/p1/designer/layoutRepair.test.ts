@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createHistory } from './engine'
 import { indexLayers } from './layerMove'
 import type { LayoutIssue } from './layoutAudit'
-import { layoutActions, previewRepair } from './layoutRepair'
+import { layoutActions, previewRepair, previewRepairs } from './layoutRepair'
 import type { DesignDoc, DesignNode } from './model'
 
 const issue: LayoutIssue = {
@@ -22,6 +22,55 @@ function sample(patch: Partial<DesignNode> = {}, parent: Partial<DesignNode> = {
 }
 
 describe('断点修复规则', () => {
+  it('同层修复合并单个断点补丁，父子层共同预演、一次撤销并可重做', () => {
+    const { doc, page, target } = sample({ kind: 'text', style: { fontSize: 11, color: '#aaaaaa' } },
+      { style: { gap: 88, padding: 64 }, mobile: { radius: 12 } })
+    const issues: LayoutIssue[] = [
+      { ...issue, kind: 'small-text', fontSize: 11 },
+      { ...issue, id: 'root', kind: 'gap' },
+      { ...issue, kind: 'contrast', ink: '#aaaaaa', paper: '#ffffff', minimum: 4.5 },
+      { ...issue, id: 'root', kind: 'padding' },
+    ]
+    const history = createHistory(doc)
+    const { command, draft, rows, ids } = previewRepairs(doc, page, issues)!
+    expect(ids).toEqual(['target', 'root'])
+    expect(rows.map((item) => item.issue)).toEqual(issues)
+    expect(command).toEqual({ type: 'batch', commands: [
+      { type: 'patch', id: target.id, patch: { mobile: { radius: 8, color: '#767676', fontSize: 12 } } },
+      { type: 'patch', id: 'root', patch: { mobile: { radius: 12, gap: 16, padding: 16 } } },
+    ] })
+    expect(target.mobile).toEqual({ radius: 8 })
+    expect(history.canUndo).toBe(false)
+    history.dispatch(page.id, command)
+    expect(history.doc).toEqual(draft)
+    expect(draft.pages[0].nodes[0].children[0].style).toEqual(target.style)
+    expect(draft.pages[0].nodes[0].children[0].tablet).toEqual(target.tablet)
+    history.undo()
+    expect(history.doc).toBe(doc)
+    expect(history.canUndo).toBe(false)
+    history.redo()
+    expect(history.doc).toEqual(draft)
+  })
+
+  it('冲突、失效、空选、跨断点、不可写均拒绝整批，不产生部分草案', () => {
+    const { doc, page, target } = sample({}, { style: { gap: 80 } })
+    const valid = { ...issue, id: 'root' }
+    for (const issues of [
+      [], [valid, issue, { ...issue }], [valid, { ...issue, id: 'missing' }],
+      [valid, { ...issue, device: 'desktop' }], [valid, { ...issue, kind: 'overlap' }],
+    ] satisfies LayoutIssue[][]) expect(previewRepairs(doc, page, issues)).toBeUndefined()
+    const color: LayoutIssue = { ...issue, kind: 'contrast', ink: '#aaaaaa', paper: '#ffffff', minimum: 4.5 }
+    target.kind = 'text'
+    expect(previewRepairs(doc, page, [color, { ...color, paper: '#000000', ink: '#222222' }])).toBeUndefined()
+    const size: LayoutIssue = { ...issue, kind: 'small-text', fontSize: 11 }
+    target.tokenRefs = [{ field: 'fontSize', tokenId: 'type' }]
+    expect(previewRepairs(doc, page, [valid, size])).toBeUndefined()
+    delete target.tokenRefs
+    target.locked = true
+    expect(previewRepairs(doc, page, [valid, size])).toBeUndefined()
+    expect(page.nodes[0].mobile).toBeUndefined()
+  })
+
   it('设计建议仅修改审查字段，不开放令牌、按钮状态、独立四角和固定高度标题的修改入口', () => {
     const contrast: LayoutIssue = { ...issue, kind: 'contrast', ink: '#aaaaaa', paper: '#ffffff', minimum: 4.5 }
     const heading: LayoutIssue = { ...issue, kind: 'hierarchy', heading: 14, body: 16 }

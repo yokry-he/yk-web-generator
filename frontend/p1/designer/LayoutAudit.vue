@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { NAlert, NButton, NDrawer, NDrawerContent, NEmpty, NPagination, NRadioButton, NRadioGroup } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NDrawer, NDrawerContent, NEmpty, NPagination, NRadioButton, NRadioGroup } from 'naive-ui'
 import { IconClose, IconEye, IconLeft, IconLocation, IconRefresh, IconRight, IconThunderbolt } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import ProposalPreview from './ProposalPreview.vue'
 import { mergeMedia } from './assets'
 import { indexLayers } from './layerMove'
 import { auditLayout, issueTitles, type LayoutAuditInput, type LayoutIssue } from './layoutAudit'
-import { layoutActions, previewRepair } from './layoutRepair'
+import { layoutActions, previewRepairs } from './layoutRepair'
 import type { Command, DesignDoc } from './model'
 
 const props = withDefaults(defineProps<LayoutAuditInput & {
@@ -22,7 +22,8 @@ const show = ref(false)
 const checking = ref(false)
 const message = ref('')
 const result = shallowRef<ReturnType<typeof auditLayout>>()
-const review = shallowRef<ReturnType<typeof previewRepair>>()
+const review = shallowRef<ReturnType<typeof previewRepairs>>()
+const picked = shallowRef(new Set<LayoutIssue>())
 const previewAssets = computed(() => props.assets ?? mergeMedia({}, props.doc?.media))
 const editable = computed(() => !props.readOnly && !!props.execute && props.doc?.pages.includes(props.page))
 const layers = computed(() => indexLayers(props.page.nodes))
@@ -35,16 +36,31 @@ const filtered = computed(() => result.value?.[category.value] ?? [])
 watch(category, () => { current.value = 1 })
 const list = ref<HTMLElement>()
 const reviewPanel = ref<HTMLElement>()
-const entries = computed(() =>
-  filtered.value.slice((current.value - 1) * pageSize, current.value * pageSize).map((issue) => ({
+const candidates = computed(() =>
+  filtered.value.map((issue) => ({
     issue, actions: editable.value ? layoutActions(layers.value, issue) : undefined,
   })),
 )
+const entries = computed(() => candidates.value.slice((current.value - 1) * pageSize, current.value * pageSize))
+const repairable = computed(() => candidates.value.filter((item) => item.actions?.change).map((item) => item.issue))
+const selectedHere = computed(() => repairable.value.filter((issue) => picked.value.has(issue)).length)
+const batchBar = computed(() => editable.value && (repairable.value.length > 0 || picked.value.size > 0))
 let frame: number
+
+// 勾选绑定本次实测对象，翻页或切换类别仍保留；复检后不能按行号或图层 ID 猜测原意。
+function select(issues: LayoutIssue[], checked: boolean) {
+  const next = new Set(picked.value)
+  for (const issue of issues) {
+    if (checked) next.add(issue)
+    else next.delete(issue)
+  }
+  picked.value = next
+}
 
 function check() {
   if (!show.value || checking.value) return
   checking.value = true
+  picked.value = new Set()
   review.value = undefined
   result.value = null
   message.value = ''
@@ -71,6 +87,7 @@ onMounted(() => {
 onBeforeUnmount(() => cancelAnimationFrame(frame))
 function invalidate(reason = '画布已变化，请复检。') {
   pending = undefined
+  picked.value = new Set()
   review.value = undefined
   result.value = null
   message.value = reason
@@ -84,21 +101,26 @@ watch([
   if (!checking.value) invalidate()
 })
 
-function currentIssue(issue: LayoutIssue) {
+function currentIssues(issues: LayoutIssue[]) {
   const saved = result.value
-  if (!editable.value || !saved || props.device !== issue.device) return false
-  // 同一设备内也可能变宽，或因字体、图片加载发生重排。提交前重新核对实测证据。
+  if (!editable.value || !saved || !issues.length || snapshot !== JSON.stringify(props.page)) return false
+  // 按整批读取一次画布，核对全部所选证据。任一项因尺寸、字体或底色改变而过期，整批停止。
   const fresh = auditLayout(props)
-  return fresh && fresh.width === saved.width && snapshot === JSON.stringify(props.page) &&
-    JSON.stringify(fresh.issues[saved.issues.indexOf(issue)]) === JSON.stringify(issue)
+  if (!fresh || fresh.width !== saved.width) return false
+  const remaining = new Set(issues)
+  for (const [index, issue] of saved.issues.entries()) {
+    if (!remaining.delete(issue)) continue
+    if (props.device !== issue.device || JSON.stringify(fresh.issues[index]) !== JSON.stringify(issue)) return false
+  }
+  return !remaining.size
 }
 
-function preview(issue: LayoutIssue) {
+function preview(issues: LayoutIssue[]) {
   if (!show.value || !props.doc || review.value) return
   try {
-    if (!currentIssue(issue)) return invalidate()
-    review.value = previewRepair(props.doc, props.page, issue)
-    if (!review.value) return invalidate('无法修复此图层，请复检。')
+    if (!currentIssues(issues)) return invalidate()
+    review.value = previewRepairs(props.doc, props.page, issues)
+    if (!review.value) return invalidate('修复项已冲突或不可编辑，请复检。')
     nextTick(() => reviewPanel.value?.focus())
   } catch {
     invalidate('无法预览修复，请复检。')
@@ -109,10 +131,10 @@ function confirm() {
   const proposal = review.value
   if (!show.value || !proposal) return
   try {
-    if (proposal.doc !== props.doc || proposal.page !== props.page || !currentIssue(proposal.issue))
+    if (proposal.doc !== props.doc || proposal.page !== props.page || !currentIssues(proposal.rows.map((row) => row.issue)))
       return invalidate()
     if (!props.execute?.(proposal.command)) return invalidate('修复未应用，请复检。')
-    locate(proposal.issue.id)
+    locate(proposal.ids[0])
   } catch {
     invalidate('修复未应用，请复检。')
   }
@@ -121,7 +143,7 @@ function confirm() {
 function adjust(issue: LayoutIssue) {
   if (!show.value || !editable.value) return
   try {
-    if (!currentIssue(issue)) return invalidate()
+    if (!currentIssues([issue])) return invalidate()
   } catch {
     return invalidate('无法核对当前布局，请复检。')
   }
@@ -166,7 +188,7 @@ function locate(id: string) {
     <NDrawerContent
       :header-style="{ padding: '12px 16px' }"
       :body-content-style="{ padding: '16px' }"
-      :footer-style="{ justifyContent: 'center', padding: '12px 8px' }"
+      :footer-style="{ flexDirection: 'column', gap: '8px', alignItems: 'center', padding: '10px 12px' }"
     >
       <template #header>
         <div class="audit-header">
@@ -198,16 +220,26 @@ function locate(id: string) {
         </template>
         <NAlert v-if="message" type="warning" :show-icon="false" role="alert">{{ message }}</NAlert>
         <section v-else-if="review" ref="reviewPanel" class="audit-review" aria-label="修复预览" tabindex="-1">
-          <strong class="audit-kind">{{ issueTitles[review.issue.kind] }} · {{ review.issue.label }}</strong>
-          <span class="audit-name">{{ devices[device] }} · {{ review.summary }}</span>
+          <strong class="audit-kind">
+            {{ devices[device] }} · {{ review.rows.length }} 项修复 · {{ review.ids.length }} 个图层
+          </strong>
           <span v-if="device === 'desktop'" class="audit-detail">未单独设置此项的平板端和移动端将同步继承。</span>
+          <span v-else class="audit-detail">只写入{{ devices[device] }}，切换预览设备不会改变写入端。</span>
           <ProposalPreview
             :original="review.doc" :draft="review.draft" :page-id="review.page.id"
-            :ids="[review.issue.id]" :device="device" :assets="previewAssets" mode="redesign"
+            :ids="review.ids" :device="device" :assets="previewAssets" mode="redesign"
           />
+          <ol class="audit-changes" aria-label="修复前后对比" :tabindex="review.rows.length > 2 ? 0 : undefined">
+            <li v-for="{ issue, summary } in review.rows" :key="issue.id + ':' + issue.kind" class="audit-change">
+              <strong class="audit-kind">{{ issueTitles[issue.kind] }} · {{ issue.label }}</strong>
+              <span class="audit-name">{{ summary }}</span>
+            </li>
+          </ol>
           <div class="audit-actions">
             <NButton size="small" @click="cancelPreview">取消</NButton>
-            <NButton size="small" type="primary" :disabled="!editable" @click="confirm">确认修复</NButton>
+            <NButton size="small" type="primary" :disabled="!editable" @click="confirm">
+              {{ review.rows.length > 1 ? '确认修复 · ' + review.rows.length : '确认修复' }}
+            </NButton>
           </div>
         </section>
         <ul
@@ -218,6 +250,13 @@ function locate(id: string) {
           :aria-label="(category === 'design' ? '设计审查第 ' : '布局问题第 ') + current + ' 页'"
         >
           <li v-for="({ issue, actions }, index) in entries" :key="index" class="audit-entry">
+            <NCheckbox
+              v-if="actions?.change"
+              class="audit-pick"
+              :aria-label="'选择修复：' + issue.label + '，' + issueTitles[issue.kind]"
+              :checked="picked.has(issue)"
+              @update:checked="select([issue], $event)"
+            />
             <NButton
               block
               text
@@ -234,7 +273,7 @@ function locate(id: string) {
               </span>
             </NButton>
             <div v-if="actions" class="audit-actions">
-              <NButton v-if="actions.change" size="small" secondary type="primary" @click="preview(issue)">
+              <NButton v-if="actions.change" size="small" secondary type="primary" @click="preview([issue])">
                 <template #icon><IconEye aria-hidden="true" /></template>
                 预览修复
               </NButton>
@@ -251,8 +290,9 @@ function locate(id: string) {
           :description="!result.checked ? '暂无可检查的图层' : category === 'design' ? '暂无设计建议' : '未发现布局问题'"
         />
       </div>
-      <template v-if="!review && filtered.length > pageSize" #footer>
+      <template v-if="!review && (batchBar || filtered.length > pageSize)" #footer>
         <NPagination
+          v-if="filtered.length > pageSize"
           :page="current"
           size="small"
           :item-count="filtered.length"
@@ -283,6 +323,19 @@ function locate(id: string) {
             </NButton>
           </template>
         </NPagination>
+        <div v-if="batchBar" class="audit-batch">
+          <NCheckbox
+            :checked="!!repairable.length && selectedHere === repairable.length"
+            :indeterminate="selectedHere > 0 && selectedHere < repairable.length"
+            :disabled="!repairable.length"
+            @update:checked="select(repairable, $event)"
+          >全选本组</NCheckbox>
+          <Tool label="清空所选修复" :disabled="!picked.size" @click="picked = new Set()"><IconClose /></Tool>
+          <NButton size="small" type="primary" :disabled="!picked.size" @click="preview([...picked])">
+            <template #icon><IconEye aria-hidden="true" /></template>
+            预览所选 · {{ picked.size }}
+          </NButton>
+        </div>
       </template>
     </NDrawerContent>
   </NDrawer>
@@ -321,6 +374,38 @@ function locate(id: string) {
   margin: 0;
 }
 .audit-entry {
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.audit-pick {
+  align-self: start;
+  padding: 13px 4px;
+}
+.audit-entry .audit-locate:first-child,
+.audit-entry .audit-actions {
+  grid-column: 1 / -1;
+}
+.audit-batch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+.audit-changes {
+  margin: 0;
+  padding: 0;
+  max-height: 24dvh;
+  overflow: auto;
+  list-style: none;
+}
+.audit-change {
+  display: grid;
+  gap: 2px;
+  padding-block: 6px;
+  font-size: 13px;
   border-top: 1px solid var(--line);
 }
 .audit-review {

@@ -25,6 +25,7 @@ const layoutTitles = {
 export const issueTitles = {
   ...layoutTitles,
   contrast: '文字对比度不足',
+  'small-text': '正文字号偏小',
   hierarchy: '字号层级不清',
   consistency: '按钮圆角不一致',
 }
@@ -41,6 +42,7 @@ const suggestions: Record<keyof typeof issueTitles, string> = {
   'missing-image': '在素材库中重新选择可用的图片。',
   'missing-source': '检查组件来源，重新插入有效实例。',
   contrast: '仅调整文字颜色，增强与底色的对比度，保留背景和字号。',
+  'small-text': '将正文字号增大到 12 px，保留配色并检查窄屏换行。',
   hierarchy: '适当增大标题字号，与相邻正文拉开层级，保留配色。',
   consistency: '如按钮用途相同，将圆角与同组按钮统一，保留配色与尺寸。',
 }

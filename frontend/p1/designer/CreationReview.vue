@@ -15,6 +15,7 @@ import {
   type CreationMode,
 } from './creationPlan'
 import { buildCreation, type EntryMode } from './creationLayers'
+import { displayValue } from './tokenThemes'
 import { creationLooks, type CreationLook } from './creationLooks'
 import PlanPreview from './PlanPreview.vue'
 import ProposalThread from './ProposalThread.vue'
@@ -45,6 +46,7 @@ const excluded = ref(new Set<string>())
 const defaultEntry: EntryMode = original.doc.pages.length === 1 && !original.page.nodes.length ? 'home' : 'none'
 const entry = ref<EntryMode>(defaultEntry)
 const look = ref<CreationLook>('original')
+const linkStyles = ref(false)
 const context = computed(() =>
   referenceData(props.scope, props.project, original.doc.pages, original.page, original.selection),
 )
@@ -57,7 +59,7 @@ const selected = computed(() =>
     .map((p, i) => ({ ...p, blocks: p.blocks.filter((_, j) => !excluded.value.has(i + ':' + j)) }))
     .filter((p) => p.blocks.length),
 )
-const draft = computed<{ pages?: DesignPage[]; command?: Command; error?: string } | undefined>(() => {
+const draft = computed<(Partial<ReturnType<typeof buildCreation>> & { error?: string }) | undefined>(() => {
   if (!selected.value.length) return
   try {
     return buildCreation(
@@ -69,12 +71,14 @@ const draft = computed<{ pages?: DesignPage[]; command?: Command; error?: string
       original.selection,
       entry.value,
       look.value,
+      linkStyles.value,
     )
   } catch (e) {
     return { error: (e as Error).message }
   }
 })
 const pages = computed(() => draft.value?.pages ?? [])
+const styles = computed(() => draft.value?.styles)
 const count = computed(() => pages.value.reduce((n, p) => n + p.nodes.length, 0))
 const samples = computed(() =>
   props.mode === 'pages'
@@ -95,6 +99,7 @@ function clear() {
   excluded.value.clear()
   entry.value = defaultEntry
   look.value = 'original'
+  linkStyles.value = false
 }
 function review(response: string) {
   clear()
@@ -226,6 +231,31 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
             />{{ item.label }}
           </NRadioButton>
         </NRadioGroup>
+        <section v-if="mode === 'pages' && selected.length > 1" class="plan-tokens" aria-label="公用样式令牌">
+          <NCheckbox v-model:checked="linkStyles" :disabled="pending">关联全站样式</NCheckbox>
+          <template v-if="styles">
+            <details v-if="styles.tokens.length">
+              <summary class="plan-token-summary">
+                新增 {{ styles.tokens.length }} 个令牌 · 绑定 {{ styles.bindings }} 处
+              </summary>
+              <div class="plan-token-list">
+                <div v-for="{ token, pages: coverage, uses } in styles.tokens" :key="token.id" class="plan-token">
+                  <span class="plan-token-name">
+                    <i v-if="token.kind === 'color'" class="plan-token-color" aria-hidden="true"
+                      :style="{ backgroundColor: token.value }" />
+                    {{ token.name }} · {{ displayValue(token) }}
+                  </span>
+                  <span>{{ coverage }} 页 · {{ uses }} 处</span>
+                </div>
+              </div>
+            </details>
+            <NAlert v-if="styles.skipped" type="warning" role="status" :show-icon="false">
+              项目上限为 {{ styles.limit }} 个令牌，{{ styles.skipped }} 个重复样式保留原值，未绑定。
+            </NAlert>
+            <span v-else-if="!styles.tokens.length" role="status">所选新页没有跨页重复样式。</span>
+          </template>
+          <span class="plan-token-note">仅关联新页间的重复样式，保留原值，不修改已有令牌。</span>
+        </section>
         <PlanPreview :pages="pages" :assets="assets" :doc="doc" />
       </template>
     </template>
@@ -249,6 +279,31 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
 .plan-heading {
   justify-content: space-between;
 }
+.plan-tokens, .plan-token-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  font-size: 13px;
+}
+.plan-token-summary { cursor: pointer; color: var(--accent); }
+.plan-token-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.plan-token-list { padding-block-start: 8px; }
+.plan-token, .plan-token-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  overflow-wrap: anywhere;
+}
+.plan-token { justify-content: space-between; }
+.plan-token-color {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+}
+.plan-token-note { color: var(--muted); }
 .plan-body .plan-looks {
   display: flex;
   min-width: 0;

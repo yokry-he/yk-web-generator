@@ -5,6 +5,7 @@ import { makeWidget } from './widgets'
 import { makeBlock } from './presets'
 import type { BlockSpec, CreationMode, PageSpec } from './creationPlan'
 import { styleCreationBlock, type CreationLook } from './creationLooks'
+import { linkCreationStyles } from './creationLayersTokens'
 
 function section(text: string, children: DesignNode[], style: NodeStyle = {}, mobile: NodeStyle = {}): DesignNode {
   return {
@@ -144,6 +145,7 @@ export function buildCreation(
   selection: readonly string[],
   entry: EntryMode = 'none',
   look: CreationLook = 'original',
+  linkStyles = false,
 ) {
   if (!specs.length || specs.some((p) => !p.blocks.length)) throw Error('请至少选择一个区块')
   const pages = mode === 'pages' ? buildCreationPages(specs, doc, brand) : [blankPage(current.name)]
@@ -174,8 +176,17 @@ export function buildCreation(
       page.nodes.forEach((node, j) => styleCreationBlock(node, specs[i].blocks[j].kind, activeId, look))
     }
   }
+  // 视觉方向决定最终字段值。useDocument 依据首条 addPage 跳页，
+  // 令牌放在批次末尾，由引擎在整批完成后统一校验新页引用。
+  const styles = linkStyles && mode === 'pages' && pages.length > 1
+    ? linkCreationStyles(pages, doc.styleTokens ?? []) : undefined
+  if (styles?.tokens.length) {
+    commands.push({ type: 'styleTokens', styleTokens: [
+      ...(doc.styleTokens ?? []), ...styles.tokens.map(({ token }) => token),
+    ] })
+  }
   const command: Command = { type: 'batch', commands }
   // 预演与正式写入走同一个引擎：校验上限、引用和页面名，不改变历史或文档。
   applyCommand(doc, current.id, command)
-  return { pages, command }
+  return styles ? { pages, command, styles } : { pages, command }
 }
