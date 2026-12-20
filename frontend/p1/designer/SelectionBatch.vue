@@ -1,65 +1,82 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import { NButton, NInput, NInputNumber, NSlider } from 'naive-ui'
 import { vSliderLabel } from './inspector'
 import type { Command, DesignNode, Device } from './model'
-import { deviceStyle } from './canvasStyle'
-const props = defineProps<{ nodes: DesignNode[]; device: Device }>()
+import { canBatch, multiStyleCommand, multiStyleRows, type MultiField } from './multiStyle'
+import InspectorSearch from './InspectorSearch.vue'
+import { focusProperty, type InspectorItem } from './inspectorSearch'
+import MultiStyleColor from './MultiStyleColor.vue'
+
+const props = defineProps<{ nodes: DesignNode[]; device: Device; sources: ReadonlyMap<string, DesignNode> }>()
 const emit = defineEmits<{ command: [command: Command] }>()
+const id = useId()
+const panel = ref<HTMLElement>()
 const prefix = ref('')
 const draft = ref<number | null>(null)
-const value = computed(() => {
-  const values = new Set(props.nodes.map((n) => deviceStyle(n, props.device).opacity ?? 100))
-  return values.size === 1 ? [...values][0] : null
-})
+const rows = computed(() => multiStyleRows(props.nodes, props.device, props.sources))
+const deviceLabel = computed(() => ({ desktop: '桌面端', tablet: '平板端', mobile: '移动端' })[props.device])
+function searchItems(): InspectorItem[] {
+  const items = rows.value.filter((row) => row.protectedCount < props.nodes.length).map(({ key, label }) => ({
+    key, group: '批量样式', label, control: '批量' + label,
+  }))
+  return [...items, { key: 'name', group: '图层', label: '批量重命名', control: '图层名称前缀' }]
+}
+async function locateProperty(item: InspectorItem) {
+  await nextTick()
+  if (panel.value) focusProperty(panel.value, item)
+}
 watch([() => props.nodes, () => props.device], () => {
   prefix.value = ''
   draft.value = null
 })
 const name = (i: number) => prefix.value.trim() + ' ' + String(i + 1).padStart(2, '0')
 function rename() {
-  if (!prefix.value.trim()) return
+  if (!prefix.value.trim() || !canBatch(props.nodes)) return
   emit('command', {
     type: 'batch',
     commands: props.nodes.map((n, i) => ({ type: 'patch', id: n.id, patch: { name: name(i) } })),
   })
 }
-function change(opacity: number | null) {
+function change(field: MultiField, value: number | string | null) {
   draft.value = null
-  if (opacity === null || opacity === value.value) return
-  const key = props.device === 'desktop' ? 'style' : props.device
-  emit('command', {
-    type: 'batch',
-    commands: props.nodes.map((n) => ({ type: 'patch', id: n.id, patch: { [key]: { ...n[key], opacity } } })),
-  })
+  const command = multiStyleCommand(props.nodes, props.device, field, value, props.sources)
+  if (command) emit('command', command)
 }
 </script>
 <template>
-  <div class="batch-panel">
-    <div id="batch-opacity-label">不透明度</div>
-    <div class="batch-line">
-      <NSlider
-        v-slider-label="'batch-opacity-label'"
-        :value="draft ?? value ?? 100"
-        @update:value="draft = $event"
-        @dragend="change(draft)"
-        @keyup="change(draft)"
-        @blur="change(draft)"
-      />
-      <NInputNumber
-        :value="draft ?? value"
-        size="small"
-        :min="0"
-        :max="100"
-        :show-button="false"
-        :update-value-on-input="false"
-        :input-props="{ 'aria-label': '批量不透明度' }"
-        placeholder="混合"
-        @update:value="change"
-        ><template #suffix>%</template></NInputNumber
-      >
+  <div v-if="rows.length" ref="panel" class="batch-panel" @keydown.delete.stop>
+    <InspectorSearch :key="device" class="batch-search" :items="searchItems" @locate="locateProperty" />
+    <div class="batch-title">
+      <strong>批量样式</strong>
+      <span class="batch-example">{{ deviceLabel }} · {{ nodes.length }} 层</span>
     </div>
-    <label for="batch-prefix">批量重命名</label>
+    <div v-for="row in rows" :key="device + row.key" class="batch-style"
+      :class="{ 'batch-wide': row.key === 'opacity' || row.protectedCount }">
+      <div :id="id + row.key" class="batch-label">
+        {{ row.label }}
+        <span v-if="row.mixed" class="batch-mixed">混合</span>
+        <span v-if="row.protectedCount" class="batch-example">令牌保护 {{ row.protectedCount }} 层</span>
+      </div>
+      <template v-if="row.protectedCount < nodes.length">
+        <div v-if="row.range" :class="{ 'batch-line': row.key === 'opacity' }">
+          <NSlider v-if="row.key === 'opacity'" v-slider-label="id + row.key"
+            :value="draft ?? (typeof row.value === 'number' ? row.value : 100)"
+            @update:value="draft = $event" @dragend="change('opacity', draft)"
+            @keyup="change('opacity', draft)" @blur="change('opacity', draft)" />
+          <NInputNumber size="small" :min="row.range.min" :max="row.range.max" :step="row.range.step"
+            :show-button="false" :update-value-on-input="false" :placeholder="row.placeholder"
+            :value="row.key === 'opacity' && draft !== null ? draft : typeof row.value === 'number' ? row.value : null"
+            :input-props="{ 'aria-label': '批量' + row.label, 'aria-describedby': id + row.key, inputmode: 'decimal' }"
+            @update:value="change(row.key, $event)">
+            <template #suffix>{{ row.range.unit }}</template>
+          </NInputNumber>
+        </div>
+        <MultiStyleColor v-else :label="'批量' + row.label" :placeholder="row.placeholder"
+          :value="typeof row.value === 'string' ? row.value : undefined" @change="change(row.key, $event)" />
+      </template>
+    </div>
+    <label for="batch-prefix" class="batch-title">批量重命名</label>
     <div class="batch-line">
       <NInput
         v-model:value="prefix"
@@ -75,10 +92,44 @@ function change(opacity: number | null) {
 </template>
 <style scoped>
 .batch-panel {
+  container-type: inline-size;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   color: var(--body);
   min-width: 0;
+}
+.batch-search { padding-block: 6px; }
+.batch-title,
+.batch-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.batch-title {
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  margin-top: 4px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.batch-mixed {
+  font-size: 12px;
+  color: var(--accent);
+}
+.batch-style {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+}
+.batch-wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+@container (max-width: 224px) {
+  .batch-style { grid-template-columns: minmax(0, 1fr); }
 }
 .batch-line {
   display: grid;

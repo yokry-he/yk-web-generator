@@ -5,6 +5,7 @@ import type { Command, DesignNode, Device } from './model'
 export interface LayoutWorkspace {
   section: () => DesignNode | undefined
   selected: () => HTMLElement | undefined
+  stackAt: () => number | undefined
   device: Readonly<Ref<Device>>
   direct: Ref<boolean>
   execute: (command: Command) => boolean

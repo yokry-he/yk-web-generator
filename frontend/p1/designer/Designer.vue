@@ -147,6 +147,7 @@ const {
 const limits = computed(() => doc.value?.breakpoints)
 device.value = deviceForWidth(window.innerWidth, limits.value)
 const builtin = useAssets()
+const noVariables: Variable[] = []
 const selectedSource = computed(() => (node.value?.sourceId ? sources.value.get(node.value.sourceId) : undefined))
 const media = computed(() => doc.value?.media)
 const assets = computed(() => mergeMedia(builtin.value, media.value))
@@ -278,6 +279,7 @@ const editable = computed(() => !locked.value && count.value <= 1)
 provide(layoutWorkspaceKey, {
   section: () => editable.value && !preview.value && node.value?.kind === 'section' ? node.value : undefined,
   selected: () => sheet.value?.querySelector<HTMLElement>('.yk-canvas-selected') ?? undefined,
+  stackAt: () => limits.value?.stackAt,
   device, direct, execute,
 })
 // 弹窗独立于会随断点重建的属性栏；切换对象或外部更新时丢弃旧草稿。
@@ -639,7 +641,7 @@ const commands = computed<DesignerCommand[]>(() => [
               :sources="sources"
               @command="execute"
             />
-            <SelectionBatch v-if="!locked" :key="multiple.join(':')" :nodes="selected" :device="device" @command="execute" />
+            <SelectionBatch v-if="!locked" :sources="sources" :key="multiple.join(':')" :nodes="selected" :device="device" @command="execute" />
             <NButton v-if="!mixed" type="primary" :disabled="locked" @click="action('group')">组合图层</NButton>
             <NButton @click="clearSelection">取消选择</NButton>
           </template>
@@ -653,7 +655,7 @@ const commands = computed<DesignerCommand[]>(() => [
           :source="selectedSource"
           :pages="doc.pages"
           :page="page"
-          :variables="doc.variables ?? []"
+          :variables="doc.variables ?? noVariables"
           :assets="assets"
           @patch="patch"
           @dataset="editingDataset = true"
@@ -747,6 +749,7 @@ const commands = computed<DesignerCommand[]>(() => [
     />
     <BreakpointPreview
       v-if="compareOpen"
+      :read-only="readOnly"
       :doc="doc"
       :page-id="page.id"
       :device="device"

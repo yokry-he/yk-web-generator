@@ -8,8 +8,8 @@ import { previewPresets, previewPercent, type PreviewInput, type PreviewZoom } f
 import { flowHostKey } from './interaction'
 import { liveSite } from './visitor'
 
-const props = defineProps<PreviewInput & { zoom: PreviewZoom; frameOffset: number }>()
-const emit = defineEmits<{ menu: [key: string, open: boolean] }>()
+const props = defineProps<PreviewInput & { zoom: PreviewZoom; frameOffset: number; highlight?: string; different?: boolean }>()
+const emit = defineEmits<{ menu: [key: string, open: boolean]; away: [different: boolean] }>()
 // 父级按设备设 key，栏内的试填、交互、宽度和页码均随该栏销毁。
 const preset = previewPresets(props.doc.breakpoints)[props.device]
 const width = ref(preset.width)
@@ -18,6 +18,7 @@ const pageId = ref(props.pageId)
 const page = computed(() => props.doc.pages.find((item) => item.id === pageId.value))
 const pages = computed(() => props.doc.pages.map(({ id, name }) => ({ key: id, label: name })))
 const viewport = ref<HTMLElement>()
+const paper = ref<HTMLElement>()
 const { width: available } = useElementSize(viewport)
 const percent = computed(() => previewPercent(props.zoom, available.value, width.value))
 const notice = ref('')
@@ -41,7 +42,19 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   if (frame !== undefined) cancelAnimationFrame(frame)
+  if (pageId.value !== props.pageId) emit('away', false)
 })
+
+// 预览画布保留访客交互，不注入编辑选区。实例内的源节点可能重用同一个 ID。
+watch([paper, page, () => props.highlight], ([sheet, current, id], _, cleanup) => {
+  if (!sheet || !id || current?.id !== props.pageId) return
+  const surface = sheet.querySelector('.yk-canvas-surface')
+  const layer = Array.from(sheet.querySelectorAll<HTMLElement>('.yk-canvas-node[data-node-id]'))
+    .find((item) => item.dataset.nodeId === id && item.closest('.yk-canvas-surface') === surface)
+  if (!layer) return
+  layer.dataset.linkHighlight = ''
+  cleanup(() => { delete layer.dataset.linkHighlight })
+}, { flush: 'post' })
 
 function focus() {
   viewport.value?.focus({ preventScroll: true })
@@ -60,6 +73,7 @@ function navigate(id: string) {
   destination = undefined
   const inside = viewport.value?.contains(document.activeElement)
   pageId.value = id
+  emit('away', id !== props.pageId)
   nextTick(() => {
     viewport.value?.scrollTo(0, 0)
     if (inside) focus()
@@ -124,7 +138,10 @@ watch(percent, (next, previous) => {
       @auxclick.capture="preventLink"
       @contextmenu.capture="preventLink"
     >
-      <div v-if="ready && available && page?.nodes.length" class="pane-paper" :style="{ width: width + 'px', zoom: percent / 100 }">
+      <div
+        v-if="ready && available && page?.nodes.length" ref="paper" class="pane-paper"
+        :class="{ 'pane-different': different }" :style="{ width: width + 'px', zoom: percent / 100 }"
+      >
         <CanvasSurface
           :page="page"
           :device="device"
@@ -215,6 +232,13 @@ watch(percent, (next, previous) => {
   background: #fff;
   color-scheme: light;
   overflow-x: clip;
+}
+.pane-paper :deep(.yk-canvas-node[data-link-highlight]) {
+  outline: 3px dashed var(--accent);
+  outline-offset: -3px;
+}
+.pane-different :deep(.yk-canvas-node[data-link-highlight]) {
+  outline-style: solid;
 }
 .pane-empty {
   padding-top: 48px;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, reactive, ref, useId, watch, type Component } from 'vue'
-import { NButton, NInputNumber, NRadioButton, NRadioGroup, NSelect, NSlider, NSwitch, NTooltip } from 'naive-ui'
+import { computed, defineAsyncComponent, nextTick, reactive, ref, useId, watch, type Component } from 'vue'
+import { NButton, NRadioButton, NRadioGroup, NSelect, NSwitch, NTooltip } from 'naive-ui'
 import {
   IconAlignCenter,
   IconAlignLeft,
@@ -35,14 +35,16 @@ import {
   hoverOptions,
   isNumericField,
   positionOptions,
-  ranges,
   replaceField,
   selfOptions,
   shadowOptions,
-  vSliderLabel,
   type NumericField,
 } from './inspector'
-import type { Spacing, SpacingPart } from './layout'
+import { marginEdges, sizeAxes, type Spacing, type SpacingPart } from './layout'
+import { locate } from './engine'
+import InspectorSearch from './InspectorSearch.vue'
+import InspectorNumber from './InspectorNumber.vue'
+import { detailItems, focusProperty, type InspectorItem } from './inspectorSearch'
 import { activeAppearance, corners, type AppearanceField, type AppearancePanel, type LayerMergeKey } from './appearance'
 import AppearanceControls from './AppearanceControls.vue'
 import LayoutControls from './LayoutControls.vue'
@@ -73,6 +75,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ patch: [patch: NodePatch, mergeKey?: string]; dataset: [] }>()
 const id = useId()
+const panelRoot = ref<HTMLElement>()
 // 连续浏览图层时复用控件；交互后换层则丢弃未提交的输入、焦点和文字选区。
 const controlsRevision = ref(0)
 let interacted = false
@@ -129,10 +132,13 @@ const defaults: NodeStyle = {
   blur: 0,
   hover: 'none',
 }
-const style = computed(() => ({
-  ...defaults,
-  ...deviceStyle(root.value, props.device),
-}))
+const style = computed<NodeStyle>((previous) => {
+  const next = { ...defaults, ...deviceStyle(root.value, props.device) }
+  if (previous && Object.keys(previous).length === Object.keys(next).length &&
+    (Object.keys(next) as (keyof NodeStyle)[]).every((key) => next[key] === previous[key]))
+    return previous
+  return next
+})
 const contentLabels: Partial<Record<DesignNode['kind'], string>> = {
   heading: '标题',
   text: '正文',
@@ -264,6 +270,91 @@ const groups = computed(() => {
   )
   return result
 })
+// 按需从实际分组生成索引，正常切换画布选区时不遍历属性和父链。
+function searchItems() {
+  const items: InspectorItem[] = []
+  const values = style.value
+  if (props.node.kind === 'section') items.push({ key: 'hidden', label: '初始隐藏', group: '可见性' })
+  for (const group of groups.value) {
+    const add = (key: string, label: string, control?: string) =>
+      items.push({ key, label, group: group.title, control })
+    if (group.shared === 'content' && contentLabel.value) {
+      add('text', contentLabel.value)
+      if (props.node.kind === 'image') add('asset', '图片', (props.node.asset ? '替换' : '选择') + '图片')
+    }
+    if (group.shared === 'interaction') {
+      if (props.node.kind === 'button' && !props.node.steps?.length) add('href', '按钮动作')
+      add('steps', '交互编排')
+    }
+    if (group.buttonStates) add('buttonMode', '按钮模式')
+    for (const field of group.fields) {
+      const control = field === 'backgroundImage' ? (values.backgroundImage ? '替换' : '选择') + '背景图' : labels[field]
+      add(field, fieldTitle(field), control)
+    }
+    if (group.placement === 'container') add('freeLayout', '自由布局')
+    if (group.placement === 'item') {
+      for (const axis of sizeAxes) {
+        if (values[axis.mode] === 'fixed') add(axis.pixels, '固定' + axis.label)
+        add(axis.mode, axis.label + '模式')
+      }
+      add('rotation', '旋转角度')
+      add('originX', '旋转中心 X')
+      add('originY', '旋转中心 Y')
+      add('lockAspect', '锁定宽高比')
+      if (!values.heightMode || values.heightMode === 'auto') add('aspectRatio', '宽高比')
+      const parent = locate(props.page.nodes, props.node.id)?.parent?.node
+      const layout = parent && deviceStyle(parent, props.device)
+      if (layout?.freeLayout) {
+        add('freeX', '自由位置 X')
+        add('freeY', '自由位置 Y')
+      } else if (values.position !== 'absolute') {
+        for (const edge of marginEdges) add(edge.key, edge.short + '外边距')
+        if (values.position === 'sticky') add('stickyTop', '吸顶偏移')
+        if (layout?.columns) {
+          add('columnSpan', '跨列')
+          add('rowSpan', '跨行')
+        }
+      }
+    }
+    if (group.shape) {
+      if (root.value.kind === 'image') {
+        add('imageFit', '图片适配')
+        add('imageZoom', '图片缩放')
+      }
+      add('shapeMask', '形状蒙版')
+    }
+    for (const field of group.spacing ?? []) {
+      if (field === 'padding') add(field, '内边距')
+      else if (!values.freeLayout) add(field, '间距')
+    }
+    for (const panel of group.panels ?? []) items.push(...detailItems(group.title, panel, values))
+  }
+  return items
+}
+
+let pendingFocus: InspectorItem | undefined
+function focusResult() {
+  const item = pendingFocus
+  if (!item || !panelRoot.value) return
+  const index = groups.value.findIndex((group) => group.title === item.group)
+  const scope = index < 0 ? panelRoot.value : document.getElementById(id + '-group-' + index)
+  if (scope && focusProperty(scope, item)) pendingFocus = undefined
+}
+watch([() => props.node.id, () => props.device], () => { pendingFocus = undefined })
+async function locateProperty(item: InspectorItem) {
+  pendingFocus = item
+  collapsed.delete(item.group)
+  await nextTick()
+  if (item.panel) {
+    const toggle = panelRoot.value?.querySelector<HTMLButtonElement>(
+      'button[aria-label="' + item.panel + '"][aria-expanded="false"]',
+    )
+    toggle?.click()
+    await nextTick()
+  }
+  // 首次打开异步的形状或变换组件时，由其挂载事件补齐聚焦。
+  focusResult()
+}
 const weights = [400, 500, 600, 700].map((value, index) => ({
   value,
   label: ['常规', '中等', '半粗', '粗体'][index] + ' · ' + value,
@@ -345,11 +436,14 @@ function resetInstance() {
 
 <template>
   <div
+    ref="panelRoot"
     class="inspector-panel"
     @focusin.capture="rememberInteraction"
     @pointerdown.capture="rememberInteraction"
     @keydown.delete.stop
   >
+    <InspectorSearch :key="controlsRevision + ':' + device" class="inspector-search-bar"
+      :items="searchItems" @locate="locateProperty" />
     <div v-if="node.kind === 'section'" class="inspector-visibility">
       <IconEyeInvisible class="inspector-icon" aria-hidden="true" />
       初始隐藏
@@ -390,7 +484,7 @@ function resetInstance() {
 
     <MotionPanel
       v-if="!instance"
-      :key="'motion:' + node.id"
+      :key="'motion:' + controlsRevision"
       :node="node"
       :device="device"
       @patch="(change, key) => emit('patch', change, key)"
@@ -480,7 +574,7 @@ function resetInstance() {
         />
         <LayoutPlacement
           v-if="group.placement"
-          :key="device"
+          :key="'placement:' + controlsRevision + ':' + device"
           :node="node"
           :device="device"
           :page="page"
@@ -492,6 +586,7 @@ function resetInstance() {
         />
         <TransformControls
           v-if="group.placement === 'item' && !collapsed.has(group.title)"
+          @vue:mounted="focusResult"
           :key="'transform:' + controlsRevision + ':' + device"
           :node="node"
           :page="page"
@@ -524,44 +619,16 @@ function resetInstance() {
               {{ resetLabel(field) }}
             </NTooltip>
           </div>
-          <div v-if="isNumericField(field)" :class="{ 'inspector-number': !compact.has(field) }">
-            <span v-if="field === 'maxWidth'" :id="id + '-width-hint'" hidden> 0 表示不限宽度 </span>
-            <NSlider
-              v-if="!compact.has(field)"
-              v-slider-label="id + '-label-' + field"
-              :step="ranges[field].step"
-              :min="ranges[field].min"
-              :max="ranges[field].max"
-              :value="style[field] ?? ranges[field].min"
-              @update:value="setNumber(field, $event)"
-            />
-            <NInputNumber
-              size="small"
-              :placeholder="field === 'maxWidth' ? '不限' : '自动'"
-              :input-props="{
-                'aria-label': labels[field],
-                'aria-describedby': field === 'maxWidth' ? id + '-width-hint' : undefined,
-                inputmode: ranges[field].step === 1 ? 'numeric' : 'decimal',
-              }"
-              :value="style[field] ?? null"
-              :min="ranges[field].min"
-              :max="ranges[field].max"
-              :show-button="false"
-              :step="ranges[field].step"
-              :precision="ranges[field].step === 1 ? 0 : undefined"
-              :update-value-on-input="false"
-              @update:value="setNumber(field, $event)"
-            >
-              <template #suffix>
-                <span
-                  v-if="ranges[field].unit && (field !== 'maxWidth' || style.maxWidth != null)"
-                  class="inspector-unit"
-                >
-                  {{ field === 'maxWidth' && style.maxWidth === 0 ? '不限' : ranges[field].unit }}
-                </span>
-              </template>
-            </NInputNumber>
-          </div>
+          <InspectorNumber
+            v-if="isNumericField(field)"
+            :key="controlsRevision + ':' + device + ':' + field"
+            :id="id"
+            :field="field"
+            :compact="compact.has(field)"
+            :label="labels[field]"
+            :value="style[field]"
+            @change="setNumber"
+          />
           <NSwitch
             v-else-if="field === 'wrap'"
             class="inspector-wrap"
@@ -642,9 +709,13 @@ function resetInstance() {
             placeholder="默认"
             @update:value="setStyle(field, $event)"
           />
+          <span v-if="node.tokenRefs?.some((ref) => ref.field === field)" class="inspector-token">
+            {{ !responsive ? '令牌生效 · 显示基础值' : local?.[field] === undefined ? '令牌生效 · 本端未覆盖' : '本端已覆盖令牌' }}
+          </span>
         </div>
         <ShapeControls
           v-if="group.shape && !collapsed.has(group.title)"
+          @vue:mounted="focusResult"
           :key="node.id + ':' + device"
           :image="root.kind === 'image'"
           :asset="root.asset"
@@ -687,6 +758,10 @@ function resetInstance() {
   color: var(--body);
   font: 13px/1.5 var(--font);
   font-variant-numeric: tabular-nums;
+}
+.inspector-search-bar {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
 }
 .inspector-group {
   padding: 5px 14px;
@@ -752,8 +827,7 @@ function resetInstance() {
 .inspector-override {
   color: var(--accent);
 }
-.inspector-note,
-.inspector-unit {
+.inspector-note {
   color: var(--muted);
   font-size: 12px;
   font-weight: 400;
@@ -783,6 +857,11 @@ function resetInstance() {
 .inspector-wrap {
   justify-self: end;
 }
+.inspector-token {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 12px;
+}
 .inspector-fields:has(.inspector-compact) {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
@@ -805,12 +884,6 @@ function resetInstance() {
   width: 14px;
   height: 14px;
   color: currentColor;
-}
-.inspector-number {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 92px;
-  gap: 12px;
-  align-items: center;
 }
 .inspector-gradient {
   display: grid;

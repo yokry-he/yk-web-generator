@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, useId } from 'vue'
+import { computed, defineAsyncComponent, inject, ref, useId, watch } from 'vue'
 import { NButton, NInputNumber, NSelect, NSwitch, NTooltip } from 'naive-ui'
-import { IconUndo } from '@arco-design/web-vue/es/icon'
+import { IconLayout, IconUndo } from '@arco-design/web-vue/es/icon'
+import { protectedLayout } from './autoLayout'
+import { layoutWorkspaceKey } from './layoutWorkspace'
 import { deviceStyle, fixedSize, freeOffset } from './canvasStyle'
 import { locate } from './engine'
 import { replaceField } from './inspector'
@@ -16,6 +18,17 @@ const props = defineProps<LayoutContext & {
 const emit = defineEmits<{ change: [next: NodeStyle, continuous?: PlacementField] }>()
 const id = useId()
 const position = computed(() => locate(props.page.nodes, props.node.id))
+const workspace = inject(layoutWorkspaceKey, null)
+const AutoLayoutPanel = defineAsyncComponent(() => import('./AutoLayoutPanel.vue'))
+const reviewing = ref(false)
+const available = computed(() => {
+  if (!props.container || !props.node.children.length || !workspace?.section() || !position.value) return false
+  for (let current: ReturnType<typeof locate> = position.value; current; current = current.parent) {
+    if (protectedLayout(current.node, props.device)) return false
+  }
+  return true
+})
+watch([() => props.page, () => props.node, () => props.device, available], () => { reviewing.value = false })
 const parent = computed(() => {
   const owner = position.value?.parent?.node
   return owner && deviceStyle(owner, props.device)
@@ -68,6 +81,13 @@ const groups = computed<NumberGroup[]>(() => {
   return result
 })
 
+// 同类图层切换时仅更新有变化的数值组。自由布局的默认 Y 随顺序而变，也要参与比较。
+function groupInputs(group: NumberGroup) {
+  return [group.label, pixels.value, !!props.inherited,
+    ...group.fields.flatMap(({ key, fallback }) => [key, props.values[key] ?? fallback, props.local?.[key]]),
+  ]
+}
+
 function update(field: NumberField, value: number | null) {
   if (value === null) return reset(field.key)
   if (!Number.isFinite(value)) return
@@ -113,6 +133,15 @@ function equalize(fields: NumberField[]) {
 </script>
 
 <template>
+  <template v-if="available && workspace">
+    <NButton size="small" secondary type="primary" native-focus-behavior
+      aria-haspopup="dialog" :aria-expanded="reviewing" @click="reviewing = true">
+      <template #icon><IconLayout /></template>
+      智能布局
+    </NButton>
+    <AutoLayoutPanel v-if="reviewing" :workspace="workspace" :node="node" :device="device"
+      @close="reviewing = false" />
+  </template>
   <div v-if="container" class="inspector-row placement-mode" :data-free="values.freeLayout || undefined">
     <span :class="{ 'placement-local': inherited && local?.freeLayout !== undefined }">自由布局</span>
     <NTooltip v-if="inherited && local?.freeLayout !== undefined" :delay="250">
@@ -134,6 +163,7 @@ function equalize(fields: NumberField[]) {
   </div>
   <template v-else>
     <div v-for="axis in sizeAxes" :id="id + axis.mode" :key="axis.mode" class="inspector-row placement-size"
+      v-memo="[values[axis.mode], values[axis.pixels], !!inherited, local?.[axis.mode], local?.[axis.pixels]]"
       role="group" tabindex="-1" :aria-label="axis.label + '设置'">
       <div class="placement-mode">
         <span :class="{ 'placement-local': inherited && (local?.[axis.mode] || local?.[axis.pixels]) }">
@@ -164,6 +194,7 @@ function equalize(fields: NumberField[]) {
   <div
     v-for="group in groups"
     :key="group.kind"
+    v-memo="groupInputs(group)"
     class="inspector-row placement-numbers"
     :class="{ 'placement-fields': group.kind === 'position' }"
     role="group"

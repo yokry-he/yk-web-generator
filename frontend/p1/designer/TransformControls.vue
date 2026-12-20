@@ -53,6 +53,7 @@ function reset(key: Field) {
 
 <template>
   <div v-for="item in visible" :id="id + item.key" :key="item.key" class="inspector-row transform-field"
+    v-memo="[values[item.key], local?.[item.key]]"
     tabindex="-1" role="group" :aria-label="item.label + '设置'">
     <div class="transform-label">
       {{ item.label }}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, inject, nextTick, ref, watch } from 'vue'
 import { useEventListener, useMediaQuery } from '@vueuse/core'
 import { NButton, NDropdown, NModal } from 'naive-ui'
 import { IconDesktop, IconDown, IconMobile, IconRefresh, IconClose } from '@arco-design/web-vue/es/icon'
@@ -7,9 +7,25 @@ import Tool from '../Tool.vue'
 import type { Device } from './model'
 import { breakpoints, devices, toggleDevice, type PreviewInput, type PreviewZoom } from './breakpointPreview'
 import BreakpointPane from './BreakpointPane.vue'
+import BreakpointLinkPanel from './BreakpointLinkPanel.vue'
+import { breakpointLink } from './breakpointLink'
+import { systemEditorKey } from './systemEditor'
 
-const props = defineProps<PreviewInput>()
+const props = withDefaults(defineProps<PreviewInput & { readOnly?: boolean }>(), { readOnly: true })
 const emit = defineEmits<{ close: [] }>()
+const editor = inject(systemEditorKey, null)
+const expanded = ref(true)
+const away = ref(new Set<Device>())
+function changePage(device: Device, different: boolean) {
+  if (different) away.value.add(device)
+  else away.value.delete(device)
+}
+const link = computed(() => {
+  const selection = editor?.selected.value ?? []
+  const result = breakpointLink(props.doc, props.pageId, selection, props.readOnly || !!editor?.locked.value, props.sources)
+  if (!result.issue && away.value.size) return { ...result, issue: '对照栏已切页，返回选区页面后可编辑' }
+  return result
+})
 const show = ref(true)
 const dialog = ref<HTMLElement>()
 const narrow = useMediaQuery('(max-width: 1024px)')
@@ -107,6 +123,10 @@ useEventListener(window, 'keydown', (event) => {
           <Tool label="关闭对照预览" @click="show = false"><IconClose /></Tool>
         </div>
       </header>
+      <BreakpointLinkPanel
+        v-if="editor" :key="revision" v-model:expanded="expanded"
+        :link="link" :device="device" :media="doc.media" :execute="editor.execute"
+      />
       <div class="compare-stage">
         <BreakpointPane
           v-for="(item, index) in visible"
@@ -118,6 +138,9 @@ useEventListener(window, 'keydown', (event) => {
           :assets="assets"
           :sources="sources"
           :zoom="zoom"
+          :highlight="expanded ? link.node?.id : undefined"
+          :different="link.rows.some((row) => row.cells[item].different)"
+          @away="changePage(item, $event)"
           @menu="menuChange"
         />
       </div>
@@ -131,7 +154,7 @@ useEventListener(window, 'keydown', (event) => {
   height: 100vh;
   height: 100dvh;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   background: var(--subtle);
   color: var(--ink);
 }
@@ -174,6 +197,7 @@ useEventListener(window, 'keydown', (event) => {
   font-variant-numeric: tabular-nums;
 }
 .compare-stage {
+  grid-row: 3;
   display: flex;
   min-width: 0;
   gap: 16px;
