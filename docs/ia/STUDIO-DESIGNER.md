@@ -22,6 +22,7 @@
 - P8.15–P8.16：[多选变换与吸附](Studio-A-notes.md)、[复制、穿透与下钻](Studio-D-notes.md)、[旋转与锚点](Studio-C-notes.md)、[布局手柄](Studio-B-notes.md)、[自定义断点](Studio-F-notes.md)。
 - P8.17–P8.18：[多层背景](Studio-A-notes.md)、[图片与形状](Studio-B-notes.md)、[局部文字样式](Studio-C-notes.md)、[边框与效果](Studio-F-notes.md)、[组件嵌套与更新](Studio-D-notes.md)、[项目主题与令牌](Studio-E-notes.md)。
 - [P9.1–P9.14 AI 创作](P9-writing.md)：按需规划蓝图，新项目可预览并生成 1 至 5 页。在画布选择图层直接改写、重设计或编排交互。按任务选择模型或手动交接给 DSH，审阅后应用。支持预览布局修复、对比与续改方案、全站换肤和交付预检。
+- [P9.15–P9.26 画布精修与可审阅创作](P9.15-26.md)：吸附、智能布局、多选、三端联动、固定助手、三版排版、设计审查、组件状态、动效、参考图与千层拖动验收。
 
 ## 使用与边界
 
