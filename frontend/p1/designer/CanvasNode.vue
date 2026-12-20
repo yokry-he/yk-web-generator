@@ -22,7 +22,7 @@ import InstanceView from './InstanceView.vue'
 
 const { node, canvas, parentLocked, parentFree, parentColumns, parentDirection, index } = defineProps<{
   node: DesignNode
-  canvas: CanvasContext
+  canvas: CanvasContext & { editPath: ReadonlySet<string>; edit(target?: HTMLElement): void }
   parentLocked?: boolean
   parentFree?: boolean
   parentColumns?: number
@@ -32,7 +32,7 @@ const { node, canvas, parentLocked, parentFree, parentColumns, parentDirection, 
 const locked = computed(() => !!(parentLocked || node.locked))
 const preview = computed(() => canvas.props.preview)
 const selected = computed(() => !preview.value && canvas.primary.has(node.id))
-const editing = computed(() => !preview.value && canvas.editing === node.id)
+const editing = computed(() => !preview.value && canvas.editPath.has(node.id) && canvas.editing === node.id)
 const parts = computed(() => node.textRuns?.length
   ? textParts(node.text, node.textRuns).map((part) => ({
       start: part.start,
@@ -252,7 +252,7 @@ async function begin(event?: MouseEvent) {
   }
   if (preview.value || !canEdit.value || editing.value || locked.value) return
   if (!selected.value || canvas.props.multiple?.length) select()
-  canvas.editing = node.id
+  canvas.edit(layer.value)
   await nextTick()
   if (!editor.value) return
   editor.value.focus({ preventScroll: true })
@@ -265,7 +265,7 @@ function finish(save: boolean, restoreFocus = false) {
   // 清空可编辑区域后浏览器可能留下一个用于放置光标的 br。
   const text = editor.value.textContent ? editor.value.innerText.replace(/\r\n?/g, '\n') : ''
   if (!save && textSelection) textSelection.value = undefined
-  canvas.editing = null
+  canvas.edit()
   if (save && text !== node.text) canvas.change(node.id, text)
   // 编辑期间外层没有 tabindex，须等图层恢复可聚焦后再交回焦点。
   if (restoreFocus) nextTick(() => layer.value?.focus({ preventScroll: true }))
@@ -294,7 +294,7 @@ function onKey(event: KeyboardEvent) {
 }
 
 onBeforeUnmount(() => {
-  if (editing.value) canvas.editing = null
+  if (editing.value) canvas.edit()
 })
 </script>
 
@@ -325,7 +325,7 @@ onBeforeUnmount(() => {
     :data-column-span="parentColumns && css.gridColumn ? item.columnSpan : undefined"
     :data-label="(node.name || label) + (locked ? ' · 已锁定' : '')"
     :style="css"
-    :draggable="!preview && !locked && canvas.editing === null && !(parentFree && selected)"
+    :draggable="!preview && !locked && !canvas.editPath.has(node.id) && !(parentFree && selected)"
     :tabindex="section ? -1 : preview || editing ? undefined : 0"
     :role="!preview || section ? 'group' : node.kind === 'heading' ? 'heading' : undefined"
     :aria-level="preview && node.kind === 'heading' ? 2 : undefined"
@@ -443,6 +443,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* 画布的 all: unset 会覆盖 Chromium 从 draggable 属性得出的原生拖动样式。 */
+.yk-canvas-node[draggable='true'] {
+  -webkit-user-drag: element;
+}
 .yk-canvas-section[tabindex='-1']:focus-visible {
   outline: 2px solid var(--yk-guide);
   outline-offset: -2px;

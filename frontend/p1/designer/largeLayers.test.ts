@@ -21,6 +21,12 @@ function title(id: string, text = id): DesignNode {
   return { id, text, kind: 'heading', style: {}, children: [] }
 }
 
+function startDrag(layer: Element) {
+  const event = new DragEvent('dragstart', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'dataTransfer', { value: new DataTransfer() })
+  return layer.dispatchEvent(event)
+}
+
 // 虚拟列表在导入时创建共享观察器，需提前为没有布局的 happy-dom 提供视口。
 vi.hoisted(() => {
   vi.stubGlobal(
@@ -198,6 +204,64 @@ it('画布复用节点后仍响应多选、变量、重排和预览，保持未�
   expect(view.find('[aria-current], .yk-canvas-additional').exists()).toBe(false)
   await view.setProps({ preview: false, multiple: [], selectedId: 'b' })
   expect(view.get('[aria-current="true"]').text()).toBe('改字')
+})
+
+it('行内编辑只更新目标和祖先，其他分支仍受画布级拖放保护', async () => {
+  const group = (id: string, children: DesignNode[]): DesignNode => ({
+    ...title(id), kind: 'section', children,
+  })
+  const nodes = [
+    group('outer', [group('inner', [title('target'), title('sibling')])]),
+    group('other', Array.from({ length: 96 }, (_, i) => title('n' + i))),
+  ]
+  const updated = new Set<string>()
+  const view = mount(CanvasSurface, {
+    attachTo: document.body,
+    props: {
+      page: { id: 'p', name: '首页', nodes }, assets: {}, device: 'desktop', selectedId: 'target', preview: false,
+    },
+    global: {
+      mixins: [{
+        updated() {
+          const el = this.$el
+          if (el instanceof HTMLElement && el.dataset.nodeId) updated.add(el.dataset.nodeId)
+        },
+      }],
+    },
+  })
+  const target = view.get('[data-node-id="target"]')
+  await target.trigger('keydown', { key: 'F2' })
+  const path = new Set(['outer', 'inner', 'target'])
+  expect(updated).toEqual(path)
+  expect(view.findAll('[draggable="false"]').map((el) => el.attributes('data-node-id'))).toEqual([...path])
+  const other = view.get('[data-node-id="n0"]').element
+  expect(startDrag(other)).toBe(false)
+  updated.clear()
+  await view.get('.yk-canvas-input').trigger('keydown', { key: 'Escape' })
+  expect(updated).toEqual(path)
+  expect(view.find('[draggable="false"]').exists()).toBe(false)
+  expect(view.emitted('command')).toBeUndefined()
+  expect(startDrag(other)).toBe(true)
+  await view.trigger('dragend')
+  await target.trigger('dblclick')
+  await view.setProps({ preview: true })
+  await view.setProps({ preview: false })
+  expect(view.find('.yk-canvas-input').exists()).toBe(false)
+  expect(view.find('[draggable="false"]').exists()).toBe(false)
+})
+
+it('按下锁定子层不能启动祖先拖动，下一次直接拖容器不受影响', async () => {
+  const nodes: DesignNode[] = [
+    { ...title('outer'), kind: 'section', children: [{ ...title('child'), locked: true }] },
+  ]
+  const view = mount(CanvasSurface, {
+    props: { page: { id: 'p', name: '首页', nodes }, assets: {}, device: 'desktop', selectedId: null, preview: false },
+  })
+  const parent = view.get('[data-node-id="outer"]')
+  await view.get('[data-node-id="child"]').trigger('pointerdown')
+  expect(startDrag(parent.element)).toBe(false)
+  await parent.trigger('pointerdown')
+  expect(startDrag(parent.element)).toBe(true)
 })
 
 it('改字复用菜单，首尾位置、锁和复用状态变化后不能保留旧操作', async () => {

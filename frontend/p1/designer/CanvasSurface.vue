@@ -157,6 +157,9 @@ watch(
   },
   { immediate: true },
 )
+// 文字选取要求输入层及其祖先都不可原生拖动。其他分支由画布统一拦截拖放，
+// 不随每次 F2 / Escape 改写整页的 draggable。
+const editPath = reactive(new Set<string>())
 const canvas = reactive({
   props,
   additional,
@@ -167,6 +170,15 @@ const canvas = reactive({
     run([{ action: 'toggle', target: id }])
   },
   editing: null as string | null,
+  editPath,
+  edit(target?: HTMLElement) {
+    // Set.clear 会唤醒所有 has 订阅者，逐键删除只通知上一次的路径。
+    for (const id of editPath) editPath.delete(id)
+    canvas.editing = target?.dataset.nodeId ?? null
+    for (let el = target; el && el !== root.value; el = el.parentElement ?? undefined) {
+      if (el.dataset.nodeId) editPath.add(el.dataset.nodeId)
+    }
+  },
   select(id: string | null, extend = false) {
     if (props.preview) return
     if (extend) emit('select', id, true)
@@ -183,10 +195,17 @@ const canvas = reactive({
 
 const source = shallowRef<HTMLElement | null>(null)
 let copying = false
+let blockedOrigin = false
 const hint = shallowRef<DropHint | null>(null)
 const moveType = 'application/x-yk-canvas-move'
 
+// 从锁定子层按下时，浏览器可能把 dragstart 发给可拖动的祖先，不能误移整个容器。
+function rememberOrigin(event: PointerEvent) {
+  blockedOrigin = canvas.editing !== null || closestLayer(event.target)?.getAttribute('draggable') === 'false'
+}
+
 function resetDrag() {
+  blockedOrigin = false
   copying = false
   source.value = null
   hint.value = null
@@ -194,7 +213,7 @@ function resetDrag() {
 
 watch([() => props.page.id, () => props.preview], async () => {
   const within = root.value?.contains(document.activeElement) || notice.value?.hasFocus()
-  canvas.editing = null
+  canvas.edit()
   visibility.clear()
   resetDrag()
   if (within) {
@@ -205,7 +224,7 @@ watch([() => props.page.id, () => props.preview], async () => {
 
 function startDrag(event: DragEvent) {
   const layer = closestLayer(event.target)
-  if (props.preview || canvas.editing !== null || !event.dataTransfer || !layer || layer.dataset.locked) {
+  if (blockedOrigin || props.preview || canvas.editing !== null || !event.dataTransfer || !layer || layer.dataset.locked) {
     event.preventDefault()
     return
   }
@@ -263,6 +282,7 @@ function drop(event: DragEvent) {
     tabindex="-1"
     :aria-label="page.name || '页面画布'"
     @click.self="canvas.select(null)"
+    @pointerdown.capture="rememberOrigin"
     @dragstart="startDrag"
     @dragover.prevent="dragOver"
     @dragleave="dragLeave"
