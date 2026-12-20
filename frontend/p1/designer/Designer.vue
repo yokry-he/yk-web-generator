@@ -80,8 +80,12 @@ const DatasetEditor = defineAsyncComponent(() => import('./DatasetEditor.vue'))
 const WritingReview = defineAsyncComponent(() => import('./WritingReview.vue'))
 const journal = createJournal()
 provide(journalKey, journal)
-const creation = shallowRef<{ task: CreationTask; quick?: QuickSelection; repair?: LayoutIssue['kind'] } | null>(null)
+const assistant = ref<HTMLElement>()
+const pinned = ref(false)
+const dockEpoch = ref(0)
+const creation = shallowRef<{ task: CreationTask | 'theme' | 'reference'; quick?: QuickSelection; repair?: LayoutIssue['kind'] } | null>(null)
 function openCreation() {
+  if (pinned.value) return closeCreation()
   const task = !count.value ? 'pages' : node.value?.kind === 'button' || node.value?.kind === 'form' ? 'flow' : 'redesign'
   creation.value = { task }
 }
@@ -298,19 +302,24 @@ function context(id: string, event: MouseEvent) {
 const readOnly = computed(() => preview.value || !canEdit.value || !!project.value?.archived)
 watch([() => account.value?.user.id, () => project.value?.id, canEdit], () => {
   creation.value = null
+  pinned.value = false
   journal.clear()
 })
 function repairLayout(issue: LayoutIssue) {
-  if (readOnly.value || !page.value || creation.value || !layerIndex.value.has(issue.id)) return
+  if (readOnly.value || !page.value || (creation.value && !pinned.value) || !layerIndex.value.has(issue.id)) return
   locate(page.value.id, issue.id)
   openQuick('redesign', issue.kind)
 }
 function openQuick(task: QuickTask, repair?: LayoutIssue['kind']) {
-  if (creation.value || !doc.value || !page.value) return
+  if ((creation.value && !pinned.value) || !doc.value || !page.value) return
   if (readOnly.value) return message.info('当前为只读状态，无法修改选区')
   const items = selected.value
   const issue = selectionIssue(items, layerIndex.value)
   if (issue) return message.info(issue)
+  if (pinned.value) {
+    pinned.value = false
+    dockEpoch.value++
+  }
   creation.value = {
     task,
     repair,
@@ -323,7 +332,32 @@ function openQuick(task: QuickTask, repair?: LayoutIssue['kind']) {
     },
   }
 }
+function pinAssistant() {
+  if (small.value || !creation.value || creation.value.quick) return
+  pinned.value = true
+}
+function openTask(task: CreationTask) {
+  if (pinned.value) {
+    if (creation.value?.task === task) return
+    dockEpoch.value++
+  }
+  creation.value = { task }
+}
+// 文档是不可变快照。只在固定时订阅选区，退出旧会话以中止在途请求。
+watch(() => pinned.value ? [doc.value, scope.value, selectedId.value, multiple.value] : null,
+  (current, previous) => {
+    if (current && previous && current.some((part, i) => part !== previous[i])) dockEpoch.value++
+  })
+watch([small, preview, focus], () => {
+  if (!pinned.value) return
+  if (preview.value || focus.value) closeCreation()
+  else if (small.value) pinned.value = false
+})
 function closeCreation() {
+  if (pinned.value) {
+    pinned.value = false
+    nextTick(() => designBody.value?.querySelector<HTMLButtonElement>('[aria-label="AI 创作"]')?.focus({ preventScroll: true }))
+  }
   const quick = creation.value?.quick
   creation.value = null
   if (quick && !preview.value) nextTick(focusSelection)
@@ -343,8 +377,7 @@ function action(key: string) {
     case 'fitSelection':
       return changeZoom('selection')
     case 'writing':
-      creation.value = { task: 'writing' }
-      return
+      return openTask('writing')
     case 'copy':
       return copy()
     case 'paste':
@@ -498,6 +531,12 @@ function add(kind: NodeKind) {
   drawer.value = null
 }
 function toggle(side: 'left' | 'right') {
+  if (pinned.value && side === 'right') {
+    closeCreation()
+    right.value = true
+    focus.value = false
+    return
+  }
   if (focus.value) {
     focus.value = false
     if (side === 'left') left.value = true
@@ -514,7 +553,7 @@ watch(small, () => {
 })
 const { body: designBody, panels, resize: resizePanel, reset: resetPanels } = useDesignerPanels(
   left,
-  right,
+  computed(() => right.value || pinned.value),
   accountMode ? 'account:' + account.value?.user.id : 'demo',
 )
 const commands = computed<DesignerCommand[]>(() => [
@@ -524,8 +563,8 @@ const commands = computed<DesignerCommand[]>(() => [
   { group: '面板', label: '项目组件库', keywords: '复用', run: () => (library.value = 'components') },
   { group: '面板', label: '项目数据', keywords: '变量', run: () => (editingData.value = true) },
   { group: '面板', label: 'AI 创作', keywords: '生成 页面 区块', run: openCreation },
-  { group: '面板', label: 'AI 局部重设计', keywords: '改版 风格 样式', run: () => (creation.value = { task: 'redesign' }) },
-  { group: '面板', label: 'AI 交互编排', keywords: '动作 条件 按钮 表单', run: () => (creation.value = { task: 'flow' }) },
+  { group: '面板', label: 'AI 局部重设计', keywords: '改版 风格 样式', run: () => openTask('redesign') },
+  { group: '面板', label: 'AI 交互编排', keywords: '动作 条件 按钮 表单', run: () => openTask('flow') },
   ...quickTasks.map(({ key, label }): DesignerCommand => ({
     group: '画布', label: 'AI 选区 · ' + label, keywords: '修改选区', run: () => openQuick(key),
   })),
@@ -714,7 +753,7 @@ const commands = computed<DesignerCommand[]>(() => [
         <DesignerCommands
           v-if="!preview"
           :commands="commands"
-          :blocked="inline || dragging || measuring || !!drawer || !!library || editingData || audit || !!creation"
+          :blocked="inline || dragging || measuring || !!drawer || !!library || editingData || audit || (!!creation && !pinned)"
         />
         <Tool v-if="!preview" label="项目数据" @click="editingData = true"><IconStorage /></Tool>
         <Tool
@@ -783,7 +822,7 @@ const commands = computed<DesignerCommand[]>(() => [
           /></Tool>
           <Tool label="素材库" @click="library = 'media'"><IconImage /></Tool>
           <Tool label="项目组件库" @click="library = 'components'"><IconApps /></Tool>
-          <Tool label="AI 创作" @click="openCreation"><IconRobot /></Tool>
+          <Tool label="AI 创作" :aria-pressed="pinned" @click="openCreation"><IconRobot /></Tool>
           <SelectionPath
             :id="selectedId"
             :index="layerIndex"
@@ -860,7 +899,7 @@ const commands = computed<DesignerCommand[]>(() => [
           /></Tool>
           <Tool
             label="属性面板"
-            :aria-expanded="small ? drawer === 'right' : right && !focus"
+            :aria-expanded="small ? drawer === 'right' : right && !focus && !pinned"
             @click="toggle('right')"
             ><IconSettings
           /></Tool>
@@ -972,9 +1011,11 @@ const commands = computed<DesignerCommand[]>(() => [
           @close="endMeasure"
         />
       </section>
-      <template v-if="!preview && !small && !focus && right">
+      <template v-if="!preview && !small && (pinned || (!focus && right))">
         <PanelDivider side="right" :size="panels.right" @resize="resizePanel" />
-        <aside id="design-right" class="design-right" aria-label="属性" :style="{ width: panels.right.width + 'px' }">
+        <aside v-if="pinned" id="design-right" ref="assistant" class="design-right" aria-label="AI 创作助手"
+          :style="{ width: Math.max(320, panels.right.width) + 'px' }" />
+        <aside v-else id="design-right" class="design-right" aria-label="属性" :style="{ width: panels.right.width + 'px' }">
           <RightPanel />
         </aside>
       </template>
@@ -988,7 +1029,13 @@ const commands = computed<DesignerCommand[]>(() => [
     <DataPanel v-if="editingData" :doc="doc" @close="editingData = false" @apply="applyData" />
     <WritingReview
       v-if="creation"
+      :key="dockEpoch"
       :initial="creation.task"
+      :dock="assistant"
+      :can-pin="!small && !readOnly"
+      :context="pinned ? [page.name, { desktop: '桌面', tablet: '平板', mobile: '手机' }[device], count ? selectionLabel(selected) : '未选择图层'].join(' / ') : ''"
+      @pin="pinAssistant"
+      @mode="creation.task = $event"
       :quick="creation.quick"
       :repair="creation.repair"
       :read-only="readOnly"

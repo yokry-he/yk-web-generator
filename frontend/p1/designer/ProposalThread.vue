@@ -20,8 +20,9 @@ const props = defineProps<{
   offline?: () => string
   offlineDisabled?: boolean
   refine?: (json: string, instruction: string) => string
-  review: (value: string) => ReviewedProposal | undefined
+  review: (value: string, keepChoices?: boolean) => ReviewedProposal | undefined
   initialMode?: string
+  alternatives?: (reviewed?: string) => (ReviewedProposal & { title: string })[]
 }>()
 const instruction = defineModel<string>('instruction', { required: true })
 const emit = defineEmits<{ reset: []; busy: [boolean] }>()
@@ -37,6 +38,33 @@ const source = ref<InstanceType<typeof CreationSource>>()
 const container = ref<HTMLElement>()
 const busy = ref(false)
 const expanded = ref(false)
+const candidates = shallowRef<{ title: string; version: ProposalVersion }[]>([])
+const variantError = ref('')
+const optionsBar = ref<HTMLElement>()
+function pickCandidate(version: ProposalVersion) {
+  if (busy.value || !versions.value.includes(version)) return
+  if (props.review(version.json, true)) reviewed.value = version
+}
+function explore(seed?: ProposalVersion) {
+  if (!props.alternatives || busy.value) return
+  variantError.value = ''
+  try {
+    const options = props.alternatives(seed?.json)
+    if (!options.length) throw Error('当前范围没有适用的排版改动')
+    candidates.value = options.map(({ title, json, lines }) => ({
+      title, version: journal.add(scope, { json, lines }, title + ' · 智能排版', seed?.id),
+    }))
+    expanded.value = false
+    pickCandidate(candidates.value[0].version)
+    if (options.length < 3) variantError.value = '已合并没有差异的排版方案。'
+    void nextTick(() => {
+      optionsBar.value?.focus({ preventScroll: true })
+      optionsBar.value?.scrollIntoView?.({ block: 'start', behavior: 'instant' })
+    })
+  } catch (e) {
+    variantError.value = (e as Error).message
+  }
+}
 const left = ref(0)
 const right = ref(0)
 const mount = ref(0)
@@ -57,6 +85,8 @@ const context = computed(() => {
   }
 })
 function reset() {
+  candidates.value = []
+  variantError.value = ''
   reviewed.value = undefined
   emit('reset')
 }
@@ -131,10 +161,27 @@ defineExpose({ cancel: () => source.value?.cancel() })
     >
       <template #rules>
         <slot v-if="base && props.refine" name="prompt" />
-        <slot v-else name="rules" />
+        <template v-else>
+          <slot name="rules" />
+          <NButton v-if="alternatives" size="small" block secondary type="primary" class="thread-generate"
+            :disabled="busy || offlineDisabled" @click="explore()">智能排版 · 生成三版</NButton>
+        </template>
       </template>
       <template #prompt><slot name="prompt" /></template>
     </CreationSource>
+    <div v-if="alternatives && active && !candidates.length" class="thread-controls">
+      <NButton text type="primary" size="small" :disabled="busy" @click="explore(active)">基于提案衍生三版</NButton>
+      <span class="thread-note">本地排版</span>
+    </div>
+    <div v-if="candidates.length && active" ref="optionsBar"
+      class="thread-options" data-proposal-options tabindex="-1" role="group" aria-label="排版方案">
+      <NButton v-for="{ title, version } in candidates" :key="version.id"
+        :aria-pressed="active === version" :disabled="busy || !versions.includes(version)"
+        :type="active === version ? 'primary' : 'default'" size="small" @click="pickCandidate(version)">
+        {{ title }}
+      </NButton>
+    </div>
+    <NAlert v-if="variantError" role="status" :show-icon="false">{{ variantError }}</NAlert>
     <NAlert v-if="context.reason" type="warning" role="alert" :show-icon="false">{{ context.reason }}</NAlert>
     <section v-if="versions.length" class="thread-journal" aria-label="本次设计的方案记录">
       <div class="thread-controls">
@@ -192,6 +239,9 @@ defineExpose({ cancel: () => source.value?.cancel() })
   overflow-wrap: anywhere;
 }
 .proposal-thread { container-type: inline-size; }
+.thread-generate { margin-block: 10px; }
+.thread-note { font-size: 12px; color: var(--muted); }
+.thread-options { scroll-margin-top: 12px; display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 6px; }
 .thread-journal, .thread-context {
   font-size: 13px;
   color: var(--muted);

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue'
-import { NAlert, NButton, NCheckbox, NInput, NSelect, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NInput, NRadioButton, NRadioGroup, NSelect, useMessage } from 'naive-ui'
 import type { Project } from '../studio'
 import type { Command, DesignDoc, DesignPage } from './model'
 import {
@@ -15,6 +15,7 @@ import {
   type CreationMode,
 } from './creationPlan'
 import { buildCreation, type EntryMode } from './creationLayers'
+import { creationLooks, type CreationLook } from './creationLooks'
 import PlanPreview from './PlanPreview.vue'
 import ProposalThread from './ProposalThread.vue'
 
@@ -43,6 +44,7 @@ const plans = shallowRef<PageSpec[]>([])
 const excluded = ref(new Set<string>())
 const defaultEntry: EntryMode = original.doc.pages.length === 1 && !original.page.nodes.length ? 'home' : 'none'
 const entry = ref<EntryMode>(defaultEntry)
+const look = ref<CreationLook>('original')
 const context = computed(() =>
   referenceData(props.scope, props.project, original.doc.pages, original.page, original.selection),
 )
@@ -66,6 +68,7 @@ const draft = computed<{ pages?: DesignPage[]; command?: Command; error?: string
       props.project.name,
       original.selection,
       entry.value,
+      look.value,
     )
   } catch (e) {
     return { error: (e as Error).message }
@@ -91,6 +94,7 @@ function clear() {
   error.value = ''
   excluded.value.clear()
   entry.value = defaultEntry
+  look.value = 'original'
 }
 function review(response: string) {
   clear()
@@ -202,6 +206,26 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
             { label: '在当前页末尾添加入口：' + pages[0].name, value: 'link' },
           ]"
         />
+        <div class="plan-heading">
+          <strong>视觉方向</strong>
+          <span>{{ creationLooks[look].detail }}</span>
+        </div>
+        <NRadioGroup
+          v-model:value="look"
+          name="creation-look"
+          role="radiogroup"
+          aria-label="视觉方向"
+          class="plan-looks"
+          :disabled="pending"
+        >
+          <NRadioButton v-for="(item, key) in creationLooks" :key="key" :value="key" class="plan-look">
+            <span
+              class="plan-swatch"
+              aria-hidden="true"
+              :style="{ backgroundColor: item.paper, borderInlineStartColor: item.ink }"
+            />{{ item.label }}
+          </NRadioButton>
+        </NRadioGroup>
         <PlanPreview :pages="pages" :assets="assets" :doc="doc" />
       </template>
     </template>
@@ -224,6 +248,26 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
 }
 .plan-heading {
   justify-content: space-between;
+}
+.plan-body .plan-looks {
+  display: flex;
+  min-width: 0;
+}
+.plan-looks .plan-look {
+  flex: 1 1 0;
+  padding-inline: 4px;
+  text-align: center;
+}
+.plan-swatch {
+  display: inline-block;
+  width: 18px;
+  height: 12px;
+  box-sizing: border-box;
+  border-inline-start: 7px solid;
+  border-radius: 2px;
+  outline: 1px solid var(--line);
+  vertical-align: -1px;
+  margin-inline-end: 6px;
 }
 .plan-list {
   display: flex;

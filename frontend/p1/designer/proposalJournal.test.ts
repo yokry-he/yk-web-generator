@@ -37,6 +37,17 @@ describe('创作方案记录', () => {
     expect(journal.list('a')).toEqual([c, b])
   })
 
+  it('再次衍生三版时保留最早的同一方案及其编号', () => {
+    const journal = createJournal()
+    const original = journal.add('a', result('默认'), '初次')
+    for (let i = 0; i < 7; i++) journal.add('a', result(String(i)), '其他')
+    expect(journal.add('a', result('默认'), '均衡')).toBe(original)
+    journal.add('a', result('紧凑'), '凝练')
+    journal.add('a', result('宽松'), '舒展')
+    expect(journal.list('a')).toHaveLength(8)
+    expect(journal.list('a')[2]).toBe(original)
+  })
+
   it('按对象编号对比，保留新增和删除，不按数组下标猜测', () => {
     const journal = createJournal()
     const a = journal.add('w', result('保留'), '初次')

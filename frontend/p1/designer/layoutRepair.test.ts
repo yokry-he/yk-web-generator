@@ -22,6 +22,31 @@ function sample(patch: Partial<DesignNode> = {}, parent: Partial<DesignNode> = {
 }
 
 describe('断点修复规则', () => {
+  it('设计建议仅修改审查字段，不开放令牌、按钮状态、独立四角和固定高度标题的修改入口', () => {
+    const contrast: LayoutIssue = { ...issue, kind: 'contrast', ink: '#aaaaaa', paper: '#ffffff', minimum: 4.5 }
+    const heading: LayoutIssue = { ...issue, kind: 'hierarchy', heading: 14, body: 16 }
+    const radius: LayoutIssue = { ...issue, kind: 'consistency', radius: 16, common: 6 }
+    const { doc, page, target } = sample({ kind: 'text', style: { color: '#aaaaaa', fontSize: 16 } })
+    expect(previewRepair(doc, page, contrast)?.command).toEqual({
+      type: 'patch', id: target.id, patch: { mobile: { radius: 8, color: '#767676' } },
+    })
+    expect(target.mobile).toEqual({ radius: 8 })
+    const protectedCases: [LayoutIssue, Partial<DesignNode>][] = [
+      [contrast, { kind: 'text', tokenRefs: [{ field: 'color', tokenId: 'ink' }] }],
+      [contrast, { kind: 'button', style: { hoverBackground: '#222222' } }],
+      [heading, { kind: 'heading', tokenRefs: [{ field: 'fontSize', tokenId: 'title' }] }],
+      [heading, { kind: 'heading', mobile: { heightMode: 'fixed' } }],
+      [radius, { kind: 'button', tokenRefs: [{ field: 'radius', tokenId: 'corner' }] }],
+      [radius, { kind: 'button', style: { radiusTopLeft: 16 } }],
+      [radius, { kind: 'button', locked: true }],
+    ]
+    for (const [finding, node] of protectedCases) {
+      const guarded = sample(node)
+      expect(layoutActions(indexLayers(guarded.page.nodes), finding)).toBeUndefined()
+      expect(previewRepair(guarded.doc, guarded.page, finding)).toBeUndefined()
+    }
+  })
+
   it('预演与单步历史一致，不固化桌面继承值或删除其他覆盖', () => {
     const { doc, page, target } = sample()
     const history = createHistory(doc)

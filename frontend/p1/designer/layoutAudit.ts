@@ -1,4 +1,5 @@
 import { deviceStyle, labels } from './canvasStyle'
+import { backdrop, designGroup, type DesignFinding } from './layoutAuditDesign'
 import { overlaps, type LayerBox } from './layoutAuditGeometry'
 import type { DesignNode, DesignPage, Device } from './model'
 
@@ -9,7 +10,7 @@ export interface LayoutAuditInput {
   zoom: number
 }
 
-export const issueTitles = {
+const layoutTitles = {
   bounds: '图层越界',
   clipped: '文字截断',
   overflow: '文字溢出',
@@ -19,6 +20,13 @@ export const issueTitles = {
   'small-target': '点击区域过小',
   'missing-image': '图片缺失',
   'missing-source': '组件源缺失',
+}
+
+export const issueTitles = {
+  ...layoutTitles,
+  contrast: '文字对比度不足',
+  hierarchy: '字号层级不清',
+  consistency: '按钮圆角不一致',
 }
 
 // 建议可作为局部重设计的初始指令，不带图层名、原文或关联对象。
@@ -32,12 +40,17 @@ const suggestions: Record<keyof typeof issueTitles, string> = {
   'small-target': '增大按钮内边距，或放宽固定宽高限制。',
   'missing-image': '在素材库中重新选择可用的图片。',
   'missing-source': '检查组件来源，重新插入有效实例。',
+  contrast: '仅调整文字颜色，增强与底色的对比度，保留背景和字号。',
+  hierarchy: '适当增大标题字号，与相邻正文拉开层级，保留配色。',
+  consistency: '如按钮用途相同，将圆角与同组按钮统一，保留配色与尺寸。',
 }
 
-export interface LayoutIssue {
-  id: string
-  label: string
-  kind: keyof typeof issueTitles
+export function repairInstruction(kind: LayoutIssue['kind']) {
+  const advice = kind in layoutTitles ? '仅在允许范围内调整字号、行高和间距，保持内容与配色。' : suggestions[kind]
+  return '修复当前断点的' + issueTitles[kind] + '。' + advice
+}
+
+export type LayoutIssue = Target & ({ kind: keyof typeof layoutTitles } | DesignFinding) & {
   detail: string
   device: Device
   suggestion: string
@@ -72,9 +85,8 @@ function missingImage(el: HTMLElement) {
   return img?.complete && !img.naturalWidth
 }
 
-function textIssue(el: HTMLElement, css: CSSStyleDeclaration, copy: HTMLElement) {
+function textIssue(el: HTMLElement, css: CSSStyleDeclaration, copy: HTMLElement, text: CSSStyleDeclaration) {
   // client/scroll 已是逻辑像素。只测文案和明确裁剪它的图层，避开编辑标记与嵌入区的滚动条。
-  const text = getComputedStyle(copy)
   const clips = (mode: string) => mode === 'hidden' || mode === 'clip'
   let overflow = false
   for (const axis of ['X', 'Y'] as const) {
@@ -112,8 +124,13 @@ export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) 
   if (!(canvas.width > 0 && canvas.height > 0)) return null
   let checked = 0
   const issues: LayoutIssue[] = []
+  const design: LayoutIssue[] = []
+  let contrastChecked = 0
+  function reportDesign(target: Target, finding: DesignFinding, detail: string) {
+    design.push({ ...target, ...finding, detail, device, suggestion: suggestions[finding.kind] })
+  }
   function report(
-    { id, label }: Target, kind: LayoutIssue['kind'], detail: string,
+    { id, label }: Target, kind: keyof typeof layoutTitles, detail: string,
     evidence?: Pick<LayoutIssue, 'size' | 'verticalOverflow'>,
   ) {
     issues.push({ id, label, kind, detail, device, suggestion: suggestions[kind], ...evidence })
@@ -136,9 +153,15 @@ export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) 
       report(target, 'gap', '同级内容间距 ' + Math.round(gap) + ' px')
   }
 
-  function visit(parent: HTMLElement, bounds: Box, nodes?: DesignNode[], instance?: Target) {
+  function visit(
+    parent: HTMLElement, bounds: Box, paper: string | null | undefined, nodes?: DesignNode[], instance?: Target,
+  ) {
     const local = new Map(nodes?.map((node) => [node.id, node]))
     const siblings: Layer[] = []
+    const group = designGroup(parent, reportDesign)
+    // 同级绝对定位层可能充当背景图，透明文字不能直接假定看见的是父级底色。
+    const stacked = nodes?.some((item) => !item.hidden && deviceStyle(item, device).position === 'absolute')
+    const inherited = stacked && paper ? undefined : paper
     let flowCount = 0
     for (const el of Array.from(parent.children)) {
       if (!(el instanceof HTMLElement) || !el.classList.contains('yk-canvas-node')) continue
@@ -151,6 +174,7 @@ export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) 
       const section = el.classList.contains('yk-canvas-section')
       const linked = el.classList.contains('yk-canvas-instance')
       const copy = !section && !linked ? el.querySelector<HTMLElement>('.yk-canvas-copy') : null
+      const layerPaper = node && (section || copy) ? backdrop(css, inherited) : null
       const name = short(
         node?.name || node?.customText || copy?.textContent || node?.text || el.dataset.label || '',
       )
@@ -166,10 +190,13 @@ export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) 
           siblings.push({ ...target, ...box, absolute: css.position === 'absolute' })
         }
         if (copy?.textContent) {
-          const issue = textIssue(el, css, copy)
+          const text = getComputedStyle(copy)
+          const issue = textIssue(el, css, copy, text)
           if (issue) report(target, issue, issue === 'clipped' ? '部分文字被裁剪' : '文字超出排版区域', {
             verticalOverflow: el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 1,
           })
+          if (node && !outside && !issue && copy.textContent.trim())
+            group.sample(target, node, el, css, text, layerPaper, flowCount)
         }
         if (el.classList.contains('yk-canvas-button')) {
           const disabled = node && deviceStyle(node, device).buttonMode === 'disabled'
@@ -190,20 +217,23 @@ export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) 
       }
       // 全绝对定位的容器可能没有流式高度，仍需检查子项。实例内按 DOM 走，不用源 ID 回查本页。
       if (section) {
-        const count = visit(el, box, node?.children, instance)
+        const count = visit(el, box, layerPaper, node?.children, instance)
         spacing(target, el, css, box.width, count)
       }
       if (linked) {
         const inner = el.querySelector<HTMLElement>('.yk-instance-surface')
-        if (inner) visit(inner, box, undefined, instance ?? target)
+        if (inner) visit(inner, box, null, undefined, instance ?? target)
         else if (el.querySelector('.yk-canvas-missing')) report(target, 'missing-source', '找不到关联的源组件')
       }
     }
     for (const [item, other] of overlaps(siblings)) {
       report(item, 'overlap', '与「' + other.label + '」大面积重叠')
     }
+    contrastChecked += group.finish()
     return flowCount
   }
-  visit(surface, canvas, page.nodes)
-  return { issues, checked, width: canvas.width }
+  const sheet = surface.closest('.design-sheet')
+  const paper = sheet ? backdrop(getComputedStyle(sheet), undefined) : undefined
+  visit(surface, canvas, backdrop(getComputedStyle(surface), paper), page.nodes)
+  return { issues: issues.concat(design), layout: issues, design, contrastChecked, checked, width: canvas.width }
 }

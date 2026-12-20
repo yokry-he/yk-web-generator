@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { NAlert, NButton, NDrawer, NDrawerContent, NEmpty, NPagination } from 'naive-ui'
+import { NAlert, NButton, NDrawer, NDrawerContent, NEmpty, NPagination, NRadioButton, NRadioGroup } from 'naive-ui'
 import { IconClose, IconEye, IconLeft, IconLocation, IconRefresh, IconRight, IconThunderbolt } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import ProposalPreview from './ProposalPreview.vue'
@@ -30,10 +30,13 @@ let snapshot = ''
 let pending: LayoutIssue | undefined
 const pageSize = 8
 const current = ref(1)
+const category = ref<'issues' | 'layout' | 'design'>('issues')
+const filtered = computed(() => result.value?.[category.value] ?? [])
+watch(category, () => { current.value = 1 })
 const list = ref<HTMLElement>()
 const reviewPanel = ref<HTMLElement>()
 const entries = computed(() =>
-  result.value?.issues.slice((current.value - 1) * pageSize, current.value * pageSize).map((issue) => ({
+  filtered.value.slice((current.value - 1) * pageSize, current.value * pageSize).map((issue) => ({
     issue, actions: editable.value ? layoutActions(layers.value, issue) : undefined,
   })),
 )
@@ -180,9 +183,19 @@ function locate(id: string) {
           {{ devices[device] }}
           <template v-if="checking"> · 正在检查…</template>
           <template v-else-if="result">
-            · {{ Math.round(result.width) }} px · 已检查 {{ result.checked }} 个图层 · {{ result.issues.length }} 项提示
+            · {{ Math.round(result.width) }} px · 已检查 {{ result.checked }} 个图层 · {{ filtered.length }} 项提示
           </template>
         </div>
+        <template v-if="result?.checked && !review">
+          <NRadioGroup v-model:value="category" class="audit-filter" size="small" aria-label="检查类别">
+            <NRadioButton value="issues">全部</NRadioButton>
+            <NRadioButton value="layout">布局</NRadioButton>
+            <NRadioButton value="design">设计审查 · {{ result.design.length }}</NRadioButton>
+          </NRadioGroup>
+          <span v-if="category === 'design'" class="audit-detail">
+            已核对 {{ result.contrastChecked }} 处文字对比度，复杂背景与局部格式需人工复核。
+          </span>
+        </template>
         <NAlert v-if="message" type="warning" :show-icon="false" role="alert">{{ message }}</NAlert>
         <section v-else-if="review" ref="reviewPanel" class="audit-review" aria-label="修复预览" tabindex="-1">
           <strong class="audit-kind">{{ issueTitles[review.issue.kind] }} · {{ review.issue.label }}</strong>
@@ -198,11 +211,11 @@ function locate(id: string) {
           </div>
         </section>
         <ul
-          v-else-if="entries?.length"
+          v-else-if="entries.length"
           ref="list"
           class="audit-list"
           tabindex="-1"
-          :aria-label="'布局问题第 ' + current + ' 页'"
+          :aria-label="(category === 'design' ? '设计审查第 ' : '布局问题第 ') + current + ' 页'"
         >
           <li v-for="({ issue, actions }, index) in entries" :key="index" class="audit-entry">
             <NButton
@@ -235,14 +248,14 @@ function locate(id: string) {
         <NEmpty
           v-else-if="result"
           class="audit-empty"
-          :description="result.checked ? '未发现布局问题' : '暂无可检查的图层'"
+          :description="!result.checked ? '暂无可检查的图层' : category === 'design' ? '暂无设计建议' : '未发现布局问题'"
         />
       </div>
-      <template v-if="!review && result && result.issues.length > pageSize" #footer>
+      <template v-if="!review && filtered.length > pageSize" #footer>
         <NPagination
           :page="current"
           size="small"
-          :item-count="result.issues.length"
+          :item-count="filtered.length"
           :page-size="pageSize"
           :page-slot="5"
           :theme-overrides="{ itemPaddingSmall: '0', itemMarginSmall: '0 0 0 4px' }"
@@ -292,6 +305,10 @@ function locate(id: string) {
 }
 .audit-body {
   gap: 12px;
+}
+.audit-filter {
+  justify-self: start;
+  max-width: 100%;
 }
 .audit-status,
 .audit-detail {

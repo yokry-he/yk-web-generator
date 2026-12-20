@@ -15,7 +15,8 @@ import {
 import type { Command, DesignDoc, DesignNode, DesignPage, Device } from './model'
 import { labels } from './canvasStyle'
 import ProposalThread from './ProposalThread.vue'
-import { issueTitles, type LayoutIssue } from './layoutAudit'
+import { styleAlternatives } from './styleAlternatives'
+import { repairInstruction, type LayoutIssue } from './layoutAudit'
 import {
   stylePalettes,
   styleTargets,
@@ -72,7 +73,7 @@ function setBusy(value: boolean) {
   emit('busy', value)
 }
 const instruction = ref(props.repair
-  ? '修复当前断点的' + issueTitles[props.repair] + '。仅在允许范围内调整字号、行高和间距，保持内容与配色。'
+  ? repairInstruction(props.repair)
   : '')
 const palette = ref<Parameters<typeof draftStyle>[1]>('clean')
 const action = ref<Parameters<typeof draftFlow>[1]>('notice')
@@ -153,9 +154,16 @@ async function insertReference(key: string) {
   input.focus()
   input.setSelectionRange(start + key.length, start + key.length)
 }
+function alternatives(reviewed?: string) {
+  return styleAlternatives(styles.value, palette.value, instruction.value, reviewed)
+}
+function selectPage() {
+  ids.value = original.page.nodes.filter((item) =>
+    !item.hidden && !item.locked && !item.reusable && item.kind !== 'instance').map((item) => item.id)
+}
 function offline() {
   return design
-    ? draftStyle(styles.value, palette.value, '')
+    ? instruction.value.trim() ? alternatives()[0]?.json ?? '{"styles":[]}' : draftStyle(styles.value, palette.value)
     : draftFlow(flows.value, action.value, target.value ?? '', notice.value)
 }
 
@@ -169,6 +177,13 @@ function clear() {
   result.value = undefined
   accepted.value = []
 }
+watch(range, () => {
+  // 改版范围内的编号会重新分配，沿用旧指令会让相同的 L1/T1 指向不同的对象。
+  if (/[LTSP][1-9]\d*/i.test(instruction.value.normalize('NFKC'))) {
+    instruction.value = ''
+    message.info('范围已更改，请重新指定指令中的对象编号')
+  }
+})
 watch([ids, device, action], () => {
   destination.value = null
   clear()
@@ -180,7 +195,15 @@ watch(stale, (expired) => {
     clear()
   }
 })
-function review(raw: string) {
+// 同一组候选的图层集合可能不同；来回切换时仍保留用户明确排除的项。
+const skipped = new Set<string>()
+function review(raw: string, keepChoices = false) {
+  if (keepChoices && result.value?.mode === 'redesign') {
+    for (const { key } of result.value.rows) {
+      if (accepted.value.includes(key)) skipped.delete(key)
+      else skipped.add(key)
+    }
+  } else skipped.clear()
   clear()
   try {
     const proposal: Review = design
@@ -192,7 +215,7 @@ function review(raw: string) {
     }
     result.value = proposal
     // 原链接和原步骤只能逐项确认替换，不能由“全选新增”隐式覆盖。
-    accepted.value = defaults.value
+    accepted.value = defaults.value.filter((key) => !skipped.has(key))
     // 交互审阅行带有本机标签；续改只回传已校验的匿名步骤，绝不序列化原生命令。
     const json = proposal.mode === 'redesign'
       ? JSON.stringify({ styles: proposal.rows.map(({ key, style }) => ({ key, style })) })
@@ -256,6 +279,8 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
       <div class="selection-scope">
         <div class="selection-line">
           <strong>{{ design ? '改版范围' : '触发图层' }}</strong>
+          <NButton v-if="design && !fixedSelection" text size="small" type="primary" :disabled="busy"
+            @click="selectPage">选择本页</NButton>
           <span>{{ eligible }} 个{{ design ? '可编辑图层' : '按钮或表单' }}</span>
         </div>
         <NSelect
@@ -304,6 +329,7 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
           :range="range"
           v-model:instruction="instruction"
           :initial-mode="repair ? 'manual' : undefined"
+          :alternatives="design ? alternatives : undefined"
           :refine="design ? (json, text) => refineStyle(styles, json, text) : undefined"
           ref="source"
           :task-type="mode"
@@ -317,7 +343,8 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
           @busy="setBusy"
         >
           <template #rules>
-            <div v-if="design" class="selection-palettes" role="group" aria-label="预设风格">
+            <template v-if="design">
+            <div class="selection-palettes" role="group" aria-label="预设风格">
               <NButton
                 v-for="item in stylePalettes"
                 :key="item.key"
@@ -340,6 +367,10 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
                 </span>
               </NButton>
             </div>
+            <NInput v-model:value="instruction" type="textarea" :maxlength="600" :disabled="busy"
+              :autosize="{ minRows: 2, maxRows: 5 }" placeholder="例如：极简、标题居中、增加留白、单列"
+              :input-props="{ 'aria-label': '智能排版要求', class: 'proposal-input' }" />
+            </template>
             <div v-else class="selection-flow">
               <NSelect v-model:value="action" :options="steps" size="small" aria-label="交互预设" />
               <NInput

@@ -33,7 +33,12 @@ export function createJournal() {
   }
   function add(scope: string, proposal: ReviewedProposal, title: string, parent?: number) {
     const existing = list(scope).find((entry) => entry.json === proposal.json)
-    if (existing) return existing
+    if (existing) {
+      // 一次生成多版时，先命中的旧方案不能被后加入的同组方案挤出记录。
+      if (entries.value[0] !== existing)
+        entries.value = [existing, ...entries.value.filter((entry) => entry !== existing)]
+      return existing
+    }
     const version = { ...proposal, scope, id: ++sequence, title, parent }
     entries.value = [version, ...entries.value.slice(0, 7)]
     return version

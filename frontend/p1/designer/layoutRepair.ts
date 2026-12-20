@@ -1,7 +1,9 @@
+import { corners } from './appearance'
 import { deviceStyle } from './canvasStyle'
 import { applyCommand } from './engine'
 import { indexLayers } from './layerMove'
 import type { LayoutIssue } from './layoutAudit'
+import { contrastLabel, contrastRatio, readableInk } from './layoutAuditDesign'
 import type { Command, DesignDoc, DesignNode, DesignPage, NodeStyle } from './model'
 import { selectionIssue } from './selectionQuickAi'
 
@@ -14,6 +16,27 @@ function changeFor(node: DesignNode, issue: LayoutIssue): Change | undefined {
   const { device, kind, size } = issue
   const style = deviceStyle(node, device)
   if (style.freeLayout || style.position === 'absolute' || style.rotation || style.lockAspect) return
+  if (issue.kind === 'contrast') {
+    const { ink, paper, minimum } = issue
+    const color = readableInk(ink, paper, minimum)
+    if (color) return {
+      summary: `文字色：${ink} → ${color}，对比度 ${contrastLabel(contrastRatio(ink, paper))} → ${contrastLabel(contrastRatio(color, paper))}`,
+      style: { color },
+    }
+    return
+  }
+  if (issue.kind === 'hierarchy') {
+    const fontSize = Math.max(16, Math.ceil(issue.body) + 4)
+    if (fontSize > issue.heading && fontSize <= 26)
+      return { summary: `标题字号：${issue.heading} → ${fontSize} px`, style: { fontSize } }
+    return
+  }
+  if (issue.kind === 'consistency') {
+    const radius = issue.common
+    if (Math.abs(radius - issue.radius) >= 4 && radius >= 0 && radius <= 200)
+      return { summary: `圆角：${issue.radius} → ${radius} px`, style: { radius } }
+    return
+  }
   // 只调整联动值，不折叠分轴或分边设置，也不能用本端覆盖绕开令牌。
   if (node.kind === 'section' && style.heightMode !== 'fixed') {
     if (kind === 'gap' && style.gap && style.rowGap == null && style.columnGap == null &&
@@ -59,10 +82,22 @@ export function layoutActions(layers: ReturnType<typeof indexLayers>, issue: Lay
   const layer = layers.get(issue.id)
   if (!layer || selectionIssue([layer.node], layers) || layer.node.textRuns?.length ||
     issue.kind === 'missing-image' || issue.kind === 'missing-source') return
+  const node = layer.node
+  const style = deviceStyle(node, issue.device)
+  const bound = (field: keyof NodeStyle) => node.tokenRefs?.some((ref) => ref.field === field)
+  // 设计审查不提供绕开单项绑定的 AI 入口，也不改写按钮状态色或独立四角。
+  if (issue.kind === 'contrast' && (bound('color') || !['heading', 'text', 'button'].includes(node.kind) ||
+    (node.kind === 'button' && (style.buttonMode === 'disabled' || style.buttonMode === 'selected' ||
+      style.hoverBackground || style.selectedBackground)))) return
+  if (issue.kind === 'hierarchy' && (node.kind !== 'heading' || bound('fontSize') || style.heightMode === 'fixed')) return
+  if (issue.kind === 'consistency' && (node.kind !== 'button' || bound('radius') ||
+    corners.some((corner) => bound(corner) || style[corner] != null))) return
   for (let parent = layer.parent; parent; parent = parent.parent) {
-    if (deviceStyle(parent.node, issue.device).freeLayout) return { change: undefined }
+    const parentStyle = deviceStyle(parent.node, issue.device)
+    if (issue.kind === 'hierarchy' && parentStyle.heightMode === 'fixed') return
+    if (parentStyle.freeLayout) return { change: undefined }
   }
-  return { change: changeFor(layer.node, issue) }
+  return { change: changeFor(node, issue) }
 }
 
 export function previewRepair(doc: DesignDoc, page: DesignPage, issue: LayoutIssue) {

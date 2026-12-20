@@ -4,6 +4,7 @@ import { blankPage } from './pages'
 import { makeWidget } from './widgets'
 import { makeBlock } from './presets'
 import type { BlockSpec, CreationMode, PageSpec } from './creationPlan'
+import { styleCreationBlock, type CreationLook } from './creationLooks'
 
 function section(text: string, children: DesignNode[], style: NodeStyle = {}, mobile: NodeStyle = {}): DesignNode {
   return {
@@ -142,6 +143,7 @@ export function buildCreation(
   brand: string,
   selection: readonly string[],
   entry: EntryMode = 'none',
+  look: CreationLook = 'original',
 ) {
   if (!specs.length || specs.some((p) => !p.blocks.length)) throw Error('请至少选择一个区块')
   const pages = mode === 'pages' ? buildCreationPages(specs, doc, brand) : [blankPage(current.name)]
@@ -164,6 +166,13 @@ export function buildCreation(
     pages[0].nodes.forEach((node, i) =>
       commands.push({ type: 'insert', node, to: { parentId: null, index: at + i } }),
     )
+  }
+  // 批量命令与预览共用本次新建的区块。追加时预览页只是临时容器，导航仍以当前页为准。
+  if (look !== 'original') {
+    for (const [i, page] of pages.entries()) {
+      const activeId = mode === 'pages' ? page.id : current.id
+      page.nodes.forEach((node, j) => styleCreationBlock(node, specs[i].blocks[j].kind, activeId, look))
+    }
   }
   const command: Command = { type: 'batch', commands }
   // 预演与正式写入走同一个引擎：校验上限、引用和页面名，不改变历史或文档。

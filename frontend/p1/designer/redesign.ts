@@ -1,5 +1,6 @@
 import { copyStyle, corners, isHexColor } from './appearance'
 import { deviceStyle, labels } from './canvasStyle'
+import { gridTrackKeys } from './model'
 import { applyCommand } from './engine'
 import type { Command, DesignDoc, DesignNode, DesignPage, Device, NodeStyle } from './model'
 
@@ -18,6 +19,7 @@ const fields = {
   radius: { type: 'integer', minimum: 0, maximum: 32 },
   shadow: { type: 'string', enum: ['none', 'sm', 'md'] },
   gap: { type: 'integer', minimum: 0, maximum: 48 },
+  columns: { type: 'integer', minimum: 1, maximum: 4 },
   padding: { type: 'integer', minimum: 0, maximum: 64 },
   fontSize: { type: 'integer', minimum: 12, maximum: 64 },
   weight: { type: 'integer', enum: [400, 500, 600, 700] },
@@ -33,6 +35,7 @@ const names: Record<Field, string> = {
   radius: '圆角',
   shadow: '阴影',
   gap: '间距',
+  columns: '网格列数',
   padding: '内边距',
   fontSize: '字号',
   weight: '字重',
@@ -81,6 +84,7 @@ interface Layer {
   kind: DesignNode['kind']
   depth: number
   tone: 'dark' | 'light' | 'unknown'
+  maxColumns?: number
   current: Style
   allowed: readonly Field[]
 }
@@ -112,7 +116,7 @@ const scopes = new WeakMap<StyleTargets, Scope>()
 const typography: Field[] = ['color', 'fontSize', 'weight', 'lineHeight', 'fontFamily', 'textAlign']
 const surface: Field[] = ['background', 'radius', 'shadow', 'padding']
 const candidates: Record<DesignNode['kind'], Field[]> = {
-  section: [...surface, 'gap'],
+  section: [...surface, 'gap', 'columns'],
   heading: typography,
   text: typography,
   button: [...surface, ...typography],
@@ -124,7 +128,7 @@ const candidates: Record<DesignNode['kind'], Field[]> = {
   instance: [],
 }
 
-function editable(node: DesignNode, style: NodeStyle, constrained: boolean) {
+function editable(node: DesignNode, style: NodeStyle, constrained: boolean, device: Device) {
   if (node.textRuns?.length) return []
   const bound = new Set<string>(node.tokenRefs?.map((ref) => ref.field))
   const rigid = constrained || style.freeLayout || style.heightMode === 'fixed' || style.position === 'absolute'
@@ -133,6 +137,15 @@ function editable(node: DesignNode, style: NodeStyle, constrained: boolean) {
     if (field === 'background') return !style.backgroundImage && !style.gradientEnd
     if (field === 'shadow') return !style.shadows?.length
     if (field === 'radius') return !corners.some((corner) => bound.has(corner) || style[corner] !== undefined)
+    if (field === 'columns') {
+      // 只允许改常规流；跨行、定宽或自定义轨道需要设计者手动处理。
+      return !rigid && node.children.length > 1 && !gridTrackKeys.some((key) => style[key] !== undefined) &&
+        node.children.every((child) => {
+          const item = deviceStyle(child, device)
+          return !(child.locked || child.hidden || item.position === 'absolute' || item.widthMode === 'fixed' ||
+            item.columnSpan || item.rowSpan)
+        })
+    }
     if (field === 'gap') return !rigid && style.rowGap === undefined && style.columnGap === undefined
     if (field === 'padding')
       return (
@@ -212,7 +225,7 @@ export function styleTargets(page: DesignPage, selection: readonly string[], dev
       if (node.tokenRefs?.some((ref) => ref.field === key)) delete text[key]
     }
     if (include) {
-      const allowed = protectedTree ? [] : editable(node, style, constrained)
+      const allowed = protectedTree ? [] : editable(node, style, constrained, device)
       if (!allowed.length) skipped++
       else if (layers.length === limit) {
         skipped++
@@ -242,6 +255,10 @@ export function styleTargets(page: DesignPage, selection: readonly string[], dev
             label: key + ' · ' + label,
             kind: node.kind,
             depth,
+            ...(allowed.includes('columns') ? {
+              maxColumns: node.children.every((n) => n.kind === node.children[0].kind)
+                ? Math.min(node.children.length, maximum('columns', device)) : 1,
+            } : {}),
             tone: node.kind === 'button' ? tone : backdrop,
             current: Object.freeze(current),
             allowed: Object.freeze(allowed),
@@ -388,6 +405,7 @@ function preferences(instruction: string) {
 }
 
 function maximum(field: Field, device: Device) {
+  if (field === 'columns') return device === 'mobile' ? 1 : device === 'tablet' ? 2 : 4
   if (field === 'fontSize') return device === 'mobile' ? 36 : device === 'tablet' ? 48 : fields.fontSize.maximum
   if (field === 'padding') return device === 'mobile' ? 24 : device === 'tablet' ? 40 : fields.padding.maximum
   if (field === 'gap') return device === 'mobile' ? 24 : device === 'tablet' ? 32 : fields.gap.maximum
@@ -411,7 +429,8 @@ export function styleRequest(targets: StyleTargets, instruction: string): string
   if (!targets.layers.length) return ''
   scopeOf(targets)
   const { device } = targets
-  const layers = targets.layers.map(({ key, kind, depth, tone, current, allowed }) => ({
+  const layers = targets.layers.map(({ key, kind, depth, tone, current, allowed, maxColumns }) => ({
+    maxColumns,
     key,
     kind,
     depth,
@@ -426,6 +445,7 @@ export function styleRequest(targets: StyleTargets, instruction: string): string
     '每层最多一项，只写该层 allowed 中需要变化的字段。禁止添加字段、代码或链接。保持文字对比度和原有标题层级，未知底色保留文字颜色。',
     'background/color 为 #RRGGBB，shadow 为 none/sm/md，fontFamily 为 sans/serif，textAlign 为 left/center/right。',
     `整数范围：gap 0–${maximum('gap', device)}，padding 0–${maximum('padding', device)}，radius 0–32，fontSize 12–${maximum('fontSize', device)}，weight 400/500/600/700；lineHeight 为 1.15–2。`,
+    '智能排版：按层级安排标题、正文和留白。仅在需要改变布局时使用 columns（整数 1 到该层 maxColumns）；不要把标题和正文分到不同列。只改当前设备。',
     '设计偏好：' +
       (validStyleInstruction(targets, instruction)
         ? instruction
@@ -592,6 +612,7 @@ function describe(field: Field, value: Style[Field]) {
   const label = names[field] + ' '
   if (value === undefined) return label + (field === 'background' ? '透明' : '默认')
   if (typeof value === 'string') return label + (values[value] ?? value)
+  if (field === 'columns') return label + (value || '弹性布局')
   return label + value + (field === 'weight' || field === 'lineHeight' ? '' : 'px')
 }
 
@@ -639,6 +660,7 @@ export function readStyle(raw: string, targets: StyleTargets): StyleRow[] {
       members++
       const field = name as Field
       if (!allowed.includes(field)) throw Error(key + ' 含不适用或受保护的样式字段')
+      if (field === 'columns' && Number(value) > (layer.maxColumns ?? 0)) throw Error(key + ' 的列数超出可用范围')
       if (!valid(field, value, targets.device)) throw Error(key + ' 的' + names[field] + '取值无效')
       if (same(value, current[field])) continue
       Object.assign(style, { [field]: value })

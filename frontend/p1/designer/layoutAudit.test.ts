@@ -2,7 +2,9 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import CanvasSurface from './CanvasSurface.vue'
-import { auditLayout } from './layoutAudit'
+import { auditLayout, repairInstruction } from './layoutAudit'
+import { contrastRatio, readableInk } from './layoutAuditDesign'
+import { previewRepair } from './layoutRepair'
 import type { DesignNode, DesignPage, Device } from './model'
 
 enableAutoUnmount(afterEach)
@@ -38,6 +40,107 @@ function render(nodes: DesignNode[], zoom = 100, device: Device = 'desktop', sou
   const props = { page, viewport, device, zoom }
   return { elements, box, props, check: () => auditLayout(props)!.issues.map(({ id, kind }) => [id, kind]) }
 }
+
+describe('当前画布设计审查', () => {
+  it('按断点实测字号和字重选择阈值，继承底色，不因缩放或舍入误判', () => {
+    const children = [
+      layer('一般', 'text', { style: { fontSize: 16 } }),
+      layer('临界', 'text', { style: { fontSize: 16, color: '#767676' } }),
+      layer('粗体', 'text', { style: { fontSize: 19, weight: 700 } }),
+      layer('小粗体', 'text', { style: { fontSize: 18, weight: 700 } }),
+      layer('大字', 'text', { style: { fontSize: 24 } }),
+      layer('浅字', 'text', { style: { fontSize: 24, color: '#999999' } }),
+      layer('深底', 'text', { style: { fontSize: 16, color: '#555555', background: '#111111' } }),
+    ]
+    const parent = layer('容器', 'section', {
+      children, style: { background: '#111111', color: '#777777' }, mobile: { background: '#ffffff' },
+    })
+    const { elements, box, props } = render([parent], 75, 'mobile')
+    box(0, 0, 0, 400, 900)
+    children.forEach((_, i) => box(i + 1, 10, 100 * i, 200, 80))
+    const result = auditLayout(props)!
+    expect(result.contrastChecked).toBe(7)
+    expect(result.design).toMatchObject([
+      { id: '一般', kind: 'contrast', minimum: 4.5, ink: '#777777', paper: '#ffffff' },
+      { id: '小粗体', minimum: 4.5 },
+      { id: '浅字', minimum: 3 },
+      { id: '深底', minimum: 4.5, paper: '#111111' },
+    ])
+    expect(elements[1].getBoundingClientRect).toHaveBeenCalledOnce()
+    expect(contrastRatio('#ffffff', '#000000')).toBe(21)
+    expect(readableInk('#777777', '#ffffff', 4.5)).toBe('#767676')
+    expect(readableInk('#767676', '#ffffff', 4.5)).toBeUndefined()
+    for (const issue of result.design) {
+      if (issue.kind !== 'contrast') throw Error('意外类型')
+      const color = readableInk(issue.ink, issue.paper, issue.minimum)!
+      expect(contrastRatio(color, issue.paper)).toBeGreaterThanOrEqual(issue.minimum)
+    }
+  })
+
+  it('不猜测非实色、叠放、半透明、滤镜、局部格式、空白和特殊按钮状态', () => {
+    const style = { fontSize: 16, color: '#cccccc', background: '#ffffff' }
+    const nodes = [
+      layer('渐变', 'text', { style: { ...style, gradientEnd: '#123456' } }),
+      layer('透明', 'text', { style: { ...style, opacity: 50 } }),
+      layer('绝对', 'text', { style: { ...style, position: 'absolute' } }),
+      layer('滤镜', 'text', { style: { ...style, brightness: 150 } }),
+      layer('富文本', 'text', { style, textRuns: [{ start: 0, end: 1, style: { color: '#222222' } }] }),
+      layer('空白', 'text', { style, text: '  ' }),
+      layer('禁用', 'button', { style: { ...style, buttonMode: 'disabled' } }),
+      layer('选中', 'button', { style: { ...style, buttonMode: 'selected' } }),
+      layer('图片背景', 'section', { style: { backgroundImage: 'photo' }, children: [
+        layer('背景不明', 'text', { style: { fontSize: 16, color: '#eeeeee' } }),
+        layer('实色层', 'text', { style }),
+      ] }),
+    ]
+    const { elements, box, props } = render(nodes)
+    elements.forEach((_, i) => box(i, 0, 80 * i, 320, i === 8 ? 300 : 50))
+    expect(auditLayout(props)?.design.map((item) => item.id)).toEqual(['实色层'])
+  })
+
+  it('只比较顺排的相邻标题正文，不把强调、展示数字和横排视为字号倒挂', () => {
+    const title = layer('小标题', 'heading', { style: { fontSize: 14, weight: 700 } })
+    const body = layer('正文', 'text', { style: { fontSize: 16 } })
+    const group = layer('章节', 'section', { children: [
+      title, body,
+      layer('粗标题', 'heading', { style: { fontSize: 16, weight: 700 } }),
+      layer('同号正文', 'text', { style: { fontSize: 16 } }),
+      layer('标签', 'heading', { style: { fontSize: 16 } }),
+      layer('大字', 'text', { style: { fontSize: 36 } }),
+    ] })
+    const { box, elements, props } = render([group])
+    box(0, 0, 0, 400, 900)
+    group.children.forEach((_, i) => box(i + 1, 0, 80 * i, 300, 70))
+    const { design } = auditLayout(props)!
+    expect(design).toMatchObject([{ id: title.id, kind: 'hierarchy', heading: 14, body: 16 }])
+    const doc = { schemaVersion: 2 as const, pages: [props.page] }
+    expect(previewRepair(doc, props.page, design[0])?.command).toMatchObject({ patch: { style: { fontSize: 20 } } })
+    elements[0].dataset.flow = 'row'
+    expect(auditLayout(props)?.design).toEqual([])
+  })
+
+  it('同款按钮单一圆角异常才给出建议，不跨配色、组别或强行合并两种常用规格', () => {
+    const nodes = [6, 18, 6, 18].map((radius, i) => layer('操作' + i, 'button', {
+      style: { radius, color: '#ffffff', background: i === 3 ? '#113388' : '#112233', fontSize: 16 },
+    }))
+    const { elements, box, props } = render(nodes)
+    nodes.forEach((_, i) => box(i, 0, 80 * i, 120, 50))
+    expect(auditLayout(props)?.design).toMatchObject([{ id: '操作1', kind: 'consistency', radius: 18, common: 6 }])
+    elements[3].style.backgroundColor = '#112233'
+    expect(auditLayout(props)?.design).toEqual([])
+    elements[1].style.borderRadius = '8px'
+    elements[3].style.borderRadius = '6px'
+    expect(auditLayout(props)?.design).toEqual([])
+  })
+
+  it('AI 只交接与问题类型匹配的指令，不要求对比度修复保留原色', () => {
+    expect(repairInstruction('contrast')).toContain('调整文字颜色')
+    expect(repairInstruction('contrast')).not.toContain('保持内容与配色')
+    expect(repairInstruction('hierarchy')).toContain('增大标题字号')
+    expect(repairInstruction('consistency')).toContain('圆角')
+    expect(repairInstruction('gap')).toContain('保持内容与配色')
+  })
+})
 
 describe('当前画布布局检查', () => {
   it('按当前断点检查生效的间距和内边距，排除隐藏或脱离普通流的子项', () => {

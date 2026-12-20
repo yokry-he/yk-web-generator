@@ -194,6 +194,28 @@ it.each(['文档', '断点', '权限', '图层', '实测宽度'])('%s变化使�
   expect(execute).not.toHaveBeenCalled()
 })
 
+it('实测底色改变即使仍有对比度问题也不复用旧修复', async () => {
+  const { surface, execute } = await open(1, true, true)
+  const layer = surface.querySelector<HTMLElement>('.yk-canvas-button')!
+  layer.getBoundingClientRect = () => new DOMRect(0, 0, 180, 48)
+  layer.style.cssText = 'font-size: 16px; color: #aaaaaa; background-color: #ffffff'
+  const copy = document.createElement('span')
+  copy.className = 'yk-canvas-copy'
+  copy.textContent = '预约'
+  layer.append(copy)
+  button('复检').click()
+  await frame()
+  expect(document.body.textContent).toContain('文字对比度不足')
+  button('预览修复').click()
+  await nextTick()
+  expect(document.body.textContent).toContain('#767676')
+  layer.style.backgroundColor = '#f0f0f0'
+  button('确认修复').click()
+  await nextTick()
+  expect(document.body.textContent).toContain('请复检')
+  expect(execute).not.toHaveBeenCalled()
+})
+
 it('执行被拒时保留抽屉，不回报定位或复用预览', async () => {
   const { panel, execute } = await open(1, true, true)
   execute.mockReturnValue(false)

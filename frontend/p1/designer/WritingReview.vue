@@ -4,8 +4,6 @@ import {
   NAlert,
   NButton,
   NCheckbox,
-  NDrawer,
-  NDrawerContent,
   NEmpty,
   NInput,
   NRadioButton,
@@ -16,6 +14,7 @@ import type { Project } from '../studio'
 import type { Command, DesignPage, DesignDoc, Device } from './model'
 import { labels } from './canvasStyle'
 import { copyTargets, writingRequest, readSuggestions, reviewCommand, type Suggestion } from './writingReview'
+import CreationShell from './CreationShell.vue'
 import CreationReview from './CreationReview.vue'
 import type { CreationTask, Reference } from './creationPlan'
 import ProposalThread from './ProposalThread.vue'
@@ -24,6 +23,7 @@ import type { LayoutIssue } from './layoutAudit'
 import { sameSelection, type QuickSelection } from './selectionQuickAi'
 
 const SelectionReview = defineAsyncComponent(() => import('./SelectionReview.vue'))
+const ReferenceDesign = defineAsyncComponent(() => import('./ReferenceDesign.vue'))
 const ThemeAssistant = defineAsyncComponent(() => import('./ThemeAssistant.vue'))
 const tasks = [
   ['pages', '新建页面', '页面'],
@@ -32,6 +32,7 @@ const tasks = [
   ['redesign', '局部重设计', '改版'],
   ['flow', '交互编排', '交互'],
   ['theme', '全站换肤', '换肤'],
+  ['reference', '参考图', '参考'],
 ] as const
 
 const props = defineProps<{
@@ -39,7 +40,10 @@ const props = defineProps<{
   project: Project
   doc: DesignDoc
   assets: Record<string, string>
-  initial: CreationTask
+  initial: CreationTask | 'theme' | 'reference'
+  dock?: HTMLElement | null
+  canPin?: boolean
+  context?: string
   quick?: QuickSelection
   repair?: LayoutIssue['kind']
   readOnly?: boolean
@@ -47,10 +51,11 @@ const props = defineProps<{
   selection: string[]
   execute: (command: Command) => boolean
 }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; pin: []; mode: [typeof props.initial] }>()
 const message = useMessage()
 const pageId = props.page.id
-const mode = ref<CreationTask | 'theme'>(props.initial)
+const mode = ref(props.initial)
+const reference = ref<InstanceType<typeof ReferenceDesign>>()
 const theme = ref<{ cancel: () => void }>()
 const title = props.quick ? 'AI 修改 · ' + tasks.find(([key]) => key === props.initial)?.[1] : 'AI 创作'
 const plan = ref<{ count: number; cancel: () => void; apply: () => void }>()
@@ -84,6 +89,7 @@ watchEffect(() => {
     props.selection.length !== initialSelection.length || initialSelection.some((id, i) => props.selection[i] !== id))
     unavailable.value = '设计、断点或选区已更改，请重新打开创作面板。'
   if (unavailable.value) {
+    reference.value?.cancel()
     theme.value?.cancel()
     plan.value?.cancel()
     source.value?.cancel()
@@ -108,7 +114,23 @@ const request = computed(
 onMounted(() => {
   opened.value = true
 })
+// 已固定时，成功应用将由新的文档快照刷新面板，不要同时关闭助手。
+let applied = false
+function commit(command: Command) {
+  if (!opened.value || props.readOnly || unavailable.value || props.doc !== initialDoc ||
+      props.page !== initialPage || props.device !== initialDevice ||
+      props.selection.length !== initialSelection.length || initialSelection.some((id, i) => props.selection[i] !== id))
+    return false
+  applied = props.execute(command)
+  return applied
+}
 function close() {
+  if (props.dock) {
+    if (applied) return
+    emit('close')
+    return
+  }
+  reference.value?.cancel()
   theme.value?.cancel()
   plan.value?.cancel()
   source.value?.cancel()
@@ -143,7 +165,7 @@ function apply() {
     if (scope.value === 'selection' && !props.selection.length) throw Error('选区已清空，请重新选择图层')
     const ids = scope.value === 'selection' ? props.selection : []
     const command = reviewCommand(props.page, ids, targets.value, chosen.value)
-    if (props.execute(command)) {
+    if (commit(command)) {
       message.success('已更新 ' + chosen.value.length + ' 处文案')
       close()
     }
@@ -153,14 +175,8 @@ function apply() {
 }
 </script>
 <template>
-  <NDrawer
-    :show="opened"
-    placement="right"
-    width="min(540px, 100vw)"
-    @update:show="close"
-    @after-leave="emit('close')"
-  >
-    <NDrawerContent :title="title" closable>
+  <CreationShell :opened="opened" :title="title" :dock="dock" :can-pin="canPin && !quick"
+    :context="context" @pin="emit('pin')" @close="close" @leave="emit('close')">
       <NAlert v-if="unavailable" role="alert" type="warning" :show-icon="false">{{ unavailable }}</NAlert>
       <div v-else class="writing-body">
         <div v-if="quick" class="writing-selection">
@@ -174,7 +190,7 @@ function apply() {
           size="small"
           aria-label="创作任务"
           :disabled="pending"
-          @update:value="reset"
+          @update:value="reset(); emit('mode', mode)"
         >
           <NRadioButton
             v-for="[value, label, short] in tasks"
@@ -187,7 +203,7 @@ function apply() {
             <span class="writing-task-short">{{ short }}</span>
           </NRadioButton>
         </NRadioGroup>
-        <div v-if="!quick && mode !== 'redesign' && mode !== 'flow' && mode !== 'theme'" class="writing-range">
+        <div v-if="!quick && mode !== 'redesign' && mode !== 'flow' && mode !== 'theme' && mode !== 'reference'" class="writing-range">
           <strong>参考范围</strong>
           <NRadioGroup
             v-model:value="scope"
@@ -201,12 +217,19 @@ function apply() {
             <NRadioButton value="project">项目</NRadioButton>
           </NRadioGroup>
         </div>
+        <ReferenceDesign
+          v-if="mode === 'reference'"
+          ref="reference"
+          :doc="doc" :page="page" :project="project" :assets="assets" :selection="selection"
+          :execute="commit" :disabled="readOnly || !!unavailable"
+          @busy="pending = $event" @close="close"
+        />
         <ThemeAssistant
-          v-if="mode === 'theme'"
+          v-else-if="mode === 'theme'"
           ref="theme"
           :doc="doc"
           :page-id="page.id"
-          :execute="execute"
+          :execute="commit"
           :disabled="readOnly"
           @busy="pending = $event"
           @close="close"
@@ -223,7 +246,7 @@ function apply() {
           :assets="assets"
           :device="device"
           :selection="selection"
-          :execute="execute"
+          :execute="commit"
           @busy="pending = $event"
           @close="close"
         />
@@ -238,7 +261,7 @@ function apply() {
           :doc="doc"
           :assets="assets"
           :selection="selection"
-          :execute="execute"
+          :execute="commit"
           @busy="pending = $event"
           @close="close"
         />
@@ -298,7 +321,7 @@ function apply() {
           </template>
         </template>
       </div>
-      <template v-if="mode !== 'theme'" #footer>
+      <template v-if="mode !== 'theme' && mode !== 'reference'" #footer>
         <div class="writing-line">
           <NButton @click="close">取消</NButton>
           <NButton type="primary" :disabled="!!unavailable || !count || pending" @click="apply"
@@ -306,10 +329,10 @@ function apply() {
           >
         </div>
       </template>
-    </NDrawerContent>
-  </NDrawer>
+  </CreationShell>
 </template>
 <style scoped>
+.writing-body { container-type: inline-size; }
 .writing-body .writing-tasks {
   display: flex;
 }
@@ -325,13 +348,13 @@ function apply() {
 }
 .writing-tasks .writing-task {
   flex: 1 0 auto;
-  padding-inline: 8px;
+  padding-inline: 4px;
   text-align: center;
 }
 .writing-task-short {
   display: none;
 }
-@media (max-width: 519px) {
+@container (max-width: 485px) {
   .writing-task-long {
     display: none;
   }
@@ -339,7 +362,7 @@ function apply() {
     display: inline;
   }
   .writing-tasks .writing-task {
-    padding-inline: 5px;
+    padding-inline: 3px;
   }
 }
 .writing-body,
