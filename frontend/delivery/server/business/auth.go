@@ -14,6 +14,7 @@ import (
 
 const (
 	customerCookie = "studio_customer"
+	formCookie     = "studio_forms"
 	staffCookie    = "studio_staff"
 	sessionTTL     = 8 * time.Hour
 )
@@ -47,6 +48,8 @@ func setCookie(w http.ResponseWriter, r *http.Request, name, token string, age i
 	path := "/api/bookings"
 	if name == staffCookie {
 		path = "/api/staff/"
+	} else if name == formCookie {
+		path = "/api/forms"
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: name, Value: token, Path: path, MaxAge: age, HttpOnly: true,

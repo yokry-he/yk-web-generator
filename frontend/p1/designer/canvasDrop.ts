@@ -45,6 +45,29 @@ function gridRow(children: HTMLElement[], columns: number, y: number) {
   return measure(low)
 }
 
+// 跨行列时同一高度可能同时命中不同起始行。优先使用鼠标下的直接子层，
+// 只有指针处于间隙或脱离文档流的图层时，才比较其余图层的矩形距离。
+function gridCell(children: HTMLElement[], hit: HTMLElement | undefined, x: number, y: number) {
+  const start = hit ? children.indexOf(hit) : -1
+  let nearest = { start, end: start + 1, low: 0, high: 0 }
+  let distance = Infinity
+  function measure(i: number) {
+    const rect = children[i].getBoundingClientRect()
+    const dx = Math.max(rect.left - x, 0, x - rect.right)
+    const dy = Math.max(rect.top - y, 0, y - rect.bottom)
+    const squared = dx * dx + dy * dy
+    if (squared < distance) {
+      nearest = { start: i, end: i + 1, low: rect.top, high: rect.bottom }
+      distance = squared
+    }
+  }
+  if (start >= 0) measure(start)
+  for (let i = 0; distance > 0 && i < children.length; i++) {
+    if (i !== start) measure(i)
+  }
+  return nearest
+}
+
 // 弹性换行的每行数量不同。主轴坐标回退表示换行，按相邻行的真实边界划分间隙。
 function flexBand(children: HTMLElement[], row: boolean, cross: number) {
   let edge = -Infinity
@@ -98,7 +121,9 @@ export function dropHint(
   const band = !children.length
     ? undefined
     : columns > 1
-      ? gridRow(children, columns, y)
+      ? children.some((el) => el.style.gridColumn || el.style.gridRow)
+        ? gridCell(children, path.find((el) => el.parentElement === parent), x, y)
+        : gridRow(children, columns, y)
       : parent.style.flexWrap === 'wrap'
         ? flexBand(children, row, row ? y : x)
         : undefined

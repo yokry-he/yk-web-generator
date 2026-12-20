@@ -1,0 +1,135 @@
+<n-config-provider :theme-overrides="{ common: { primaryColor: '#076e58', primaryColorHover: '#085946', primaryColorPressed: '#074737', borderRadius: '6px' } }">
+  <header class="top">
+    <div class="wrap row">
+      <strong class="brand"><i class="mark" aria-hidden="true"></i>YK Studio <span class="sub">本机运维</span></strong>
+      <n-button v-if="sessionReady" size="small" :loading="refreshing" :disabled="working" @click="refresh()">刷新状态</n-button>
+    </div>
+  </header>
+  <main class="wrap">
+    <section v-if="!sessionReady" class="pair">
+      <h1 class="title">连接本机控制台</h1>
+      <template v-if="code">
+        <p class="sub">在启动控制台的终端输入配对码并回车</p>
+        <output class="code" aria-label="配对码">{{ code }}</output>
+        <p class="sub">2 分钟内有效 · 配对后旧会话将失效</p>
+      </template>
+      <template v-else-if="error">
+        <p role="alert">{{ error }}</p>
+        <n-button type="primary" @click="pair">重新配对</n-button>
+      </template>
+      <n-spin v-else />
+    </section>
+    <template v-else>
+      <n-alert v-if="error" class="feedback" role="alert" type="error">{{ error }}</n-alert>
+      <n-alert v-else-if="notice" class="feedback" role="status" type="success">{{ notice }}</n-alert>
+      <n-spin v-if="!data && refreshing" />
+      <template v-if="data">
+        <section class="overview">
+          <div class="row">
+            <h1 class="title" tabindex="-1">运行监控</h1>
+            <n-tag :type="offline ? 'error' : tone(last)" round>{{ offline ? '连接已中断' : !state ? '状态不可用' : last.message }}</n-tag>
+          </div>
+          <n-alert v-if="!state" type="error">{{ last.message }}</n-alert>
+          <p v-else class="sub">{{ state.projectId }} · 数据版本 {{ state.schemaVersion }} · {{ state.address }}</p>
+          <dl class="metrics">
+            <div><dt>当前提交</dt><dd class="metric">{{ short(state?.current) }}</dd></div>
+            <div><dt>最近响应</dt><dd class="metric">{{ last.status ? 'HTTP ' + last.status : '未收到' }}</dd></div>
+            <div><dt>探测耗时</dt><dd class="metric">{{ last.ms == null ? '未测量' : last.ms + ' ms' }}</dd></div>
+            <div><dt>成功 / 探测</dt><dd class="metric">{{ success }} / {{ results.length }}</dd></div>
+          </dl>
+          <div class="chart" role="img" :aria-label="'最近 ' + data.samples.length + ' 次采样，' + success + ' 次健康'">
+            <i v-for="item in data.samples" :key="item.at" class="bar" :class="tone(item)" :title="describe(item)"></i>
+          </div>
+          <div class="row sub"><span>/healthz · 每 10 秒及手动采样</span><span>{{ date(last.at) }}</span></div>
+          <details class="samples">
+            <summary>采样明细（{{ data.samples.length }}）</summary>
+            <p v-for="item in data.samples.slice().reverse()" :key="item.at" class="sample">{{ describe(item) }}</p>
+          </details>
+        </section>
+        <n-tabs type="line" :animated="false" :tabs-padding="0">
+          <n-tab-pane name="versions" tab="版本">
+            <section class="panel">
+              <div class="row"><h2 class="heading">构建产物</h2><span class="sub">{{ releases.length }} 个版本</span></div>
+              <p v-if="!state">暂时无法读取发布记录</p>
+              <p v-else-if="!releases.length" class="sub">尚无构建产物 · node release.mjs build</p>
+              <p v-else-if="!state.running" class="sub">停服中 · 发布后需另行执行 node release.mjs start</p>
+              <div v-for="item in releases" :key="item.commit" class="row record">
+                <div class="detail">
+                  <div class="identity">
+                    <strong class="hash">{{ short(item.commit) }}</strong>
+                    <n-tag v-if="item.commit === state.current" size="small" type="success">当前版本</n-tag>
+                    <n-tag v-else-if="item.commit === state.previous" size="small" type="info">上一版本</n-tag>
+                    <span v-else class="sub">{{ item.published ? '曾发布' : '未发布' }}</span>
+                  </div>
+                  <span class="sub">{{ date(item.builtAt) }}</span>
+                  <details class="digest"><summary>查看摘要</summary>提交 {{ item.commit }}<br>SHA-256 {{ item.sha256 }}</details>
+                </div>
+                <div v-if="item.commit !== state.current" class="actions">
+                  <n-button v-if="item.published" :disabled="busy" @click="prepare('rollback', item.commit)">回退</n-button>
+                  <n-button type="primary" :disabled="busy" @click="prepare('deploy', item.commit)">发布</n-button>
+                </div>
+              </div>
+              <h2 class="heading history">切换记录</h2>
+              <p v-if="!state?.history.length" class="sub">暂无成功切换记录</p>
+              <div v-for="item in state?.history.slice().reverse()" :key="item.at" class="row record">
+                <span>{{ actionName[item.action] }} · <code>{{ short(item.commit) }}</code></span>
+                <span class="sub">{{ date(item.at) }}</span>
+              </div>
+            </section>
+          </n-tab-pane>
+          <n-tab-pane name="github" tab="GitHub">
+            <section class="panel">
+              <h2 class="heading">GitHub 同名分支</h2>
+              <p v-if="!data.policy" class="sub">未授权远端访问 · 启动参数 --github=OWNER/REPO</p>
+              <template v-else>
+                <p>origin · {{ data.policy.repo }} · {{ data.policy.allowPush ? '允许确认后推送' : '仅核对' }}</p>
+                <div class="actions">
+                  <n-button :disabled="busy" :loading="working" @click="inspect">连接 GitHub 核对</n-button>
+                  <n-button v-if="branch?.canPush" :disabled="busy" type="primary" @click="prepare('push')">推送分支</n-button>
+                </div>
+                <template v-if="branch">
+                  <h3>{{ branch.branch }} · {{ remoteState }}</h3>
+                  <p>本地 <code>{{ branch.head }}</code></p>
+                  <p>远端 <code>{{ branch.remote ?? '无' }}</code></p>
+                </template>
+              </template>
+            </section>
+          </n-tab-pane>
+          <n-tab-pane name="domain" tab="域名">
+            <section class="panel">
+              <h2 class="heading">站点域名</h2>
+              <p class="sub">仅校验域名格式并生成本机反向代理配置，不检查 DNS 或证书。</p>
+              <form class="domain" @submit.prevent="validate">
+                <n-input v-model:value="domain" :input-props="domainProps" :disabled="working" placeholder="www.example.com" :maxlength="253" @update:value="config = null" />
+                <n-button attr-type="submit" :disabled="busy || !domain || !state" :loading="working" type="primary">校验域名</n-button>
+              </form>
+              <template v-if="config">
+                <pre class="preview">{{ config.text }}</pre>
+                <n-button :disabled="busy" @click="download">导出 Caddyfile</n-button>
+              </template>
+            </section>
+          </n-tab-pane>
+        </n-tabs>
+      </template>
+    </template>
+  </main>
+  <n-back-top v-if="sessionReady" role="button" aria-label="回到顶部" title="回到顶部" tabindex="0"
+    :visibility-height="420" :right="16" bottom="calc(18px + env(safe-area-inset-bottom))"
+    @click.capture="backToTop" @keydown.enter.prevent="backToTop" @keydown.space.prevent="backToTop" />
+  <n-modal :show="!!plan" preset="dialog" type="warning" :title="'确认' + (actionName[plan?.action] ?? '')"
+    :style="{ width: 'min(460px, calc(100% - 32px))' }" :mask-closable="false" :show-icon="false"
+    :positive-text="'确认' + (actionName[plan?.action] ?? '')" negative-text="取消" :auto-focus="true"
+    @positive-click="confirm" @negative-click="plan = null" @update:show="plan = null">
+    <div v-if="plan" class="detail">
+      <template v-if="plan.action === 'push'">
+        <p>将本地提交及历史推送至 GitHub：{{ plan.repo }} · {{ plan.branch }}</p>
+        <p>远端 {{ plan.remote }}</p><p>目标 {{ plan.head }}</p>
+        <strong>请确认提交历史不含密钥和业务数据。</strong>
+      </template>
+      <template v-else>
+        <p>当前 {{ plan.current ?? '尚未发布' }}</p><p>目标 {{ plan.commit }}</p>
+        <strong>{{ plan.running ? '在线切换可能短暂中断。' : '切换后仍需手动启动。' }}业务数据不会回退。</strong>
+      </template>
+    </div>
+  </n-modal>
+</n-config-provider>

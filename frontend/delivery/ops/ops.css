@@ -1,0 +1,49 @@
+.ops {
+  margin: 0;
+  font: 15px/1.6 system-ui, sans-serif;
+  color: #18251f;
+  background: #f6f8f8;
+  letter-spacing: 0;
+}
+.top { background: white; border-bottom: 1px solid #dce4e2; padding: 15px 0; }
+.wrap { width: min(980px, calc(100% - 64px)); margin: auto; overflow-wrap: anywhere; }
+.row, .brand, .identity, .actions, .domain { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.row { justify-content: space-between; }
+.brand { font-size: 17px; }
+.mark { width: 20px; height: 19px; flex: none; background: #08745d; clip-path: polygon(0 0, 28% 0, 28% 71%, 39% 71%, 39% 32%, 64% 32%, 64% 71%, 75% 71%, 75% 0, 100% 0, 100% 100%, 0 100%); }
+.sub, .samples, .digest { color: #55665f; font-size: 14px; font-weight: 400; }
+.pair { max-width: 410px; margin: 16vh auto 0; text-align: center; }
+.code { display: block; margin: 24px auto; font: 600 48px/1.5 ui-monospace, monospace; color: #076e58; }
+.title, .heading { margin: 0; font-size: 23px; line-height: 1.35; font-weight: 650; }
+.heading { font-size: 18px; }
+.overview { margin: 28px 0 18px; }
+.metrics { display: grid; grid-template-columns: 1.35fr 1fr 1fr 1fr; gap: 16px; margin: 20px 0; color: #55665f; font-size: 14px; }
+.metric { margin: 4px 0 0; font: 600 18px/1.4 ui-monospace, monospace; color: #18251f; }
+.chart { display: grid; grid-template-columns: repeat(60, minmax(0, 1fr)); gap: 2px; height: 26px; margin-bottom: 8px; background: #e7eeec; }
+.bar { background: #9eaeac; }
+.bar.success { background: #14896c; }
+.bar.error { background: #bb483b; }
+.samples, .digest { margin-top: 6px; cursor: pointer; }
+.sample { margin: 4px 0; font-variant-numeric: tabular-nums; cursor: text; }
+.feedback { margin-top: 16px; }
+.panel { padding: 24px; background: white; margin-bottom: 48px; }
+.history { margin-top: 24px; }
+.record { padding: 16px 0; border-bottom: 1px solid #e4eae9; }
+.detail { min-width: 0; flex: 1 1 210px; overflow-wrap: anywhere; }
+.hash { font: 600 16px/1.6 ui-monospace, monospace; }
+.digest { font-size: 13px; }
+.domain { max-width: 540px; flex-wrap: nowrap; }
+.preview { background: #f1f5f4; padding: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .wrap { width: calc(100% - 32px); }
+  .metrics { grid-template-columns: 1.4fr 1fr; }
+  .metric { font-size: 16px; }
+  .sub { font-size: 13px; }
+  .chart { gap: 1px; }
+  .panel { padding: 16px; }
+  .domain { flex-wrap: wrap; }
+  .overview { margin-top: 20px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ops { scroll-behavior: auto; }
+}

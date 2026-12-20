@@ -188,6 +188,6 @@ func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, "  migrate recovery-plan")
 	fmt.Fprintf(w, "  migrate up --to %s\n", latest)
 	fmt.Fprintf(w, "  migrate verify --to %s\n", latest)
-	fmt.Fprintln(w, "  警告：以下示例会回退 001 之后的所有已应用迁移，包括删除 Studio 项目表。仅限已备份的隔离演练库。")
+	fmt.Fprintln(w, "  警告：以下示例会回退 001 之后的所有已应用迁移，包括删除 Studio 项目表和全部修订历史。仅限已备份的隔离演练库。")
 	fmt.Fprintf(w, "  CONFIRM_DESTRUCTIVE_MIGRATION=%s migrate down --to 001\n", latest)
 }

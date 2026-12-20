@@ -1,7 +1,9 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { accountMode, fetchProject, openAccount, ProjectError, unpack, writeProject } from './repository'
+import { cachePrevious } from './history/local'
 import type { DesignDoc } from './designer/model'
 import type { PublicSession } from '../src/features/auth/types'
+import { authSession } from '../src/features/auth/session'
 import {
   IconHome,
   IconFolder,
@@ -293,7 +295,7 @@ export async function bootstrap() {
   }
 }
 
-function onFailure(error: unknown) {
+export function onFailure(error: unknown) {
   saveError.value = error instanceof ProjectError ? error.message : 'writeFailed'
   if (accountMode && saveError.value === 'expired') {
     ready.value = false
@@ -325,6 +327,7 @@ export async function persist(project: Project) {
     // 本机先在独立列表中组装整份会话，写入成功后才让项目页和设计器看到新版本。
     const list = accountMode ? projects.value : projects.value.slice()
     const index = list.findIndex((p) => p.id === next.id)
+    const previous = list[index]
     if (index < 0) list.unshift(next)
     else list[index] = next
     if (!accountMode) {
@@ -335,6 +338,7 @@ export async function persist(project: Project) {
         return false
       }
       session.value[space] = list
+      if (previous) cachePrevious(space, snapshot(previous))
     }
     return true
   } catch (error) {
@@ -344,6 +348,51 @@ export async function persist(project: Project) {
     saving.value = false
   }
 }
+// 恢复只能新建。文件选择与写入都可能跨越会话变化，目标以打开抽屉时的身份为准。
+export function recoveryDestination(baseline: Project) {
+  const space = session.value.space
+  const owner = account.value?.user.id
+  function current() {
+    if (!ready.value || session.value.space !== space || !projects.value.includes(baseline)) return false
+    if (!accountMode) return true
+    const live = authSession.state.value.session
+    return !!owner && owner === account.value?.user.id && owner === live?.user.id &&
+      live.permissions.some(p => p.code === 'builder.read')
+  }
+  function writable() {
+    return current() && canEdit.value &&
+      (!accountMode || !!authSession.state.value.session?.permissions.some(p => p.code === 'builder.edit'))
+  }
+  async function create(draft: Project) {
+    if (!writable()) throw new ProjectError('denied')
+    if (saving.value || localConflict.value || projects.value.some(p => p.id === draft.id))
+      throw new ProjectError('conflict')
+    if (draft.summaryOnly || draft.revision !== undefined) throw new ProjectError('invalidProject')
+    if (!accountMode) {
+      // 本机 persist 从检查到写入无异步间隙，沿用原有跨标签冲突和容量保护。
+      if (!(await persist(draft))) throw new ProjectError(saveError.value || 'writeFailed')
+      return
+    }
+    saving.value = true
+    saveError.value = ''
+    try {
+      // 不走通用的按 ID 替换分支。revision 缺省时仓库只发 0，服务端原子判定新建。
+      const saved = await writeProject(draft)
+      if (!writable()) throw new ProjectError('denied')
+      if (saved.id !== draft.id || saved.revision !== 1 || projects.value.some(p => p.id === saved.id))
+        throw new ProjectError('conflict')
+      projects.value.unshift(saved)
+    } catch (error) {
+      if (error instanceof ProjectError && error.message === 'expired' && account.value?.user.id === owner)
+        onFailure(error)
+      throw error
+    } finally {
+      saving.value = false
+    }
+  }
+  return { current, writable, create }
+}
+
 function writeLocal(value: object) {
   if (lastLocal === undefined || (accountMode && storageError.value)) return 'localError'
   if (localConflict.value) return 'conflict'

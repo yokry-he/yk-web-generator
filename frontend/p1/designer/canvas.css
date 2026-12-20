@@ -156,7 +156,7 @@
 
 .yk-canvas-button > .yk-canvas-link {
   position: absolute;
-  inset: 0;
+  inset: var(--yk-hit-offsets, 0);
   /* 100% 只到父级内边距边缘。居中外扩同宽的透明边框，缩放取整后仍与外框重合。 */
   place-self: unsafe center;
   box-sizing: content-box;
@@ -191,6 +191,23 @@
 
 .yk-canvas-copy:empty {
   min-width: 1ch;
+}
+
+/* 表单标题与内嵌控件共用内容宽度，避免直接放在页面根部时贴边。 */
+.yk-canvas-form {
+  container: form-layer / inline-size;
+}
+.yk-canvas-form > .yk-canvas-copy {
+  box-sizing: border-box;
+  width: min(720px, 100%);
+  margin-inline: auto;
+  padding-inline: 12px;
+}
+
+@container form-layer (min-width: 520px) {
+  .yk-canvas-form > .yk-canvas-copy {
+    padding-inline: 24px;
+  }
 }
 
 .yk-canvas-text > .yk-canvas-copy:not(.yk-canvas-input),
@@ -229,10 +246,35 @@
   flex: none;
 }
 
+/* 图片通常不参与测量；适应内容时才使用素材的自然尺寸和宽高比。 */
+.yk-canvas-image:is([data-width-mode='hug'], [data-height-mode='hug']) > .yk-canvas-photo {
+  contain: none;
+  max-width: 100%;
+}
+.yk-canvas-image[data-width-mode='hug'] > .yk-canvas-photo {
+  width: auto;
+}
+.yk-canvas-image[data-height-mode='hug'] > .yk-canvas-photo {
+  height: auto;
+}
+
+.yk-canvas-instance:is([data-height-mode='fixed'], [data-height-mode='fill']),
+.yk-canvas-instance:is([data-height-mode='fixed'], [data-height-mode='fill']) > .yk-instance-scope > .yk-instance-surface {
+  grid-template-rows: minmax(0, 1fr);
+}
+.yk-canvas-instance:is([data-height-mode='fixed'], [data-height-mode='fill']) > .yk-instance-scope > .yk-instance-surface > .yk-canvas-node {
+  min-height: 0;
+}
+
 .yk-canvas-design .yk-canvas-node {
   cursor: default;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.yk-canvas-design .yk-canvas-section[data-flow='free'] > .yk-canvas-selected:not([data-locked], .yk-canvas-editing) {
+  cursor: move;
+  touch-action: none;
 }
 
 .yk-canvas-design .yk-canvas-input {

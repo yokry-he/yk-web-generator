@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, useId, type Component } from 'vue'
+import { computed, defineAsyncComponent, reactive, ref, useId, watch, type Component } from 'vue'
 import { NButton, NInputNumber, NRadioButton, NRadioGroup, NSelect, NSlider, NSwitch, NTooltip } from 'naive-ui'
 import {
   IconAlignCenter,
@@ -18,11 +18,14 @@ import {
   IconLayout,
   IconMobile,
   IconPalette,
+  IconPen,
   IconRight,
   IconThunderbolt,
   IconUndo,
 } from '@arco-design/web-vue/es/icon'
-import type { DesignNode, DesignPage, Device, NodePatch, NodeStyle, Variable } from './model'
+import type { DesignNode, DesignPage, Device, NodePatch, NodeStyle, TransformStyle, Variable } from './model'
+import { gridTrackKeys } from './model'
+import type { ShapeStyle } from './model'
 import { deviceStyle } from './canvasStyle'
 import { resolveInstance } from './instances'
 import {
@@ -43,6 +46,7 @@ import type { Spacing, SpacingPart } from './layout'
 import { activeAppearance, corners, type AppearanceField, type AppearancePanel, type LayerMergeKey } from './appearance'
 import AppearanceControls from './AppearanceControls.vue'
 import LayoutControls from './LayoutControls.vue'
+import LayoutPlacement from './LayoutPlacement.vue'
 import FlowEditor from './FlowEditor.vue'
 import MotionPanel from './MotionPanel.vue'
 import ButtonStates from './ButtonStates.vue'
@@ -53,6 +57,10 @@ import InspectorAsset from './InspectorAsset.vue'
 import InspectorColor from './InspectorColor.vue'
 import InspectorLink from './InspectorLink.vue'
 import InspectorText from './InspectorText.vue'
+import { supportsRichText } from './richText'
+
+const TransformControls = defineAsyncComponent(() => import('./TransformControls.vue'))
+const ShapeControls = defineAsyncComponent(() => import('./ShapeControls.vue'))
 
 const props = defineProps<{
   node: DesignNode
@@ -63,8 +71,21 @@ const props = defineProps<{
   page: DesignPage
   variables: Variable[]
 }>()
-const emit = defineEmits<{ patch: [patch: NodePatch, mergeKey?: string] }>()
+const emit = defineEmits<{ patch: [patch: NodePatch, mergeKey?: string]; dataset: [] }>()
 const id = useId()
+// 连续浏览图层时复用控件；交互后换层则丢弃未提交的输入、焦点和文字选区。
+const controlsRevision = ref(0)
+let interacted = false
+function rememberInteraction() {
+  interacted = true
+}
+watch(
+  () => props.node.id,
+  () => {
+    if (interacted) controlsRevision.value++
+    interacted = false
+  },
+)
 const target = computed(() => (props.device === 'desktop' ? 'style' : props.device))
 const responsive = computed(() => target.value !== 'style')
 const deviceLabel = computed(() => ({ desktop: '桌面端', tablet: '平板端', mobile: '移动端' })[props.device])
@@ -123,7 +144,7 @@ const contentLabels: Partial<Record<DesignNode['kind'], string>> = {
 const contentLabel = computed(() => contentLabels[props.node.kind])
 const supportsVariables = computed(() => ['heading', 'text', 'button'].includes(props.node.kind))
 type ButtonField = 'buttonMode' | `${'hover' | 'selected' | 'disabled'}${'Background' | 'Color'}`
-type Field = Exclude<keyof NodeStyle, Spacing | SpacingPart | ButtonField | AppearanceField>
+type Field = Exclude<keyof NodeStyle, Spacing | SpacingPart | ButtonField | AppearanceField | keyof TransformStyle | keyof ShapeStyle>
 const labels = {
   columns: '列数',
   direction: '方向',
@@ -164,15 +185,17 @@ function fieldTitle(field: Field) {
   if (field === 'shadow' && style.value.shadows?.length) return '预设阴影'
   return labels[field]
 }
-const collapsed = reactive(new Set<string>())
+const collapsed = reactive(new Set<string>(['图片裁剪与蒙版', '矢量形状']))
 function toggleGroup(title: string) {
   if (!collapsed.delete(title)) collapsed.add(title)
 }
 interface FieldGroup {
+  shape?: boolean
   title: string
   icon: Component
   fields: Field[]
   spacing?: Spacing[]
+  placement?: 'container' | 'item'
   panels?: AppearancePanel[]
   shared?: 'content' | 'interaction'
   buttonStates?: boolean
@@ -195,6 +218,7 @@ const groups = computed(() => {
     result.push({
       title: '布局',
       icon: IconLayout,
+      placement: 'container',
       fields: style.value.columns ? ['columns', 'align'] : ['columns', 'direction', 'align', 'justify', 'wrap'],
       spacing: ['gap', 'padding'],
     })
@@ -206,9 +230,15 @@ const groups = computed(() => {
       panels: ['type'],
     })
   }
+  if (rootKind === 'image' || (container && !root.value.children.length)) {
+    result.push({ title: container ? '矢量形状' : '图片裁剪与蒙版', icon: IconPen, fields: [], shape: true })
+  }
   const geometry: Field[] = ['position']
   if (style.value.position === 'absolute') geometry.push('x', 'y')
-  geometry.push('width', 'minHeight', 'maxWidth', 'zIndex')
+  if (!style.value.widthMode || style.value.widthMode === 'percent') geometry.push('width')
+  if (!style.value.heightMode || style.value.heightMode === 'auto' || style.value.heightMode === 'fill')
+    geometry.push('minHeight')
+  geometry.push('maxWidth', 'zIndex')
   if (style.value.position !== 'absolute') geometry.push('grow', 'self')
   const appearance: Field[] = ['radius', 'background', 'gradientEnd']
   if (activeAppearance('gradientAngle', style.value)) appearance.push('gradientAngle')
@@ -217,6 +247,7 @@ const groups = computed(() => {
     {
       title: '定位与尺寸',
       icon: IconExpand,
+      placement: 'item',
       fields: geometry,
       spacing: container ? [] : rootKind === 'form' ? ['gap', 'padding'] : ['padding'],
     },
@@ -224,7 +255,7 @@ const groups = computed(() => {
       title: '外观',
       icon: IconPalette,
       fields: [...appearance, 'borderWidth', 'borderColor'],
-      panels: style.value.gradientEnd ? ['corners', 'gradient'] : ['corners'],
+      panels: style.value.gradientEnd ? ['borders', 'corners', 'gradient'] : ['borders', 'corners'],
     },
     {
       title: '效果', icon: IconThunderbolt, fields: ['opacity', 'blur', 'shadow', 'hover'],
@@ -249,7 +280,12 @@ const alignments = [
 function selectOptions(
   field: 'align' | 'justify' | 'weight' | 'columns' | 'shadow' | 'fontFamily' | 'position' | 'hover' | 'self',
 ) {
-  if (field === 'columns') return columnOptions
+  if (field === 'columns') {
+    return columnOptions.map((option) => option.value > 1 && option.value === style.value.columns &&
+      gridTrackKeys.slice(0, option.value).some((key) => (style.value[key] ?? 1) !== (style.value.track1 ?? 1))
+      ? { ...option, label: option.value + ' 列比例' }
+      : option)
+  }
   if (field === 'shadow') {
     return style.value.shadows?.length ? [{ value: 'none', label: '无预设' }, ...shadowOptions.slice(1)] : shadowOptions
   }
@@ -308,7 +344,12 @@ function resetInstance() {
 </script>
 
 <template>
-  <div class="inspector-panel" @keydown.delete.stop>
+  <div
+    class="inspector-panel"
+    @focusin.capture="rememberInteraction"
+    @pointerdown.capture="rememberInteraction"
+    @keydown.delete.stop
+  >
     <div v-if="node.kind === 'section'" class="inspector-visibility">
       <IconEyeInvisible class="inspector-icon" aria-hidden="true" />
       初始隐藏
@@ -386,11 +427,13 @@ function resetInstance() {
             @change="shared('asset', $event)"
           />
           <InspectorText
-            :key="node.id"
+            :key="'text:' + controlsRevision"
             :label="contentLabel"
             :multiline="node.kind === 'text' || node.kind === 'heading'"
             :variables="supportsVariables ? variables : undefined"
             :value="node.text"
+            :rich="supportsRichText(node.kind) ? node : undefined"
+            @format="(patch, key) => emit('patch', patch, key)"
             @change="shared('text', $event)"
           />
           <FormEditor
@@ -405,6 +448,7 @@ function resetInstance() {
             :config="node.widget"
             :assets="assets"
             @change="emit('patch', { widget: $event })"
+            @dataset="emit('dataset')"
           />
         </template>
         <template v-if="group.shared === 'interaction'">
@@ -433,6 +477,28 @@ function resetInstance() {
           :source="source"
           :device="device"
           @patch="(change, key) => emit('patch', change, key)"
+        />
+        <LayoutPlacement
+          v-if="group.placement"
+          :key="device"
+          :node="node"
+          :device="device"
+          :page="page"
+          :container="group.placement === 'container'"
+          :values="style"
+          :local="local"
+          :inherited="inherited"
+          @change="applyStyle"
+        />
+        <TransformControls
+          v-if="group.placement === 'item' && !collapsed.has(group.title)"
+          :key="'transform:' + controlsRevision + ':' + device"
+          :node="node"
+          :page="page"
+          :device="device"
+          :values="style"
+          :local="local"
+          @change="applyStyle"
         />
         <div
           v-for="field in group.fields"
@@ -538,7 +604,7 @@ function resetInstance() {
           />
           <div v-else-if="field === 'gradientEnd'" class="inspector-gradient">
             <InspectorColor
-              :key="node.id"
+              :context="node.id + ':' + device"
               :label="labels.gradientEnd"
               :value="style.gradientEnd"
               placeholder="无渐变"
@@ -561,7 +627,7 @@ function resetInstance() {
           </div>
           <InspectorColor
             v-else-if="field === 'color' || field === 'background' || field === 'borderColor'"
-            :key="'color:' + node.id"
+            :context="node.id + ':' + device"
             :label="labels[field]"
             :value="style[field]"
             :placeholder="field === 'background' ? '透明' : '默认'"
@@ -577,9 +643,21 @@ function resetInstance() {
             @update:value="setStyle(field, $event)"
           />
         </div>
+        <ShapeControls
+          v-if="group.shape && !collapsed.has(group.title)"
+          :key="node.id + ':' + device"
+          :image="root.kind === 'image'"
+          :asset="root.asset"
+          :assets="assets"
+          :values="style"
+          :local="local"
+          :inherited="inherited"
+          @change="applyStyle"
+        />
         <LayoutControls
           v-for="field in group.spacing"
-          :key="node.id + ':' + device + ':' + field"
+          :key="controlsRevision + ':' + device + ':' + field"
+          :context="node.id"
           :field="field"
           :values="style"
           :local="local"

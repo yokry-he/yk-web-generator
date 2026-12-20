@@ -16,7 +16,7 @@ export class VisitorError extends Error {
 export async function request<T>(path: string, signal: AbortSignal, body?: object, key?: string): Promise<T> {
   const headers = new Headers()
   if (body) headers.set('Content-Type', 'application/json')
-  if (path === 'forms' && import.meta.env.STUDIO_FORM_SCHEMA)
+  if ((path === 'forms' || path === 'forms/session') && import.meta.env.STUDIO_FORM_SCHEMA)
     headers.set('X-Studio-Form-Schema', import.meta.env.STUDIO_FORM_SCHEMA)
   if (key) headers.set('Idempotency-Key', key)
   const response = await fetch('/api/' + path, {
@@ -49,4 +49,20 @@ export function retryKey() {
     previous = next
     return key
   }
+}
+
+// 仅在启用本人查询的表单提交时建立会话，多个表单共用一次进行中的初始化。
+let session: Promise<void> | undefined
+export function prepareFormSession() {
+  if (!session) {
+    const start = () => request<void>('forms/session', new AbortController().signal, {})
+    const prepare = async () => {
+      if (navigator.locks) await navigator.locks.request('studio-form-session', start)
+      else await start()
+    }
+    session = prepare().finally(() => {
+      session = undefined
+    })
+  }
+  return session
 }

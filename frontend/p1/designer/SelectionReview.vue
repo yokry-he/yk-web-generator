@@ -1,0 +1,513 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, nextTick, ref, shallowRef, watch } from 'vue'
+import {
+  NAlert,
+  NButton,
+  NCheckbox,
+  NEmpty,
+  NInput,
+  NRadioButton,
+  NRadioGroup,
+  NSelect,
+  type InputInst,
+  useMessage,
+} from 'naive-ui'
+import type { Command, DesignDoc, DesignNode, DesignPage, Device } from './model'
+import { labels } from './canvasStyle'
+import CreationSource from './CreationSource.vue'
+import {
+  stylePalettes,
+  styleTargets,
+  styleRequest,
+  draftStyle,
+  readStyle,
+  prepareStyle,
+  styleSchema,
+  validStyleInstruction,
+} from './redesign'
+import {
+  flowTargets,
+  flowRequest,
+  draftFlow,
+  readFlow,
+  prepareFlow,
+  flowSchema,
+  validFlowInstruction,
+} from './flowProposal'
+
+const ProposalPreview = defineAsyncComponent(() => import('./ProposalPreview.vue'))
+const props = defineProps<{
+  mode: 'flow' | 'redesign'
+  page: DesignPage
+  doc: DesignDoc
+  assets: Record<string, string>
+  selection: string[]
+  device: Device
+  execute: (command: Command) => boolean
+}>()
+const emit = defineEmits<{ close: []; busy: [boolean] }>()
+const message = useMessage()
+const source = ref<InstanceType<typeof CreationSource>>()
+const original = { doc: props.doc, page: props.page, selection: [...props.selection], device: props.device }
+const design = props.mode === 'redesign'
+const committed = ref(false)
+const stale = computed(
+  () =>
+    !committed.value &&
+    (props.doc !== original.doc ||
+      props.page.id !== original.page.id ||
+      props.device !== original.device ||
+      props.selection.length !== original.selection.length ||
+      props.selection.some((id, i) => original.selection[i] !== id)),
+)
+const device = ref<Device>(props.device)
+const busy = ref(false)
+const error = ref('')
+function setBusy(value: boolean) {
+  busy.value = value
+  emit('busy', value)
+}
+const instruction = ref('')
+const palette = ref<Parameters<typeof draftStyle>[1]>('clean')
+const action = ref<Parameters<typeof draftFlow>[1]>('notice')
+const steps = [
+  { label: '显示提示', value: 'notice' },
+  { label: '显示并滚动', value: 'reveal' },
+  { label: '切换显隐', value: 'toggle' },
+  { label: '跳转页面', value: 'navigate' },
+]
+const notice = ref('操作成功')
+const destination = ref<string | null>(null)
+const layerOptions = computed(() => {
+  const options: { value: string; label: string; disabled: boolean }[] = []
+  function visit(nodes: DesignNode[], path: string) {
+    for (const node of nodes) {
+      if (!design && !['section', 'button', 'form'].includes(node.kind)) continue
+      const title = (node.name || node.text || labels[node.kind]).slice(0, 36)
+      const disabled = !!(node.locked || node.hidden || node.reusable || node.kind === 'instance')
+      options.push({ value: node.id, label: path + title, disabled })
+      if (!disabled && node.children.length) visit(node.children, title + ' / ')
+    }
+  }
+  visit(original.page.nodes, '')
+  return options
+})
+const available = new Set(layerOptions.value.filter((option) => !option.disabled).map((option) => option.value))
+const ids = ref(original.selection.filter((id) => available.has(id)))
+const styles = computed(() => styleTargets(original.page, ids.value, device.value))
+const flows = computed(() => flowTargets(original.doc, original.page, ids.value))
+const eligible = computed(() => (design ? styles.value.layers.length : flows.value.triggers.length))
+const destinations = computed(() =>
+  (action.value === 'navigate' ? flows.value.pages.filter((p) => !p.current) : flows.value.sections).map(
+    ({ key, label }) => ({
+      value: key,
+      label,
+    }),
+  ),
+)
+const target = computed(() => {
+  if (destination.value) return destination.value
+  if (action.value === 'navigate') return destinations.value[0]?.value
+  return flows.value.sections.find((s) => s.hidden)?.key ?? destinations.value[0]?.value
+})
+const offlineDisabled = computed(
+  () => !design && (action.value === 'notice' ? !notice.value.trim() : !target.value),
+)
+const request = computed(() =>
+  design ? styleRequest(styles.value, instruction.value) : flowRequest(flows.value, instruction.value),
+)
+const canSend = computed(
+  () =>
+    !!instruction.value.trim() &&
+    (design
+      ? validStyleInstruction(styles.value, instruction.value)
+      : validFlowInstruction(flows.value, instruction.value)),
+)
+const references = computed(() => {
+  const entries = design
+    ? styles.value.layers
+    : [...flows.value.triggers, ...flows.value.sections, ...flows.value.pages]
+  return entries.map(({ key, label }) => ({ value: key, label }))
+})
+const prompt = ref<InputInst | null>(null)
+async function insertReference(key: string) {
+  const input = prompt.value?.textareaElRef
+  if (!input) return
+  const start = input.selectionStart
+  const updated = input.value.slice(0, start) + key + input.value.slice(input.selectionEnd)
+  if (updated.length > 600) return message.warning('创作要求不能超过 600 字')
+  instruction.value = updated
+  await nextTick()
+  input.focus()
+  input.setSelectionRange(start + key.length, start + key.length)
+}
+function offline() {
+  return design
+    ? draftStyle(styles.value, palette.value, '')
+    : draftFlow(flows.value, action.value, target.value ?? '', notice.value)
+}
+
+type Review =
+  | { mode: 'redesign'; rows: ReturnType<typeof readStyle> }
+  | { mode: 'flow'; rows: ReturnType<typeof readFlow> }
+const result = shallowRef<Review>()
+const accepted = ref<string[]>([])
+function clear() {
+  error.value = ''
+  result.value = undefined
+  accepted.value = []
+}
+watch([ids, device, action], () => {
+  destination.value = null
+  clear()
+})
+watch([palette, notice, destination, instruction], clear)
+watch(stale, (expired) => {
+  if (expired) {
+    source.value?.cancel()
+    clear()
+  }
+})
+function review(raw: string) {
+  clear()
+  try {
+    const proposal: Review = design
+      ? { mode: 'redesign', rows: readStyle(raw, styles.value) }
+      : { mode: 'flow', rows: readFlow(raw, flows.value) }
+    if (!proposal.rows.length) {
+      message.info('提案与当前设计相同')
+      return
+    }
+    result.value = proposal
+    // 原链接和原步骤只能逐项确认替换，不能由“全选新增”隐式覆盖。
+    accepted.value = defaults.value
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '提案格式不正确'
+  }
+}
+const defaults = computed(
+  () =>
+    result.value?.rows
+      .filter((row) => !('replaces' in row && (row.replaces || row.warnings.length)))
+      .map((row) => row.key) ?? [],
+)
+const count = computed(() => (draft.value?.command && !stale.value ? accepted.value.length : 0))
+const draft = computed(() => {
+  const plan = result.value
+  if (!plan || !accepted.value.length || stale.value) return
+  const selected = new Set(accepted.value)
+  try {
+    const { doc, page } = original
+    const { command, draft: snapshot } =
+      plan.mode === 'flow'
+        ? prepareFlow(
+            doc,
+            page,
+            flows.value,
+            plan.rows.filter((row) => selected.has(row.key)),
+          )
+        : prepareStyle(
+            doc,
+            page,
+            styles.value,
+            plan.rows.filter((row) => selected.has(row.key)),
+          )
+    const changed = command.commands.flatMap((c) => (c.type === 'patch' ? [c.id] : []))
+    return { command, ids: changed, doc: snapshot }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : '无法预演这些更改' }
+  }
+})
+function apply() {
+  if (busy.value || stale.value || !draft.value?.command) return
+  const total = count.value
+  if (props.execute(draft.value.command)) {
+    committed.value = true
+    message.success(design ? '已更新 ' + total + ' 个图层' : '已更新 ' + total + ' 处交互')
+    emit('close')
+  }
+}
+defineExpose({ apply, count, cancel: () => source.value?.cancel() })
+</script>
+<template>
+  <div class="selection-review">
+    <NAlert v-if="stale" type="warning" role="alert" :show-icon="false"
+      >设计或选区已更改，请重新打开创作面板。</NAlert
+    >
+    <template v-else>
+      <div class="selection-scope">
+        <div class="selection-line">
+          <strong>{{ design ? '改版范围' : '触发图层' }}</strong>
+          <span>{{ eligible }} 个{{ design ? '可编辑图层' : '按钮或表单' }}</span>
+        </div>
+        <NSelect
+          v-model:value="ids"
+          multiple
+          filterable
+          clearable
+          size="small"
+          :max-tag-count="1"
+          :disabled="busy"
+          :options="layerOptions"
+          aria-label="选择目标图层"
+          :placeholder="design ? '选择要调整的图层或区块' : '选择按钮、表单或所在区块'"
+        />
+      </div>
+      <NEmpty
+        v-if="!eligible"
+        :description="
+          ids.length
+            ? design
+              ? '该范围没有可改版图层'
+              : '该范围没有可编排的按钮或表单'
+            : design
+              ? '未选择改版范围'
+              : '未选择触发图层'
+        "
+      />
+      <template v-else>
+        <div v-if="design" class="selection-line">
+          <strong>样式断点</strong>
+          <NRadioGroup size="small" v-model:value="device" aria-label="样式断点" :disabled="busy">
+            <NRadioButton value="desktop">桌面</NRadioButton>
+            <NRadioButton value="tablet">平板</NRadioButton>
+            <NRadioButton value="mobile">手机</NRadioButton>
+          </NRadioGroup>
+        </div>
+        <span v-if="design && styles.notice" class="selection-info">{{ styles.notice }}</span>
+        <span v-if="!design && flows.truncated" class="selection-info"
+          >已包含前 {{ eligible }} 个触发图层，其余请分批编排。</span
+        >
+        <CreationSource
+          :key="JSON.stringify([device, ids])"
+          ref="source"
+          :task-type="mode"
+          :request="request"
+          :ready="canSend"
+          :offline="offline"
+          :offline-disabled="offlineDisabled"
+          :constraint="design ? styleSchema : flowSchema"
+          @result="review"
+          @reset="clear"
+          @busy="setBusy"
+        >
+          <template #rules>
+            <div v-if="design" class="selection-palettes" role="group" aria-label="预设风格">
+              <NButton
+                v-for="item in stylePalettes"
+                :key="item.key"
+                :aria-pressed="palette === item.key"
+                :type="palette === item.key ? 'primary' : 'default'"
+                :ghost="palette === item.key"
+                class="selection-palette"
+                @click="palette = item.key"
+              >
+                <span class="selection-style">
+                  <span class="selection-colors" aria-hidden="true">
+                    <span
+                      v-for="(color, i) in item.colors"
+                      :key="i"
+                      :style="{ backgroundColor: color }"
+                      class="selection-color"
+                    />
+                  </span>
+                  {{ item.label }}
+                </span>
+              </NButton>
+            </div>
+            <div v-else class="selection-flow">
+              <NSelect v-model:value="action" :options="steps" size="small" aria-label="交互预设" />
+              <NInput
+                v-if="action === 'notice'"
+                size="small"
+                v-model:value="notice"
+                :maxlength="120"
+                placeholder="输入提示内容"
+                :input-props="{ 'aria-label': '提示内容' }"
+              />
+              <NSelect
+                v-else
+                size="small"
+                filterable
+                :value="target"
+                :options="destinations"
+                aria-label="动作目标"
+                :disabled="!destinations.length"
+                placeholder="当前页没有可用目标"
+                @update:value="destination = $event"
+              />
+            </div>
+          </template>
+          <template #prompt>
+            <NSelect
+              size="small"
+              filterable
+              :value="null"
+              :options="references"
+              :disabled="busy"
+              aria-label="插入对象编号"
+              placeholder="插入对象编号"
+              @update:value="insertReference"
+            />
+            <NInput
+              ref="prompt"
+              v-model:value="instruction"
+              type="textarea"
+              :maxlength="600"
+              :disabled="busy"
+              :autosize="{ minRows: 2, maxRows: 6 }"
+              :input-props="{ 'aria-label': design ? '局部改版要求' : '交互要求' }"
+              :placeholder="
+                design
+                  ? '例如：背景改成墨绿，增大标题，拉开内容间距'
+                  : '例如：点击 T1 后显示 S2，滚动到该区并提示已展开'
+              "
+            />
+            <NAlert v-if="instruction.trim() && !canSend" type="warning" :show-icon="false" role="alert">
+              要求中可能包含链接、私有内容或不支持的字符，请改用对象编号。
+            </NAlert>
+          </template>
+        </CreationSource>
+        <NAlert v-if="error || draft?.error" type="warning" :show-icon="false" role="alert">{{
+          error || draft?.error
+        }}</NAlert>
+        <template v-if="result">
+          <div class="selection-line">
+            <strong role="status">已选 {{ accepted.length }} / {{ result.rows.length }} 项改动</strong>
+            <NButton v-if="accepted.length" text type="primary" size="small" @click="accepted = []"
+              >全不选</NButton
+            >
+            <NButton v-else-if="defaults.length" text type="primary" size="small" @click="accepted = defaults">{{
+              design ? '全选' : '选择无冲突项'
+            }}</NButton>
+          </div>
+          <ProposalPreview
+            v-if="draft?.doc"
+            :original="original.doc"
+            :draft="draft.doc"
+            :ids="draft.ids"
+            :page-id="original.page.id"
+            :device="device"
+            :assets="assets"
+            :mode="mode"
+          />
+          <div v-for="row in result.rows" :key="row.key" class="selection-row">
+            <div class="selection-line">
+              <NCheckbox
+                :checked="accepted.includes(row.key)"
+                @update:checked="
+                  accepted = $event ? [...accepted, row.key] : accepted.filter((k) => k !== row.key)
+                "
+              >
+                <span class="selection-name">{{ row.label }}</span>
+              </NCheckbox>
+              <strong class="selection-replace" v-if="'replaces' in row && row.replaces">将替换原交互</strong>
+            </div>
+            <NAlert v-if="'warnings' in row && row.warnings.length" type="warning" :show-icon="false">
+              <div v-for="warning in row.warnings" :key="warning" class="selection-info">{{ warning }}</div>
+            </NAlert>
+            <div class="selection-diff">
+              <span>原稿</span><span>{{ row.before }}</span>
+            </div>
+            <div class="selection-diff selection-after">
+              <span>提案</span><span>{{ row.after }}</span>
+            </div>
+          </div>
+        </template>
+      </template>
+    </template>
+  </div>
+</template>
+<style scoped>
+.selection-review,
+.selection-scope,
+.selection-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  color: var(--body);
+  font-size: 13px;
+}
+.selection-scope,
+.selection-row {
+  gap: 8px;
+}
+.selection-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--muted);
+}
+.selection-info {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.selection-palettes,
+.selection-flow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.selection-flow {
+  grid-template-columns: minmax(132px, 1fr) minmax(0, 2fr);
+}
+.selection-palette.n-button {
+  height: 60px;
+  padding-inline: 4px;
+  font-size: 13px;
+}
+.selection-style {
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+}
+.selection-colors {
+  display: flex;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+.selection-color {
+  width: 18px;
+  height: 12px;
+}
+.selection-row {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.selection-name,
+.selection-diff {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+.selection-diff {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 6px;
+  color: var(--muted);
+  padding-inline: 10px;
+}
+.selection-after {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: var(--body);
+  border-inline-start: 2px solid var(--accent);
+  padding: 8px;
+}
+.selection-replace {
+  color: var(--ink);
+  font-size: 12px;
+}
+@media (max-width: 430px) {
+  .selection-flow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .selection-palettes {
+    gap: 5px;
+  }
+}
+</style>

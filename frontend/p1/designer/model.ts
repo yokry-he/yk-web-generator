@@ -21,6 +21,8 @@ export type WidgetKind = 'tabs' | 'accordion' | 'carousel' | 'chart' | 'table'
 export interface WidgetConfig {
   kind: WidgetKind
   items: { label: string; value: string; asset?: string }[]
+  // 只持久化展示列和投影结果，不保存原始数据文件及未选择的字段。
+  dataset?: { label: string; value: string; pageSize: number; searchable: boolean; sortable: boolean }
 }
 export interface MediaItem {
   id: string
@@ -38,6 +40,12 @@ export interface FormConfig {
   fields: FormField[]
   submit: string
   success: string
+  // 记录集按图层 ID 隔离，改展示名或调整字段顺序不会改变归属。
+  records?: {
+    name: string
+    access: 'staff' | 'owner'
+    workflow: 'receipt' | 'review'
+  }
 }
 export interface Variable {
   key: string
@@ -48,10 +56,18 @@ export interface InstanceText {
   text: string
 }
 export type StyleToken = { id: string; name: string } & (
-  | { kind: 'color'; value: string }
-  | { kind: 'spacing' | 'fontSize' | 'radius'; value: number }
+  | { kind: 'color' | 'fontFamily'; value: string }
+  | { kind: 'spacing' | 'margin' | 'fontSize' | 'weight' | 'lineHeight' | 'radius'; value: number }
 )
-export type TokenField = 'color' | 'background' | 'borderColor' | 'padding' | 'gap' | 'radius' | 'fontSize'
+export interface StyleTheme {
+  name: string
+  values: { tokenId: string; value: string | number }[]
+}
+export type TokenField =
+  | 'color' | 'background' | 'borderColor' | 'padding' | 'gap'
+  | 'marginTop' | 'marginRight' | 'marginBottom' | 'marginLeft'
+  | 'radius' | 'radiusTopLeft' | 'radiusTopRight' | 'radiusBottomLeft' | 'radiusBottomRight'
+  | 'fontSize' | 'weight' | 'lineHeight' | 'fontFamily'
 export interface TokenRef {
   field: TokenField
   tokenId: string
@@ -75,13 +91,35 @@ export interface ShadowLayer {
   opacity: number
   inset: boolean
 }
+export type BorderLine = 'solid' | 'dashed' | 'dotted' | 'double'
+export interface GradientStop {
+  color: string
+  position: number
+}
+
 export interface AdvancedAppearance {
+  borderTopWidth?: number
+  borderRightWidth?: number
+  borderBottomWidth?: number
+  borderLeftWidth?: number
+  borderTopColor?: string
+  borderRightColor?: string
+  borderBottomColor?: string
+  borderLeftColor?: string
+  borderTopStyle?: BorderLine
+  borderRightStyle?: BorderLine
+  borderBottomStyle?: BorderLine
+  borderLeftStyle?: BorderLine
   radiusTopLeft?: number
   radiusTopRight?: number
   radiusBottomLeft?: number
   radiusBottomRight?: number
   shadows?: ShadowLayer[] // 按绘制顺序覆盖在预设之上，空数组表示关闭自定义层
   gradientType?: 'linear' | 'radial'
+  gradientStart?: string // 空串恢复跟随底色
+  gradientStops?: GradientStop[] // 旧中间色之外的附加色标，按数组整体覆盖
+  gradientOpacity?: number
+  backgroundBlendMode?: AdvancedAppearance['blendMode']
   gradientMiddle?: string // 空串显式移除继承的中间色
   gradientStop?: number
   gradientX?: number
@@ -94,6 +132,9 @@ export interface AdvancedAppearance {
   contrast?: number
   saturation?: number
   grayscale?: number
+  hueRotate?: number
+  sepia?: number
+  invert?: number
   blendMode?: 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten' | 'soft-light' | 'difference'
   letterSpacing?: number
   wordSpacing?: number
@@ -101,7 +142,28 @@ export interface AdvancedAppearance {
   textDecoration?: 'none' | 'underline' | 'line-through'
   textTransform?: 'none' | 'uppercase' | 'lowercase' | 'capitalize'
 }
-export interface NodeStyle extends AdvancedAppearance {
+// 按列存为独立的数值字段：窄端只改一列时，其余列仍能跟随桌面和源组件。
+export const gridTrackKeys = ['track1', 'track2', 'track3', 'track4', 'track5', 'track6'] as const
+export type GridTrack = (typeof gridTrackKeys)[number]
+export const resizeAnchors = ['top-left', 'top', 'top-right', 'left', 'center', 'right', 'bottom-left', 'bottom', 'bottom-right'] as const
+export interface TransformStyle {
+  rotation?: number
+  originX?: number // 旋转中心相对未旋转边框盒的百分比，默认 50
+  originY?: number
+  aspectRatio?: number // 自动高度的首选宽高比，0 取消继承的比例
+  lockAspect?: boolean // 手柄缩放时锁定实测比例，独立于 CSS 首选比例
+  resizeAnchor?: 'auto' | (typeof resizeAnchors)[number]
+}
+export interface ShapeStyle {
+  imageFit?: 'cover' | 'contain' | 'fill'
+  imageFocusX?: number
+  imageFocusY?: number
+  imageZoom?: number
+  shapeMask?: 'none' | 'circle' | 'ellipse' | 'rounded' | 'diamond' | 'polygon'
+  shapeRadius?: number
+  shapePoints?: number[] // 依次为 x、y 百分比，3–12 个顶点，不接收路径或标记。
+}
+export interface NodeStyle extends AdvancedAppearance, TransformStyle, ShapeStyle, Partial<Record<GridTrack, number>> {
   direction?: 'row' | 'column'
   align?: 'start' | 'center' | 'end' | 'stretch'
   justify?: 'start' | 'center' | 'end' | 'space-between'
@@ -116,16 +178,30 @@ export interface NodeStyle extends AdvancedAppearance {
   backgroundImage?: string
   minHeight?: number
   width?: number // 百分比
-  columns?: number // 0 为弹性布局，1–6 为等宽分栏
+  widthMode?: 'percent' | 'fixed' | 'hug' | 'fill'
+  heightMode?: 'auto' | 'fixed' | 'hug' | 'fill'
+  widthPx?: number
+  heightPx?: number
+  marginTop?: number
+  marginRight?: number
+  marginBottom?: number
+  marginLeft?: number
+  columns?: number // 0 为弹性布局，1–6 列默认各占 1fr
+  freeLayout?: boolean // 只控制直接子项；关闭后恢复原来的弹性或网格配置
+  freeX?: number // 父容器自由布局时使用逻辑像素，不改普通绝对定位的百分比 x
+  freeY?: number
+  columnSpan?: number // 当前端列数不足时仅在渲染时收窄
+  rowSpan?: number
   borderWidth?: number
   borderColor?: string
   shadow?: 'none' | 'sm' | 'md'
-  position?: 'flow' | 'absolute'
+  position?: 'flow' | 'absolute' | 'sticky'
+  stickyTop?: number
   x?: number
   y?: number
   opacity?: number
   lineHeight?: number
-  fontFamily?: 'sans' | 'serif' | 'mono'
+  fontFamily?: 'sans' | 'serif' | 'mono' | 'kai' | 'fangsong'
   gradientEnd?: string
   gradientAngle?: number
   blur?: number
@@ -165,10 +241,19 @@ export interface ComponentVariant {
   name: string
   style: Pick<NodeStyle, (typeof variantFields)[number]>
 }
+export const textRunFields = ['fontFamily', 'fontSize', 'weight', 'fontStyle', 'textDecoration', 'color', 'background'] as const
+export type TextRunStyle = Pick<NodeStyle, (typeof textRunFields)[number]>
+export interface TextRun {
+  // 原文 UTF-16 半开区间，和浏览器 selectionStart / selectionEnd 一致。
+  start: number
+  end: number
+  style: TextRunStyle
+}
 export interface DesignNode {
   id: string
   kind: NodeKind
   text: string
+  textRuns?: TextRun[]
   asset?: string
   href?: string
   form?: FormConfig
@@ -199,17 +284,25 @@ export interface DesignPage {
   name: string
   nodes: DesignNode[]
 }
+export interface Breakpoints {
+  mobile: number
+  tablet: number
+  stackAt?: number
+}
 export interface DesignDoc {
   schemaVersion: 1 | 2
+  breakpoints?: Breakpoints
   pages: DesignPage[]
   variables?: Variable[]
   styleTokens?: StyleToken[]
+  styleThemes?: StyleTheme[]
   media?: MediaItem[]
 }
 export type NodePatch = Partial<
   Pick<
     DesignNode,
     | 'text'
+    | 'textRuns'
     | 'asset'
     | 'href'
     | 'style'
@@ -239,7 +332,9 @@ export interface Destination {
   index: number
 }
 export type Command =
+  | { type: 'breakpoints'; value: Breakpoints }
   | { type: 'styleTokens'; styleTokens: StyleToken[] }
+  | { type: 'styleThemes'; styleThemes: StyleTheme[] }
   | { type: 'detach'; id: string }
   | { type: 'media'; media: MediaItem[] }
   | { type: 'group'; ids: string[]; id: string }

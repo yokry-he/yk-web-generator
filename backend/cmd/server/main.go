@@ -33,6 +33,7 @@ import (
 	"yk-web-generator/backend/internal/generator"
 	"yk-web-generator/backend/internal/platform"
 	"yk-web-generator/backend/internal/storage"
+	"yk-web-generator/backend/internal/studioai"
 	"yk-web-generator/backend/internal/worker"
 )
 
@@ -104,7 +105,7 @@ type deploymentRunRequest struct {
 
 // builderMigrationTarget is the single server-side compatibility target for
 // explicit migration, startup verification, audit metadata, and responses.
-const builderMigrationTarget = "011"
+const builderMigrationTarget = "012"
 
 var (
 	// Source project snapshots are restored at startup. Personal-site documents use MySQL.
@@ -193,6 +194,7 @@ type builderRuntime struct {
 	authHandler     http.Handler
 	themeStore      storage.ThemeStore
 	loginAppearance loginAppearanceStore
+	studioAI        studioAIClient
 	close           func() error
 }
 
@@ -260,6 +262,7 @@ func runServer(ctx context.Context, logger *slog.Logger, getenv func(string) str
 		if runtime.handler == nil {
 			return errors.New("Builder persistence startup returned no HTTP handler")
 		}
+		runtime.studioAI = studioai.NewFromEnv(getenv)
 	}
 
 	handler := newServerHTTPHandler(logger, runtime)
@@ -525,6 +528,7 @@ func newServerHTTPHandler(logger *slog.Logger, runtime builderRuntime) http.Hand
 	mux := http.NewServeMux()
 	mux.Handle("/api/builder/", runtime.handler)
 	mux.Handle("/api/studio/", runtime.handler)
+	mux.Handle("/api/studio/ai", &studioAIHandler{client: runtime.studioAI})
 	mux.Handle("/api/manage/", runtime.handler)
 	site := runtime.publishedSite
 	if site == nil {
@@ -705,7 +709,7 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	migration := storage.StudioProjectsMigration()
+	migration := storage.StudioProjectRevisionsMigration()
 	tableCount := len(migration.Tables)
 	recordRequestAudit(r, "private_deployment.migrate", "migration", builderMigrationTarget, "success", map[string]string{
 		"tables":         strconv.Itoa(tableCount),

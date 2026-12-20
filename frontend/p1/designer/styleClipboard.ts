@@ -3,11 +3,14 @@ import {
   sameShadows, typography,
 } from './appearance'
 import { deviceStyle } from './canvasStyle'
+import { sameGradientStops } from './gradientLayers'
+import { borderDefault, borderFields } from './borders'
 import { resolveInstance } from './instances'
 import type { Command, DesignNode, Device, NodeKind, NodePatch, NodeStyle } from './model'
 
 // 与属性栏的外观、效果和文字分组一致。悬停动效不是按钮状态配色。
 const shared = [
+  ...borderFields,
   ...corners,
   ...gradientFields,
   ...filterFields,
@@ -75,6 +78,11 @@ export function captureAppearance(node: DesignNode, source: DesignNode | undefin
   if (root) {
     for (const field of root.fields) {
       if (!activeAppearance(field, root.style)) continue
+      if (field === 'gradientStops' && root.style.gradientStops) {
+        snapshot.gradientStops = root.style.gradientStops.map(stop => Object.freeze({ ...stop }))
+        Object.freeze(snapshot.gradientStops)
+        continue
+      }
       if (field === 'shadows' && root.style.shadows) {
         snapshot.shadows = root.style.shadows.map((layer) => Object.freeze({ ...layer }))
         Object.freeze(snapshot.shadows)
@@ -92,8 +100,9 @@ function comparable(value: Appearance[keyof Appearance]) {
 }
 
 // 旧快照不含高级字段。仅当目标已有不同的有效值时才补默认值，不把它们写进每份文档。
-function fallback(field: keyof Appearance) {
-  if (field === 'gradientMiddle') return ''
+function fallback(field: keyof Appearance, target: NodeStyle) {
+  if (field === 'gradientMiddle' || field === 'gradientStart') return ''
+  if (field === 'gradientOpacity' && target.backgroundImage) return 60
   if (Object.hasOwn(appearanceNumbers, field)) return appearanceNumbers[field as keyof typeof appearanceNumbers].initial
   if (Object.hasOwn(appearanceChoices, field)) return appearanceChoices[field as keyof typeof appearanceChoices].initial
 }
@@ -130,10 +139,19 @@ export function pasteAppearance(
         next.shadows = layers.map((layer) => ({ ...layer }))
         continue
       }
-      if (!activeAppearance(field, appearance)) continue
+      if (!activeAppearance(field, appearance) && !(field === 'backgroundBlendMode' && appearance[field])) continue
+      if (field === 'gradientStops') {
+        const stops = appearance.gradientStops ?? []
+        if (sameGradientStops(stops, root.style.gradientStops ?? [])) continue
+        next ??= { ...node[key] }
+        next.gradientStops = stops.map(stop => ({ ...stop }))
+        continue
+      }
       if (!carriesText && typography.some((key) => key === field)) continue
       // 缺失的角会跟随粘贴后的统一圆角，而非粘贴前的目标圆角。
-      const initial = corners.some((key) => key === field) ? appearance.radius : fallback(field)
+      const initial = corners.some((key) => key === field)
+        ? appearance.radius
+        : fallback(field, root.style) ?? borderDefault(field, appearance)
       const value = appearance[field] ?? initial
       if (value === undefined || comparable(value) === comparable(root.style[field] ?? initial)) continue
       // 引擎整端替换，仅复制目标自己的稀疏覆盖，不展开源布局或其他断点。

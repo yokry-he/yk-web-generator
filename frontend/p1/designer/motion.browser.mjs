@@ -30,6 +30,87 @@ async function checkPanel() {
   assert.deepEqual(geometry, { overflow: 0, ordered: true, tracks: 2 })
 }
 
+async function dragTo(selector, distance, cancel = false) {
+  const target = panel.locator(selector).first()
+  // 等上一次选择的浮层真正退出命中区域，再用坐标拖动。
+  await target.hover()
+  const rect = await target.boundingBox()
+  const x = rect.x + rect.width / 2
+  const y = rect.y + rect.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + distance, y, { steps: 4 })
+  if (cancel) await page.keyboard.press('Escape')
+  await page.mouse.up()
+}
+
+async function checkEditing() {
+  const delay = panel.getByLabel('开始延迟（毫秒）')
+  const duration = panel.getByLabel('片段时长（毫秒）')
+  await dragTo('.motion-bar', -10)
+  assert.ok(Number(await delay.inputValue()) < 200)
+  assert.equal(await duration.inputValue(), '1200')
+  await click('撤销')
+  assert.equal(await delay.inputValue(), '200')
+  await dragTo('.motion-grip', -18)
+  assert.ok(Number(await duration.inputValue()) < 1200)
+  assert.equal(await delay.inputValue(), '200')
+  await click('撤销')
+  assert.equal(await duration.inputValue(), '1200')
+  const first = panel.locator('.motion-track').first()
+  await first.press('Shift+ArrowRight')
+  await first.press('Shift+ArrowRight')
+  assert.equal(await duration.inputValue(), '1220')
+  await click('撤销')
+  assert.equal(await duration.inputValue(), '1200')
+}
+
+async function checkSeek() {
+  const ruler = panel.getByRole('slider', { name: '动效预览进度' })
+  const position = async () => Number(await ruler.getAttribute('aria-valuenow'))
+  await dragTo('.motion-ruler', -24)
+  const ms = await position()
+  assert.ok(ms > 0 && ms < 900)
+  const clocks = await page.locator('.motion-sample, .design-sheet .yk-canvas-button').evaluateAll(
+    els => els.map(el => {
+      const animation = el.getAnimations().find(item => !(item instanceof CSSTransition))
+      return [animation.playState, Math.round(animation.currentTime)]
+    }),
+  )
+  assert.deepEqual(clocks, [['paused', ms], ['paused', ms]])
+  await ruler.press('ArrowRight')
+  assert.equal(await position(), ms + 1)
+  await dragTo('.motion-ruler', 28, true)
+  assert.equal(await position(), ms + 1)
+  await ruler.press('End')
+  assert.equal(await position(), 1800)
+  await ruler.press('Home')
+  assert.equal(await position(), 0)
+  await click('继续播放')
+  await page.waitForFunction(() => Number(document.querySelector('.motion-ruler').getAttribute('aria-valuenow')) > 0)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await panel.getByText('已启用减少动态效果').waitFor()
+  assert.equal(await position(), 0)
+  assert.equal(await ruler.getAttribute('aria-disabled'), 'true')
+  assert.equal(await layer.evaluate(el => el.getAnimations().length), 0)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await panel.getByText('已启用减少动态效果').waitFor({ state: 'hidden' })
+}
+
+async function checkFlow() {
+  await click('交互编排')
+  await click('提示后跳转')
+  await click('复制动作 1')
+  await page.getByLabel('提示内容 2').fill('草稿')
+  await click('移动动作 3 到指定位置')
+  await page.getByText('第 1 步 · 显示提示', { exact: true }).click()
+  await page.getByLabel('目标页面 1', { exact: true }).waitFor()
+  assert.equal(await page.getByLabel('提示内容 3').inputValue(), '草稿')
+  assert.ok(await page.locator('.flow-body').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await click('取消')
+  await page.locator('.flow-body').waitFor({ state: 'hidden' })
+}
+
 async function checkVisitor(target) {
   const item = target.locator('.yk-canvas-button')
   await item.getByRole('button').press('Enter')
@@ -102,6 +183,8 @@ try {
   await page.getByText('点按按钮', { exact: true }).click()
   await page.getByRole('switch', { name: '状态过渡' }).click()
   await checkPanel()
+  await checkEditing()
+  await checkSeek()
   await click('重播动效')
   await click('暂停播放')
   assert.equal(await layer.evaluate((el) => el.getAnimations()[0].playState), 'paused')
@@ -118,6 +201,11 @@ try {
   await click('属性面板')
   await click('动效与时间轴')
   await checkPanel()
+  await dragTo('.motion-grip', -18, true)
+  await checkPanel()
+  assert.equal(await panel.getByLabel('片段时长（毫秒）').inputValue(), '1200')
+  await checkSeek()
+  await checkFlow()
   await page.keyboard.press('Escape')
   await panel.waitFor({ state: 'hidden' })
   await page.setViewportSize({ width: 1440, height: 920 })
@@ -137,7 +225,7 @@ try {
   }
   assert.ok(!files.some((path) => /Motion.*\.vue$|InspectorPanel\.vue$|\.test\.ts$/.test(path)))
   assert.deepEqual(errors, [])
-  console.log('动效验收通过：桌面与窄屏、编排、重播、删除撤销、键盘点按、重复滚入、独立预览、交付清单与减少动态效果。')
+  console.log('动效验收通过：桌面与窄屏、拖动与取消、定位、流程草稿、重播、撤销、键盘点按、重复滚入、独立预览、交付清单与减少动态效果。')
 } finally {
   await browser.close()
 }

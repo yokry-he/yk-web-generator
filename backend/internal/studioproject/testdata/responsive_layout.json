@@ -1,0 +1,23 @@
+{
+  "id": "grid",
+  "kind": "section",
+  "text": "作品列表",
+  "style": { "columns": 3, "track1": 2, "track2": 3, "heightMode": "fixed", "heightPx": 600 },
+  "tablet": { "track1": 1 },
+  "mobile": { "columns": 0, "direction": "row", "heightMode": "auto" },
+  "children": [
+    {
+      "id": "label",
+      "kind": "heading",
+      "text": "作品标题",
+      "style": {
+        "width": 75, "widthMode": "fixed", "widthPx": 172.5, "heightMode": "hug", "columnSpan": 2,
+        "position": "sticky", "stickyTop": 8,
+        "marginTop": 1, "marginRight": 2, "marginBottom": 3, "marginLeft": 4
+      },
+      "tablet": { "widthMode": "percent", "marginLeft": 0 },
+      "mobile": { "widthMode": "fill", "heightMode": "fill", "position": "flow" },
+      "children": []
+    }
+  ]
+}

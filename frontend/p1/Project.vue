@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, h, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, ref, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { NButton, NEmpty, NTag, useMessage, useDialog } from 'naive-ui'
-import { IconArrowLeft, IconDownload, IconEdit, IconLayout, IconLaunch } from '@arco-design/web-vue/es/icon'
-import { projects, templates, snapshot, persist, canEdit, saving, type Project } from './studio'
+import { IconArrowLeft, IconDownload, IconEdit, IconHistory, IconLayout, IconLaunch, IconSave } from '@arco-design/web-vue/es/icon'
+import { projects, templates, snapshot, persist, canEdit, saving, projectLink, type Project } from './studio'
 import { syncPages } from './designer/pages'
 import Cover from './Cover.vue'
 import Mark from './Mark.vue'
@@ -16,15 +16,42 @@ const route = useRoute()
 const router = useRouter()
 const dialog = useDialog()
 const project = computed(() => projects.value.find((p) => p.id === route.params.id))
+const editable = computed(() => canEdit.value && !project.value?.archived)
 const sourceTemplate = computed(() => templates.find((item) => item.cover === project.value?.cover))
 const editing = ref<Project | null>(null)
+const HistoryDrawer = defineAsyncComponent(() => import('./history/HistoryDrawer.vue'))
+const BackupDrawer = defineAsyncComponent(() => import('./recovery/BackupDrawer.vue'))
+const backupId = useId()
+const backingUp = ref(false)
+let backupButton: HTMLElement | null
+function openBackup(event: MouseEvent) {
+  backupButton = event.currentTarget as HTMLElement
+  backingUp.value = true
+}
+function closeBackup(created?: string) {
+  backingUp.value = false
+  if (created) void router.push(projectLink(created))
+  else nextTick(() => backupButton?.focus())
+}
+const reviewing = ref(false)
+let historyButton: HTMLElement | null
+function showHistory(event: MouseEvent) {
+  historyButton = event.currentTarget as HTMLElement
+  reviewing.value = true
+}
+function closeHistory() {
+  reviewing.value = false
+  nextTick(() => historyButton?.focus())
+}
 const DeliveryDrawer = defineAsyncComponent(() => import('./delivery/DeliveryDrawer.vue'))
 const delivering = ref(false)
 const fields = ['pages', 'roles', 'data'] as const
 watch(
   project,
-  (p) => {
+  (p, previous) => {
     editing.value = null
+    backingUp.value = false
+    if (p?.id !== previous?.id) reviewing.value = false
     delivering.value = false
     if (p && !p.archived) p.lastOpen = Date.now()
   },
@@ -69,13 +96,22 @@ function save() {
           >{{ project.kind }} · {{ project.archived ? $t('archive') : project.version || $t('draft') }}</span
         >
       </div>
-      <div v-if="canEdit && !project.archived && !editing" class="project-open-actions">
-        <NButton v-if="project.design" @click="delivering = true">
+      <div v-if="!editing" class="project-open-actions">
+        <NButton :disabled="saving || project.summaryOnly" aria-haspopup="dialog"
+          :aria-expanded="backingUp" :aria-controls="backingUp ? backupId : undefined" @click="openBackup">
+          <template #icon><IconSave /></template>项目备份
+        </NButton>
+        <BackupDrawer v-if="backingUp" :id="backupId" :project="project" @close="closeBackup" />
+        <NButton :disabled="saving" @click="showHistory">
+          <template #icon><IconHistory /></template>版本历史
+        </NButton>
+        <HistoryDrawer v-if="reviewing" :project="project" @close="closeHistory" />
+        <NButton v-if="editable && project.design" @click="delivering = true">
           <template #icon><IconDownload /></template>交付工程
         </NButton>
         <DeliveryDrawer v-if="delivering" :project="project" @close="delivering = false" />
         <NButton
-          v-if="project.design"
+          v-if="editable && project.design"
           tag="a"
           :href="router.resolve({ name: 'preview', params: { id: project.id } }).href"
           target="_blank"
@@ -84,14 +120,14 @@ function save() {
         >
           <template #icon><IconLaunch /></template>{{ $t('preview') }}
         </NButton>
-        <NButton type="primary" @click="router.push({ name: 'design', params: { id: project.id } })">
+        <NButton v-if="editable" type="primary" @click="router.push({ name: 'design', params: { id: project.id } })">
           <template #icon><IconLayout /></template>{{ $t('enterDesign') }}
         </NButton>
       </div>
     </div>
     <div class="section-line plan-header">
       <h2>{{ $t('summary') }}</h2>
-      <NButton v-if="canEdit && !project.archived && !editing" @click="editing = snapshot(project)">
+      <NButton v-if="editable && !editing" @click="editing = snapshot(project)">
         <template #icon><IconEdit /></template>{{ $t('edit') }}
       </NButton>
     </div>

@@ -16,25 +16,52 @@ const props = defineProps<{
 const emit = defineEmits<{ select: [id: string] }>()
 const input = ref<InputInst | null>(null)
 const statusId = useId()
+const inputProps = {
+  'aria-label': '搜索图层',
+  'aria-describedby': statusId,
+  autocomplete: 'off',
+  enterkeyhint: 'search',
+} as const
 const query = ref('')
 const keyword = computed(() => query.value.trim().toLowerCase())
 
-// 复用页面索引的先序顺序。无搜索词时不构建文本，换词或改选不重复解析变量和实例。
-const entries = computed(() =>
-  Array.from(props.layers.values(), ({ node }) => ({
-    id: node.id,
-    text: layerSearchText(node, props.variables, props.sources),
-  })),
-)
+// 引擎以不可变快照替换修改路径。变量换版使整批文本失效，源组件换版只影响引用它的实例。
+// 按节点而非 ID 弱引用，撤销、删除、复用 ID 都不会读到另一版文案。
+const lookup = computed(() => {
+  const variables = props.variables
+  const cache = new WeakMap<DesignNode, { id: string; source?: DesignNode; text: string }>()
+  return (node: DesignNode, sources?: ReadonlyMap<string, DesignNode>) => {
+    const source = node.sourceId ? sources?.get(node.sourceId) : undefined
+    const entry = cache.get(node)
+    if (entry && entry.source === source) return entry
+    const next = { id: node.id, source, text: layerSearchText(node, variables, sources) }
+    cache.set(node, next)
+    return next
+  }
+})
+const entries = computed(() => {
+  const entry = lookup.value
+  const sources = props.sources
+  return Array.from(props.layers.values(), ({ node }) => entry(node, sources))
+})
 const matches = computed(() => {
   const term = keyword.value
-  return term ? entries.value.filter((item) => item.text.includes(term)) : []
+  const ids: string[] = []
+  const positions = new Map<string, number>()
+  if (term) {
+    for (const item of entries.value) {
+      if (!item.text.includes(term)) continue
+      positions.set(item.id, ids.length)
+      ids.push(item.id)
+    }
+  }
+  return { ids, positions }
 })
 const current = computed(() => {
   const id = props.selectedId
-  return id ? matches.value.findIndex((item) => item.id === id) : -1
+  return id ? (matches.value.positions.get(id) ?? -1) : -1
 })
-const count = computed(() => matches.value.length)
+const count = computed(() => matches.value.ids.length)
 const status = computed(() => {
   if (!keyword.value) return ''
   if (!count.value) return '无匹配'
@@ -46,7 +73,7 @@ function step(direction: -1 | 1) {
   let next = current.value + direction
   if (next < 0) next = count.value - 1
   else if (next === count.value) next = 0
-  emit('select', matches.value[next].id)
+  emit('select', matches.value.ids[next])
 }
 
 function keydown(event: KeyboardEvent) {
@@ -87,12 +114,7 @@ const actions = [
       clearable
       :disabled="disabled"
       placeholder="搜索图层"
-      :input-props="{
-        'aria-label': '搜索图层',
-        'aria-describedby': statusId,
-        autocomplete: 'off',
-        enterkeyhint: 'search',
-      }"
+      :input-props="inputProps"
     >
       <template #prefix><IconSearch v-if="!query" class="layer-search-icon" aria-hidden="true" /></template>
     </NInput>

@@ -64,6 +64,7 @@ export const shadowOptions = [
 export const positionOptions = [
   { value: 'flow', label: '跟随布局' },
   { value: 'absolute', label: '绝对定位' },
+  { value: 'sticky', label: '滚动吸顶' },
 ] satisfies { value: NonNullable<NodeStyle['position']>; label: string }[]
 export const selfOptions = [
   { value: 'auto', label: '跟随父级' },
@@ -76,6 +77,8 @@ export const fontOptions = [
   { value: 'sans', label: '无衬线' },
   { value: 'serif', label: '衬线' },
   { value: 'mono', label: '等宽' },
+  { value: 'kai', label: '楷体' },
+  { value: 'fangsong', label: '仿宋' },
 ] satisfies { value: NonNullable<NodeStyle['fontFamily']>; label: string }[]
 export const hoverOptions = [
   { value: 'none', label: '无效果' },

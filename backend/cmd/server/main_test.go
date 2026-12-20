@@ -164,7 +164,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("outdated deployment detail: %w", storage.ErrMigrationTargetNotApplied)
 			},
-			wantError: "Builder persistence requires applied migration 011",
+			wantError: "Builder persistence requires applied migration 012",
 		},
 		{
 			name: "schema outdated",
@@ -177,7 +177,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("unsafe table detail: %w", storage.ErrMigrationSchemaMismatch)
 			},
-			wantError: "Builder persistence migration 011 verification failed",
+			wantError: "Builder persistence migration 012 verification failed",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -677,10 +677,10 @@ func TestPrivateDeploymentMigrationUsesVersionedRunner(t *testing.T) {
 	if response.Code != http.StatusOK || !called {
 		t.Fatalf("expected runner success, code=%d called=%v body=%s", response.Code, called, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"version":"011"`) {
-		t.Fatalf("expected 011 response, got %s", response.Body.String())
+	if !strings.Contains(response.Body.String(), `"version":"012"`) {
+		t.Fatalf("expected 012 response, got %s", response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/011_studio_projects.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":1`) {
+	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/012_studio_project_revisions.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":1`) {
 		t.Fatalf("expected latest migration response metadata, got %s", response.Body.String())
 	}
 	wantSeedCount := fmt.Sprintf(`"seedStatements":%d`, len(storage.PrivateAssetSeedPlan().Statements))
@@ -701,7 +701,7 @@ func TestServerUsesLatestBuilderMigrationForApplyAndStartupVerify(t *testing.T) 
 	if err := verifyBuilderMigrations(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if upTarget != "011" || verifyTarget != "011" || builderMigrationTarget != "011" {
+	if upTarget != "012" || verifyTarget != "012" || builderMigrationTarget != "012" {
 		t.Fatalf("migration targets apply=%q verify=%q server=%q", upTarget, verifyTarget, builderMigrationTarget)
 	}
 }

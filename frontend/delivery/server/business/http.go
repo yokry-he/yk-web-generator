@@ -54,6 +54,13 @@ func NewWithServices(dataDir, staffPassword string, formsJSON []byte, bookingEna
 		mux.HandleFunc("POST /api/bookings/{id}/cancel", post(s.cancel))
 	}
 	mux.HandleFunc("POST /api/forms", post(s.submit))
+	for _, spec := range forms {
+		if spec.Records != nil && spec.Records.Access == "owner" {
+			mux.HandleFunc("POST /api/forms/session", post(s.formSession))
+			mux.HandleFunc("GET /api/forms", s.ownForms)
+			break
+		}
+	}
 	if s.auth != nil {
 		mux.HandleFunc("GET /api/staff/{$}", asset("text/html", staffPage))
 		mux.HandleFunc("GET /api/staff/staff.css", asset("text/css", staffCSS))
@@ -65,6 +72,7 @@ func NewWithServices(dataDir, staffPassword string, formsJSON []byte, bookingEna
 			mux.HandleFunc("POST /api/staff/settings", s.staffOnly(post(s.settings)))
 		}
 		mux.HandleFunc("POST /api/staff/bookings/{id}", s.staffOnly(post(s.process)))
+		mux.HandleFunc("POST /api/staff/forms/{id}", s.staffOnly(post(s.review)))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -73,7 +81,7 @@ func NewWithServices(dataDir, staffPassword string, formsJSON []byte, bookingEna
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		// 首次读取预约也会设置凭证，不能让跨站导航覆盖顾客原有的 Cookie。
-		if (r.Method == http.MethodPost || r.URL.Path == "/api/bookings") && !sameOrigin(r) {
+		if (r.Method == http.MethodPost || r.URL.Path == "/api/bookings" || r.URL.Path == "/api/forms") && !sameOrigin(r) {
 			reject(w, fail(403, "forbidden", "请求来源不允许。"))
 			return
 		}
@@ -238,11 +246,57 @@ func (s *service) submit(w http.ResponseWriter, r *http.Request, input formInput
 	if p != nil {
 		return p
 	}
-	result, created, p := s.db.submit(key, entry)
+	var owner string
+	if records := s.forms[input.FormID].Records; records != nil && records.Access == "owner" {
+		owner = cookieHash(r, formCookie)
+		if owner == "" {
+			return fail(401, "customer_required", "请启用 Cookie 后重新提交。")
+		}
+	}
+	result, created, p := s.db.submit(owner, key, entry)
 	if p != nil {
 		return p
 	}
 	send(w, creationStatus(created), map[string]any{"id": result.ID, "createdAt": result.CreatedAt})
+	return nil
+}
+
+// 会话建立与提交分开，禁用 Cookie 时不得产生无法找回的记录。
+func (s *service) formSession(w http.ResponseWriter, r *http.Request, _ struct{}) *problem {
+	if cookieHash(r, formCookie) == "" {
+		setCookie(w, r, formCookie, randomID(), 90*24*60*60)
+	}
+	send(w, 200, map[string]bool{"ok": true})
+	return nil
+}
+
+func (s *service) ownForms(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("formId")
+	records := s.forms[id].Records
+	if records == nil || records.Access != "owner" {
+		reject(w, notFound())
+		return
+	}
+	owner := cookieHash(r, formCookie)
+	items := []submission{}
+	if owner != "" {
+		rows := s.db.read().Forms
+		for i := len(rows) - 1; i >= 0 && len(items) < 20; i-- {
+			row := rows[i]
+			if row.Submission.FormID == id && row.OwnerHash == owner {
+				items = append(items, row.Submission)
+			}
+		}
+	}
+	send(w, 200, map[string]any{"forms": items})
+}
+
+func (s *service) review(w http.ResponseWriter, r *http.Request, input statusInput) *problem {
+	item, p := s.db.review(r.PathValue("id"), input.Status)
+	if p != nil {
+		return p
+	}
+	send(w, 200, item)
 	return nil
 }
 

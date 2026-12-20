@@ -2,14 +2,15 @@
 import { nextTick, ref, useId } from 'vue'
 import { createReusableTemplate, useEventListener, useMediaQuery } from '@vueuse/core'
 import { NButton, NDrawer, NDrawerContent, NInputNumber, NPopover, NSwitch } from 'naive-ui'
-import { IconDelete, IconExpand, IconScan, IconDragArrow } from '@arco-design/web-vue/es/icon'
+import { IconDelete, IconExpand, IconScan, IconDragArrow, IconDesktop } from '@arco-design/web-vue/es/icon'
 import { guideLimit } from './transformRulers'
 import type { Device } from './model'
 
 defineProps<{ width: number; custom: boolean; snap: boolean; device: Device; guideCount: number; measuring: boolean }>()
 const direct = defineModel<boolean>('direct', { required: true })
 const rulers = defineModel<boolean>('rulers', { required: true })
-const emit = defineEmits<{ resize: [width: number | null]; snap: [on: boolean]; audit: []; clear: []; measure: [] }>()
+const minimap = defineModel<boolean>('minimap', { required: true })
+const emit = defineEmits<{ resize: [width: number | null]; snap: [on: boolean]; audit: []; clear: []; measure: []; responsive: [] }>()
 const open = ref(false)
 const narrow = useMediaQuery('(max-width: 600px)')
 const [OptionsTemplate, Options] = createReusableTemplate()
@@ -28,19 +29,21 @@ function resetWidth() {
   document.getElementById(id)?.focus()
   emit('resize', null)
 }
-let measureAfterClose = false
-function launch(tool: 'audit' | 'measure') {
+let afterDrawer: (() => void) | undefined
+function launch(tool: 'audit' | 'measure' | 'responsive') {
   open.value = false
   document.getElementById(triggerId)?.focus()
   if (tool === 'audit') emit('audit')
-  else if (narrow.value) measureAfterClose = true
-  else emit('measure')
+  else {
+    const run = () => tool === 'responsive' ? emit('responsive') : emit('measure')
+    if (narrow.value) afterDrawer = run
+    else run()
+  }
 }
 function afterClose() {
-  // 抽屉卸载时先恢复触发按钮的焦点，再把键盘交给测量面。
-  if (!measureAfterClose) return
-  measureAfterClose = false
-  nextTick(() => emit('measure'))
+  // 抽屉卸载时先恢复触发按钮的焦点，再把键盘交给下一层。
+  if (afterDrawer) nextTick(afterDrawer)
+  afterDrawer = undefined
 }
 useEventListener(
   window,
@@ -88,6 +91,9 @@ useEventListener(
           >{{ size }}</NButton
         >
       </div>
+      <NButton size="small" aria-haspopup="dialog" @click="launch('responsive')">
+        <template #icon><IconDesktop /></template>响应式断点
+      </NButton>
       <div class="canvas-options-line canvas-snap-row">
         <span>智能吸附</span>
         <NSwitch aria-label="智能吸附" :value="snap" @update:value="emit('snap', $event)" />
@@ -105,6 +111,10 @@ useEventListener(
         <NButton size="small" @click="emit('clear')">
           <template #icon><IconDelete /></template>清空参考线
         </NButton>
+      </div>
+      <div class="canvas-options-line">
+        <span>小地图</span>
+        <NSwitch v-model:value="minimap" aria-label="小地图" />
       </div>
       <div class="canvas-utilities">
         <NButton :aria-pressed="measuring" @click="launch('measure')">
@@ -147,7 +157,7 @@ useEventListener(
         @keydown.space.prevent="openWithKeyboard"
       >
         <template #icon><IconExpand /></template>
-        <span v-if="!narrow">{{ Math.round(width) }} px</span>
+        <span v-if="!narrow" class="canvas-width-value">{{ Math.round(width) }} px</span>
       </NButton>
     </template>
     <Options v-if="!narrow" />
@@ -184,6 +194,12 @@ useEventListener(
   font-size: 12px;
 }
 @media (max-width: 600px) {
+  .canvas-width-trigger.n-button {
+    width: 36px;
+  }
+  .canvas-width-value {
+    display: none;
+  }
   .canvas-options {
     width: 100%;
     max-height: calc(100dvh - 112px);

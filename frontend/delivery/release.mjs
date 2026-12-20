@@ -14,7 +14,7 @@ const root = import.meta.dirname
 const host = '127.0.0.1'
 const address = process.env.STUDIO_ADDR ?? '127.0.0.1:8080'
 const password = process.env.STUDIO_STAFF_PASSWORD
-const usage = 'node release.mjs build | list | status | start | deploy [完整提交哈希] | rollback [完整提交哈希]'
+const usage = 'node release.mjs build | list | status | start | deploy [完整提交哈希] | rollback [完整提交哈希] | ops [--github=OWNER/REPO [--allow-push]]'
 const sha = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const socketPath = './control.sock'
 const stateFile = 'state.json'
@@ -307,9 +307,15 @@ function findRelease(state, commit) {
   return binary(release)
 }
 
-/** @param {Project} project @param {'deploy'|'rollback'} action @param {string | undefined} target @param {Live} [live] */
-async function activate(project, action, target, live) {
+// 将确认绑定到完整切换序列；即使中途切回同一提交，旧确认也不能继续执行。
+function revision(state) {
+  return digest(JSON.stringify([state.projectId, state.history]))
+}
+
+/** @param {Project} project @param {'deploy'|'rollback'} action @param {string | undefined} target @param {Live} [live] @param {string} [expected] */
+async function activate(project, action, target, live, expected) {
   const state = loadState(project)
+  check(expected === undefined || revision(state) === expected, '版本记录已变化，请刷新后重新确认')
   const { current, previous } = status(state)
   const commit = target ?? previous
   check(commit && (action === 'deploy' || state.history.some(item => item.commit === commit)),
@@ -411,11 +417,12 @@ async function forward(live, req, res) {
 }
 
 // 控制消息只走发布目录内的 Unix 套接字，不在访客 HTTP 端口暴露发布 API。
-function sendControl(action, commit) {
+function sendControl(action, commit, { expected, inspect = false } = {}) {
   return new Promise((resolve, reject) => {
     const req = request({
       socketPath, method: action === 'status' ? 'GET' : 'POST',
-      path: '/' + action + (commit ? '/' + commit : ''), signal: AbortSignal.timeout(90_000),
+      headers: inspect ? { 'x-studio-revision': '1' } : expected ? { 'if-match': expected } : {},
+      path: '/' + action + (commit ? '/' + commit : ''), signal: AbortSignal.timeout(inspect ? 3000 : 90_000),
     }, async response => {
       try {
         let body = ''
@@ -427,7 +434,8 @@ function sendControl(action, commit) {
         reject(error)
       }
     })
-    req.on('error', () => reject(new ReleaseError('无法确认运行中服务的切换结果，请检查 start 进程和 status，勿自动重试')))
+    req.on('error', () => reject(new ReleaseError(inspect ? '未能读取运行状态，请检查 start 进程' :
+      '无法确认运行中服务的切换结果，请检查 start 进程和 status，勿自动重试')))
     req.end()
   })
 }
@@ -445,14 +453,19 @@ async function start(project) {
     try {
       check(!live.closing, '服务正在关闭')
       if (req.method === 'GET' && req.url === '/status') {
-        const result = { ...status(loadState(project)), running: Boolean(live.app && !live.app.exited), address }
+        const state = loadState(project)
+        const result = { ...status(state), running: Boolean(live.app && !live.app.exited), address }
+        if (req.headers['x-studio-revision'] === '1') {
+          check(!switching, '正在切换版本，请稍后刷新')
+          return res.end(JSON.stringify({ ...result, revision: revision(state) }))
+        }
         return res.end(JSON.stringify(result))
       }
       const [, action, target, extra] = (req.url ?? '').split('/')
       check(req.method === 'POST' && extra === undefined && (action === 'deploy' || action === 'rollback') &&
         (sha.test(target) || (action === 'rollback' && !target)), usage)
       check(!switching, '已有切换进行中')
-      switching = locked(() => activate(project, action, target || undefined, live))
+      switching = locked(() => activate(project, action, target || undefined, live, req.headers['if-match']))
       try {
         res.end(JSON.stringify(await switching))
       } finally {
@@ -496,6 +509,48 @@ async function start(project) {
   if (live.app) monitor(live, live.app)
 }
 
+// CLI 与控制台共用同一份状态、控制套接字和互斥锁。浏览器没有构建、启动或指定目录的能力。
+async function operations(project, args) {
+  const { serve } = await import('./ops/server.mjs')
+  let entered = false
+  function read() {
+    compatible(project, manifest(root))
+    // 首次建库前允许空状态。进入后固定进程工作目录，避免并发采样改变正在发布的相对路径。
+    if (!entered) entered = enterStore(project, false)
+    if (!entered || (!existsSync(stateFile) && !readdirSync('.').length)) {
+      return { ...project, releases: [], history: [] }
+    }
+    return loadState(project)
+  }
+  async function snapshot() {
+    const state = read()
+    const version = revision(state)
+    const live = state.history.length && existsSync(socketPath) ? await sendControl('status', undefined, { inspect: true }) : null
+    check(!live || live.revision === version, '状态已变化或运行端不支持版本确认，请刷新或升级并重启 start')
+    const { current, previous } = status(state)
+    return {
+      ...project, current, previous, revision: version, running: live?.running ?? false, address: live?.address ?? address,
+      releases: state.releases.map(({ commit, builtAt, sha256 }) => ({ commit, builtAt, sha256 })),
+      history: state.history.map(({ action, commit, at }) => ({ action, commit, at })),
+    }
+  }
+  async function change({ action, commit, revision: expected, running }) {
+    check((action === 'deploy' || action === 'rollback') && sha.test(commit) && /^[a-f0-9]{64}$/.test(expected), usage)
+    const state = read()
+    check(state.releases.some(item => item.commit === commit), '未找到已构建版本')
+    if (running) {
+      const live = await sendControl('status', undefined, { inspect: true })
+      check(live.running && live.revision === expected, '运行端已变化，请刷新或重启 start 后重新确认')
+      return sendControl(action, commit, { expected })
+    }
+    return locked(() => {
+      check(!existsSync(socketPath), '服务刚刚启动，请重试')
+      return activate(project, action, commit, undefined, expected)
+    })
+  }
+  return serve({ args, snapshot, change, errorText, signal: interrupt.signal, root })
+}
+
 /** @param {string[]} args */
 async function main(args) {
   const [action, arg, ...rest] = args
@@ -504,6 +559,7 @@ async function main(args) {
     process.on(signal, () => interrupt.abort(new ReleaseError('已中断发布操作')))
   }
   if (!action || action === '--help') return console.log(usage)
+  if (action === 'ops') return operations(manifest(root), args.slice(1))
   const change = action === 'deploy' || action === 'rollback'
   check(!rest.length && (change ? arg === undefined || sha.test(arg) :
     ['build', 'start', 'status', 'list'].includes(action) && arg === undefined), usage)

@@ -171,6 +171,8 @@
 .summary:hover, .submission[open] { background: #f7faf8; }
 .summary .hint { display: block; margin-top: 4px; font-weight: 400; }
 .fields { padding: 0 var(--space) 18px; }
+.review-actions { padding: 0 var(--space) 18px; }
+.summary { overflow-wrap: anywhere; }
 .field { margin-bottom: 3px; }
 .value { white-space: pre-wrap; }
 .value + .field { margin-top: 14px; }

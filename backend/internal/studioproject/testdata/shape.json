@@ -1,0 +1,19 @@
+{
+  "valid": [
+    {"imageFit":"contain","imageZoom":100,"imageFocusX":0,"imageFocusY":100},
+    {"imageFit":"cover","imageZoom":400,"shapeMask":"rounded","shapeRadius":50},
+    {"imageFit":"fill","shapeMask":"circle"},
+    {"shapeMask":"ellipse"},
+    {"shapeMask":"none"},
+    {"shapeMask":"diamond"},
+    {"shapeMask":"polygon","shapePoints":[0,0,100,0,50,100]},
+    {"shapePoints":[0,0,10,0,20,0,30,0,40,0,50,0,60,0,70,0,80,0,90,0,100,0,50,100]}
+  ],
+  "invalid": [
+    {"imageFit":"inherit"}, {"imageZoom":99}, {"imageZoom":401}, {"imageFocusX":-1}, {"imageFocusY":101},
+    {"shapeMask":"url(x)"}, {"shapeRadius":51}, {"shapePoints":"<svg/>"}, {"shapePoints":[]},
+    {"shapePoints":[0,0,1,1,2,2]}, {"shapePoints":[0,0,1,0,1,1,0,0]}, {"shapePoints":[0,0,1,0,1,1,2]},
+    {"shapePoints":[0,0,101,0,0,100]}, {"shapePoints":[0,0,0.5,0,0,100]}, {"shapePoints":[0,0,1,0,1,"0"]},
+    {"shapePoints":[0,0,10,0,20,0,30,0,40,0,50,0,60,0,70,0,80,0,90,0,100,0,50,100,0,100]}
+  ]
+}

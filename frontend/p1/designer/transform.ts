@@ -1,10 +1,18 @@
 import type { DesignNode, Device, NodePatch, NodeStyle } from './model'
 import { deviceStyle } from './canvasStyle'
-import { guideSpan, snapAxis } from './snapping'
+import { resizeAnchors, type TransformStyle } from './model'
+import { rotateVector, rotationGeometry, type RotationSpace } from './transformRotation'
+import { sizeAxes } from './layout'
+import { guideSpan, positionLimit, snapAxis } from './snapping'
 import type { Axis, Guide } from './transformRulers'
 
-export type Handle = 'move' | 'width' | 'height' | 'resize'
-type Changes = Pick<NodeStyle, 'width' | 'minHeight' | 'x' | 'y'>
+// 旧的右、下、右下名称供键盘、样式和验收脚本继续使用。
+export const resizeDirections = {
+  width: [1, 0], height: [0, 1], resize: [1, 1],
+  left: [-1, 0], top: [0, -1], 'top-left': [-1, -1], 'top-right': [1, -1], 'bottom-left': [-1, 1],
+} as const
+export type Handle = 'move' | keyof typeof resizeDirections
+type Changes = Pick<NodeStyle, 'width' | 'minHeight' | 'widthPx' | 'heightPx' | 'x' | 'y' | 'freeX' | 'freeY' | 'rotation'>
 interface Box {
   left: number
   top: number
@@ -12,10 +20,15 @@ interface Box {
   height: number
 }
 
-export interface TransformFrame {
+export interface TransformFrame extends TransformStyle {
+  space?: RotationSpace
   box: Box
   parent: Box
   widthBase: number
+  free?: boolean
+  positioned?: boolean
+  widthMode?: NodeStyle['widthMode']
+  heightMode?: NodeStyle['heightMode']
   siblings?: readonly Box[]
   guides?: readonly Guide[]
   maxWidth?: number
@@ -32,7 +45,13 @@ export function transformPatch(
   // 引擎整体替换样式；不能把桌面端继承的其他属性写成覆盖。
   const next = { ...node[key] }
   let changed = false
-  for (const field of ['width', 'minHeight', 'x', 'y'] as const) {
+  // 拖动包裹、填充项才把对应轴变为固定；旧值留给属性栏切回，继承的固定模式不重复覆盖。
+  for (const { mode, pixels } of sizeAxes) {
+    if (changes[pixels] === undefined || style[mode] === 'fixed') continue
+    next[mode] = 'fixed'
+    changed = true
+  }
+  for (const field of ['width', 'minHeight', 'widthPx', 'heightPx', 'x', 'y', 'freeX', 'freeY', 'rotation'] as const) {
     if ((field === 'x' || field === 'y') && style.position !== 'absolute') continue
     const value = changes[field]
     if (value === undefined || value === style[field]) continue
@@ -55,7 +74,7 @@ export function measureTransform(
   const scale = zoom / 100
   const left = sheet.clientLeft
   const top = sheet.clientTop
-  function measure(el: HTMLElement): Box {
+  function bounds(el: HTMLElement): Box {
     const rect = el.getBoundingClientRect()
     return {
       left: (rect.left - origin.left) / scale - left,
@@ -64,7 +83,10 @@ export function measureTransform(
       height: rect.height / scale,
     }
   }
+  const { measure, space } = rotationGeometry(sheet, container, bounds)
   const parent = measure(container)
+  const free = container.dataset.flow === 'free'
+  absolute ||= free
   const css = getComputedStyle(container)
   const px = (value: string) => parseFloat(value) || 0
   // 绝对定位的包含块为 padding box；普通子项的百分比宽度按内容区或网格单元计算。
@@ -75,12 +97,32 @@ export function measureTransform(
   parent.width -= inset('Left') + inset('Right')
   parent.height -= inset('Top') + inset('Bottom')
   const columns = absolute ? 1 : Number(container.dataset.columns) || 1
-  const widthBase = (parent.width - (columns - 1) * px(css.columnGap)) / columns
+  const span = Math.min(columns, Number(layer.dataset.columnSpan) || 1)
+  const gap = px(css.columnGap)
+  // 跨列子项的百分比宽度包含中间的列缝；外侧列缝不在包含块内。
+  let widthBase = ((parent.width - (columns - 1) * gap) / columns) * span + (span - 1) * gap
   const box = measure(layer)
+  if (columns > 1 && span < columns) {
+    // 非等宽网格以浏览器实际轨道为准，避免按 DOM 序号推断跨行、跨列后的起列。
+    const tracks = css.gridTemplateColumns?.split(/\s+/) ?? []
+    if (tracks.length === columns && tracks.every((value) => value.endsWith('px'))) {
+      const widths = tracks.map(px)
+      const offset = box.left - parent.left - px(getComputedStyle(layer).marginLeft)
+      let start = 0
+      let at = 0
+      while (start + span < columns && at + widths[start] + gap / 2 < offset) {
+        at += widths[start] + gap
+        start++
+      }
+      widthBase = widths.slice(start, start + span).reduce((sum, width) => sum + width, (span - 1) * gap)
+    }
+  }
   if (!(widthBase > 0) || ![widthBase, ...Object.values(box), ...Object.values(parent)].every(Number.isFinite)) {
     return null
   }
   const frame: TransformFrame = { box, parent, widthBase }
+  if (space) frame.space = space
+  if (free) frame.free = true
   if (absolute && collectSiblings) {
     // 文档上限 1000 个真实节点。只取直接子项，关联实例的内部画布不参与。
     const siblings: Box[] = []
@@ -99,60 +141,184 @@ export function measureTransform(
 }
 
 const round = (n: number) => Math.round(n * 1000) / 1000
+const pixelWidth = (frame: TransformFrame) => !!frame.widthMode && frame.widthMode !== 'percent'
+export const pixelHeight = (frame: TransformFrame) => !!frame.heightMode && frame.heightMode !== 'auto'
 
-// 与父级、同级竞争最近目标；参考线坐标在纸张上，实际写入仍受原尺寸和定位边界约束。
-function snapWithGuides(
-  frame: TransformFrame, axis: Axis, moving: boolean, delta: number, cross: number, tolerance: number,
-) {
-  let best = snapAxis(frame, axis, moving, delta, cross, tolerance)
-  if (!frame.guides?.length || !(tolerance > 0)) return best
-  const pos = axis === 'x' ? 'left' : 'top'
-  const origin = moving ? frame.parent[pos] : frame.box[pos]
-  const size = axis === 'x' ? frame.box.width : frame.box.height
-  const insets = moving ? [0, size / 2, size] : [0]
-  const raw = best.initial + delta
-  let closest = best.guide === undefined ? tolerance : Math.abs(raw - best.value)
-  for (const guide of frame.guides) {
-    if (guide.axis !== axis) continue
-    for (const inset of insets) {
-      const value = guide.at - origin - inset
-      const gap = Math.abs(raw - value)
-      if (!Number.isFinite(gap) || gap > closest) continue
-      if (axis === 'x' && moving && inset && value + size > frame.parent.width) continue
-      const bounded = snapAxis(frame, axis, moving, value - best.initial, cross, 0)
-      if (round(bounded.value) !== round(value)) continue
-      best = { ...bounded, guide: guide.at }
-      closest = gap
-    }
-  }
-  return best
+interface ResizeOptions {
+  centered?: boolean
+  proportional?: boolean
 }
 
-export function transform(frame: TransformFrame, handle: Handle, dx: number, dy: number, tolerance: number) {
-  const { parent, widthBase } = frame
-  const box = { ...frame.box }
-  const changes: Changes = {}
-  const moving = handle === 'move'
-  if (handle === 'height' || !Number.isFinite(dx)) dx = 0
-  if (handle === 'width' || !Number.isFinite(dy)) dy = 0
-  const x = dx ? snapWithGuides(frame, 'x', moving, dx, dy, tolerance) : undefined
-  const y = dy ? snapWithGuides(frame, 'y', moving, dy, dx, tolerance) : undefined
-  if (x && round(x.initial) !== round(x.value)) {
-    if (moving) box.left = parent.left + x.value
-    else box.width = x.value
-    changes[moving ? 'x' : 'width'] = round((x.value * 100) / widthBase)
+function resizeRange(frame: TransformFrame, axis: Axis, direction: number, centered: boolean) {
+  const { box, parent, widthBase, free } = frame
+  const horizontal = axis === 'x'
+  const start = horizontal ? box.left : box.top
+  const size = horizontal ? box.width : box.height
+  const offset = start - (horizontal ? parent.left : parent.top)
+  const anchor = frame.positioned && frame.resizeAnchor && frame.resizeAnchor !== 'auto'
+    ? resizeAnchors.indexOf(frame.resizeAnchor) : -1
+  const fixed = anchor < 0 ? undefined : (horizontal ? anchor % 3 : Math.floor(anchor / 3)) / 2
+  const pivot = centered ? 0.5 : fixed ?? (direction < 0 ? 1 : 0)
+  const origin = start + pivot * size
+  const factor = (direction < 0 ? 0 : 1) - pivot
+  const pixels = horizontal ? pixelWidth(frame) : pixelHeight(frame)
+  let min = pixels ? 1 : horizontal ? widthBase / 100 : 0
+  let max = horizontal ? Math.min(widthBase, frame.maxWidth ?? widthBase) : 1600
+  if (pixels) max = horizontal ? Math.min(3200, max) : 3200
+
+  // 锚点不动。反向收缩也不能把坐标推过自由布局的可见区或 Y 上限。
+  if (pivot && !frame.rotation) {
+    const limit = positionLimit(frame, axis)
+    min = Math.max(min, size + (offset - limit) / pivot)
+    max = Math.min(max, size + offset / pivot)
   }
-  if (y && round(y.initial) !== round(y.value)) {
-    if (moving) box.top = parent.top + y.value
-    else box.height = y.value
-    changes[moving ? 'y' : 'minHeight'] = round(y.value)
-  }
+  if (horizontal && (free || frame.positioned || centered) && pivot < 1 && !frame.rotation)
+    max = Math.min(max, (parent.width - offset - pivot * size) / (1 - pivot))
+
+  return { origin, factor, min, max, size, pivot }
+}
+
+type Snap = ReturnType<typeof snapAxis>
+
+function result(frame: TransformFrame, box: Box, changes: Changes, x?: Snap, y?: Snap) {
   return {
     box,
     changes,
     guideX: x?.guide,
     guideY: y?.guide,
-    spanX: x?.guide === undefined ? undefined : guideSpan('x', box, parent, x.peer),
-    spanY: y?.guide === undefined ? undefined : guideSpan('y', box, parent, y.peer),
+    spanX: x?.guide === undefined ? undefined : guideSpan('x', box, frame.parent, x.peer),
+    spanY: y?.guide === undefined ? undefined : guideSpan('y', box, frame.parent, y.peer),
   }
+}
+
+export function transform(
+  frame: TransformFrame, handle: Handle, dx: number, dy: number, tolerance: number, options: ResizeOptions = {},
+) {
+  const { parent, widthBase, free } = frame
+  const box = { ...frame.box }
+  const changes: Changes = {}
+  if (!Number.isFinite(dx)) dx = 0
+  if (!Number.isFinite(dy)) dy = 0
+  const left = box.left - parent.left
+  const top = box.top - parent.top
+  const percent = (value: number) => round(value * 100 / widthBase)
+
+  if (handle === 'move') {
+    const x = dx ? snapAxis(frame, 'x', left + dx, dy, tolerance) : undefined
+    const y = dy ? snapAxis(frame, 'y', top + dy, dx, tolerance) : undefined
+    if (x && round(left) !== round(x.value)) {
+      box.left = parent.left + x.value
+      if (free) {
+        changes.freeX = round(x.value)
+        box.width = Math.min(box.width, parent.width - x.value)
+      } else changes.x = percent(x.value)
+    }
+    if (y && round(top) !== round(y.value)) {
+      box.top = parent.top + y.value
+      changes[free ? 'freeY' : 'y'] = round(y.value)
+    }
+    return result(frame, box, changes, x, y)
+  }
+
+  const centered = !!options.centered && frame.positioned !== false
+  const [dirX, dirY] = resizeDirections[handle]
+  const w = resizeRange(frame, 'x', dirX, centered)
+  const h = resizeRange(frame, 'y', dirY, centered)
+  // 手柄与固定锚点重合的轴没有力臂，另一轴仍可驱动等比缩放。
+  const horizontal = dirX && w.factor
+  const vertical = dirY && h.factor
+  if (!horizontal) dx = 0
+  if (!vertical) dy = 0
+  if (!dx && !dy) return result(frame, box, changes)
+  const proportional = (options.proportional || frame.lockAspect) && box.width > 0 && box.height > 0
+  let width = w.size + (dx ? dx / w.factor : 0)
+  let height = h.size + (dy ? dy / h.factor : 0)
+
+  if (proportional) {
+    // 同向取相对变化较大的一轴，反向相抵；比较绝对位移会让长条形选区在对角线上突跳。
+    const sx = (width - w.size) / w.size
+    const sy = (height - h.size) / h.size
+    const scale = 1 + Math.max(0, sx, sy) + Math.min(0, sx, sy)
+    // 先求两轴可行区间的交集，再挑吸附线，避免裁剪后失真。
+    const min = Math.max(w.min / w.size, h.min / h.size)
+    const max = Math.min(w.max / w.size, h.max / h.size)
+    if (min > max) return result(frame, box, changes)
+    w.min = min * w.size
+    w.max = max * w.size
+    h.min = min * h.size
+    h.max = max * h.size
+    width = scale * w.size
+    height = scale * h.size
+  }
+
+  const crossX = (width - w.size) * (0.5 - w.pivot)
+  const crossY = (height - h.size) * (0.5 - h.pivot)
+  let x = horizontal && (dx || proportional) && w.min <= w.max
+    ? snapAxis(frame, 'x', width, crossY, tolerance, w) : undefined
+  let y = vertical && (dy || proportional) && h.min <= h.max
+    ? snapAxis(frame, 'y', height, crossX, tolerance, h) : undefined
+
+  if (proportional && (x || y)) {
+    // 两条线要求的比例不一致时，选比例改变量更小的一条，不显示未实际对齐的线。
+    const byWidth = x && (!y || y.guide === undefined || (x.guide !== undefined &&
+      Math.abs(x.value - width) / w.size <= Math.abs(y.value - height) / h.size))
+    if (byWidth && x) {
+      width = x.value
+      height = width * h.size / w.size
+      if (y && round(y.value) !== round(height)) y = undefined
+    } else if (y) {
+      height = y.value
+      width = height * w.size / h.size
+      if (x && round(x.value) !== round(width)) x = undefined
+    }
+  } else {
+    width = x?.value ?? w.size
+    height = y?.value ?? h.size
+  }
+
+  if (frame.positioned && frame.rotation) {
+    // 锚点和旋转中心可能不同。将锚点位移投回父级，两轴用同一系数裁剪，保持比例。
+    const dw = width - w.size
+    const dh = height - h.size
+    const ox = (frame.originX ?? 50) / 100
+    const oy = (frame.originY ?? 50) / 100
+    const offset = rotateVector(dw * (w.pivot - ox), dh * (h.pivot - oy), frame.rotation)
+    const tx = -ox * dw - offset.x
+    const ty = -oy * dh - offset.y
+    const limit = (room: number, delta: number) => delta > 1e-8 ? Math.max(0, room / delta) : 1
+    const ratio = Math.min(1, limit(left, -tx), limit(top, -ty), limit(positionLimit(frame, 'x') - left, tx),
+      limit(positionLimit(frame, 'y') - top, ty), limit(parent.width - left - w.size, tx + dw))
+    width = w.size + ratio * dw
+    height = h.size + ratio * dh
+    if (round(tx * ratio)) {
+      box.left += tx * ratio
+      if (free) changes.freeX = round(box.left - parent.left)
+      else changes.x = percent(box.left - parent.left)
+    }
+    if (round(ty * ratio)) {
+      box.top += ty * ratio
+      changes[free ? 'freeY' : 'y'] = round(box.top - parent.top)
+    }
+  }
+  if (round(width) !== round(w.size)) {
+    box.width = width
+    if (pixelWidth(frame)) changes.widthPx = round(width)
+    else changes.width = percent(width)
+    if (w.pivot && !frame.rotation) {
+      box.left = w.origin - w.pivot * width
+      const offset = box.left - parent.left
+      if (free) changes.freeX = round(offset)
+      else changes.x = percent(offset)
+    }
+  }
+  if (round(height) !== round(h.size)) {
+    box.height = height
+    if (pixelHeight(frame)) changes.heightPx = round(height)
+    else changes.minHeight = round(height)
+    if (h.pivot && !frame.rotation) {
+      box.top = h.origin - h.pivot * height
+      changes[free ? 'freeY' : 'y'] = round(box.top - parent.top)
+    }
+  }
+  return result(frame, box, changes, x, y)
 }

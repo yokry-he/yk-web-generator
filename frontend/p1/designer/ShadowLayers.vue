@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { NButton, NSwitch, NTooltip } from 'naive-ui'
-import { IconArrowDown, IconArrowUp, IconDelete, IconPlus } from '@arco-design/web-vue/es/icon'
+import { IconArrowDown, IconArrowUp, IconCopy, IconDelete, IconPlus } from '@arco-design/web-vue/es/icon'
 import { maxShadows, shadowNumbers, validLayer, type LayerMergeKey } from './appearance'
 import type { ShadowLayer } from './model'
 import AppearanceNumber from './AppearanceNumber.vue'
@@ -21,13 +21,19 @@ function commit(layers: ShadowLayer[], position: number) {
   emit('change', layers)
   nextTick(() => document.getElementById(id + (layers.length ? '-' + index.value : '-add'))?.focus())
 }
-function add() {
+function add(inset = false) {
   if (props.layers.length >= maxShadows) return
   const { x, y, blur, spread, opacity } = shadowNumbers
   commit([...props.layers, {
     x: x.initial, y: y.initial, blur: blur.initial, spread: spread.initial, opacity: opacity.initial,
-    color: '#171e2d', inset: false,
+    color: '#171e2d', inset,
   }], props.layers.length)
+}
+function duplicate() {
+  if (!selected.value || props.layers.length >= maxShadows) return
+  const layers = props.layers.slice()
+  layers.splice(index.value + 1, 0, { ...selected.value })
+  commit(layers, index.value + 1)
 }
 function move(offset: number) {
   const to = index.value + offset
@@ -68,15 +74,21 @@ function update<K extends keyof ShadowLayer>(key: K, value: ShadowLayer[K]) {
         <span class="shadow-color" :style="{ backgroundColor: layer.color }" />{{ i + 1 }}
       </NButton>
     </div>
-    <NButton :id="id + '-add'" size="small" dashed :disabled="layers.length >= maxShadows" aria-label="添加阴影" @click="add">
-      <template #icon><IconPlus /></template>添加阴影
-    </NButton>
+    <div class="shadow-add">
+      <NButton :id="id + '-add'" size="small" dashed :disabled="layers.length >= maxShadows" aria-label="添加阴影" @click="add()">
+        <template #icon><IconPlus /></template>外阴影
+      </NButton>
+      <NButton size="small" dashed :disabled="layers.length >= maxShadows" aria-label="添加内阴影" @click="add(true)">
+        <template #icon><IconPlus /></template>内阴影
+      </NButton>
+    </div>
     <template v-if="selected">
       <div class="shadow-line">
         <span class="shadow-caption">第 {{ index + 1 }} 层</span>
         <NTooltip v-for="action in [
           { label: '上移阴影', icon: IconArrowUp, disabled: index === 0, run: () => move(-1) },
           { label: '下移阴影', icon: IconArrowDown, disabled: index === layers.length - 1, run: () => move(1) },
+          { label: '复制阴影', icon: IconCopy, disabled: layers.length >= maxShadows, run: duplicate },
           { label: '删除阴影', icon: IconDelete, disabled: false, run: remove },
         ]" :key="action.label" :delay="250">
           <template #trigger>
@@ -125,6 +137,11 @@ function update<K extends keyof ShadowLayer>(key: K, value: ShadowLayer[K]) {
   display: grid;
   gap: 8px;
   grid-template-columns: minmax(0, 1fr);
+}
+.shadow-add {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr));
 }
 .shadow-fields {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr));

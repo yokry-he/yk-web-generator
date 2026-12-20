@@ -2,6 +2,7 @@ import type { Project } from '../studio'
 import type { DesignDoc, DesignNode, DesignPage, NodeKind, NodeStyle } from './model'
 import { makeNode, validateDesign } from './engine'
 import { blankPage } from './pages'
+import { makeWidget } from './widgets'
 
 function element(kind: NodeKind, text: string, style: NodeStyle = {}, mobile?: NodeStyle): DesignNode {
   const node = makeNode(kind)
@@ -177,10 +178,94 @@ function workspace(project: Project, page: DesignPage, first: boolean) {
   ]
 }
 
-export type BlockKind = 'hero' | 'features' | 'contact'
+export const blockOptions = [
+  { kind: 'hero', title: '首屏封面', category: '常用' },
+  { kind: 'features', title: '三栏优势', category: '常用' },
+  { kind: 'contact', title: '联系表单', category: '常用' },
+  { kind: 'gallery', title: '作品展廊', category: '展示' },
+  { kind: 'event', title: '活动日程', category: '展示' },
+  { kind: 'report', title: '运营简报', category: '展示' },
+  { kind: 'pricing', title: '方案对比', category: '服务' },
+  { kind: 'booking', title: '到店预约', category: '服务' },
+  { kind: 'help', title: '参观指南', category: '服务' },
+] as const
+export type BlockKind = (typeof blockOptions)[number]['kind']
+export const blockCategories = [...new Set(blockOptions.map((item) => item.category))]
+
+function scene(kind: Exclude<BlockKind, 'hero' | 'features' | 'contact'>) {
+  const title = blockOptions.find((item) => item.kind === kind)!.title
+  const heading = (text: string) =>
+    element('heading', text, { fontSize: 30, color: '#182d29', weight: 600 }, { fontSize: 24 })
+  const note = (text: string) => element('text', text, { fontSize: 15, color: '#496058', lineHeight: 1.65 })
+  const split = (children: DesignNode[], background = '#f1f6f4') =>
+    group(title, children, { columns: 2, padding: 32, gap: 24, align: 'start', background },
+      { columns: 1, padding: 16, gap: 16 })
+
+  switch (kind) {
+    case 'gallery':
+      return split([
+        group('展览前言', [
+          element('text', '空间摄影 / 夏季特辑', { color: '#95542f', fontSize: 14, weight: 600 }),
+          heading('在林间，寻找光的形状'),
+          note('沿山谷向北，记录木构、玻璃与自然交界的三个瞬间。'),
+        ], { gap: 16, self: 'center' }),
+        makeWidget('carousel'),
+      ], '#fbf7f2')
+    case 'event': {
+      const form = makeNode('form')
+      form.text = '报名参加开放日'
+      form.form = {
+        fields: form.form!.fields.slice(0, 2), submit: '提交报名', success: '已收到报名，感谢参与！',
+      }
+      form.style = { padding: 20, gap: 16, background: '#ffffff', radius: 8 }
+      return split([
+        group('开放日', [heading('周末开放日'), note('周六 10:00 开馆 · 一层大厅集合'), makeWidget('table')], { gap: 14 }),
+        form,
+      ], '#eef3fb')
+    }
+    case 'report':
+      return split([
+        group('本月摘要', [
+          note('四月 · 场馆到访'), heading('1,560 人次'),
+          element('divider', '分隔线'),
+          note('本月举办六场工作坊，周末下午为到访高峰。'),
+        ], { gap: 14, padding: 20, radius: 8, background: '#dff2e9', self: 'stretch', justify: 'center' }),
+        makeWidget('chart'),
+      ], '#ffffff')
+    case 'pricing':
+      return split(['体验计划', '团队计划'].map((name, index) => {
+        const detail = group('权益明细', [
+          note(index ? '含 5 个成员席位、每月两次专属辅导。' : '含个人席位、基础课程和每月公开答疑。'),
+        ])
+        detail.hidden = true
+        const button = element('button', '查看或收起权益', {
+          color: '#ffffff', background: index ? '#3059ae' : '#28614d', radius: 6, padding: 12,
+        })
+        button.toggleTarget = detail.id
+        return group(name, [note(name), heading(index ? '¥ 299 / 月' : '¥ 69 / 月'), button, detail], {
+          padding: 22, gap: 16, radius: 8, background: index ? '#edf3ff' : '#edf7ee',
+        })
+      }), '#ffffff')
+    case 'booking':
+      return split([
+        group('到店信息', [
+          { ...element('image', '木屋工作室入口', { radius: 6, width: 100 }), asset: 'cabin' },
+          heading('预约到店体验'), note('林荫路 18 号 · 每个时段限一人，请提前十分钟到店。'),
+        ], { gap: 14 }),
+        makeNode('booking'),
+      ])
+    case 'help':
+      return split([makeWidget('tabs'), makeWidget('accordion')])
+  }
+}
 
 // 预设只负责构造普通图层；插入后不依赖模板，也不限制用户重排或拆分。
-export function makeBlock(kind: BlockKind, project: Project, doc: DesignDoc, page: DesignPage): DesignNode {
+export function makeBlock(
+  kind: BlockKind,
+  project: Pick<Project, 'name' | 'goal'>,
+  doc: DesignDoc,
+  page: DesignPage,
+): DesignNode {
   if (kind === 'hero') {
     const brand = doc.variables?.some((v) => v.key === 'brand') ? '{{brand}}' : project.name
     const target = doc.pages.find((p) => p.id !== page.id)
@@ -241,6 +326,7 @@ export function makeBlock(kind: BlockKind, project: Project, doc: DesignDoc, pag
       { columns: 1, padding: 18, gap: 12 },
     )
   }
+  if (kind !== 'contact') return scene(kind)
   return group(
     '联系表单',
     [

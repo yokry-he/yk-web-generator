@@ -29,7 +29,10 @@ function applyProperties(nodes: DesignNode[], values: ReadonlyMap<string, string
     if (children !== node.children || value !== undefined) {
       result ??= nodes.slice()
       const next = { ...node, children }
-      if (typeof value === 'string') next.text = value
+      if (typeof value === 'string') {
+        next.text = value
+        delete next.textRuns
+      }
       if (typeof value === 'boolean') next.hidden = !value
       result[i] = next
     }
@@ -57,6 +60,8 @@ function resolveRoot(instance: DesignNode, source: DesignNode, variant?: NodeSty
   const rootProp = source.componentProps?.find((prop) => prop.targetId === source.id)
   const value = rootProp && instance.propValues?.find((item) => item.id === rootProp.id)?.value
   if (typeof value === 'string') root.text = value
+  // 实例覆盖持有独立原文，即使刚好等长也不应沿用源范围。
+  if (instance.customText || typeof value === 'string') delete root.textRuns
   // 解绑时保留仍生效的令牌，但被变体或局部值盖住的源令牌不能重新出现。
   if (source.tokenRefs?.length || instance.tokenRefs?.length) {
     const inherited = source.tokenRefs?.filter(({ field }) =>
@@ -97,7 +102,11 @@ export function resolveInstance(instance: DesignNode, source: DesignNode): Desig
 }
 
 // 只让外层实例参与父布局。尺寸若在内层再应用一次，会把 50% 宽度缩成 25%。
-const outer = ['width', 'maxWidth', 'position', 'x', 'y', 'grow', 'self', 'zIndex'] as const
+const outer = [
+  'rotation', 'originX', 'originY', 'lockAspect', 'resizeAnchor', 'aspectRatio',
+  'width', 'maxWidth', 'position', 'x', 'y', 'grow', 'self', 'zIndex', 'stickyTop',
+  'widthMode', 'widthPx', 'heightMode', 'heightPx', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
+] as const
 export function instanceLayout(
   instance: DesignNode,
   source: DesignNode | undefined,
@@ -157,6 +166,7 @@ function sameRootContent(instance: DesignNode, source: DesignNode, previous: Ins
     old.kind === source.kind &&
     old.name === source.name &&
     old.text === source.text &&
+    old.textRuns === source.textRuns &&
     old.asset === source.asset &&
     old.href === source.href &&
     old.toggleTarget === source.toggleTarget &&

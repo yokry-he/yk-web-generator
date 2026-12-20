@@ -26,6 +26,22 @@ function preview(config = sample()) {
 }
 
 describe('表单样例', () => {
+  it('启用本人查询时在内存中预演审核，退出预览即销毁，不产生网络请求', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch')
+    const wrapper = preview({ ...sample(), records: { name: '到店申请', access: 'owner', workflow: 'review' } })
+    await wrapper.get('input').setValue('小林')
+    await wrapper.get('textarea').setValue('预约')
+    await wrapper.get('form').trigger('submit')
+    await wrapper.get('.records-action').trigger('click')
+    expect(wrapper.get('.records-row').text()).toContain('待审核')
+    expect(wrapper.get('.records-row').text()).toContain('小林')
+    await wrapper.get('.records-simulate button').trigger('click')
+    expect(wrapper.get('.records-row').text()).toContain('已通过')
+    await wrapper.setProps({ preview: false })
+    expect(wrapper.find('.records-row').exists()).toBe(false)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('真实控件关联标签，空白必填项和非空错误邮箱阻止提交，焦点跟随首个错误', async () => {
     const wrapper = preview()
     const form = wrapper.get('form')
@@ -122,6 +138,19 @@ function editor(config = sample()) {
 }
 
 describe('表单属性编辑', () => {
+  it('绑定默认为店员私有，撤销绑定恢复普通表单', async () => {
+    const { wrapper, changes } = editor()
+    const toggle = wrapper.get('[aria-label="绑定业务记录"]')
+    await toggle.trigger('click')
+    expect(changes()[0].records).toEqual({ name: '表单记录', access: 'staff', workflow: 'receipt' })
+    await wrapper.setProps({ config: changes()[0] })
+    const name = wrapper.get('[aria-label="记录集名称"]')
+    await name.setValue('到店申请')
+    await name.trigger('blur')
+    expect(changes()[1].records?.name).toBe('到店申请')
+    await toggle.trigger('click')
+    expect(changes()[2]).toEqual(sample())
+  })
   it.each([
     ['字段 1 标签', 40],
     ['提交按钮', 20],

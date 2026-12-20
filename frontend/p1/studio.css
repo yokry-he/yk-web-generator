@@ -905,6 +905,10 @@ a {
   }
 }
 @media (max-width: 760px) {
+  /* 窄屏弹层底部是提交操作区，通知通过组件公开的容器类避让。 */
+  body:has([role='dialog']) .studio-messages {
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  }
   .card-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

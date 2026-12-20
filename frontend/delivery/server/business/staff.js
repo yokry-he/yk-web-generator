@@ -3,9 +3,9 @@
 /**
  * @typedef {'pending'|'confirmed'|'completed'|'cancelled'} BookingStatus
  * @typedef {{id:string, name:string, date:string, time:string, status:BookingStatus, createdAt:string, updatedAt:string}} Booking
- * @typedef {{id:string, formId:string, title:string, fields:{id:string, label:string, value:string}[], createdAt:string}} Submission
+ * @typedef {{id:string, formId:string, title:string, fields:{id:string, label:string, value:string}[], createdAt:string, collection?:string, status?:'received'|'pending'|'approved'|'rejected', reviewedAt?:string}} Submission
  * @typedef {{paused:boolean, bookingEnabled:boolean, formsEnabled:boolean, bookings:Booking[], forms:Submission[]}} Dashboard
- * @typedef {{path:string, body:object, success:string, bookingId?:string}} Mutation
+ * @typedef {{path:string, body:object, success:string, bookingId?:string, formId?:string}} Mutation
  */
 
 /** @param {string} id */
@@ -143,12 +143,18 @@ function changeStatus(booking, status) {
   })
   if (status === 'confirmed') return update()
 
-  // 两种终态都不能撤销，默认焦点放在返回按钮，Esc 不提交。
   const cancel = status === 'cancelled'
-  byId('question').textContent = cancel ? '确定取消这条预约？' : '确定标记为已完成？'
-  byId('subject').textContent = booking.name + '\n' + booking.date + '  ' + booking.time + '\n此操作无法撤销。'
-  byId('proceed').textContent = cancel ? '确认取消' : '确认完成'
-  byId('proceed').className = cancel ? 'button danger' : 'button primary'
+  confirmAction(cancel ? '确定取消这条预约？' : '确定标记为已完成？', booking.name + '\n' + booking.date + '  ' + booking.time,
+    cancel ? '确认取消' : '确认完成', cancel, update)
+}
+
+/** @param {string} title @param {string} subject @param {string} label @param {boolean} danger @param {() => void} update */
+function confirmAction(title, subject, label, danger, update) {
+  if (active || dialog.open) return
+  byId('question').textContent = title
+  byId('subject').textContent = subject + '\n此操作无法撤销。'
+  byId('proceed').textContent = label
+  byId('proceed').className = danger ? 'button danger' : 'button primary'
   dialog.returnValue = ''
   dialog.onclose = () => {
     dialog.onclose = null
@@ -190,11 +196,27 @@ function formRow(item) {
   details.dataset.id = item.id
   const summary = create('summary', 'summary', item.title || '未命名表单')
   summary.append(timestamp(item.createdAt))
+  if (item.status) {
+    const labels = {received:'已收件', pending:'待审核', approved:'已通过', rejected:'未通过'}
+    summary.append(create('span', 'hint', item.collection + ' · ' + labels[item.status]))
+    if (item.reviewedAt) summary.append(timestamp(item.reviewedAt))
+  }
   const fields = create('dl', 'fields')
   for (const field of item.fields) {
     fields.append(create('dt', 'field', field.label), create('dd', 'value', field.value || '未填写'))
   }
   details.append(summary, item.fields.length ? fields : create('p', 'empty', '没有填写内容'))
+  if (item.status === 'pending') {
+    const actions = create('div', 'actions review-actions')
+    for (const approved of [false, true]) {
+      const label = approved ? '通过' : '拒绝'
+      const subject = item.collection + ' · ' + timeFormat.format(new Date(item.createdAt))
+      actions.append(button(label + '申请', () => confirmAction('确定' + label + '这条申请？', subject, '确认' + label, !approved,
+        () => run({path: 'forms/' + encodeURIComponent(item.id), body: {status: approved ? 'approved' : 'rejected'},
+          formId: item.id, success:'已' + label + '申请。'})), approved ? 'primary' : 'quiet danger'))
+    }
+    details.append(actions)
+  }
   return details
 }
 
@@ -303,6 +325,9 @@ async function run(mutation) {
     if (mutation?.bookingId) {
       const rows = byId('bookings').querySelectorAll('article')
       focus = Array.from(rows).find(row => row.dataset.id === mutation.bookingId) || byId('bookings-heading')
+    } else if (mutation?.formId) {
+      const item = Array.from(byId('forms').querySelectorAll('details')).find(row => row.dataset.id === mutation.formId)
+      focus = item?.querySelector('summary') || byId('refresh')
     } else if (mutation?.path === 'settings') {
       focus = toggle
     } else if (refreshing) {

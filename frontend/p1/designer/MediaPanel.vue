@@ -28,28 +28,54 @@ import {
 import Tool from '../Tool.vue'
 import type { DesignDoc, MediaItem } from './model'
 import { assetUrl } from './canvasStyle'
-import { maxMediaCount, maxMediaLength, mediaLength, mediaReferences, validMedia, validMediaName } from './media'
-import { acceptedImages, cropRegion, decodeMedia, encodeMedia, paintMedia } from './mediaImage'
+import { builtinNames, componentTitle } from './reusableCatalog'
+import { maxMediaCount, mediaBatchProblem, mediaFields, mediaRoom, mediaUsage, validMedia, validMediaName } from './media'
+import { acceptedImages, cropRegion, decodeMedia, encodeMedia, imageTitle, paintMedia } from './mediaImage'
+import MediaBatch from './MediaBatch.vue'
+import MediaReferences from './MediaReferences.vue'
 
 const props = defineProps<{
   doc: DesignDoc
   assets: Record<string, string>
   canApply: boolean
   uploadBudget?: number
+  onLocate?: (pageId: string, nodeId: string) => void
 }>()
-const emit = defineEmits<{ close: []; change: [media: MediaItem[]]; apply: [id: string] }>()
+const emit = defineEmits<{
+  close: []
+  change: [media: MediaItem[]]
+  apply: [id: string]
+  locate: [pageId: string, nodeId: string]
+}>()
 const show = ref(false)
 onMounted(() => (show.value = true))
 const media = computed(() => props.doc.media ?? [])
 const valid = computed(() => validMedia(media.value))
-// 项目预算已预留名称等元数据，仅比较新增 src 的长度。Data URL 全是 ASCII，每字符占一字节。
-const remaining = computed(() =>
-  Math.max(0, Math.min(maxMediaLength - mediaLength(media.value), props.uploadBudget ?? maxMediaLength)),
-)
+const remaining = computed(() => mediaRoom(media.value, props.uploadBudget))
 const remainingKB = computed(() =>
   remaining.value > 0 && remaining.value < 1024 ? '< 1' : Math.floor(remaining.value / 1024),
 )
-const references = computed(() => mediaReferences(props.doc))
+const references = computed(() => mediaUsage(props.doc, componentTitle))
+const usageId = ref('')
+const batch = shallowRef<File[]>()
+const drop = ref<HTMLElement>()
+let usageTrigger: HTMLElement | null = null
+function inspectUsage(id: string, event: MouseEvent) {
+  usageTrigger = event.currentTarget as HTMLElement
+  usageId.value = id
+}
+async function closeUsage() {
+  usageId.value = ''
+  await nextTick()
+  if (show.value) (usageTrigger?.isConnected ? usageTrigger : grid.value)?.focus()
+  usageTrigger = null
+}
+function locate(pageId: string, nodeId: string) {
+  if (!props.onLocate) return
+  usageId.value = ''
+  show.value = false
+  emit('locate', pageId, nodeId)
+}
 const full = computed(() => {
   if (!valid.value) return '素材数据无效，请检查项目文档'
   if (media.value.length >= maxMediaCount) return '项目最多保存 24 张上传图片'
@@ -57,14 +83,6 @@ const full = computed(() => {
   return ''
 })
 
-const builtinNames: Record<string, string> = {
-  hero: '山景',
-  cabin: '木屋',
-  museum: '美术馆',
-  forest: '森林',
-  cafe: '咖啡馆',
-  form: '表单',
-}
 const library = computed(() => {
   // 父组件可传入基础表或已经合并的表；上传项的元数据和内容始终取自文档。
   const builtins = Object.keys(props.assets).flatMap((id) => {
@@ -75,6 +93,7 @@ const library = computed(() => {
   const uploads = valid.value ? media.value.map((item) => ({ ...item, builtin: false })) : []
   return [...uploads, ...builtins]
 })
+const usage = computed(() => library.value.find((item) => item.id === usageId.value))
 const query = ref('')
 const filter = ref('all')
 const filters = [
@@ -82,13 +101,26 @@ const filters = [
   { label: '已上传', value: 'uploads' },
   { label: '已收藏', value: 'favorite' },
   { label: '使用中', value: 'used' },
+  { label: '组件引用', value: 'component' },
+  ...Object.entries(mediaFields).map(([value, label]) => ({ value, label })),
   { label: '未使用', value: 'unused' },
   { label: '内置', value: 'builtin' },
 ]
 const filtered = computed(() => {
   const term = query.value.trim().toLowerCase()
+  const byField = Object.hasOwn(mediaFields, filter.value)
   return library.value.filter(({ id, name, favorite, builtin }) => {
-    if (!name.toLowerCase().includes(term) && !(builtin && id.toLowerCase().includes(term))) return false
+    const uses = references.value.get(id) ?? []
+    const byName = name.toLowerCase().includes(term) || (builtin && id.toLowerCase().includes(term))
+    // 搜索与用途必须命中同一条引用，不能把甲页的名称和乙页的背景拼成一次命中。
+    if (!byName || byField || filter.value === 'component') {
+      const found = uses.some((row) => {
+        if (filter.value === 'component' && !row.component) return false
+        if (byField && row.field !== filter.value) return false
+        return byName || (row.path + ' ' + row.label).toLowerCase().includes(term)
+      })
+      if (!found) return false
+    }
     switch (filter.value) {
       case 'uploads':
         return !builtin
@@ -172,19 +204,20 @@ onBeforeUnmount(() => {
 
 async function upload(files?: FileList | null) {
   dragging.value = false
-  if (!files?.length || busy.value || editing.value || full.value) return
-  if (files.length !== 1) {
-    error.value = '请一次选择一张图片'
+  if (!show.value || !files?.length || busy.value || editing.value || full.value || batch.value || usage.value) return
+  error.value = ''
+  if (files.length > 1) {
+    if (files.length > maxMediaCount) error.value = '每批最多选择 24 张图片，请分批处理'
+    else batch.value = Array.from(files)
     return
   }
   const file = files[0]
-  error.value = ''
   busy.value = true
   try {
     const image = await decodeMedia(file)
     if (!show.value) return image.close()
     bitmap.value = image
-    name.value = [...file.name.replace(/\.(png|jpe?g|webp)$/i, '').trim()].slice(0, 80).join('') || '未命名图片'
+    name.value = imageTitle(file)
     aspect.value = 0
     position.value = 50
     action.value = 'upload'
@@ -199,6 +232,32 @@ async function upload(files?: FileList | null) {
 function pick() {
   void upload(picker.value?.files)
   if (picker.value) picker.value.value = ''
+}
+
+function addItems(staged: MediaItem[]) {
+  const issue = mediaBatchProblem(media.value, props.uploadBudget, staged)
+  if (issue) {
+    error.value = issue
+    return false
+  }
+  emit('change', [...staged, ...media.value])
+  query.value = ''
+  filter.value = 'all'
+  page.value = 1
+  return true
+}
+function submitBatch(staged: MediaItem[]) {
+  if (!show.value || !batch.value) return
+  addItems(staged)
+  void closeBatch()
+}
+async function closeBatch() {
+  batch.value = undefined
+  await nextTick()
+  if (!show.value) return
+  const upload = drop.value?.querySelector<HTMLButtonElement>('.media-upload')
+  if (upload && !upload.disabled) upload.focus()
+  else grid.value?.focus()
 }
 
 function options(id: string) {
@@ -253,13 +312,7 @@ async function confirm() {
       const src = await encodeMedia(canvas.value, remaining.value)
       // 编码期间可能已取消、卸载或收到新的文档，始终基于最新素材清单提交。
       if (!show.value || !editing.value || bitmap.value !== image || problem.value) return
-      if (src.length > remaining.value) throw new Error('项目剩余容量已变化，请重新裁剪或移除未使用的素材')
-      const items = [{ id: 'upload-' + crypto.randomUUID(), name: title, src, favorite: false }, ...media.value]
-      if (!validMedia(items)) throw new Error('图片格式或素材库容量不符合要求')
-      emit('change', items)
-      query.value = ''
-      filter.value = 'all'
-      page.value = 1
+      if (!addItems([{ id: 'upload-' + crypto.randomUUID(), name: title, src, favorite: false }])) return
     } catch (e) {
       if (bitmap.value === image) error.value = e instanceof Error ? e.message : '图片处理失败'
       return
@@ -287,7 +340,7 @@ async function confirm() {
     placement="right"
     width="min(500px, 100vw)"
     aria-label="素材库"
-    :close-on-esc="!editing && !menu"
+    :close-on-esc="!editing && !menu && !batch && !usage"
     @after-leave="emit('close')"
   >
     <NDrawerContent title="素材库" closable :body-content-style="{ padding: '16px' }">
@@ -297,12 +350,13 @@ async function confirm() {
           <span v-if="valid">项目可用 {{ remainingKB }} KB</span>
         </div>
         <div
+          ref="drop"
           class="media-drop"
           :class="{ 'media-drop-active': dragging }"
           @dragover.prevent="dragging = !full && !busy"
           @dragleave="dragging = false"
         >
-          <input ref="picker" type="file" hidden :accept="acceptedImages" @change="pick" />
+          <input ref="picker" type="file" hidden multiple :accept="acceptedImages" @change="pick" />
           <NButton
             block
             dashed
@@ -315,7 +369,7 @@ async function confirm() {
             <template #icon><IconUpload /></template>
             {{ busy ? '正在处理图片' : '上传图片或拖入此处' }}
           </NButton>
-          <div class="media-help">PNG、JPG、WebP · 单张不超过 12 MB</div>
+          <div class="media-help">PNG、JPG、WebP · 单张不超过 12 MB · 可多选</div>
         </div>
         <NAlert v-if="full || (error && !editing)" type="warning" :show-icon="false" role="alert">
           {{ full || error }}
@@ -324,7 +378,7 @@ async function confirm() {
           <NInput
             v-model:value="query"
             clearable
-            placeholder="搜索素材"
+            placeholder="素材、页面或图层"
             :input-props="{ 'aria-label': '搜索素材' }"
           >
             <template #prefix><IconSearch aria-hidden="true" /></template>
@@ -346,7 +400,12 @@ async function confirm() {
               <strong class="media-name" :title="item.name">{{ item.name }}</strong>
               <span class="media-usage">
                 {{ item.builtin ? '内置' : '上传' }}
-                · {{ references.has(item.id) ? references.get(item.id) + ' 处引用' : '未使用' }}
+                ·
+                <NButton
+                  v-if="references.has(item.id)" text type="primary" size="small" native-focus-behavior
+                  :aria-label="'查看素材引用 ' + item.name" aria-haspopup="dialog" @click="inspectUsage(item.id, $event)"
+                >{{ references.get(item.id)?.length }} 处引用</NButton>
+                <template v-else>未使用</template>
               </span>
               <div class="media-actions">
                 <NButton
@@ -433,6 +492,14 @@ async function confirm() {
       </template>
     </NDrawerContent>
   </NDrawer>
+  <MediaBatch
+    v-if="batch && show" :files="batch" :media="media" :budget="uploadBudget"
+    @cancel="closeBatch" @confirm="submitBatch"
+  />
+  <MediaReferences
+    v-if="usage && show" :name="usage.name" :uses="references.get(usage.id) ?? []"
+    :can-locate="!!onLocate" @locate="locate" @close="closeUsage"
+  />
   <NModal
     v-model:show="editing"
     preset="card"

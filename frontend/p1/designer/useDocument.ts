@@ -177,9 +177,13 @@ export function useDocument(id: string, device: Readonly<Ref<Device>>) {
       else if (command.type === 'group') reveal(command.id)
       else if (command.type === 'ungroup') reveal(current?.node.children[0]?.id ?? null)
       else if (command.type === 'batch' && !command.commands.every((item) => item.type === 'patch')) {
-        const ids = command.commands.flatMap((item) => (item.type === 'insert' ? [item.node.id] : []))
-        reveal(ids.at(-1) ?? null)
-        if (ids.length > 1) multiple.value = ids
+        const first = command.commands[0]
+        if (first?.type === 'addPage') navigate(first.page.id)
+        else {
+          const ids = command.commands.flatMap((item) => (item.type === 'insert' ? [item.node.id] : []))
+          reveal(ids.at(-1) ?? null)
+          if (ids.length > 1) multiple.value = ids
+        }
       } else if (command.type === 'move') reveal(command.id)
       else if (command.type === 'duplicate' && current) reveal(siblings.value[current.index + 1].id)
       else if (command.type === 'remove') reveal(null)

@@ -8,6 +8,11 @@ const signatures = {
 }
 export const acceptedImages = Object.keys(signatures).join(',')
 
+export function imageTitle(file: File) {
+  const stem = file.name.replace(/\.(png|jpe?g|webp)$/i, '').trim()
+  return [...stem].slice(0, 80).join('').trim() || '未命名图片'
+}
+
 export async function decodeMedia(file: File) {
   if (file.size > 12 * 1024 * 1024) throw new Error('原图不能超过 12 MB')
   if (!file.size || !Object.hasOwn(signatures, file.type)) throw new Error('请选择 PNG、JPG 或 WebP 图片')
@@ -53,9 +58,11 @@ export function paintMedia(canvas: HTMLCanvasElement, image: ImageBitmap, region
   context.drawImage(image, x, y, width, height, 0, 0, canvas.width, canvas.height)
 }
 
-export async function encodeMedia(canvas: HTMLCanvasElement, remaining: number) {
+export async function encodeMedia(canvas: HTMLCanvasElement, remaining: number, signal?: AbortSignal) {
   for (const quality of [0.84, 0.68, 0.5]) {
+    signal?.throwIfAborted()
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', quality))
+    signal?.throwIfAborted()
     // 不支持 WebP 的浏览器可能回退到 PNG，不能只检查传给 toBlob 的参数。
     if (!blob?.size || blob.type !== 'image/webp') throw new Error('当前浏览器无法生成 WebP 图片')
     if (webpPrefix.length + 4 * Math.ceil(blob.size / 3) <= remaining) return readData(blob)

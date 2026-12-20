@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { createReusableTemplate, useMediaQuery, useElementSize, useEventListener } from '@vueuse/core'
 import { NAlert, NButton, NDrawer, NDrawerContent, NDropdown, NEmpty, useMessage } from 'naive-ui'
@@ -26,23 +26,29 @@ import {
   IconLayers,
   IconMobile,
   IconRedo,
+  IconRobot,
   IconSave,
   IconSettings,
   IconUndo,
 } from '@arco-design/web-vue/es/icon'
-import { projectLink, saveError, saving } from '../studio'
+import { account, projectLink, saveError, saving } from '../studio'
 import { accountMode, uploadBudget } from '../repository'
 import Tool from '../Tool.vue'
-import { labels } from './canvasStyle'
+import { deviceStyle, labels } from './canvasStyle'
 import { makeInstance } from './instances'
 import { reusableCatalog } from './reusableCatalog'
 import InstancePanel from './InstancePanel.vue'
 import CanvasSettings from './CanvasSettings.vue'
+import { deviceForWidth, deviceWidth } from './responsive'
 import CanvasRulers from './CanvasRulers.vue'
 import CanvasMeasure from './CanvasMeasure.vue'
+import CanvasSelection from './CanvasSelection.vue'
+import SelectionPath from './SelectionPath.vue'
+import SelectionBatch from './SelectionBatch.vue'
 import { DesignSources } from './designSystem'
 import type { Guide } from './transformRulers'
 import type { DesignNode, Device, InstanceText, NodeKind, Variable, WidgetKind } from './model'
+import type { CreationTask } from './creationPlan'
 import { cloneForPaste, makeNode } from './engine'
 import { makeWidget, widgetLabels } from './widgets'
 import LayerActions from './LayerActions.vue'
@@ -51,30 +57,51 @@ import type { BlockKind } from './presets'
 import { mergeMedia, useAssets } from './assets'
 import { useDocument } from './useDocument'
 import { useCanvasView } from './useCanvasView'
+import { useDesignerPanels } from './useDesignerPanels'
+import PanelDivider from './PanelDivider.vue'
+import DesignerCommands from './DesignerCommands.vue'
+import type { DesignerCommand } from './designerCommands'
 import { useLayerDistance } from './useLayerDistance'
 import { provideWidgetFocus } from './useWidgetFocus'
 import { useNudge } from './useNudge'
 import InspectorPanel from './InspectorPanel.vue'
+import { layoutWorkspaceKey } from './layoutWorkspace'
+import { textSelectionKey, type TextSelection } from './richText'
 import LayerPanel from './LayerPanel.vue'
 import CanvasSurface from './CanvasSurface.vue'
 import './designer.css'
 
 const route = useRoute()
 const DataPanel = defineAsyncComponent(() => import('./DataPanel.vue'))
+const DatasetEditor = defineAsyncComponent(() => import('./DatasetEditor.vue'))
+const WritingReview = defineAsyncComponent(() => import('./WritingReview.vue'))
+const creation = ref<CreationTask | null>(null)
+function openCreation() {
+  creation.value = !count.value ? 'pages' : node.value?.kind === 'button' || node.value?.kind === 'form' ? 'flow' : 'redesign'
+}
 const BlockPicker = defineAsyncComponent(() => import('./BlockPicker.vue'))
 const MediaPanel = defineAsyncComponent(() => import('./MediaPanel.vue'))
 const ReusablePanel = defineAsyncComponent(() => import('./ReusablePanel.vue'))
 const VariantPanel = defineAsyncComponent(() => import('./VariantPanel.vue'))
 const ArrangePanel = defineAsyncComponent(() => import('./ArrangePanel.vue'))
 const LayoutAudit = defineAsyncComponent(() => import('./LayoutAudit.vue'))
+const CanvasMinimap = defineAsyncComponent(() => import('./CanvasMinimap.vue'))
+const CanvasCopyDrag = defineAsyncComponent(() => import('./CanvasCopyDrag.vue'))
+const BreakpointPreview = defineAsyncComponent(() => import('./BreakpointPreview.vue'))
+const ResponsiveSettings = defineAsyncComponent(() => import('./ResponsiveSettings.vue'))
+const responsiveOpen = ref(false)
+const compareOpen = ref(false)
 const message = useMessage()
 const router = useRouter()
-const device = ref<Device>(window.innerWidth < 700 ? 'mobile' : 'desktop')
+const device = ref<Device>('desktop')
 const {
   project,
   doc,
   page,
+  layerIndex,
   selectedId,
+  mixed,
+  selectMany,
   select,
   locked,
   parentLock,
@@ -85,6 +112,8 @@ const {
   copyStyle,
   pasteStyle,
   canPasteStyle,
+  duplicateLayers,
+  copyOrigin,
   copy,
   paste,
   operate,
@@ -109,6 +138,8 @@ const {
   move,
   patch,
 } = useDocument(String(route.params.id), device)
+const limits = computed(() => doc.value?.breakpoints)
+device.value = deviceForWidth(window.innerWidth, limits.value)
 const builtin = useAssets()
 const selectedSource = computed(() => (node.value?.sourceId ? sources.value.get(node.value.sourceId) : undefined))
 const media = computed(() => doc.value?.media)
@@ -119,9 +150,13 @@ const sheet = ref<HTMLElement>()
 const snap = ref(true)
 const direct = ref(false)
 const rulers = ref(false)
+const minimap = ref(false)
 const measuring = ref(false)
 const guideSets = ref(new Map<string, Guide[]>())
 const scope = computed(() => page.value?.id + ':' + device.value)
+const textSelection = ref<TextSelection>()
+provide(textSelectionKey, textSelection)
+watch([selectedId, scope, preview, () => node.value?.text], () => { textSelection.value = undefined })
 const guides = computed({
   get: () => guideSets.value.get(scope.value) ?? [],
   set: (next: Guide[]) => guideSets.value.set(scope.value, next),
@@ -135,17 +170,18 @@ function chooseDevice(next: Device) {
 }
 function resizeCanvas(width: number | null) {
   manualWidth.value = width
-  if (width !== null) device.value = width <= 700 ? 'mobile' : width <= 1024 ? 'tablet' : 'desktop'
+  if (width !== null) device.value = deviceForWidth(width, limits.value)
 }
+watch(limits, () => resizeCanvas(manualWidth.value))
 const { width: available } = useElementSize(viewport)
 const paperWidth = computed(
   () =>
     manualWidth.value ??
     (device.value === 'mobile'
-      ? Math.min(390, available.value)
+      ? deviceWidth('mobile', Math.min(390, available.value), limits.value)
       : device.value === 'tablet'
-        ? 768
-        : Math.max(600, available.value)),
+        ? deviceWidth('tablet', 768, limits.value)
+        : Math.max(limits.value ? limits.value.tablet + 1 : 600, available.value)),
 )
 const { zoom, zooms, fitting, changeZoom, hand, panning, dragging } = useCanvasView({
   viewport,
@@ -214,17 +250,32 @@ function selectLayer(id: string | null, extend = false) {
 }
 const actions = ref<InstanceType<typeof LayerActions>>()
 const count = computed(() => multiple.value.length || (node.value ? 1 : 0))
+const freeParent = computed(() => {
+  const parent = position.value?.parent?.node
+  return !!parent && !!deviceStyle(parent, device.value).freeLayout
+})
 const comparison = useLayerDistance(sheet, zoom, () =>
-  !preview.value && !inline.value && !measuring.value && !panning.value && count.value === 1,
+  !preview.value && !inline.value && !measuring.value && !panning.value && count.value === 1 ? node.value : undefined,
 )
 const activeName = computed(() => {
   const current = node.value
   if (count.value > 1) return '已选 ' + count.value + ' 层'
   if (!current) return ''
   if (current.kind === 'instance') return current.name || selectedSource.value?.name || labels.instance
+  if (current.kind === 'section' && current.text) return current.name || current.text
   return current.name || (current.widget ? widgetLabels[current.widget.kind] : labels[current.kind])
 })
 const editable = computed(() => !locked.value && count.value <= 1)
+provide(layoutWorkspaceKey, {
+  section: () => editable.value && !preview.value && node.value?.kind === 'section' ? node.value : undefined,
+  selected: () => sheet.value?.querySelector<HTMLElement>('.yk-canvas-selected') ?? undefined,
+  device, direct, execute,
+})
+// 弹窗独立于会随断点重建的属性栏；切换对象或外部更新时丢弃旧草稿。
+const editingDataset = ref(false)
+watch([() => node.value?.widget, selectedId, editable, preview], () => {
+  editingDataset.value = false
+})
 provideWidgetFocus(
   () => page.value?.id,
   () => (!preview.value && editable.value ? node.value : undefined),
@@ -239,6 +290,17 @@ function mark(value: boolean) {
 }
 function action(key: string) {
   switch (key) {
+    case 'enter':
+      if (node.value?.children.length) reveal(node.value.children[0].id)
+      return
+    case 'ancestor':
+      if (position.value?.parent) reveal(position.value.parent.node.id)
+      return
+    case 'fitSelection':
+      return changeZoom('selection')
+    case 'writing':
+      creation.value = 'writing'
+      return
     case 'copy':
       return copy()
     case 'paste':
@@ -279,6 +341,14 @@ function action(key: string) {
 }
 function addWidget(kind: WidgetKind) {
   if (insertNode(makeWidget(kind))) drawer.value = null
+}
+function addShape() {
+  const shape = makeNode('section')
+  shape.text = '矢量形状'
+  shape.style = {
+    shapeMask: 'polygon', background: '#147d72', widthMode: 'fixed', widthPx: 160, heightMode: 'fixed', heightPx: 160,
+  }
+  if (insertNode(shape)) drawer.value = null
 }
 function reuse(source: DesignNode) {
   if (page.value && editable.value && insertNode(cloneForPaste(source, page.value))) library.value = null
@@ -398,6 +468,43 @@ watch(small, () => {
   drawer.value = null
   focus.value = false
 })
+const { body: designBody, panels, resize: resizePanel, reset: resetPanels } = useDesignerPanels(
+  left,
+  right,
+  accountMode ? 'account:' + account.value?.user.id : 'demo',
+)
+const commands = computed<DesignerCommand[]>(() => [
+  { group: '面板', label: '页面与图层', keywords: '左侧栏', run: () => toggle('left') },
+  { group: '面板', label: '属性面板', keywords: '右侧栏', run: () => toggle('right') },
+  { group: '面板', label: '素材库', keywords: '图片', run: () => (library.value = 'media') },
+  { group: '面板', label: '项目组件库', keywords: '复用', run: () => (library.value = 'components') },
+  { group: '面板', label: '项目数据', keywords: '变量', run: () => (editingData.value = true) },
+  { group: '面板', label: 'AI 创作', keywords: '生成 页面 区块', run: openCreation },
+  { group: '面板', label: 'AI 局部重设计', keywords: '改版 风格 样式', run: () => (creation.value = 'redesign') },
+  { group: '面板', label: 'AI 交互编排', keywords: '动作 条件 按钮 表单', run: () => (creation.value = 'flow') },
+  { group: '画布', label: '适合宽度', keywords: '缩放 fit', shortcut: 'Shift+1', run: () => changeZoom('fit') },
+  { group: '画布', label: '聚焦选区', shortcut: 'Shift+2', disabled: !node.value, run: () => changeZoom('selection') },
+  { group: '画布', label: '缩放至 100%', keywords: '原始比例', run: () => changeZoom(100) },
+  { group: '画布', label: '桌面端', run: () => chooseDevice('desktop') },
+  { group: '画布', label: '平板端', run: () => chooseDevice('tablet') },
+  { group: '画布', label: '移动端', keywords: '手机', run: () => chooseDevice('mobile') },
+  { group: '画布', label: '布局检查', run: () => (audit.value = true) },
+  { group: '画布', label: '响应式断点', keywords: '自定义 阈值 继承 容器', run: () => (responsiveOpen.value = true) },
+  { group: '画布', label: rulers.value ? '隐藏标尺' : '显示标尺', run: () => (rulers.value = !rulers.value) },
+  {
+    group: '面板',
+    label: focus.value ? '退出专注模式' : '专注模式',
+    disabled: small.value,
+    run: () => (focus.value = !focus.value),
+  },
+  { group: '面板', label: '重置面板宽度', disabled: small.value, run: resetPanels },
+  { group: '编辑', label: '撤销', shortcut: 'Mod+Z', disabled: !canUndo.value, run: () => rewind('undo') },
+  { group: '编辑', label: '重做', shortcut: 'Mod+Shift+Z', disabled: !canRedo.value, run: () => rewind('redo') },
+  { group: '编辑', label: '文案提案', keywords: 'AI 改写 润色', run: () => action('writing') },
+  { group: '项目', label: '预览', run: () => (preview.value = true) },
+  { group: '画布', label: '多断点对照预览', keywords: '并排 联排 响应式 比较', run: () => (compareOpen.value = true) },
+  { group: '项目', label: '保存', shortcut: 'Mod+S', disabled: saving.value || !dirty.value, run: flush },
+])
 </script>
 <template>
   <NEmpty
@@ -413,11 +520,13 @@ watch(small, () => {
         v-if="doc && page"
         :pages="doc.pages"
         :page="page"
+        :layer-index="layerIndex"
         :sources="sources"
         :variables="doc.variables"
         :selected-id="selectedId"
         :multiple="multiple"
         @widget="addWidget"
+        @shape="addShape"
         @select="choose"
         @navigate="switchPage"
         @insert="add"
@@ -427,7 +536,10 @@ watch(small, () => {
     </LeftTemplate>
     <RightTemplate>
       <div v-if="node && position && doc && page" class="design-properties">
-        <div class="design-properties-title">
+        <div
+          v-memo="[activeName, count, locked, !!parentLock, node.locked, position.index === 0, position.index === siblings.length - 1]"
+          class="design-properties-title"
+        >
           <strong class="truncate">{{ activeName }}</strong>
           <div class="design-tools">
             <Tool
@@ -435,7 +547,7 @@ watch(small, () => {
               :label="node.locked ? '解锁图层' : '锁定图层'"
               :disabled="!!parentLock"
               @click="operate('lock')"
-              ><IconUnlock v-if="node.locked" /><IconLock v-else
+              ><IconUnlock v-if="node?.locked" /><IconLock v-else
             /></Tool>
             <Tool v-if="count === 1" label="上移" :disabled="locked || position.index === 0" @click="move(-1)"
               ><IconArrowUp
@@ -470,7 +582,10 @@ watch(small, () => {
           </template>
           <template v-else-if="count > 1">
             <span v-if="locked">选区中包含锁定的图层</span>
+            <span v-if="mixed">跨容器选区</span>
             <ArrangePanel
+              v-if="!mixed"
+              :free="freeParent"
               :nodes="selected"
               :viewport="viewport"
               :device="device"
@@ -479,7 +594,8 @@ watch(small, () => {
               :sources="sources"
               @command="execute"
             />
-            <NButton type="primary" :disabled="locked" @click="action('group')">组合图层</NButton>
+            <SelectionBatch v-if="!locked" :key="multiple.join(':')" :nodes="selected" :device="device" @command="execute" />
+            <NButton v-if="!mixed" type="primary" :disabled="locked" @click="action('group')">组合图层</NButton>
             <NButton @click="clearSelection">取消选择</NButton>
           </template>
           <NButton v-else @click="operate('lock')">解锁并编辑</NButton>
@@ -495,6 +611,7 @@ watch(small, () => {
           :variables="doc.variables ?? []"
           :assets="assets"
           @patch="patch"
+          @dataset="editingDataset = true"
         />
       </div>
       <NEmpty v-else class="design-no-selection" description="未选择图层" />
@@ -507,19 +624,18 @@ watch(small, () => {
           <span class="design-status" role="status">{{ status }}</span>
         </div>
       </div>
-      <div class="design-tools design-devices">
-        <template v-if="!preview">
+      <div class="design-tools design-devices" role="group" aria-label="画布视图">
+        <div v-if="!preview" class="design-tools design-history" role="group" aria-label="编辑历史">
           <Tool label="撤销" :disabled="!canUndo" @click="rewind('undo')"><IconUndo /></Tool>
           <Tool label="重做" :disabled="!canRedo" @click="rewind('redo')"><IconRedo /></Tool>
-          <i class="design-rule" />
-        </template>
+        </div>
         <NDropdown v-else trigger="click" :options="pageOptions" @select="navigate">
           <NButton quaternary aria-label="预览页面" class="design-page-picker"
             ><span class="design-page-name truncate">{{ page.name }}</span
             ><IconDown
           /></NButton>
         </NDropdown>
-        <div class="design-tools segment">
+        <div class="design-tools segment" role="group" aria-label="设备尺寸">
           <Tool label="桌面端" :aria-pressed="device === 'desktop'" @click="chooseDevice('desktop')"
             ><IconDesktop
           /></Tool>
@@ -547,7 +663,12 @@ watch(small, () => {
           /></NButton>
         </NDropdown>
       </div>
-      <div class="design-tools design-actions">
+      <div class="design-tools design-actions" role="group" aria-label="项目操作">
+        <DesignerCommands
+          v-if="!preview"
+          :commands="commands"
+          :blocked="inline || dragging || measuring || !!drawer || !!library || editingData || audit || !!creation"
+        />
         <Tool v-if="!preview" label="项目数据" @click="editingData = true"><IconStorage /></Tool>
         <Tool
           v-else-if="!dirty && !saving && !saveError"
@@ -574,6 +695,20 @@ watch(small, () => {
         </NButton>
       </div>
     </header>
+    <ResponsiveSettings
+      v-if="responsiveOpen"
+      :limits="limits" :node="node" :source="selectedSource" :device="device"
+      @apply="execute({ type: 'breakpoints', value: $event })" @close="responsiveOpen = false"
+    />
+    <BreakpointPreview
+      v-if="compareOpen"
+      :doc="doc"
+      :page-id="page.id"
+      :device="device"
+      :assets="assets"
+      :sources="sources"
+      @close="compareOpen = false"
+    />
     <NAlert v-if="saveError" type="error" :show-icon="false" role="alert">
       {{
         !accountMode && saveError === 'writeFailed'
@@ -583,10 +718,13 @@ watch(small, () => {
       <NButton size="small" @click="backup">下载副本</NButton>
       <NButton v-if="saveError !== 'conflict'" size="small" :loading="saving" @click="flush">重试保存</NButton>
     </NAlert>
-    <div class="design-body">
-      <aside v-if="!preview && !small && !focus && left" class="design-left" aria-label="页面与图层">
-        <LeftPanel />
-      </aside>
+    <div ref="designBody" class="design-body">
+      <template v-if="!preview && !small && !focus && left">
+        <aside id="design-left" class="design-left" aria-label="页面与图层" :style="{ width: panels.left.width + 'px' }">
+          <LeftPanel />
+        </aside>
+        <PanelDivider side="left" :size="panels.left" @resize="resizePanel" />
+      </template>
       <section class="design-workarea" :class="{ 'with-rulers': rulers && !preview }" aria-label="设计画布">
         <div v-if="!preview" class="design-strip">
           <Tool
@@ -597,19 +735,24 @@ watch(small, () => {
           /></Tool>
           <Tool label="素材库" @click="library = 'media'"><IconImage /></Tool>
           <Tool label="项目组件库" @click="library = 'components'"><IconApps /></Tool>
-          <span class="design-path truncate"
-            ><template v-if="multiMode || multiple.length">已选 {{ count }} 层</template
-            ><template v-else
-              >{{ page.name }}<template v-if="node"> / {{ activeName }}</template></template
-            ></span
-          >
-          <Tool v-if="!compact" label="平移画布" :aria-pressed="hand" @click="hand = !hand"
+          <Tool label="AI 创作" @click="openCreation"><IconRobot /></Tool>
+          <SelectionPath
+            :id="selectedId"
+            :index="layerIndex"
+            :page="page.name"
+            :active="activeName"
+            :count="count"
+            :multi="multiMode"
+            @target="reveal"
+          />
+          <Tool class="design-pan" label="平移画布" :aria-pressed="hand" @click="hand = !hand"
             ><IconDragArrow
           /></Tool>
           <Tool label="多选图层" :aria-pressed="multiMode" @click="toggleMultiple"><IconSelectAll /></Tool>
           <CanvasSettings
             v-model:direct="direct"
             v-model:rulers="rulers"
+            v-model:minimap="minimap"
             :guide-count="guides.length"
             :measuring="measuring"
             @clear="guides = []"
@@ -620,10 +763,14 @@ watch(small, () => {
             :snap="snap"
             @snap="snap = $event"
             @resize="resizeCanvas"
+            @responsive="responsiveOpen = true"
             @audit="audit = true"
           />
           <LayerActions
             ref="actions"
+            :viewport="!inline && !measuring && !panning && !drawer ? viewport : undefined"
+            :has-parent="!!position?.parent"
+            :mixed="mixed"
             :node="node"
             :count="count"
             :parent-lock="parentLock"
@@ -637,6 +784,7 @@ watch(small, () => {
           />
           <Tool
             v-if="!small"
+            class="design-focus"
             :label="focus ? '退出专注模式' : '专注模式'"
             :aria-pressed="focus"
             @click="focus = !focus"
@@ -649,6 +797,14 @@ watch(small, () => {
             ><IconSettings
           /></Tool>
         </div>
+        <CanvasMinimap
+          v-if="minimap && !preview && viewport && sheet"
+          :key="'minimap:' + scope"
+          :sheet="sheet"
+          :viewport="viewport"
+          :zoom="zoom"
+          @close="minimap = false"
+        />
         <div
           ref="viewport"
           class="design-viewport"
@@ -663,7 +819,7 @@ watch(small, () => {
             :class="{
               'sheet-mobile': device === 'mobile',
               'sheet-tablet': device === 'tablet',
-              'sheet-custom': manualWidth !== null,
+              'sheet-custom': manualWidth !== null || (device === 'tablet' && paperWidth < 768),
             }"
             :style="{ zoom: zoom / 100, width: available ? paperWidth + 'px' : undefined }"
           >
@@ -671,12 +827,14 @@ watch(small, () => {
               :page="page"
               :sources="sources"
               :variables="doc.variables"
+              :stack-at="limits?.stackAt"
               :selected-id="selectedId"
               :multiple="multiple"
               :preview="preview"
               :device="device"
               :assets="assets"
               @select="selectLayer"
+              @duplicate="duplicateLayers"
               @context="context"
               @command="execute"
               @insert="insert"
@@ -686,7 +844,7 @@ watch(small, () => {
             </CanvasSurface>
             <TransformOverlay
               v-if="!preview && editable && node && !inline && !measuring"
-              :key="node.id + device"
+              :key="scope"
               :node="node"
               :source="selectedSource"
               :device="device"
@@ -699,6 +857,35 @@ watch(small, () => {
             />
           </div>
         </div>
+        <CanvasCopyDrag
+          v-if="!preview && viewport && sheet && !measuring && !panning && !inline && !drawer && !audit && !library && !editingData"
+          :key="'copy:' + scope"
+          :origin="copyOrigin"
+          :viewport="viewport"
+          :sheet="sheet"
+          :selected="selected"
+          :mixed="mixed"
+          :zoom="zoom"
+          @duplicate="duplicateLayers"
+        />
+        <CanvasSelection
+          v-if="!preview && viewport && sheet"
+          :key="scope"
+          :sheet="sheet"
+          :viewport="viewport"
+          :selected="selected"
+          :sources="sources"
+          :device="device"
+          :zoom="zoom"
+          :mixed="mixed"
+          :multi="multiMode"
+          :snap="snap"
+          :guides="rulers ? guides : undefined"
+          :locked="locked"
+          :enabled="!measuring && !panning && !inline && !drawer && !audit && !library && !editingData"
+          @select="selectMany"
+          @command="execute"
+        />
         <CanvasRulers
           v-if="rulers && !preview && sheet && viewport"
           :key="scope"
@@ -717,9 +904,12 @@ watch(small, () => {
           @close="endMeasure"
         />
       </section>
-      <aside v-if="!preview && !small && !focus && right" class="design-right" aria-label="属性">
-        <RightPanel />
-      </aside>
+      <template v-if="!preview && !small && !focus && right">
+        <PanelDivider side="right" :size="panels.right" @resize="resizePanel" />
+        <aside id="design-right" class="design-right" aria-label="属性" :style="{ width: panels.right.width + 'px' }">
+          <RightPanel />
+        </aside>
+      </template>
     </div>
     <!-- 桌面侧栏和移动抽屉会互相替换，保留同一编辑组件及其未应用的弹窗草稿。 -->
     <div v-if="!preview && count === 1 && node && (node.kind === 'instance' || node.reusable)" hidden>
@@ -728,6 +918,24 @@ watch(small, () => {
       </Teleport>
     </div>
     <DataPanel v-if="editingData" :doc="doc" @close="editingData = false" @apply="applyData" />
+    <WritingReview
+      v-if="creation"
+      :initial="creation"
+      :device="device"
+      :doc="doc"
+      :project="project"
+      :assets="assets"
+      :page="page"
+      :selection="selected.map(item => item.id)"
+      :execute="execute"
+      @close="creation = null"
+    />
+    <DatasetEditor
+      v-if="editingDataset && editable && node?.widget"
+      :config="node.widget"
+      @close="editingDataset = false"
+      @apply="patch({ widget: $event })"
+    />
     <LayoutAudit
       v-if="audit"
       :page="page"
@@ -746,15 +954,18 @@ watch(small, () => {
       @close="library = null"
       @change="execute({ type: 'media', media: $event })"
       @apply="applyImage"
+      @locate="locate"
     />
     <ReusablePanel
       v-if="library === 'components'"
+      :page="page" :project="project"
       :doc="doc"
       :assets="assets"
       :node="node"
       :locked="!editable"
       @close="library = null"
       @apply="reuse"
+      @locate="locate"
       @link="linkInstance"
       @mark="mark"
     />

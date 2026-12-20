@@ -3,6 +3,7 @@ import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
 import ArrangePanel from './ArrangePanel.vue'
 import { arrange, type ArrangeAction, type ArrangeProps } from './arrange'
+import { createHistory } from './engine'
 import type { DesignNode } from './model'
 
 enableAutoUnmount(afterEach)
@@ -233,6 +234,159 @@ describe('多选排列', () => {
       type: 'batch',
       commands: [{ type: 'patch', id: 'c', patch: { tablet: { x: 10 } } }],
     })
+  })
+})
+
+function setupFree(zoom = 100) {
+  const scenario = setup(zoom)
+  const { nodes, boxes, props, parent } = scenario
+  props.free = true
+  parent.dataset.flow = 'free'
+  nodes.forEach((node, i) => {
+    node.style = { ...node.style, position: i === 0 ? 'flow' : 'absolute', freeX: boxes[i].x, freeY: boxes[i].y }
+    node.tablet = { zIndex: i }
+    node.mobile = { freeX: 7, freeY: 8 }
+  })
+  return scenario
+}
+
+describe('自由布局与响应式排列', () => {
+  it.each([50, 125, 200])('缩放 %i：六向对齐、等距仅写本端自由坐标，一次撤销', (zoom) => {
+    const { props, nodes } = setupFree(zoom)
+    const doc = {
+      schemaVersion: 2 as const,
+      pages: [{ id: 'home', name: '首页', nodes: [
+        { id: 'parent', kind: 'section' as const, children: nodes, text: '', style: { freeLayout: true } },
+      ] }],
+    }
+    const history = createHistory(doc)
+    const actions: [ArrangeAction, 'freeX' | 'freeY', number[]][] = [
+      ['left', 'freeX', [40, 40, 40]], ['center', 'freeX', [140, 130, 160]], ['right', 'freeX', [240, 220, 280]],
+      ['top', 'freeY', [20, 20, 20]], ['middle', 'freeY', [100, 90, 110]], ['bottom', 'freeY', [180, 160, 200]],
+      ['horizontal', 'freeX', [40, 150, 280]], ['vertical', 'freeY', [20, 100, 200]],
+    ]
+    for (const [action, axis, values] of actions) {
+      const command = arrange(props, action)
+      if (typeof command === 'string') throw new Error(command)
+      history.dispatch('home', command)
+      const children = history.doc.pages[0].nodes[0].children
+      expect(children).toEqual(nodes.map((node, i) =>
+        node.style[axis] === values[i] ? node : { ...node, tablet: { ...node.tablet, [axis]: values[i] } },
+      ))
+      history.undo()
+      expect(history.doc).toBe(doc)
+    }
+  })
+
+  it.each([false, true])('同宽按当前模式分别写百分比和固定值，保留原百分比及未变项 (free=%s)', (free) => {
+    const { props, nodes } = free ? setupFree() : setup()
+    nodes[0].style.widthMode = 'fixed'
+    nodes[0].style.widthPx = 80
+    nodes[1].style.widthMode = 'hug'
+    nodes[2].style.widthMode = 'percent'
+    expect(arrange(props, 'width')).toEqual({
+      type: 'batch', commands: [
+        { type: 'patch', id: nodes[0].id, patch: { tablet: { ...nodes[0].tablet, widthPx: 100 } } },
+        { type: 'patch', id: nodes[2].id, patch: { tablet: { ...nodes[2].tablet, width: 25 } } },
+      ],
+    })
+    nodes[0].style.widthMode = 'hug'
+    nodes[2].style.widthMode = 'fill'
+    nodes[2].style.maxWidth = 99
+    expect(arrange(props, 'width')).toMatch(/最大宽度/)
+    nodes[2].style.maxWidth = 100
+    expect(arrange(props, 'width')).toEqual({
+      type: 'batch', commands: [nodes[0], nodes[2]].map(({ id, tablet }) => ({
+        type: 'patch', id, patch: { tablet: { ...tablet, widthMode: 'fixed', widthPx: 100 } },
+      })),
+    })
+  })
+
+  it('纯像素宽度不受百分比最小值限制，跨模式无法表示则整批拒绝', () => {
+    const { props, nodes, boxes } = setupFree()
+    nodes.forEach((node, i) => {
+      boxes[i].width = i + 1
+      Object.assign(node.style, { widthMode: 'fixed', widthPx: i + 1 })
+    })
+    expect(arrange(props, 'width')).toMatchObject({
+      commands: [{ patch: { tablet: { widthPx: 3 } } }, { patch: { tablet: { widthPx: 3 } } }],
+    })
+    nodes[0].style.widthMode = 'percent'
+    expect(arrange(props, 'width')).toMatch(/1%/)
+  })
+
+  it('贴边填充、固定宽度移开时不膨胀；自由对齐遵守 32px 可见范围', () => {
+    const { props, nodes, boxes } = setupFree()
+    Object.assign(boxes[2], { x: 368, width: 32 })
+    Object.assign(nodes[2].style, { freeX: 368, widthMode: 'fill', width: 5 })
+    expect(arrange(props, 'left')).toMatchObject({
+      commands: [{ id: 'b' }, { id: 'c', patch: { tablet: { freeX: 40, widthMode: 'fixed', widthPx: 32 } } }],
+    })
+    Object.assign(nodes[2].style, { widthMode: 'fixed', widthPx: 200 })
+    expect(arrange(props, 'left')).toMatchObject({
+      commands: [{ id: 'b' }, { id: 'c', patch: { tablet: { freeX: 40, widthPx: 32 } } }],
+    })
+    Object.assign(boxes[0], { width: 12 })
+    expect(arrange(props, 'right')).toMatchObject({
+      commands: [368, 280, 348].map((freeX) => ({ patch: { tablet: { freeX } } })),
+    })
+  })
+
+  it('纵向填充项移动后保持实测高度，已对齐时不改变模式', () => {
+    const { props, nodes, boxes } = setupFree()
+    nodes[2].style.heightMode = 'fill'
+    boxes[2].height = 100
+    expect(arrange(props, 'top')).toMatchObject({
+      commands: [
+        { id: 'b', patch: { tablet: { freeY: 20 } } },
+        { id: 'c', patch: { tablet: { freeY: 20, heightMode: 'fixed', heightPx: 100 } } },
+      ],
+    })
+    const bottom = arrange(props, 'bottom')
+    expect(bottom).toMatchObject({ commands: [{ id: nodes[0].id }, { id: 'b' }] })
+    expect(nodes[2].style.heightMode).toBe('fill')
+  })
+
+  it('源和实例同选时保留各自默认纵坐标，继承的新宽度不重复写入', () => {
+    const { props, nodes, boxes, sources } = setupFree()
+    nodes[0] = { ...nodes[0], kind: 'instance', sourceId: 'b', style: {} }
+    Object.assign(nodes[1].style, { widthMode: 'hug' })
+    delete nodes[1].style.freeY
+    nodes[1].reusable = true
+    sources.set('b', nodes[1])
+    Object.assign(boxes[0], { x: 136, y: 0, width: 80 })
+    Object.assign(boxes[1], { y: 64, width: 60 })
+    expect(arrange(props, 'vertical')).toMatchObject({
+      commands: [
+        { id: nodes[0].id, patch: { tablet: { freeY: 0 } } },
+        { id: 'b', patch: { tablet: { freeY: 90 } } },
+      ],
+    })
+    expect(arrange(props, 'width')).toEqual({
+      type: 'batch', commands: [
+        { type: 'patch', id: 'b', patch: { tablet: { zIndex: 1, widthMode: 'fixed', widthPx: 80 } } },
+        { type: 'patch', id: 'c', patch: { tablet: { zIndex: 2, width: 20 } } },
+      ],
+    })
+  })
+
+  it('仅接受同级、未锁定、布局已同步的自由子项，切换时刷新面板提示', async () => {
+    const { props, layers, parent } = setupFree()
+    const panel = mount(ArrangePanel, { props })
+    expect(panel.findAll('button:disabled')).toHaveLength(0)
+    layers[1].append(layers[2])
+    expect(arrange(props, 'top')).toMatch(/同一父级/)
+    parent.append(layers[2])
+    parent.dataset.locked = 'true'
+    expect(arrange(props, 'width')).toMatch(/锁定/)
+    delete parent.dataset.locked
+    parent.dataset.flow = 'grid'
+    await panel.get('button[aria-label="左对齐"]').trigger('click')
+    expect(panel.emitted('command')).toBeUndefined()
+    expect(panel.get('[role="status"]').text()).toMatch(/画布/)
+    await panel.setProps({ free: false })
+    expect(panel.findAll('button:disabled')).toHaveLength(9)
+    expect(panel.get('[role="status"]').text()).toMatch(/自由布局/)
   })
 })
 

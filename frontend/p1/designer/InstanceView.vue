@@ -28,6 +28,7 @@ const projection = computed<InstanceProjection | null>((previous) => {
       preview
       :assets="canvas.props.assets"
       :device="canvas.props.device"
+      :stack-at="canvas.props.stackAt"
       :variables="canvas.props.variables"
       :sources="canvas.props.sources"
       @navigate="canvas.navigate"

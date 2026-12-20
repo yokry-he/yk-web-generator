@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
-import { NButton, NInput, NPagination, NSelect } from 'naive-ui'
+import { NButton, NCheckbox, NInput, NPagination, NSelect } from 'naive-ui'
 import { IconBookmark, IconLeft, IconLink, IconLocation, IconRight, IconUndo } from '@arco-design/web-vue/es/icon'
 import type { DesignDoc, DesignNode, InstanceText } from './model'
 import { canOverrideText } from './instances'
 import ComponentProperties from './ComponentProperties.vue'
+import InstanceOverrides from './InstanceOverrides.vue'
+import { overrideCount } from './instanceOverrides'
 import { childTextLayers, componentTitle, reusableCatalog } from './reusableCatalog'
 
 const props = defineProps<{ node: DesignNode; doc: DesignDoc; locked: boolean }>()
@@ -22,7 +24,7 @@ const sourceLabel = computed(() => {
   const entry = source.value
   return entry ? entry.page.name + ' / ' + componentTitle(entry.node) : '未找到源组件'
 })
-const readOnly = computed(() => props.locked || !source.value)
+const readOnly = computed(() => props.locked || !!props.node.locked || !source.value)
 const countCodePoints = (value: string) => Array.from(value).length
 const textLimit = 500
 const overrideLimit = 32
@@ -90,25 +92,40 @@ function updateText(value: string) {
 
 const instances = computed(() => catalog.value.instances.get(props.node.id) ?? [])
 const hasOverrides = computed(() => instances.value.some(({ node }) => node.textOverrides?.length))
+const search = ref('')
+const changedOnly = ref(false)
 const pageSize = 5
 const page = ref(1)
 const start = computed(() => (page.value - 1) * pageSize)
-const entries = computed(() =>
-  instances.value.slice(start.value, start.value + pageSize).map(({ node, page }, index) => {
+const matches = computed(() => {
+  const term = search.value.trim().toLowerCase()
+  const variants = new Map(props.node.variants?.map((v) => [v.id, v.name]))
+  return instances.value.flatMap(({ node, page }, index) => {
     const title = componentTitle(node)
-    const number = start.value + index + 1
-    const count = (node.textOverrides?.length ?? 0) + (node.propValues?.length ?? 0)
+    const number = index + 1
+    const count = overrideCount(node)
+    if (changedOnly.value && !count) return []
+    const variant = variants.get(node.variantId ?? '')
+    if (term && ![
+      page.name, title, variant, node.customText,
+      ...(node.textOverrides ?? []).map((v) => v.text),
+      ...(node.propValues ?? []).map((v) => typeof v.value === 'string' ? v.value : ''),
+    ].some((value) => value?.toLowerCase().includes(term))) return []
     const label =
-      '定位实例 ' + number + '：' + page.name + ' / ' + title + (count ? '，覆盖 ' + count + ' 项' : '')
-    return { id: node.id, page, title, number, count, label }
-  }),
-)
+      '定位实例 ' + number + '：' + page.name + ' / ' + title + (count ? '，覆盖 ' + count + ' 项' : '') +
+      (variant ? '，变体 ' + variant : '')
+    return [{ id: node.id, page, title, number, count, label, variant }]
+  })
+})
+const entries = computed(() => matches.value.slice(start.value, start.value + pageSize))
+watch(() => props.node.id, () => {
+  search.value = ''
+  changedOnly.value = false
+  page.value = 1
+})
+watch([search, changedOnly], () => (page.value = 1))
 watch(
-  () => props.node.id,
-  () => (page.value = 1),
-)
-watch(
-  () => instances.value.length,
+  () => matches.value.length,
   (count) => {
     page.value = Math.min(page.value, Math.max(1, Math.ceil(count / pageSize)))
   },
@@ -148,6 +165,10 @@ watch(
         </NButton>
         <NButton size="small" :disabled="readOnly" @click="emit('detach')">解除关联</NButton>
       </div>
+      <InstanceOverrides
+        v-if="source" :doc="doc" :source="source.node" :node="node" :locked="readOnly"
+        @locate="source && emit('locate', source.page.id, $event)"
+      />
       <template v-if="target">
         <div v-if="!rootText" class="instance-layers">
           <div class="instance-layer-label">
@@ -205,6 +226,16 @@ watch(
       <div v-if="hasOverrides" class="instance-status" role="status">
         删除或移出子层前，请先重置相关实例对该子层的文案覆盖。
       </div>
+      <template v-if="instances.length">
+        <NInput
+          v-model:value="search" clearable size="small" placeholder="页面、实例、变体或文案"
+          :input-props="{ 'aria-label': '搜索关联实例' }"
+        />
+        <NCheckbox v-model:checked="changedOnly" size="small">仅看有覆盖的实例</NCheckbox>
+        <span v-if="search || changedOnly" class="instance-status" role="status">
+          {{ matches.length ? '匹配 ' + matches.length + ' 个实例' : '没有匹配的实例' }}
+        </span>
+      </template>
       <NButton
         v-for="entry in entries"
         :key="entry.id"
@@ -213,25 +244,25 @@ watch(
         quaternary
         size="small"
         :aria-label="entry.label"
-        :title="entry.page.name + ' / ' + entry.title"
+        :title="entry.label"
         @click="emit('locate', entry.page.id, entry.id)"
       >
         <span class="instance-entry">
           <span class="instance-number">{{ entry.number }}.</span>
           <span class="instance-page truncate">{{ entry.page.name }}</span>
           <span class="instance-entry-title">
-            <span class="truncate">{{ entry.title }}</span>
+            <span class="truncate">{{ entry.title }}{{ entry.variant ? ' · ' + entry.variant : '' }}</span>
             <span v-if="entry.count" class="instance-mark">覆盖 {{ entry.count }}</span>
           </span>
           <IconLocation class="instance-icon" aria-hidden="true" />
         </span>
       </NButton>
       <NPagination
-        v-if="instances.length > pageSize"
+        v-if="matches.length > pageSize"
         v-model:page="page"
         class="instance-pagination"
         size="small"
-        :item-count="instances.length"
+        :item-count="matches.length"
         :page-size="pageSize"
         :page-slot="5"
         :theme-overrides="{ itemPaddingSmall: '0', itemMarginSmall: '0 0 0 4px' }"
@@ -266,7 +297,7 @@ watch(
       :source="source?.node ?? node"
       :node="node"
       :instances="instances"
-      :locked="locked"
+      :locked="locked || !!node.locked"
     />
   </section>
 </template>

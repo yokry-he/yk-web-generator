@@ -1,19 +1,26 @@
 <script setup lang="ts">
-import { NButton } from 'naive-ui'
-import { IconPlus } from '@arco-design/web-vue/es/icon'
-import type { BlockKind } from './presets'
+import { computed, ref } from 'vue'
+import { NButton, NRadioButton, NRadioGroup } from 'naive-ui'
+import {
+  IconBarChart, IconCalendar, IconImage, IconPlus, IconQuestionCircle, IconSchedule, IconTags,
+} from '@arco-design/web-vue/es/icon'
+import { blockCategories, blockOptions, type BlockKind } from './presets'
 
 defineProps<{ image: string }>()
 defineEmits<{ block: [kind: BlockKind]; blank: [] }>()
-const options = [
-  { kind: 'hero', title: '首屏封面' },
-  { kind: 'features', title: '三栏优势' },
-  { kind: 'contact', title: '联系表单' },
-] as const
+const category = ref(blockCategories[0])
+const options = computed(() => blockOptions.filter((item) => item.category === category.value))
+const icons: Partial<Record<BlockKind, typeof IconImage>> = {
+  gallery: IconImage, event: IconSchedule, report: IconBarChart,
+  pricing: IconTags, booking: IconCalendar, help: IconQuestionCircle,
+}
 </script>
 
 <template>
   <div class="block-picker">
+    <NRadioGroup v-model:value="category" size="small" aria-label="区块场景">
+      <NRadioButton v-for="item in blockCategories" :key="item" :value="item">{{ item }}</NRadioButton>
+    </NRadioGroup>
     <div class="block-choice-list">
       <NButton
         v-for="{ kind, title } in options"
@@ -26,7 +33,8 @@ const options = [
         <span class="block-choice-body">
           <span class="block-sketch" :class="'sketch-' + kind" aria-hidden="true">
             <img v-if="kind === 'hero'" :src="image" draggable="false" class="sketch-picture" alt="" />
-            <i v-for="i in 3" :key="i" class="sketch-part"></i>
+            <component v-if="icons[kind]" :is="icons[kind]" class="sketch-symbol" />
+            <template v-else><i v-for="i in 3" :key="i" class="sketch-part"></i></template>
           </span>
           <span class="block-caption">{{ title }}<IconPlus aria-hidden="true" /></span>
         </span>
@@ -39,6 +47,11 @@ const options = [
 </template>
 <style scoped>
 .block-picker {
+  /* 手机上正编辑桌面稿时，画布仍宽 600px，空白页入口应留在可见工作区内。 */
+  position: sticky;
+  left: 12px;
+  box-sizing: border-box;
+  width: min(100%, calc(100dvw - 24px));
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -83,6 +96,23 @@ const options = [
   justify-content: space-between;
   font-size: 13px;
   color: var(--body);
+}
+.sketch-symbol {
+  margin: auto;
+  color: #3059ae;
+  font-size: 36px;
+}
+.sketch-gallery, .sketch-booking {
+  background: #e7f2ed;
+}
+.sketch-gallery .sketch-symbol, .sketch-booking .sketch-symbol {
+  color: #326650;
+}
+.sketch-pricing, .sketch-event {
+  background: #fcf2e5;
+}
+.sketch-pricing .sketch-symbol, .sketch-event .sketch-symbol {
+  color: #845023;
 }
 .block-choice:is(:focus-visible, :hover) .block-caption {
   color: var(--accent);
@@ -185,16 +215,22 @@ const options = [
   }
   .block-choice.n-button {
     height: 86px;
-    width: 230px;
+    width: min(230px, 100cqi);
   }
   .block-choice-body {
     grid-template-columns: 100px 1fr;
-    width: 210px;
+    width: min(210px, 96cqi);
     align-items: center;
   }
   .block-sketch {
     zoom: 0.675;
     width: 148px;
+  }
+}
+@media (max-width: 600px) {
+  .block-picker {
+    gap: 14px;
+    padding-block: 16px;
   }
 }
 </style>

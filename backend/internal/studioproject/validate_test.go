@@ -151,6 +151,14 @@ func TestStudioVariables(t *testing.T) {
 const testField = `{"id":"f","kind":"text","label":"姓名","required":false}`
 const testForm = `{"id":"form","kind":"form","text":"","style":{},"children":[],"form":{"fields":[` + testField + `],"submit":"提交","success":"已收到"}}`
 
+func TestFormRecordBinding(t *testing.T) {
+	withRecords := strings.Replace(testForm, `"fields":`, `"records":{"name":"到店","access":"owner","workflow":"review"},"fields":`, 1)
+	checkDocument(t, withDesign(withRecords), true)
+	for _, bad := range []string{"owner", "review", "到店", "workflow", "records"} {
+		checkDocument(t, withDesign(strings.Replace(withRecords, bad, "", 1)), false)
+	}
+}
+
 func TestStudioForm(t *testing.T) {
 	checkDocument(t, withDesign(testForm), true)
 	// 字段标识只在各自的表单内去重。

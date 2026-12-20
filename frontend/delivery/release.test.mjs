@@ -2,13 +2,17 @@ import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
+import { github, permission } from './ops/github.mjs'
+import { health, monitor, proxyConfig } from './ops/monitor.mjs'
 
 const server = String.raw`package main
 
@@ -96,7 +100,7 @@ async function waitFor(file) {
 }
 
 async function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'studio-release-'))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'studio-release-')))
   const cwd = join(root, 'repo')
   let child
   async function stop() {
@@ -132,6 +136,8 @@ async function fixture(t) {
     PATH: process.env.PATH, HOME: root, GIT_CEILING_DIRECTORIES: root,
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null',
+    GIT_AUTHOR_NAME: '发布测试', GIT_COMMITTER_NAME: '发布测试',
+    GIT_AUTHOR_EMAIL: 'release@example.invalid', GIT_COMMITTER_EMAIL: 'release@example.invalid',
     STUDIO_RELEASE_DIR: join(root, 'releases'), STUDIO_ADDR: addr,
     STUDIO_STAFF_PASSWORD: randomBytes(24).toString('base64url') + 'Aa1!',
   }
@@ -140,10 +146,8 @@ async function fixture(t) {
   const write = (name, value) => writeFileSync(join(cwd, name), value)
   mkdirSync(join(cwd, 'server'), { recursive: true })
   git('init', '-q', '--template=')
-  git('config', '--local', 'user.name', '发布测试')
-  git('config', '--local', 'user.email', 'release@example.invalid')
   copyFileSync(new URL('./release.mjs', import.meta.url), join(cwd, 'release.mjs'))
-  write('.gitignore', '/server/dist/\n/.env\n')
+  write('.gitignore', '/server/dist/\n/.env\n/node_modules/\n')
   write('.env', '仅存在于工作树的忽略文件')
   write('server/go.mod', 'module studioapp\n\ngo 1.22\n')
   write('server/main.go', server)
@@ -218,7 +222,7 @@ async function fixture(t) {
     await ready(expected)
   }
   const deploy = commit => promisify(execFile)(process.execPath, ['release.mjs', 'deploy', commit], { ...options, timeout: 15_000 })
-  return { git, write, commit, env, cli, fails, build, start, boot, stop, deploy, records }
+  return { cwd, git, write, commit, env, cli, fails, build, start, boot, stop, deploy, records }
 }
 
 test('同端口发布、失败保护、回退和重启均保留业务记录', async t => {
@@ -340,4 +344,291 @@ test('拒绝无提交、脏工作树和非法参数', async t => {
   commit('v2')
   write('version', 'v3')
   fails('build')
+})
+
+test('运维：域名与反代上游均不可注入，监控不跟随跳转、不把 HTTP 200 当作健康', async t => {
+  for (const invalid of [null, 12, '127.0.0.1', '192.168.1.1:80', 'host', '*.example.org',
+    'api.localhost', 'https://example.org', 'foo.example.org.', 'a..org', 'a-.com', '-a.com',
+    'x.org\n}', 'test.org:8080', 'test.org#foo', 'a'.repeat(64) + '.org', 'test.org/foo']) {
+    assert.throws(() => proxyConfig(invalid, '127.0.0.1:8080'), /域名/)
+  }
+  for (const address of ['0.0.0.0:80', 'localhost:80', '127.0.0.1:0', '127.0.0.1:65536', '127.0.0.1:80\n}']) {
+    assert.throws(() => proxyConfig('site.example.org', address), /端口/)
+    assert.throws(() => health(address), /端口/)
+  }
+  let value = 'ok', redirects = 0
+  const server = createServer((req, res) => {
+    if (req.url !== '/healthz') redirects++
+    if (value === 'redirect') return res.writeHead(302, { location: '/other' }).end()
+    if (value === 'bad') return res.writeHead(500).end('{"ok":true}')
+    if (value === 'long') return res.end('x'.repeat(4097))
+    res.end(value === 'ok' ? '{"ok":true}' : '{"ok":"true"}')
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const address = '127.0.0.1:' + server.address().port
+  assert.equal((await health(address)).ok, true)
+  let revision = 0
+  const changing = monitor(async () => ({ running: true, address, revision: revision++ }), () => '读取失败')
+  const mixed = await changing()
+  assert.equal(mixed.last.ok, false)
+  assert.match(mixed.last.message, /采样期间/)
+  for (value of ['redirect', 'bad', 'long', 'false']) assert.equal((await health(address)).ok, false)
+  assert.equal(redirects, 0)
+  let failed = false
+  const sample = monitor(async () => {
+    if (failed) throw Error('私有状态')
+    return { running: false, address }
+  }, () => '读取失败')
+  for (let i = 0; i < 65; i++) await sample()
+  failed = true
+  const summary = await sample()
+  assert.equal(summary.samples.length, 60)
+  assert.equal(summary.state, null)
+  assert.equal(summary.last.ok, false)
+  assert.equal(summary.last.message, '读取失败')
+})
+
+test('运维：GitHub 默认关闭；拒绝未授权 origin、重写、多地址与任意参数', async t => {
+  const f = await fixture(t)
+  f.commit('v1')
+  for (const args of [['--allow-push'], ['--github=../repo'], ['--github=https://github.com/org/repo'],
+    ['--github=org/repo', '--force'], ['--github=org/repo', '--allow-push', '--all']]) {
+    assert.throws(() => permission(args))
+  }
+  const policy = permission(['--github=org/repo'])
+  assert.equal(permission([]), null)
+  const deny = async () => assert.fail('未授权时不应启动 Git')
+  await assert.rejects(github(f.cwd, null, deny).inspect(), /未授权/)
+  await assert.rejects(github(f.cwd, policy, deny).push({}), /未授权/)
+  // 独立仓库未设置 origin，真实 CLI 必须在本地阻止。绝不为测试添加远端。
+  await assert.rejects(github(f.cwd, policy).inspect(), /origin/)
+  const url = 'git@github.com:org/repo.git'
+  const invalid = ['file:///tmp', 'https://user:pass@github.com/org/repo', 'git@github.com:org/other',
+    'git@github.com.example.org:org/repo.git', url + '\n' + url, 'ext::arbitrary', url + '?x=1']
+  for (const bad of invalid) {
+    for (const field of ['raw', 'fetch', 'push']) {
+      const commands = []
+      const stub = async (cwd, args) => {
+        commands.push(args[0])
+        if (args[0] === 'rev-parse') return f.git(...args)
+        const mode = args[0] === 'config' ? 'raw' : args.includes('--push') ? 'push' : 'fetch'
+        return mode === field ? bad : url
+      }
+      await assert.rejects(github(f.cwd, policy, stub).inspect(), /地址|origin/)
+      assert.ok(commands.every(name => ['config', 'remote', 'rev-parse'].includes(name)))
+    }
+  }
+})
+
+test('运维：模拟 GitHub 同名分支，快进二次核对、单一固定 refspec、推后复核', async t => {
+  const f = await fixture(t)
+  const first = f.commit('v1')
+  const second = f.commit('v2')
+  const policy = permission(['--github=org/repo', '--allow-push'])
+  let url = 'git@github.com:org/repo.git'
+  let remote = first, branch = 'main', head = second, update = true
+  const pushes = []
+  // 网络调用只在内存中模拟，真实 Git 仅用于读取夹具和离线祖先关系校验。
+  const stub = async (cwd, args, transfer) => {
+    const [command] = args
+    if (command === 'config' || command === 'remote') return url
+    if (command === 'symbolic-ref') return 'refs/heads/' + branch
+    if (command === 'rev-parse') return args.includes('--verify') ? head : f.git(...args)
+    if (command === 'check-ref-format') return f.git(...args)
+    assert.notEqual(cwd, f.cwd)
+    if (command === 'merge-base') {
+      return execFileSync('git', args, {
+        cwd, env: { ...f.env, GIT_ALLOW_PROTOCOL: '', GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(transfer.objects) },
+        stdio: 'ignore',
+      })
+    }
+    if (command === 'ls-remote') {
+      assert.deepEqual(args, ['ls-remote', '--refs', '--heads', url, 'refs/heads/' + branch])
+      return remote ? remote + '\trefs/heads/' + branch : ''
+    }
+    assert.equal(command, 'push')
+    pushes.push(args)
+    if (update) remote = head
+    return ''
+  }
+  const client = github(f.cwd, policy, stub)
+  const checked = await client.inspect()
+  assert.ok(checked.canPush)
+  assert.equal(pushes.length, 0)
+  branch = 'other'
+  await assert.rejects(client.push(checked), /变化/)
+  branch = 'main'
+  head = first
+  await assert.rejects(client.push(checked), /变化/)
+  head = second
+  remote = null
+  assert.equal((await client.inspect()).canPush, false)
+  await assert.rejects(client.push(checked), /变化/)
+  remote = 'f'.repeat(40)
+  assert.equal((await client.inspect()).canPush, false)
+  remote = first
+  url = 'https://github.com/org/repo'
+  assert.equal((await client.inspect()).canPush, false)
+  url = 'git@github.com:org/repo.git'
+  assert.equal(pushes.length, 0)
+  update = false
+  await assert.rejects(client.push(checked), /无法确认/)
+  update = true
+  assert.equal((await client.push(checked)).remote, second)
+  assert.ok(pushes.length === 2)
+  for (const args of pushes) {
+    assert.deepEqual(args, ['push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', url, second + ':refs/heads/main'])
+  }
+  assert.equal((await client.inspect()).canPush, false)
+})
+
+async function consoleClient(t, { cwd, env }) {
+  cpSync(new URL('./ops', import.meta.url), join(cwd, 'ops'), { recursive: true })
+  mkdirSync(join(cwd, 'node_modules'))
+  for (const name of ['vue', 'naive-ui']) {
+    const directory = dirname(fileURLToPath(import.meta.resolve(name + '/package.json')))
+    symlinkSync(directory, join(cwd, 'node_modules', name))
+  }
+  const child = spawn(process.execPath, ['release.mjs', 'ops'], { cwd, env })
+  const lines = createInterface({ input: child.stdout })
+  const abort = AbortSignal.timeout(8000)
+  const started = Promise.race([
+    once(lines, 'line', { signal: abort }),
+    once(child, 'exit').then(() => { throw new Error('控制台未启动：' + child.stderr.read()) }),
+  ])
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const done = once(child, 'exit')
+      child.kill('SIGTERM')
+      await done
+    }
+    lines.close()
+  })
+  const { url } = JSON.parse((await started)[0])
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/)
+  const origin = new URL(url).origin
+  // 夹具的同步 Go 构建会暂停测试进程的事件循环，不能复用可能已经超时的连接。
+  let headers = { origin, 'content-type': 'application/json', connection: 'close' }
+  async function post(path, body = {}, status = 200, override = {}) {
+    const res = await fetch(url + 'api/' + path, {
+      signal: AbortSignal.timeout(15_000), headers: { ...headers, ...override }, method: 'POST', body: JSON.stringify(body),
+    }).catch(cause => { throw new Error(path + ' 请求失败，控制台退出码：' + child.exitCode, { cause }) })
+    const text = await res.text()
+    assert.ok(!text.includes(env.STUDIO_STAFF_PASSWORD) && !text.includes(env.STUDIO_RELEASE_DIR))
+    assert.equal(res.status, status, path + ': ' + (JSON.parse(text).error ?? '非预期响应'))
+    return JSON.parse(text)
+  }
+  async function pair() {
+    const { id: ticket, code } = await post('pair')
+    assert.deepEqual(await post('session', { ticket }), { waiting: true })
+    const approved = once(lines, 'line', { signal: AbortSignal.timeout(3000) })
+    child.stdin.write(code + '\n')
+    await approved
+    const session = await post('session', { ticket })
+    headers = { ...headers, 'x-studio-session': session.id, 'x-studio-csrf': session.csrf }
+    await post('session', { ticket }, 401)
+    return headers
+  }
+  return { url, post, pair }
+}
+
+test('运维：仅回环同源、终端配对、单会话和 CSRF，拒绝任意命令与路径', async t => {
+  const f = await fixture(t)
+  f.commit('v1')
+  const { post, url, pair } = await consoleClient(t, f)
+  const index = await fetch(url)
+  assert.match(index.headers.get('content-security-policy'), /frame-ancestors 'none'/)
+  assert.match(await index.text(), /本机运维/)
+  for (const path of ['ops/server.mjs', 'release.mjs', 'delivery.json', '.git/config', 'api/status']) {
+    assert.equal((await fetch(url + path)).status, 404)
+  }
+  await new Promise((resolve, reject) => {
+    request(url, { headers: { host: 'attacker.invalid' } }, res => {
+      res.resume()
+      if (res.statusCode !== 403) reject(new Error('应拒绝其他 Host'))
+      resolve()
+    }).on('error', reject).end()
+  })
+  await post('status', {}, 401)
+  await post('pair', {}, 403, { origin: 'null' })
+  await post('pair', {}, 403, { 'sec-fetch-site': 'cross-site' })
+  await post('pair', {}, 400, { 'content-type': 'text/plain' })
+  await post('pair', { large: 'x'.repeat(2048) }, 400)
+  const previous = await pair()
+  await post('status', {}, 403, { 'x-studio-csrf': '' })
+  await post('status', {}, 403, { origin: 'http://localhost:5182' })
+  await post('status', {}, 403, { 'x-forwarded-host': 'attacker.invalid' })
+  await pair()
+  await post('status', {}, 401, previous)
+  await post('github', {}, 403)
+  await post('github', { path: '/tmp' }, 400)
+  await post('prepare', { action: 'build', commit: 'HEAD', revision: '' }, 400)
+  await post('confirm', { ticket: '伪造' }, 409)
+  await post('exec', { command: 'pwd' }, 404)
+  const { state, policy, last } = await post('refresh')
+  assert.equal(policy, null)
+  assert.equal(state.current, null)
+  assert.equal(last.ok, null)
+  assert.ok(!existsSync(f.env.STUDIO_RELEASE_DIR))
+  assert.ok(!('dataDir' in state))
+  const config = await post('domain', { domain: 'Site.Example.org' })
+  assert.equal(config.name, 'site.example.org')
+  assert.ok(config.text.includes('reverse_proxy ' + f.env.STUDIO_ADDR))
+  await post('domain', { domain: 'localhost' }, 400)
+  await post('domain', { domain: 'site.example.org', address: '127.0.0.1:22' }, 400)
+})
+
+test('运维：实际发布、监控、在线切换与回退，拒绝失效确认和不健康版本', async t => {
+  const f = await fixture(t)
+  f.commit('initial')
+  const { post, pair } = await consoleClient(t, f)
+  await pair()
+  const first = f.build('v1')
+  const second = f.build('v2')
+  async function prepare(action, commit, status = 200) {
+    const { state } = await post('refresh')
+    assert.deepEqual(state.history, f.cli('list').history)
+    assert.equal(state.current, f.cli('status').current)
+    return post('prepare', { action, commit, revision: state.revision }, status)
+  }
+  const confirm = ({ ticket }, status = 200) => post('confirm', { ticket }, status)
+  await prepare('rollback', first, 409)
+  const initial = await prepare('deploy', first)
+  assert.equal(f.cli('status').current, null)
+  const stopped = await confirm(initial)
+  assert.equal(stopped.state.current, first)
+  assert.equal(stopped.last.ok, null)
+  await confirm(initial, 409)
+  const beforeStart = await prepare('deploy', second)
+  await f.start('v1:')
+  await confirm(beforeStart, 409)
+  await f.records('v1:订单', '订单')
+  const online = await post('refresh')
+  assert.equal(online.last.ok, true)
+  assert.equal(online.last.status, 200)
+  assert.equal(online.state.address, f.env.STUDIO_ADDR)
+  assert.ok(online.last.ms >= 0)
+  assert.ok(online.samples.length > 1)
+  const stale = await prepare('deploy', second)
+  f.cli('deploy', second)
+  f.cli('rollback', first)
+  await confirm(stale, 409)
+  await f.records('v1:订单')
+  const next = await confirm(await prepare('deploy', second))
+  assert.equal(next.state.current, second)
+  assert.equal(next.last.ok, true)
+  await f.records('v2:订单')
+  const broken = f.build('unhealthy')
+  await confirm(await prepare('deploy', broken), 409)
+  assert.equal(f.cli('status').current, second)
+  await prepare('rollback', broken, 409)
+  await f.records('v2:订单')
+  const result = await confirm(await prepare('rollback', first))
+  assert.equal(result.state.current, first)
+  assert.equal(result.state.history.at(-1).action, 'rollback')
+  assert.equal(result.last.ok, true)
+  await f.records('v1:订单')
+  await f.stop()
+  assert.equal((await post('refresh')).last.ok, null)
 })

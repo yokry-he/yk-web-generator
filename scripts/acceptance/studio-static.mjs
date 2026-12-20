@@ -75,6 +75,9 @@ async function download(browser) {
 async function unpack() {
   const tar = option => execFileSync('tar', [option, archive], { cwd: folder, encoding: 'utf8' }).trim().split('\n')
   const files = tar('-tzf')
+  for (const path of ['OPERATIONS.md', 'BUSINESS.md', 'RELEASE.md', 'ops/view.html', 'ops/server.mjs']) {
+    assert(files.includes('studio-site/' + path), '交付说明或运行文件缺失：' + path)
+  }
   assert(tar('-tvzf').every(line => line.startsWith('-')), '源码包只应包含普通文件')
   assert.equal(new Set(files).size, files.length, '源码包文件重名')
   for (const file of files) {

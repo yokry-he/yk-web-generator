@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,22 +22,25 @@ const (
 )
 
 // withStudioRoutes 必须位于 requireApplicationSession 内层，复用其 Cookie 会话和写请求 CSRF 校验。
-func withStudioRoutes(next http.Handler, store studioproject.Store) http.Handler {
+func withStudioRoutes(next http.Handler, store studioproject.VersionedStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		list := r.URL.Path == studioProjectsPath
-		id, item := strings.CutPrefix(r.URL.Path, studioProjectsPath+"/")
-		if !list && (!item || id == "" || strings.Contains(id, "/")) {
+		path, item := strings.CutPrefix(r.URL.Path, studioProjectsPath+"/")
+		id, suffix, history := strings.Cut(path, "/")
+		resource, number, detail := strings.Cut(suffix, "/")
+		if !list && (!item || id == "" || history && (resource != "revisions" || strings.Contains(number, "/"))) {
 			next.ServeHTTP(w, r)
 			return
 		}
 
 		w.Header().Set("Cache-Control", "no-store")
 		permission := "builder.read"
-		if r.Method == http.MethodPut && !list {
+		writable := item && !history
+		if r.Method == http.MethodPut && writable {
 			permission = "builder.edit"
 		} else if r.Method != http.MethodGet {
 			allow := "GET"
-			if !list {
+			if writable {
 				allow = "GET, PUT"
 			}
 			w.Header().Set("Allow", allow)
@@ -78,9 +82,25 @@ func withStudioRoutes(next http.Handler, store studioproject.Store) http.Handler
 
 		var record studioproject.Record
 		var err error
-		if r.Method == http.MethodGet {
+		switch {
+		case history && !detail:
+			revisions, err := store.ListRevisions(ctx, actor.UserID, id)
+			if err != nil {
+				writeStudioError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"revisions": revisions})
+			return
+		case history:
+			revision, parseErr := strconv.ParseInt(number, 10, 64)
+			if parseErr != nil || revision < 1 || strconv.FormatInt(revision, 10) != number {
+				writeError(w, http.StatusBadRequest, "invalid_revision", "修订号必须为正整数。")
+				return
+			}
+			record, err = store.GetRevision(ctx, actor.UserID, id, revision)
+		case r.Method == http.MethodGet:
 			record, err = store.Get(ctx, actor.UserID, id)
-		} else {
+		default:
 			revision, document, valid := readStudioSave(w, r)
 			if !valid {
 				return

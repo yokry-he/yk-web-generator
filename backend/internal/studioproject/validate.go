@@ -23,7 +23,7 @@ const (
 	maxExpandedNodes = 3000
 	maxInstanceDepth = 5
 	maxStyleTokens   = 64
-	maxTokenRefs     = 7
+	maxTokenRefs     = 18
 	maxProps         = 16
 	maxTextOverrides = 32
 	maxVariants      = 8
@@ -32,9 +32,11 @@ const (
 	maxVariables     = 40
 	maxFormFields    = 8
 	maxWidgetItems   = 12
+	maxDatasetRows   = 100
 	maxMediaItems    = 24
 	maxMediaLength   = 700_000
 	maxShadowLayers  = 4
+	maxGradientStops = 6
 )
 
 // 仅用于校验，存储仍保留前端的原始 JSON。指针区分缺失字段和合法的空字符串、false。
@@ -54,9 +56,11 @@ type projectDocument struct {
 }
 
 type designDoc struct {
+	Breakpoints   *breakpoints `json:"breakpoints"`
 	SchemaVersion float64      `json:"schemaVersion"`
 	Media         []mediaItem  `json:"media"`
 	StyleTokens   []styleToken `json:"styleTokens"`
+	StyleThemes   []styleTheme `json:"styleThemes"`
 	Variables     []struct {
 		Key   string  `json:"key"`
 		Value *string `json:"value"`
@@ -123,6 +127,7 @@ type designNode struct {
 	Steps         []flowStep         `json:"steps"`
 	Motion        *nodeMotion        `json:"motion"`
 	Text          *string            `json:"text"`
+	TextRuns      []textRun          `json:"textRuns"`
 	Asset         *string            `json:"asset"`
 	Href          *string            `json:"href"`
 	Form          *formConfig        `json:"form"`
@@ -165,6 +170,13 @@ type flowStep struct {
 }
 
 type widgetConfig struct {
+	Dataset *struct {
+		Label      string `json:"label"`
+		Value      string `json:"value"`
+		PageSize   int    `json:"pageSize"`
+		Searchable *bool  `json:"searchable"`
+		Sortable   *bool  `json:"sortable"`
+	} `json:"dataset"`
 	Kind  string `json:"kind"`
 	Items []struct {
 		Label string  `json:"label"`
@@ -174,6 +186,11 @@ type widgetConfig struct {
 }
 
 type formConfig struct {
+	Records *struct {
+		Name     string `json:"name"`
+		Access   string `json:"access"`
+		Workflow string `json:"workflow"`
+	} `json:"records"`
 	Fields []struct {
 		ID       string `json:"id"`
 		Label    string `json:"label"`
@@ -231,12 +248,13 @@ func validProjectKey(name string) bool {
 	switch name {
 	case "name", "kind", "cover", "goal", "pages", "roles", "rules", "data", "favorite", "archived", "version", "design",
 		"schemaVersion", "variables", "key", "value", "media", "src", "id", "nodes", "text", "asset", "href",
-		"style", "tablet", "mobile", "children", "locked", "reusable", "widget", "items",
-		"styleTokens", "tokenRefs", "field", "tokenId", "allowNested", "componentProps", "targetId", "propValues",
-		"variants", "variantId",
+		"style", "tablet", "mobile", "children", "locked", "reusable", "widget", "items", "dataset", "pageSize", "searchable", "sortable",
+		"styleTokens", "styleThemes", "values", "tokenRefs", "field", "tokenId", "allowNested", "componentProps", "targetId", "propValues",
+		"variants", "variantId", "breakpoints", "stackAt",
 		"motion", "trigger", "clips", "effect", "duration", "delay", "easing", "transition",
+		"textRuns", "start", "end",
 		"sourceId", "customText", "textOverrides", "steps", "action", "target", "condition", "sectionId", "state",
-		"hidden", "toggleTarget", "form", "fields", "label", "required", "submit", "success":
+		"hidden", "toggleTarget", "form", "fields", "label", "required", "submit", "success", "records", "access", "workflow":
 		return true
 	}
 	return false
@@ -266,7 +284,11 @@ func validJSONValue(d *json.Decoder, depth int, field string) bool {
 			if err != nil || !ok || keys[name] {
 				return false
 			}
-			if field != "style" && field != "tablet" && field != "mobile" && field != "shadows" && !validProjectKey(name) {
+			if field == "gradientStops" {
+				if name != "color" && name != "position" {
+					return false
+				}
+			} else if field != "style" && field != "tablet" && field != "mobile" && field != "shadows" && !validProjectKey(name) {
 				return false
 			}
 			keys[name] = true
@@ -275,6 +297,15 @@ func validJSONValue(d *json.Decoder, depth int, field string) bool {
 			// 在分配切片前拦截过大的单个数组，跨页面节点总量仍由 validateNodes 约束。
 			count++
 			switch field {
+			case "shapePoints":
+				if count > 2*maxShapeVertices {
+					return false
+				}
+			case "gradientStops":
+				if count > maxGradientStops {
+					return false
+				}
+				child = field
 			case "shadows":
 				// 仅阴影数组元素沿用样式 map 的键校验，不能把 x、color 等放进项目全局白名单。
 				if count > maxShadowLayers {
@@ -305,7 +336,11 @@ func validJSONValue(d *json.Decoder, depth int, field string) bool {
 				if count > maxVariants {
 					return false
 				}
-			case "styleTokens":
+			case "styleThemes":
+				if count > maxStyleThemes {
+					return false
+				}
+			case "styleTokens", "values":
 				if count > maxStyleTokens {
 					return false
 				}
@@ -321,8 +356,12 @@ func validJSONValue(d *json.Decoder, depth int, field string) bool {
 				if count > maxTextOverrides {
 					return false
 				}
+			case "textRuns":
+				if count > maxTextRuns {
+					return false
+				}
 			case "items":
-				if count > maxWidgetItems {
+				if count > maxDatasetRows {
 					return false
 				}
 			case "media":
@@ -366,6 +405,9 @@ func (c *designCheck) register(id string) bool {
 }
 
 func (doc *designDoc) validate(pages []string) error {
+	if b := doc.Breakpoints; b != nil && !b.valid() {
+		return errors.New("移动端、平板端断点或容器单列阈值无效。")
+	}
 	if (doc.SchemaVersion != 1 && doc.SchemaVersion != 2) || len(doc.Pages) != len(pages) {
 		return errors.New("设计文档须为版本 1 或 2，页面数量须与项目一致。")
 	}
@@ -390,6 +432,9 @@ func (doc *designDoc) validate(pages []string) error {
 		return err
 	}
 	if err := check.validateStyleTokens(doc.StyleTokens); err != nil {
+		return err
+	}
+	if err := check.validateStyleThemes(doc.StyleThemes); err != nil {
 		return err
 	}
 	for i, page := range doc.Pages {
@@ -458,15 +503,7 @@ func (c *designCheck) validateStyleTokens(tokens []styleToken) error {
 		if !variantKey.MatchString(token.ID) || c.tokens[token.ID] != "" || !validRequiredText(token.Name, 32) || names[name] {
 			return errors.New("样式令牌的标识或名称无效或重复。")
 		}
-		field := token.Kind
-		switch token.Kind {
-		case "spacing":
-			field = "padding"
-		case "color", "radius", "fontSize":
-		default:
-			return errors.New("样式令牌类型无效。")
-		}
-		if !validStyleValue(field, token.Value) {
+		if !validTokenValue(token.Kind, token.Value) {
 			return errors.New("样式令牌的值与类型不符或超出范围。")
 		}
 		c.tokens[token.ID], names[name] = token.Kind, true
@@ -483,7 +520,11 @@ func (c *designCheck) validTokenRefs(refs []tokenRef) bool {
 			kind = "color"
 		case "padding", "gap":
 			kind = "spacing"
-		case "radius", "fontSize":
+		case "marginTop", "marginRight", "marginBottom", "marginLeft":
+			kind = "margin"
+		case "radiusTopLeft", "radiusTopRight", "radiusBottomLeft", "radiusBottomRight":
+			kind = "radius"
+		case "radius", "fontSize", "fontFamily", "weight", "lineHeight":
 		default:
 			return false
 		}
@@ -511,6 +552,9 @@ func (c *designCheck) validateNodes(nodes []designNode, depth int, nestingBlocke
 		}
 		if utf8.RuneCountInString(node.Name) > 60 {
 			return errors.New("图层名称最多 60 个字符。")
+		}
+		if node.TextRuns != nil && !validTextRuns(node.Kind, *node.Text, node.TextRuns) {
+			return errors.New("局部文字样式无效，请检查图层类型、片段范围、变量边界和字体。")
 		}
 		if node.AllowNested != nil && (!node.Reusable || node.Kind != "section") {
 			return errors.New("只有可复用容器可以设置是否允许嵌套实例。")
@@ -866,8 +910,19 @@ func (c *designCheck) validateWidget(widget *widgetConfig) error {
 	if !slices.Contains([]string{"tabs", "accordion", "carousel", "chart", "table"}, widget.Kind) {
 		return errors.New("互动组件类型无效。")
 	}
-	if len(widget.Items) < 1 || len(widget.Items) > maxWidgetItems {
-		return errors.New("互动组件须包含 1 至 12 个条目。")
+	// 仅分页数据组件放宽存储行数；单页渲染量仍不超过普通组件的条目上限。
+	limit := maxWidgetItems
+	if data := widget.Dataset; data != nil {
+		if (widget.Kind != "table" && widget.Kind != "chart") ||
+			!validRequiredText(data.Label, 32) || !validRequiredText(data.Value, 32) ||
+			strings.IndexFunc(data.Label+data.Value, unicode.IsControl) >= 0 || data.Label == data.Value ||
+			data.PageSize < 1 || data.PageSize > maxWidgetItems || data.Searchable == nil || data.Sortable == nil {
+			return errors.New("数据集列名或分页配置无效。")
+		}
+		limit = maxDatasetRows
+	}
+	if len(widget.Items) < 1 || len(widget.Items) > limit {
+		return errors.New("互动组件条目数量无效。")
 	}
 	for _, item := range widget.Items {
 		if !validRequiredText(item.Label, 60) {
@@ -887,6 +942,12 @@ func (c *designCheck) validateWidget(widget *widgetConfig) error {
 }
 
 func (form *formConfig) validate() error {
+	if r := form.Records; r != nil {
+		if !validRequiredText(r.Name, 40) || strings.IndexFunc(r.Name, unicode.IsControl) >= 0 ||
+			(r.Access != "staff" && r.Access != "owner") || (r.Workflow != "receipt" && r.Workflow != "review") {
+			return errors.New("表单记录集名称、读取权限或处理流程无效。")
+		}
+	}
 	if len(form.Fields) < 1 || len(form.Fields) > maxFormFields {
 		return errors.New("表单须包含 1 至 8 个字段。")
 	}
@@ -1022,6 +1083,27 @@ func validStyle(style map[string]any) bool {
 	return true
 }
 
+// 附加色标按数组整体覆盖，允许空数组关闭继承及同位置硬边，不接受原始 CSS。
+func validGradientStops(value any) bool {
+	stops, ok := value.([]any)
+	if !ok || len(stops) > maxGradientStops {
+		return false
+	}
+	previous := 0.0
+	for _, item := range stops {
+		stop, ok := item.(map[string]any)
+		if !ok || len(stop) != 2 || !validStyleValue("color", stop["color"]) {
+			return false
+		}
+		position, ok := stop["position"].(float64)
+		if !ok || !(position >= previous && position <= 100) {
+			return false
+		}
+		previous = position
+	}
+	return true
+}
+
 func validShadowLayers(value any) bool {
 	layers, ok := value.([]any)
 	if !ok || len(layers) > maxShadowLayers {
@@ -1051,6 +1133,18 @@ func validStyleValue(key string, value any) bool {
 	n, number := value.(float64)
 	integer := number && n >= 0 && math.Trunc(n) == n
 	switch key {
+	case "imageFit":
+		return s == "cover" || s == "contain" || s == "fill"
+	case "imageFocusX", "imageFocusY":
+		return number && n >= 0 && n <= 100
+	case "imageZoom":
+		return number && n >= 100 && n <= 400
+	case "shapeMask":
+		return s == "none" || s == "circle" || s == "ellipse" || s == "rounded" || s == "diamond" || s == "polygon"
+	case "shapeRadius":
+		return number && n >= 0 && n <= 50
+	case "shapePoints":
+		return validShapePoints(value)
 	case "direction":
 		return s == "row" || s == "column"
 	case "align", "self":
@@ -1063,11 +1157,15 @@ func validStyleValue(key string, value any) bool {
 		return s == "normal" || s == "toggle" || s == "selected" || s == "disabled"
 	case "color", "background", "borderColor", "hoverBackground", "hoverColor", "selectedBackground", "selectedColor", "disabledBackground", "disabledColor":
 		return hexColor.MatchString(s)
-	case "gradientEnd", "gradientMiddle":
+	case "gradientStops":
+		return validGradientStops(value)
+	case "gradientOpacity":
+		return number && n >= 0 && n <= 100
+	case "gradientEnd", "gradientMiddle", "gradientStart":
 		return isString && (s == "" || hexColor.MatchString(s))
 	case "gradientType", "mask":
 		return s == "linear" || s == "radial" || (key == "mask" && s == "none")
-	case "blendMode":
+	case "blendMode", "backgroundBlendMode":
 		switch s {
 		case "normal", "multiply", "screen", "overlay", "darken", "lighten", "soft-light", "difference":
 			return true
@@ -1088,14 +1186,34 @@ func validStyleValue(key string, value any) bool {
 	case "shadows":
 		return validShadowLayers(value)
 	case "position":
-		return s == "flow" || s == "absolute"
+		return s == "flow" || s == "absolute" || s == "sticky"
+	case "widthMode", "heightMode":
+		return s == "fixed" || s == "hug" || s == "fill" ||
+			(key == "widthMode" && s == "percent") || (key == "heightMode" && s == "auto")
+	case "widthPx", "heightPx":
+		return number && n >= 1 && n <= 3200
+	case "rotation":
+		return number && n >= -360 && n <= 360
+	case "originX", "originY":
+		return number && n >= 0 && n <= 100
+	case "aspectRatio":
+		// 0 在断点上显式取消继承的首选比例，不等同于缺省。
+		return number && (n == 0 || n >= 0.01 && n <= 100)
+	case "resizeAnchor":
+		return s == "auto" || s == "center" || s == "left" || s == "right" || s == "top" || s == "bottom" ||
+			s == "top-left" || s == "top-right" || s == "bottom-left" || s == "bottom-right"
+	case "marginTop", "marginRight", "marginBottom", "marginLeft", "stickyTop":
+		return integer && n <= 320
+	// 列数随断点变化，暂时不可见的轨道仍保留比例。只接收数值，不能传入 CSS 表达式。
+	case "track1", "track2", "track3", "track4", "track5", "track6":
+		return integer && n >= 1 && n <= 100
 	case "fontFamily":
-		return s == "sans" || s == "serif" || s == "mono"
+		return s == "sans" || s == "serif" || s == "mono" || s == "kai" || s == "fangsong"
 	case "hover":
 		return s == "none" || s == "lift" || s == "grow" || s == "dim"
 	case "x", "opacity", "gradientStop", "gradientX", "gradientY", "maskStart", "grayscale":
 		return number && n >= 0 && n <= 100
-	case "y":
+	case "y", "freeX", "freeY":
 		return number && n >= 0 && n <= 3200
 	case "lineHeight":
 		return number && n >= 1 && n <= 3
@@ -1105,9 +1223,22 @@ func validStyleValue(key string, value any) bool {
 		return number && n >= 0 && n <= 32
 	case "columns":
 		return integer && n <= 6
-	case "borderWidth":
+	// 跨列保留原值；当前断点的父列数可能更少，由画布按实际列数收窄。
+	case "columnSpan":
+		return integer && n >= 1 && n <= 6
+	case "rowSpan":
+		return integer && n >= 1 && n <= 12
+	case "borderTopColor", "borderRightColor", "borderBottomColor", "borderLeftColor":
+		return isString && hexColor.MatchString(s)
+	case "borderTopStyle", "borderRightStyle", "borderBottomStyle", "borderLeftStyle":
+		return s == "solid" || s == "dashed" || s == "dotted" || s == "double"
+	case "hueRotate":
+		return number && n >= -180 && n <= 180
+	case "sepia", "invert":
+		return number && n >= 0 && n <= 100
+	case "borderWidth", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth":
 		return integer && n <= 12
-	case "wrap":
+	case "wrap", "freeLayout", "lockAspect":
 		_, ok := value.(bool)
 		return ok
 	case "paddingTop", "paddingRight", "paddingBottom", "paddingLeft":

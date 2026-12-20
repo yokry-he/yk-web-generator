@@ -60,7 +60,7 @@ func main() {
 				http.NotFound(w, r)
 				return
 			}
-			if r.Method == http.MethodPost && r.URL.Path == "/api/forms" && r.Header.Get("X-Studio-Form-Schema") != schema {
+			if r.Method == http.MethodPost && (r.URL.Path == "/api/forms" || r.URL.Path == "/api/forms/session") && r.Header.Get("X-Studio-Form-Schema") != schema {
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.Header().Set("Cache-Control", "no-store")
 				w.WriteHeader(http.StatusConflict)
@@ -94,8 +94,8 @@ func main() {
 		stop()
 		deadline, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-			if err := server.Shutdown(deadline); err != nil {
-				log.Fatalf("停机时仍有未完成请求：%v", err)
+		if err := server.Shutdown(deadline); err != nil {
+			log.Fatalf("停机时仍有未完成请求：%v", err)
 		}
 	}()
 	log.Printf("应用地址 http://%s", addr)

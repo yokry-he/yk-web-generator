@@ -36,6 +36,41 @@ context.on('response', (r) => {
   if (r.status() >= 400) errors.push(r.status() + ' ' + path)
 })
 const page = await context.newPage()
+const action = (name) => page.getByRole('button', { name, exact: true })
+// 只修改本轮新建的案例。恢复也必须创建新修订，刷新后重新核对画布。
+async function verifyRestore() {
+  const forms = page.locator('.design-sheet .yk-canvas-form')
+  const count = await forms.count()
+  await page.locator('.design-viewport').click({ position: { x: 7, y: 9 } })
+  await page.locator('.layer-tab-label').last().click()
+  await action('添加表单').click()
+  await forms.nth(count).waitFor()
+  await page.locator('.design-status').filter({ hasText: '已保存' }).waitFor()
+  await action('返回项目').click()
+  await action('版本历史').click()
+  await page.getByLabel('恢复差异').waitFor()
+  await check(page, 320)
+  if (process.argv.includes('--screenshots')) await page.screenshot({ path: '.run/studio-history-320.png' })
+  await check(page, 1440)
+  const restored = live
+    ? page.waitForResponse(
+        (r) => r.request().method() === 'PUT' && r.url().includes('/api/studio/projects/') && r.ok(),
+      )
+    : undefined
+  await action('恢复为新版本').click()
+  await action('确认恢复').click()
+  if (restored) {
+    const res = await restored
+    assert.equal((await res.json()).revision, res.request().postDataJSON().revision + 1)
+  }
+  await action('恢复为新版本').waitFor({ state: 'hidden' })
+  await action('进入设计器').click()
+  await page.locator('.design-sheet').waitFor()
+  await page.reload()
+  await page.locator('.design-sheet').waitFor()
+  assert.equal(await forms.count(), count)
+  console.log('版本历史：差异、窄屏、恢复为新修订与刷新通过')
+}
 const check = async (p, width) => {
   await p.setViewportSize({ width, height: width < 768 ? 770 : 800 })
   await p.evaluate(
@@ -74,6 +109,7 @@ try {
           document.documentElement.scrollWidth <= innerWidth,
       )
     }
+    if (!i) await verifyRestore()
     await page.getByRole('button', { name: '预览', exact: true }).click()
     const opened = context.waitForEvent('page')
     await page.getByRole('link', { name: '独立预览' }).click()

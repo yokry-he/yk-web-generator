@@ -1,17 +1,27 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, inject, nextTick, ref } from 'vue'
 import { NInput, NSelect, type InputInst } from 'naive-ui'
 import { IconCode } from '@arco-design/web-vue/es/icon'
-import type { Variable } from './model'
+import type { DesignNode, NodePatch, Variable } from './model'
+import { textSelectionKey, wholeRange, type TextSelection } from './richText'
+import TextRunControls from './TextRunControls.vue'
 
 const props = defineProps<{
   label: string
   value: string
   multiline: boolean
   variables?: Variable[]
+  rich?: DesignNode
 }>()
-const emit = defineEmits<{ change: [value: string] }>()
+const emit = defineEmits<{ change: [value: string]; format: [patch: NodePatch, key?: string] }>()
 const editor = ref<InputInst | null>(null)
+const formatting = ref<InstanceType<typeof TextRunControls>>()
+const selected = inject(textSelectionKey, ref<TextSelection>())
+const range = computed(() => {
+  const current = selected.value
+  if (!current || current.id !== props.rich?.id || current.text !== props.value || current.start >= current.end) return
+  return wholeRange(props.value, current.start, current.end)
+})
 const options = computed(() => props.variables?.map(({ key }) => ({ value: key, label: key })))
 let selection: { text: string; start: number; end: number } | undefined
 
@@ -22,6 +32,19 @@ function rememberSelection() {
   const el = textControl()
   if (!el || el.selectionStart === null || el.selectionEnd === null) return
   selection = { text: el.value, start: el.selectionStart, end: el.selectionEnd }
+  if (props.rich) selected.value = { ...selection, id: props.rich.id }
+}
+function selectAll() {
+  const el = textControl()
+  el?.focus()
+  el?.select()
+  rememberSelection()
+}
+function shortcut(event: KeyboardEvent) {
+  if (event.ctrlKey || event.metaKey) {
+    rememberSelection()
+    formatting.value?.shortcut(event)
+  }
 }
 async function insert(key: string) {
   if (!props.variables?.some((item) => item.key === key)) return
@@ -43,7 +66,8 @@ async function insert(key: string) {
     size="small"
     :type="multiline ? 'textarea' : 'text'"
     :autosize="multiline ? { minRows: 2, maxRows: 6 } : false"
-    :input-props="{ 'aria-label': label }"
+    :input-props="{ 'aria-label': label, onSelect: rememberSelection, onClick: rememberSelection,
+      onKeyup: rememberSelection, onKeydown: shortcut }"
     :placeholder="label"
     :value="value"
     @blur="rememberSelection"
@@ -62,6 +86,14 @@ async function insert(key: string) {
   >
     <template #arrow><IconCode aria-hidden="true" class="inspector-variable-icon" /></template>
   </NSelect>
+  <TextRunControls
+    v-if="rich"
+    ref="formatting"
+    :node="rich"
+    :range="range"
+    @select="selectAll"
+    @format="(patch, key) => emit('format', patch, key)"
+  />
 </template>
 
 <style scoped>

@@ -97,6 +97,12 @@ function edit(change: Partial<MotionClip>, key?: string) {
   copy[index.value] = { ...active.value, ...change }
   apply({ ...motion.value, clips: copy }, key && index.value + ':' + key)
 }
+function retime(i: number, field: 'delay' | 'duration', value: number, keyboard: boolean) {
+  if (!clips.value[i]) return
+  index.value = i
+  // 拖动只在抬起时提交，独立撤销；连续按键与数字框共用合并策略。
+  edit({ [field]: value }, keyboard ? field : undefined)
+}
 function toggleTransition(on: boolean) {
   const next = { ...motion.value }
   if (on) {
@@ -150,6 +156,7 @@ function updateTransition(change: Partial<MotionTransition>, key?: string) {
             :motion="motion"
             :index="index"
             @select="index = $event"
+            @retime="retime"
           />
           <div class="motion-actions">
             <span class="motion-count" role="status">片段 {{ index + 1 }} / {{ clips.length }}</span>

@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NButton } from 'naive-ui'
-import { IconPause, IconPlayArrow, IconRecordStop, IconRotateRight } from '@arco-design/web-vue/es/icon'
-import Tool from '../Tool.vue'
-import { timeline, type MotionClip, type NodeMotion } from './motion'
-import { observePreference, playTimeline } from './motionRuntime'
+import MotionPlayer from './MotionPlayer.vue'
+import { motionTime, timeline, type MotionClip, type NodeMotion } from './motion'
+import { useMotionDrag } from './useMotionDrag'
 
 const props = defineProps<{
   nodeId: string
@@ -14,155 +13,130 @@ const props = defineProps<{
   effects: Record<MotionClip['effect'], string>
   index: number
 }>()
-const emit = defineEmits<{ select: [index: number] }>()
-const sequence = computed(() => timeline(props.motion.clips))
-const sample = ref<HTMLElement>()
-const cursor = ref<HTMLElement>()
-const status = ref<'idle' | 'playing' | 'paused'>('idle')
-const reduced = ref(false)
-let animations: Animation[] = []
-let unsubscribe: (() => void) | undefined
+type Field = 'delay' | 'duration'
+const emit = defineEmits<{
+  select: [index: number]
+  retime: [index: number, field: Field, value: number, keyboard: boolean]
+}>()
+const player = ref<InstanceType<typeof MotionPlayer>>()
+const drag = useMotionDrag()
+const draft = ref<{ index: number; field: Field; value: number }>()
+const committed = computed(() => timeline(props.motion.clips))
+const sequence = computed(() => {
+  const clips = props.motion.clips
+  if (!draft.value) return committed.value
+  const { index, field, value } = draft.value
+  const copy = clips.slice()
+  copy[index] = { ...copy[index], [field]: value }
+  return timeline(copy)
+})
+const active = computed(() => sequence.value.tracks[draft.value?.index ?? props.index])
+// 缩短时保留原刻度，避免短片段的末端反向追赶指针。
+const span = computed(() => Math.max(sequence.value.total, committed.value.total))
 
-function stop() {
-  for (const animation of animations) {
-    animation.onfinish = null
-    animation.cancel()
+function begin(event: PointerEvent, i: number) {
+  const lane = event.currentTarget as HTMLElement
+  const width = lane.getBoundingClientRect().width
+  if (!width) return
+  const field = (event.target as HTMLElement).closest('.motion-grip') ? 'duration' : 'delay'
+  const original = props.motion.clips[i][field]
+  const msPerPixel = committed.value.total / width
+  const move = (x: number) => {
+    // 点击选片、触屏纵向滚动不应打断暂停帧或写入细微的时间变化。
+    if (!draft.value && Math.abs(x - event.clientX) < 2) return
+    const value = motionTime(field, original + (x - event.clientX) * msPerPixel)
+    if (!draft.value) {
+      player.value?.stop()
+      draft.value = { index: i, field, value }
+    } else draft.value.value = value
   }
-  animations = []
-  status.value = 'idle'
+  if (!drag.start(event, move, (commit) => {
+    const value = draft.value?.value
+    draft.value = undefined
+    if (!commit) return
+    emit('select', i)
+    if (value !== undefined && value !== original) emit('retime', i, field, value, false)
+  })) return
+  lane.closest('button')?.focus({ preventScroll: true })
 }
-
-function replay() {
-  stop()
-  if (reduced.value || !sample.value || !cursor.value) return
-  const demo = playTimeline(sample.value, props.motion)
-  if (!demo) return
-  animations.push(demo)
-  // 抽屉可能传送到 body；只匹配真实选区，不把外部文档 ID 拼进 CSS 选择器。
-  const layer = Array.from(document.querySelectorAll<HTMLElement>('.yk-canvas-selected')).find(
-    (el) => el.dataset.nodeId === props.nodeId && !el.isContentEditable,
-  )
-  const actual = layer && playTimeline(layer, props.motion, props.opacity)
-  if (actual) animations.push(actual)
-  // 播放头和作品使用相同总时长，不用逐帧更新面板或写入项目。
-  animations.push(cursor.value.animate(
-    [{ transform: 'translateX(0)' }, { transform: 'translateX(100%)' }],
-    { duration: sequence.value.total },
-  ))
-  status.value = 'playing'
-  demo.onfinish = stop
+function nudge(event: KeyboardEvent, i: number) {
+  if (draft.value || event.metaKey || event.ctrlKey || event.altKey) return
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  event.preventDefault()
+  event.stopPropagation()
+  const field = event.shiftKey ? 'duration' : 'delay'
+  const original = props.motion.clips[i][field]
+  const value = motionTime(field, original + (event.key === 'ArrowLeft' ? -10 : 10))
+  emit('select', i)
+  if (value !== original) emit('retime', i, field, value, true)
 }
-
-function toggle() {
-  if (!animations.length) return
-  const pause = status.value === 'playing'
-  for (const animation of animations) pause ? animation.pause() : animation.play()
-  status.value = pause ? 'paused' : 'playing'
-}
-
-onMounted(() => {
-  unsubscribe = observePreference((value) => {
-    reduced.value = value
-    if (value) stop()
-  })
-})
-watch(() => props.motion, stop)
-onBeforeUnmount(() => {
-  unsubscribe?.()
-  stop()
-})
+watch([() => props.nodeId, () => props.motion], drag.abort)
 </script>
 
 <template>
   <div class="motion-timeline">
-    <div class="motion-player">
-      <div class="motion-stage" aria-hidden="true">
-        <span ref="sample" class="motion-sample">{{ label }}</span>
+    <MotionPlayer
+      ref="player"
+      :node-id="nodeId"
+      :label="label"
+      :opacity="opacity"
+      :motion="motion"
+      :total="sequence.total"
+      :span="span"
+      :editing="!!draft"
+    >
+      <div class="motion-tracks" role="group" aria-label="动效片段">
+        <NButton
+          v-for="({ clip, start, end }, i) in sequence.tracks"
+          :key="i"
+          text
+          native-focus-behavior
+          class="motion-track"
+          :aria-pressed="(draft?.index ?? index) === i"
+          :aria-label="`第 ${i + 1} 段：${effects[clip.effect]}，${start} 至 ${end} 毫秒`"
+          aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight"
+          :title="`${start} – ${end} ms`"
+          @click="emit('select', i)"
+          @keydown="nudge($event, i)"
+        >
+          <span class="motion-track-name">{{ i + 1 }} · {{ effects[clip.effect] }}</span>
+          <span class="motion-lane" title="调整开始延迟" @pointerdown="begin($event, i)">
+            <span
+              class="motion-bar"
+              :style="{ left: (100 * start) / span + '%', width: (100 * clip.duration) / span + '%' }"
+            >
+              <span class="motion-grip" title="调整片段时长" />
+            </span>
+          </span>
+        </NButton>
+        <div class="motion-clock" aria-hidden="true">
+          <span class="motion-cursor" />
+        </div>
       </div>
-      <Tool label="重播动效" :disabled="reduced" @click="replay">
-        <IconPlayArrow v-if="status === 'idle'" />
-        <IconRotateRight v-else />
-      </Tool>
-      <Tool
-        :label="status === 'paused' ? '继续播放' : '暂停播放'"
-        :disabled="status === 'idle'"
-        @click="toggle"
-      >
-        <IconPlayArrow v-if="status === 'paused'" />
-        <IconPause v-else />
-      </Tool>
-      <Tool label="停止播放" :disabled="status === 'idle'" @click="stop"><IconRecordStop /></Tool>
-    </div>
-    <span v-if="reduced" class="motion-reduced" role="status">已启用减少动态效果</span>
-    <div class="motion-scale" aria-hidden="true">
-      <span>0</span><span>{{ sequence.total / 2 }}</span><span>{{ sequence.total }} ms</span>
-    </div>
-    <div class="motion-tracks" role="group" aria-label="动效片段">
-      <NButton
-        v-for="({ clip, start, end }, i) in sequence.tracks"
-        :key="i"
-        text
-        native-focus-behavior
-        class="motion-track"
-        :aria-pressed="index === i"
-        :aria-label="`第 ${i + 1} 段：${effects[clip.effect]}，${start} 至 ${end} 毫秒`"
-        :title="`${start} – ${end} ms`"
-        @click="emit('select', i)"
-      >
-        <span class="motion-track-name">{{ i + 1 }} · {{ effects[clip.effect] }}</span>
-        <span class="motion-lane">
-          <span
-            class="motion-bar"
-            :style="{ left: (100 * start) / sequence.total + '%', width: (100 * clip.duration) / sequence.total + '%' }"
-          />
-        </span>
-      </NButton>
-      <div class="motion-clock" aria-hidden="true">
-        <span v-show="status !== 'idle'" ref="cursor" class="motion-cursor" />
-      </div>
+    </MotionPlayer>
+    <div v-if="active" class="motion-range">
+      <span>{{ active.start }} – {{ active.end }} ms</span>
+      <span v-if="draft?.field === 'delay'">延迟 {{ active.clip.delay }} ms</span>
+      <span v-else>时长 {{ active.clip.duration }} ms</span>
     </div>
   </div>
 </template>
 
 <style scoped>
 .motion-timeline {
-  --track-label: 72px;
+  --track-label: 70px;
+  --track-end: 12px;
   display: grid;
   gap: 5px;
   grid-template-columns: minmax(0, 1fr);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
-.motion-player,
-.motion-scale {
+.motion-range {
   display: flex;
-  align-items: center;
-}
-.motion-stage {
-  flex: 1;
-  display: grid;
-  place-items: center;
-  padding: 0 12px;
-  min-width: 0;
-  height: 44px;
-  background: var(--wash);
-  color: var(--ink);
-  border-radius: 6px;
-  overflow: clip;
-}
-.motion-sample {
-  max-width: 100%;
-  min-width: 0;
-  text-overflow: ellipsis;
-  overflow: hidden;
-  white-space: nowrap;
-  font-weight: 600;
-}
-.motion-scale {
+  flex-wrap: wrap;
   justify-content: space-between;
-  margin: 3px 6px 0 var(--track-label);
-  color: var(--muted);
-}
-.motion-reduced {
+  gap: 3px 8px;
   color: var(--muted);
 }
 .motion-tracks {
@@ -194,17 +168,38 @@ onBeforeUnmount(() => {
 .motion-lane {
   flex: 1;
   position: relative;
-  height: 16px;
-  margin-right: 6px;
-  background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 25%);
-  box-shadow: inset -1px 0 var(--line);
+  height: 32px;
+  margin-right: var(--track-end);
+  background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 25%) center / 100% 22px no-repeat;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+}
+.motion-lane:active {
+  cursor: grabbing;
 }
 .motion-bar {
   position: absolute;
-  top: 2px;
-  height: 12px;
+  top: 8px;
+  height: 16px;
   border-radius: 3px;
   background: color-mix(in srgb, var(--accent) 52%, var(--surface));
+}
+.motion-grip {
+  position: absolute;
+  inset: -8px -12px -8px auto;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  cursor: ew-resize;
+}
+.motion-grip::after {
+  content: '';
+  width: 4px;
+  height: 18px;
+  background: var(--ink);
+  border: 1px solid var(--surface);
+  border-radius: 2px;
 }
 .motion-track[aria-pressed='true'] .motion-bar {
   background: var(--accent);
@@ -212,11 +207,12 @@ onBeforeUnmount(() => {
 .motion-clock {
   pointer-events: none;
   position: absolute;
-  inset: 0 6px 0 var(--track-label);
+  inset: 0 var(--track-end) 0 var(--track-label);
 }
 .motion-cursor {
-  display: block;
-  height: 100%;
-  box-shadow: inset 2px 0 var(--ink);
+  position: absolute;
+  inset: -10px auto 0 var(--motion-progress);
+  border-left: 1px solid var(--ink);
+  opacity: 0.8;
 }
 </style>

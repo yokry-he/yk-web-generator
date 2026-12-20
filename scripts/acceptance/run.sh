@@ -45,8 +45,8 @@ if [[ "$mode" == all ]]; then ports+=(15174 15175 15176); fi
 for port in "${ports[@]}"; do
   node -e 'const server=require("net").createServer();server.listen(Number(process.argv[1]),"127.0.0.1",()=>server.close())' "$port"
 done
-go run ./backend/cmd/migrate up --to 011
-go run ./backend/cmd/migrate verify --to 011
+go run ./backend/cmd/migrate up --to 012
+go run ./backend/cmd/migrate verify --to 012
 go run ./backend/cmd/seed-admin
 go run ./backend/cmd/template-sync apply --package personal-site
 export BUILDER_PERSISTENCE_ENABLED=true

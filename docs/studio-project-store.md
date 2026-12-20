@@ -1,4 +1,6 @@
-# Studio 项目存储与迁移 011
+# Studio 项目存储与迁移 011（历史版本）
+
+> 当前启动目标为 **012**。请先看 [历史表及修订接口](ia/P8.5.md)。P8.9 和 P8.13 只扩展现有设计 JSON 的应用层校验，不变更表结构。参见[兼容与回退](ia/P8.13.md)。以下迁移命令只适用于 011 版本的工具和数据库；已升级 012 时不得直接降到 010。
 
 首版只保存每个账号、每个项目的**最新完整草稿**。与旧版生成器、Builder 项目及生成应用的业务数据独立，不迁移、不回填旧记录，不保存历史版本。归档和恢复是对完整 `document` 的条件保存，不删除数据，也不释放项目 ID。
 
@@ -57,4 +59,4 @@ go run ./backend/cmd/migrate verify --to 010
 
 离线测试：`go test -mod=readonly -count=1 ./backend/internal/storage -run '^TestStudio'`，覆盖迁移文件、接管与漂移拒绝、输入边界和写失败回滚。
 
-真实 MySQL：只在**单独、可丢弃且尚无 Studio 项目表**的 MySQL 8.4 测试库运行。按 [后端说明](../backend/README.md) 设置 `BUILDER_MYSQL_TEST_DSN`（库名 `yk_test_builder_<后缀>`，启用多语句和时间解析）并明确设置 `BUILDER_MYSQL_TEST_ALLOW_DESTRUCTIVE=builder-repository`。执行 `go test -mod=readonly -count=1 ./backend/internal/storage -run '^TestMySQLStudioProjects$' -v`。该测试复用 Builder 测试初始化，会清理 Builder 测试数据，升级至 011、验证并发创建与更新、账号隔离、归档恢复和排序，再降回 010。不要指向日常开发库或要保留数据的库。
+真实 MySQL：只在**单独、可丢弃且尚无 Studio 项目表**的 MySQL 8.4 测试库运行。按 [后端说明](../backend/README.md) 设置 `BUILDER_MYSQL_TEST_DSN`（库名 `yk_test_builder_<后缀>`，启用多语句和时间解析）并明确设置 `BUILDER_MYSQL_TEST_ALLOW_DESTRUCTIVE=builder-repository`。执行 `go test -mod=readonly -count=1 ./backend/internal/storage -run '^TestMySQLStudioProjects$' -v`。该测试复用 Builder 测试初始化，会清理 Builder 测试数据，升级至 012、验证并发创建与更新、账号隔离、归档恢复和排序，演练历史表升级及回滚。不要指向日常开发库或要保留数据的库。

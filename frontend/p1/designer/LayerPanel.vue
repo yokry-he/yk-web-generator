@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, nextTick, ref, useId, watch, type Component } from 'vue'
+import { computed, h, nextTick, ref, shallowReactive, useId, watch, type Component } from 'vue'
 import { useElementSize } from '@vueuse/core'
 import {
   NButton,
@@ -34,6 +34,7 @@ import {
   IconLink,
   IconLock,
   IconMinus,
+  IconPen,
   IconNav,
   IconPlus,
   IconQuestionCircle,
@@ -51,6 +52,7 @@ import LayerSearch from './LayerSearch.vue'
 const props = defineProps<{
   pages: DesignPage[]
   page: DesignPage
+  layerIndex?: ReturnType<typeof indexLayers>
   selectedId: string | null
   multiple?: string[]
   variables?: Variable[]
@@ -62,6 +64,7 @@ const emit = defineEmits<{
   pageCommand: [command: Command]
   insert: [kind: NodeKind]
   widget: [kind: WidgetKind]
+  shape: []
   block: [kind: 'hero' | 'features' | 'contact']
 }>()
 
@@ -97,7 +100,14 @@ const blocks = [
   { kind: 'features', label: '三栏优势', icon: IconApps },
   { kind: 'contact', label: '联系表单', icon: IconEmail },
 ] as const
-const pageOptions = computed(() => props.pages.map(({ id, name }) => ({ value: id, label: name })))
+const pageOptions = computed<{ value: string; label: string }[]>((previous) => {
+  if (
+    previous?.length === props.pages.length &&
+    props.pages.every(({ id, name }, i) => id === previous[i].value && name === previous[i].label)
+  )
+    return previous
+  return props.pages.map(({ id, name }) => ({ value: id, label: name }))
+})
 const pageLabel = ({ label }: { label: string }) => [
   h(IconFile, {
     'aria-hidden': true,
@@ -106,15 +116,27 @@ const pageLabel = ({ label }: { label: string }) => [
   label,
 ]
 const groupName = useId()
+const tabTheme = { ...radioTheme, buttonHeightSmall: '32px' }
 const tab = ref<'layers' | 'add'>('layers')
 const empty = computed(() => props.page.nodes.length === 0)
 const tree = ref<TreeInst | null>(null)
 const collapsed = ref(new Set<string>())
-const selected = computed(() => {
+const selection = computed(() => {
   const ids = new Set(props.multiple)
   if (props.selectedId) ids.add(props.selectedId)
   return ids
 })
+const selectedKeys = computed(() => [...selection.value])
+// NTree 仍接收完整且有序的受控选区；行属性按键订阅，改选不再刷新全部可见行的按钮和图标。
+const selected = shallowReactive(new Set<string>())
+watch(
+  selection,
+  (ids) => {
+    for (const id of selected) if (!ids.has(id)) selected.delete(id)
+    for (const id of ids) selected.add(id)
+  },
+  { immediate: true },
+)
 
 // 只在切页或空白状态改变时设置默认页签，保留用户随后的手动选择。
 watch(
@@ -133,8 +155,7 @@ watch(
   },
 )
 
-const index = computed(() => indexLayers(props.page.nodes))
-const selectedKeys = computed(() => [...selected.value])
+const index = computed(() => props.layerIndex ?? indexLayers(props.page.nodes))
 function layerLabel(id: string) {
   const node = index.value.get(id)?.node
   if (!node) return ''
@@ -210,7 +231,7 @@ const layers = computed<{ data: TreeOption[]; branches: string[] }>((previous) =
             style: {
               width: '16px',
               height: '16px',
-              color: selected.value.has(id) ? 'var(--accent)' : 'var(--muted)',
+              color: selected.has(id) ? 'var(--accent)' : 'var(--muted)',
             },
           }),
       }
@@ -271,7 +292,11 @@ async function revealSelected() {
   if (!instance || !path.length) return
   for (const parent of path.slice(1)) collapsed.value.delete(parent)
   await nextTick()
-  if (tree.value === instance && selectedPath.value === path) instance.scrollTo({ key: path[0] })
+  if (tree.value !== instance || selectedPath.value !== path) return
+  // 虚拟列表的普通 key 定位会把每次改选的行顶到首行。有视口后使用最近边缘定位，
+  // 尚未取得布局时仍按键定位，避免按零高度把目标滚出视口。
+  const key = path[0]
+  instance.scrollTo(area.value?.clientHeight ? { key, debounce: true } : { key })
 }
 watch([tree, selectedPath, selectedIndex], revealSelected, { flush: 'post' })
 
@@ -375,7 +400,7 @@ const nodeProps: TreeProps['nodeProps'] = ({ option }) => {
     'aria-level': Number(option.depth),
     title,
     'aria-label': option.typeLabel + '：' + title,
-    'aria-selected': selected.value.has(id),
+    'aria-selected': selected.has(id),
     'aria-expanded': option.isLeaf ? undefined : !collapsed.value.has(id),
     role: 'treeitem',
   }
@@ -420,7 +445,7 @@ function drag(event: DragEvent, kind: NodeKind) {
         aria-label="工具栏视图"
         class="layer-tabs"
         size="small"
-        :theme-overrides="{ ...radioTheme, buttonHeightSmall: '32px' }"
+        :theme-overrides="tabTheme"
       >
         <NRadioButton value="layers" class="layer-tab">
           <span class="layer-tab-label"><IconLayers class="layer-tab-icon" aria-hidden="true" />图层</span>
@@ -515,6 +540,11 @@ function drag(event: DragEvent, kind: NodeKind) {
               <component :is="components[kind].icon" class="layer-kind-icon" aria-hidden="true" />
             </span>
             {{ components[kind].label }}
+          </NButton>
+          <NButton v-if="group.kinds[0] === 'section'" size="small" native-focus-behavior class="layer-component"
+            :disabled="insertionLocked" aria-label="添加矢量形状" @click="emit('shape')">
+            <span class="layer-component-icon"><IconPen class="layer-kind-icon" aria-hidden="true" /></span>
+            矢量形状
           </NButton>
         </div>
       </section>

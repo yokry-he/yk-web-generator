@@ -1,18 +1,23 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, ref, useId, watch } from 'vue'
 import { NButton, NInputNumber, NSlider, NTooltip } from 'naive-ui'
 import { IconClose, IconExpand, IconLink, IconUndo } from '@arco-design/web-vue/es/icon'
 import { clampNumber, ranges, replaceField, vSliderLabel } from './inspector'
-import { replaceSpacing, spacingParts, type Spacing, type SpacingPart } from './layout'
+import { replaceSpacing, spacingParts, type Spacing, type SpacingEdge } from './layout'
 import type { NodeStyle } from './model'
+import { layoutWorkspaceKey } from './layoutWorkspace'
+
+const workspace = inject(layoutWorkspaceKey, null)
+const LayoutVisual = defineAsyncComponent(() => import('./LayoutVisual.vue'))
 
 const props = defineProps<{
+  context?: string
   field: Spacing
   values: NodeStyle
   local?: NodeStyle
   inherited?: NodeStyle
 }>()
-const emit = defineEmits<{ change: [next: NodeStyle, continuous?: Spacing | SpacingPart] }>()
+const emit = defineEmits<{ change: [next: NodeStyle, continuous?: keyof NodeStyle] }>()
 const id = useId()
 const label = computed(() => (props.field === 'padding' ? '内边距' : '间距'))
 const parts = computed(() => spacingParts[props.field])
@@ -26,6 +31,12 @@ const linkedValue = computed(() => (mixed.value ? null : (values.value[0] ?? nul
 watch(mixed, (different) => {
   if (different) linkChoice.value = false
 })
+watch(
+  () => props.context,
+  () => {
+    linkChoice.value = undefined
+  },
+)
 const modeLabel = computed(() => (linked.value ? '独立设置' : '联动设置') + label.value)
 // 联动需要同时覆盖继承的分项时，统一值也必须满足较窄的分项范围。
 const inheritedParts = computed(() => parts.value.some(({ key }) => props.inherited?.[key] !== undefined))
@@ -39,7 +50,7 @@ const partReset = (short: string) => (props.inherited ? '恢复继承：' : '清
 
 // 旧简写可达 200 且可能有小数。输入框须能容纳原值，否则仅失焦就会写回截断值。
 // 新输入仍由 update 按分项契约取整、限幅。
-function inputBounds(key: Spacing | SpacingPart, value: number | null | undefined) {
+function inputBounds(key: Spacing | SpacingEdge, value: number | null | undefined) {
   return {
     min: 0,
     max: Math.max(ranges[key].max, value ?? 0),
@@ -47,7 +58,7 @@ function inputBounds(key: Spacing | SpacingPart, value: number | null | undefine
   }
 }
 
-function update(value: number | null, part?: SpacingPart) {
+function update(value: number | null, part?: SpacingEdge) {
   if (value !== null && !Number.isFinite(value)) return
   const next = value === null ? undefined : clampNumber(part ?? limit.value, value)
   if (part) {
@@ -59,7 +70,7 @@ function update(value: number | null, part?: SpacingPart) {
   const result = replaceSpacing(props.local, props.inherited, props.field, next)
   if (result) emit('change', result, next === undefined ? undefined : props.field)
 }
-function reset(part?: SpacingPart) {
+function reset(part?: SpacingEdge) {
   document.getElementById(part ? id + '-' + part : id)?.focus()
   if (!part) linkChoice.value = undefined
   update(null, part)
@@ -67,7 +78,15 @@ function reset(part?: SpacingPart) {
 </script>
 
 <template>
+  <LayoutVisual
+    v-if="field === 'gap' && workspace?.section()"
+    :workspace="workspace"
+    :values="props.values"
+    :local="local"
+    @change="emit('change', $event)"
+  />
   <div
+    v-if="field !== 'gap' || !props.values.freeLayout"
     :id="id"
     class="inspector-row layout-spacing"
     :class="{ 'layout-split': !linked }"
@@ -159,6 +178,7 @@ function reset(part?: SpacingPart) {
 <style scoped>
 .layout-spacing {
   display: grid;
+  grid-column: 1 / -1;
   grid-template-columns: 94px minmax(0, 1fr);
   gap: 6px;
   align-items: center;

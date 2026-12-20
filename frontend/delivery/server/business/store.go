@@ -21,6 +21,7 @@ type bookingRecord struct {
 }
 
 type formRecord struct {
+	OwnerHash  string     `json:"ownerHash,omitempty"`
 	Submission submission `json:"submission"`
 	KeyHash    string     `json:"keyHash"`
 }
@@ -85,6 +86,19 @@ func (data snapshot) valid() bool {
 	}
 	for _, record := range data.Forms {
 		f := record.Submission
+		// 旧表单没有归属和流程，不自动授予新访客读取历史数据的权限。
+		if f.Status == "" {
+			if record.OwnerHash != "" || f.Collection != "" || f.ReviewedAt != nil {
+				return false
+			}
+		} else {
+			final := f.Status == "approved" || f.Status == "rejected"
+			if !requiredText(f.Collection, 40) || (record.OwnerHash != "" && !hexDigest.MatchString(record.OwnerHash)) ||
+				(!final && f.Status != "received" && f.Status != pending) || final != (f.ReviewedAt != nil) ||
+				(final && f.ReviewedAt.Before(f.CreatedAt)) {
+				return false
+			}
+		}
 		if !hexDigest.MatchString(f.ID) || ids[f.ID] || !hexDigest.MatchString(record.KeyHash) ||
 			keys[record.KeyHash] || f.CreatedAt.IsZero() || !requiredText(f.FormID, 256) ||
 			!requiredText(f.Title, 500) || len(f.Fields) < 1 || len(f.Fields) > 8 {

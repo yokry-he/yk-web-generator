@@ -1,4 +1,6 @@
-import type { DesignNode, StyleToken, TokenField } from './model'
+import type { DesignNode, StyleTheme, StyleToken, TokenField } from './model'
+
+export const themeLimit = 8
 
 export const tokenKinds: Record<TokenField, StyleToken['kind']> = {
   color: 'color',
@@ -6,14 +8,29 @@ export const tokenKinds: Record<TokenField, StyleToken['kind']> = {
   borderColor: 'color',
   padding: 'spacing',
   gap: 'spacing',
+  marginTop: 'margin',
+  marginRight: 'margin',
+  marginBottom: 'margin',
+  marginLeft: 'margin',
   radius: 'radius',
+  radiusTopLeft: 'radius',
+  radiusTopRight: 'radius',
+  radiusBottomLeft: 'radius',
+  radiusBottomRight: 'radius',
   fontSize: 'fontSize',
+  fontFamily: 'fontFamily',
+  weight: 'weight',
+  lineHeight: 'lineHeight',
 }
 
 // 令牌只允许直接的、带类型的值，不能把 CSS、表达式或另一个令牌传给画布。
 export function validToken(kind: unknown, value: unknown) {
   if (kind === 'color') return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
+  if (kind === 'fontFamily') return value === 'sans' || value === 'serif' || value === 'mono' || value === 'kai' || value === 'fangsong'
   if (typeof value !== 'number') return false
+  if (kind === 'margin') return Number.isInteger(value) && value >= 0 && value <= 320
+  if (kind === 'weight') return [400, 500, 600, 700].includes(value)
+  if (kind === 'lineHeight') return value >= 1 && value <= 3
   if (kind === 'fontSize') return value >= 10 && value <= 128
   return (kind === 'spacing' || kind === 'radius') && value >= 0 && value <= 200
 }
@@ -23,6 +40,11 @@ export function sameRecords<T extends object>(a?: T[], b?: T[]) {
   if (a === b) return true
   if (!a || !b || a.length !== b.length) return false
   return a.every((row, i) => (Object.keys(row) as (keyof T)[]).every((key) => row[key] === b[i][key]))
+}
+
+export function sameThemes(a: StyleTheme[] = [], b: StyleTheme[] = []) {
+  return a === b || (a.length === b.length && a.every((theme, i) =>
+    theme.name === b[i].name && sameRecords(theme.values, b[i].values)))
 }
 
 // 保持已有只读 Map 接口，让编辑、预览与独立工程通过同一个快照取得项目资源。

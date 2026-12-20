@@ -1,6 +1,6 @@
 import { validateDesign } from '../designer/engine'
 import { mediaReferences } from '../designer/media'
-import type { DesignDoc, DesignNode, FormField } from '../designer/model'
+import type { DesignDoc, DesignNode, FormConfig } from '../designer/model'
 
 export function specification(design: DesignDoc) {
   validateDesign(design)
@@ -10,7 +10,7 @@ export function specification(design: DesignDoc) {
   const media = design.media?.filter((item) => refs.has(item.id))
   const builtins = [...refs.keys()].filter((id) => !id.startsWith('upload-')).sort()
   if (builtins.length + (media?.length ?? 0) !== refs.size) throw new Error('存在缺失的图片，请替换后再交付')
-  const forms: { id: string; title: string; fields: FormField[] }[] = []
+  const forms: (Pick<FormConfig, 'fields' | 'records'> & { id: string; title: string })[] = []
   let bookings = 0
   function collect(n: DesignNode) {
     if (n.kind === 'booking') bookings++
@@ -28,6 +28,7 @@ export function specification(design: DesignDoc) {
             .trim()
             .slice(0, 240) || '访客表单',
         fields: n.form.fields,
+        ...(n.form.records && { records: n.form.records }),
       })
     }
     n.children.forEach(collect)

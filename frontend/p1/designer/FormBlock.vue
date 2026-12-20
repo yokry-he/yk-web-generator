@@ -3,7 +3,8 @@ import { inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { NButton, NConfigProvider, NInput, type GlobalThemeOverrides } from 'naive-ui'
 import { IconCheckCircle, IconInfoCircle } from '@arco-design/web-vue/es/icon'
 import type { FormConfig } from './model'
-import { liveSite, request, retryKey, VisitorError } from './visitor'
+import { liveSite, prepareFormSession, request, retryKey, VisitorError } from './visitor'
+import FormRecords from './FormRecords.vue'
 
 const props = defineProps<{ config: FormConfig; preview: boolean; formId?: string }>()
 const live = inject(liveSite, null)
@@ -19,6 +20,7 @@ const form = ref<HTMLFormElement>()
 const notice = ref<HTMLElement>()
 const errors = ref<string[]>([])
 const submitted = ref(false)
+const history = ref<InstanceType<typeof FormRecords>>()
 
 const theme: GlobalThemeOverrides = {
   common: {
@@ -43,7 +45,7 @@ function reset() {
   submitted.value = false
   errors.value = []
 }
-watch(() => props.preview, reset)
+watch([() => props.preview, () => props.formId], reset)
 
 function control(index: number) {
   return form.value?.elements.namedItem(id + '-' + index) as HTMLInputElement | HTMLTextAreaElement | null
@@ -68,15 +70,19 @@ async function submit() {
     control(first)?.focus()
     return
   }
+  const fields = Object.fromEntries(
+    props.config.fields.map((field, i) => [field.id, control(i)?.value.trim() ?? '']),
+  )
   if (live) {
-    const fields = Object.fromEntries(
-      props.config.fields.map((field, i) => [field.id, control(i)?.value.trim() ?? '']),
-    )
     const body = { formId: props.formId, fields }
     const active = (controller = new AbortController())
     pending.value = true
     failure.value = ''
     try {
+      if (props.config.records?.access === 'owner') {
+        await prepareFormSession()
+        if (active.signal.aborted) return
+      }
       await request('forms', active.signal, body, key(body))
       if (active.signal.aborted) return
       key()
@@ -96,6 +102,7 @@ async function submit() {
       if (!active.signal.aborted) pending.value = false
     }
   }
+  history.value?.submitted(fields)
   submitted.value = true
   await nextTick()
   // 先完成结果区的焦点交接，后续流程可能收起表单、定位到别处或直接切页。
@@ -135,7 +142,7 @@ async function restart() {
             <NButton class="form-block-retry" type="primary" secondary @click="restart">再次填写</NButton>
           </div>
 
-          <!-- 填写值仅由输入框持有。切换模式或提交成功即销毁，不进入设计文档。 -->
+          <!-- 输入不进入设计文档；仅打开本人记录的预览在组件内暂存样例。 -->
           <form
             v-else
             :key="preview ? 'preview' : 'design'"
@@ -189,6 +196,14 @@ async function restart() {
               </NButton>
             </div>
           </form>
+          <FormRecords
+            v-if="config.records?.access === 'owner'"
+            :key="JSON.stringify([formId, preview])"
+            ref="history"
+            :form-id="formId"
+            :config="config"
+            :preview="preview"
+          />
         </div>
       </div>
     </NConfigProvider>

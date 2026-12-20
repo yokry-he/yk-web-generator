@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, toRaw, watch } from 'vue'
-import { NButton, NConfigProvider, NTable, type TableProps } from 'naive-ui'
-import { IconDown, IconImage, IconLeft, IconRight } from '@arco-design/web-vue/es/icon'
+import { NButton, NConfigProvider, NInput, NTable, type TableProps } from 'naive-ui'
+import {
+  IconDown,
+  IconImage,
+  IconLeft,
+  IconRight,
+  IconSortAscending,
+  IconSortDescending,
+  IconSearch,
+} from '@arco-design/web-vue/es/icon'
 import type { WidgetConfig } from './model'
 import { assetUrl } from './canvasStyle'
 import { useWidgetFocus } from './useWidgetFocus'
@@ -21,9 +29,40 @@ const current = computed(() => items.value[active.value])
 const maximum = computed(() => Math.max(1, ...items.value.map((item) => Number(item.value))))
 const src = computed(() => assetUrl(props.assets, current.value?.asset))
 const broken = ref(false)
+const query = ref('')
+const order = ref(0)
+const page = ref(1)
+const fields = computed(() => props.config.dataset)
+const matches = computed(() => {
+  const term = query.value.trim().toLocaleLowerCase()
+  const rows = term
+    ? items.value.filter(
+        ({ label, value }) => label.toLocaleLowerCase().includes(term) || value.toLocaleLowerCase().includes(term),
+      )
+    : items.value
+  if (!order.value) return rows
+  const compare = new Intl.Collator('zh-CN', { numeric: true }).compare
+  return rows.slice().sort((a, b) => order.value * compare(a.value, b.value))
+})
+const perPage = computed(() => fields.value?.pageSize ?? 12)
+const maxPage = computed(() => Math.max(1, Math.ceil(matches.value.length / perPage.value)))
+const currentPage = computed(() =>
+  props.preview ? Math.min(page.value, maxPage.value) : Math.floor(active.value / perPage.value) + 1,
+)
+const offset = computed(() => (currentPage.value - 1) * perPage.value)
+const visible = computed(() => matches.value.slice(offset.value, offset.value + perPage.value))
+const sortLabel = computed(() =>
+  order.value === 0 ? '按数值升序' : order.value > 0 ? '按数值降序' : '恢复原始顺序',
+)
+watch([query, order], () => {
+  page.value = 1
+})
 
 watch([() => props.preview, () => props.config], () => {
   previewIndex.value = 0
+  query.value = ''
+  order.value = 0
+  page.value = 1
 })
 watch(src, () => {
   broken.value = false
@@ -69,6 +108,29 @@ const tableTheme: TableProps['themeOverrides'] = {
 <template>
   <NConfigProvider abstract :theme="null" :theme-overrides="null">
     <div class="widget-block" :inert="!preview">
+      <div v-if="fields && (fields.searchable || fields.sortable)" class="dataset-controls">
+        <NInput
+          v-if="fields.searchable"
+          v-model:value="query"
+          clearable
+          size="small"
+          :input-props="{ 'aria-label': '筛选数据' }"
+          :placeholder="'搜索' + fields.label + '或' + fields.value"
+        >
+          <template #prefix><IconSearch aria-hidden="true" /></template>
+        </NInput>
+        <NButton
+          v-if="fields.sortable"
+          size="small"
+          class="dataset-order"
+          :aria-label="sortLabel"
+          :title="sortLabel"
+          @click="order = order === 0 ? 1 : order > 0 ? -1 : 0"
+        >
+          <template #icon><IconSortDescending v-if="order < 0" /><IconSortAscending v-else /></template>
+          {{ order === 0 ? '排序' : order > 0 ? '升序' : '降序' }}
+        </NButton>
+      </div>
       <template v-if="config.kind === 'tabs'">
         <div class="widget-tabs" role="tablist" aria-label="选项卡">
           <NButton
@@ -176,6 +238,7 @@ const tableTheme: TableProps['themeOverrides'] = {
         </div>
       </div>
 
+      <div v-else-if="fields && !matches.length" role="status" class="dataset-empty">没有匹配的数据</div>
       <NTable
         v-else-if="config.kind === 'table'"
         class="widget-table"
@@ -188,15 +251,23 @@ const tableTheme: TableProps['themeOverrides'] = {
         </colgroup>
         <thead>
           <tr>
-            <th scope="col">项目</th>
-            <th scope="col">内容</th>
+            <th scope="col" class="widget-copy">{{ fields?.label ?? '项目' }}</th>
+            <th
+              scope="col"
+              class="widget-copy"
+              :aria-sort="
+                fields?.sortable ? (order === 0 ? 'none' : order > 0 ? 'ascending' : 'descending') : undefined
+              "
+            >
+              {{ fields?.value ?? '内容' }}
+            </th>
           </tr>
         </thead>
         <tbody>
           <tr
-            v-for="(item, index) in items"
+            v-for="(item, index) in visible"
             :key="index"
-            :class="{ 'widget-current': editing && active === index }"
+            :class="{ 'widget-current': editing && active === offset + index }"
           >
             <th scope="row" class="widget-row-label widget-copy">{{ item.label }}</th>
             <td class="widget-copy">{{ item.value }}</td>
@@ -206,10 +277,10 @@ const tableTheme: TableProps['themeOverrides'] = {
 
       <ul v-else-if="config.kind === 'chart'" class="widget-chart" role="list" aria-label="条形图">
         <li
-          v-for="(item, index) in items"
+          v-for="(item, index) in visible"
           :key="index"
           class="widget-row"
-          :class="{ 'widget-current': editing && active === index }"
+          :class="{ 'widget-current': editing && active === offset + index }"
         >
           <span class="widget-label">{{ item.label }}</span>
           <span class="widget-track" aria-hidden="true">
@@ -218,11 +289,52 @@ const tableTheme: TableProps['themeOverrides'] = {
           <strong class="widget-number">{{ item.value }}</strong>
         </li>
       </ul>
+      <div v-if="fields && matches.length" class="dataset-pager">
+        <span role="status">{{ matches.length }} 条 · {{ currentPage }} / {{ maxPage }}</span>
+        <template v-if="maxPage > 1">
+          <NButton quaternary size="small" :disabled="currentPage <= 1" aria-label="上一页" @click="page--"
+            ><template #icon><IconLeft /></template
+          ></NButton>
+          <NButton quaternary size="small" :disabled="currentPage >= maxPage" aria-label="下一页" @click="page++"
+            ><template #icon><IconRight /></template
+          ></NButton>
+        </template>
+      </div>
     </div>
   </NConfigProvider>
 </template>
 
 <style scoped>
+.dataset-controls,
+.dataset-pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dataset-controls {
+  margin-bottom: 12px;
+}
+.dataset-order {
+  flex: none;
+}
+.dataset-pager {
+  margin-top: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.dataset-empty {
+  padding: 22px 8px;
+  text-align: center;
+  background: var(--widget-tint);
+}
+@container widget (max-width:220px) {
+  .dataset-controls {
+    flex-wrap: wrap;
+  }
+}
 .widget-block {
   /* 作品继承画布文字颜色，浅底与边线不依赖工作台皮肤。 */
   --widget-line: color-mix(in srgb, currentColor 17%, transparent);

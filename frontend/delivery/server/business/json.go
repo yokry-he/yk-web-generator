@@ -30,6 +30,10 @@ func decodeStrict(data []byte, dst any) error {
 }
 
 func checkValue(d *json.Decoder, t reflect.Type) error {
+	// 可选嵌套配置允许省略，不允许显式传 null 或绕开内部字段白名单。
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
 	token, err := d.Token()
 	if err != nil || token == nil {
 		return errShape

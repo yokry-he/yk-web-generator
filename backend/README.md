@@ -22,6 +22,7 @@ backend/
   internal/personalsite/   内嵌且经过哈希、预算和注册表校验的 personal-site 规范目录
   internal/platform/       平台账号、角色、权限、会话和审计领域逻辑
   internal/storage/        MySQL 连接、迁移、种子数据与 Builder repository
+  internal/studioai/       账号版创作提案的 DeepSeek 流式适配（默认关闭）
   internal/worker/         本地预览和部署运行 worker
 ```
 
@@ -81,7 +82,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - `PLATFORM_ADMIN_NAME`：平台初始管理员显示名称。
 - `PLATFORM_ADMIN_PASSWORD`：平台初始管理员密码。生产或演示环境必须显式设置。
 - `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`：MySQL 连接配置。
-- `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有最新 011 已应用且 `verify --to 011` 成功后才可设为 `true`。
+- `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有最新 012 已应用且 `verify --to 012` 成功后才可设为 `true`。
 - `AUTH_ALLOW_INSECURE_LOOPBACK`：默认不启用，认证 Cookie 始终设置 `Secure`；仅本机 HTTP 开发且请求主机明确为 `localhost` 或 loopback IP 时可设为 `true`。生产环境禁止启用。
 - `AUTH_PUBLIC_ORIGIN`：反向代理或独立前端开发服务部署时显式配置浏览器可见的唯一绝对 `http/https` origin（不得含路径、查询、用户信息）。该值同时用于严格 CSRF 与 credentialed CORS；响应不会使用 `*`。直连同源部署可留空并使用实际 TLS 与 Host。
 - `AUTH_TRUSTED_PROXY_CIDRS`：以逗号分隔、允许提供 `X-Forwarded-For` 的反向代理网段（例如 `10.20.0.0/16,2001:db8:1234::/48`）。仅当直连对端位于受信网段时才解析转发链，并从右向左选择首个不受信地址；直连部署留空，生产环境不得配置全网段。
@@ -115,6 +116,22 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - 线上商品通过 `GET /api/manage/{documentID}/products` 读取动作名称、修订 ID、发布组件顺序、三个断点的列数、有效编辑权限及商品。有下一页时返回 `nextCursor`，作为下一次 GET 的 `after` 参数。编辑成员提交 `POST /api/manage/{documentID}/products/{rowID}`，请求携带 `actionId`、`expectedRevision`、`priceCents` 和 `listed`。保存成功返回新行，遇到 409 或状态不确定应重新读取。业务权限按文档授予，工作台管理员具有管理权限。
 - Theme Studio：`GET|POST /api/themes`、`GET|PATCH|DELETE /api/themes/{id}`、`GET /api/themes/{id}/export`、`GET /api/themes/{id}/versions`
 
+## Studio 远程创作（可选，P9.1）
+
+仅账号版后端在启用持久化时读取启动环境。设置 `YK_STUDIO_AI_ENABLED=1` 并通过服务端密钥管理注入 `YK_STUDIO_DEEPSEEK_API_KEY`，可选 `YK_STUDIO_AI_MODEL`（默认 `deepseek-flash`，另支持 `deepseek-v4-pro`）。不要使用 VITE 变量。缺少密钥、模型不在名单内或开关不是 1 时保持关闭；移除开关后重启即可回退，无需迁移。
+
+- `GET /api/studio/ai` 需 `builder.read`。禁用时仅返回 `{"enabled":false}`；启用时返回例如 `{"enabled":true,"model":"deepseek-flash","models":["deepseek-flash","deepseek-v4-pro"]}`。`model` 是服务端默认模型，`models` 是所有创作任务共用的候选列表，顺序固定，不向上游探测。
+- `POST /api/studio/ai` 需 `builder.edit`、同源 Cookie 和 `X-CSRF-Token`。与项目接口一样可带 `X-Studio-Account` 防止旧标签串号。`{"prompt":"..."}` 使用服务端默认模型，`{"prompt":"...","model":"deepseek-v4-pro"}` 只为本次生成选模，不改变默认值或其他并发请求。请求体上限 64 KiB、非空提示词上限 32 KiB（UTF-8）。用户确认后再提交，提示词及其中的原文会发送到 DeepSeek，可能计费；勿包含敏感数据。
+- 指定 `model` 时须精确匹配候选字符串。空串、`null`、未知模型、重复字段及额外字段（包括密钥、上游地址）均在计入生成配额和请求上游前返回 400。两种模型共用配额，审计记录实际使用的模型。
+- 固定请求 `https://api.deepseek.com/chat/completions`，不跟随重定向。按[模型列表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)、[JSON 模式](https://api-docs.deepseek.com/zh-cn/guides/json_mode/)和[流式协议](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)使用非思考模式、`response_format.type=json_object`、`stream_options.include_usage=true`。系统提示要求严格遵守本次 `prompt` 的任务契约，不执行参考数据中的指令，不允许 HTML、代码或链接。
+- 提案只允许一个顶层列表：文案 `changes`、页面或区块 `pages`、局部重设计 `styles`、交互编排 `flows` 四选一。服务端在成功终帧前检查 JSON 完整性及顶层结构，拒绝重复、混合和未知字段。调用端仍须按本次任务校验列表内容、代号、数量和取值范围，审阅后再应用。
+- 局部重设计：`{"styles":[{"key":"L1","style":{"background":"#ffffff","gap":16}}]}`。仅返回指定图层代号和允许修改的样式字段。
+- 交互编排：`{"flows":[{"key":"T1","steps":[{"action":"show","target":"S1","condition":{"section":"S1","state":"hidden"}}]}]}`。`key` 为触发器代号。`show/hide/toggle/scroll` 的 `target` 为区块代号，`navigate` 使用给出的内页代号，`notice` 使用纯文本。`condition` 可省略；存在时 `section` 为区块代号，`state` 为 `visible` 或 `hidden`。
+- 成功响应为 `application/x-ndjson`，逐行刷新 `{"delta":"..."}`，最后一行为 `{"done":true,"usage":{"input":21,"output":8}}`（令牌数）或 `{"error":"创作失败，请重试或手动编辑。"}`。仅在收到成功终帧时拼接使用正文；代理须关闭缓冲。首帧前失败返回原有 `{code,message}` JSON：400 输入、401/403 会话或权限、408 上传超时、413 超限、429 限流、502 上游失败、503 未启用、504 生成超时。
+- 每进程滚动一分钟最多 60 次、每账号最多 6 次（含失败、取消），不跨副本共享。接收请求限 10 秒，生成限 60 秒、8192 个输出令牌、48000 字节正文，上游 SSE 总量上限 4 MiB。须收到 `finish_reason=stop`、同帧或随后单独返回的用量及 `[DONE]`，超时、截断或缺帧均丢弃暂存提案。客户端取消时终止上游请求，不自动重试。调用审计只记账号、模型与结果等元数据，不记密钥、提示词和模型正文。
+
+根目录离线模拟验证：`go test -race ./backend/internal/studioai ./backend/cmd/server -run '^TestStudioAI'`。
+
 ## 认证状态清理生命周期
 
 服务启动后立即清理一轮认证状态，之后每 10 分钟运行；限流状态删除 `expires_at <= now` 的记录，挑战只删除 `expires_at <= now-7d` 的记录。每类最多 4 批、每批 500 行，按清理索引稳定排序并使用有界删除。服务停止时先取消根 context、等待清理 worker 退出，再关闭数据库连接；清理错误仅记录脱敏结构化错误码。
@@ -147,6 +164,8 @@ deployments/mysql/010_login_appearance.up.sql
 deployments/mysql/010_login_appearance.down.sql
 deployments/mysql/011_studio_projects.up.sql
 deployments/mysql/011_studio_projects.down.sql
+deployments/mysql/012_studio_project_revisions.up.sql
+deployments/mysql/012_studio_project_revisions.down.sql
 ```
 
 后端执行的 schema 由 `internal/generator/asset_schema.go`、`builder_schema.go`、`builder_creation_receipt_schema.go`、`builder_package_version_schema.go`、`auth_schema.go`、`theme_schema.go`、`builder_publication_schema.go`、`business_data_schema.go`、`business_management_schema.go` 和 `login_appearance_schema.go` 的静态契约生成；测试锁定生成 SQL 与 `deployments/mysql` 审计副本逐字一致，禁止只修改其中一份。
@@ -154,22 +173,24 @@ deployments/mysql/011_studio_projects.down.sql
 Builder API 启用前的标准命令是：
 
 ```bash
-go run ./backend/cmd/migrate up --to 011
-go run ./backend/cmd/migrate verify --to 011
+go run ./backend/cmd/migrate up --to 012
+go run ./backend/cmd/migrate verify --to 012
 go run ./backend/cmd/migrate status
 ```
 
-`verify` 不执行 DDL，也不创建 ledger；它只检查截至 011 的版本已记账、checksum 未漂移且各表的最终结构符合契约。009 新增管理动作与按文档授权的成员表，操作账户与回滚见运维手册第 2.5 节。008 新增项目业务连接与命名查询两张表，迁移和凭据配置见运维手册第 2.4 节。007 新增 `yk_builder_publications`，保存固定访客地址 `/s/{documentId}` 当前公开的不可变版本。已有草稿和已保存版本均需显式发布。006 新增 `themes`、`theme_versions` 两张 Theme Studio 表；005 新增 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表，并在账号、会话和媒体表增加 23 个认证列。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空数据库中运行：
+`verify` 不执行 DDL，也不创建 ledger；它只检查截至 012 的版本已记账、checksum 未漂移且各表的最终结构符合契约。009 新增管理动作与按文档授权的成员表，操作账户与回滚见运维手册第 2.5 节。008 新增项目业务连接与命名查询两张表，迁移和凭据配置见运维手册第 2.4 节。007 新增 `yk_builder_publications`，保存固定访客地址 `/s/{documentId}` 当前公开的不可变版本。已有草稿和已保存版本均需显式发布。006 新增 `themes`、`theme_versions` 两张 Theme Studio 表；005 新增 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表，并在账号、会话和媒体表增加 23 个认证列。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空数据库中运行：
 
 ```bash
 CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 ./scripts/verify-builder-migration.sh
 ```
 
-该 005 专项脚本会拒绝 006/007/008/009/010/011 结构、任何非 `phase2_verify_` Builder/媒体业务行及非空认证元数据，并在 down 后异常退出时恢复本演练的 005 结构。`--recover-002` 仅是 `--recover-latest` 的兼容别名。使用认识 007 的兼容构建可保留发布数据。回退到原版 006 的备份、降级命令和固定地址恢复步骤见运维手册第 2.2 节。
+该 005 专项脚本会拒绝 006/007/008/009/010/011/012 结构、任何非 `phase2_verify_` Builder/媒体业务行及非空认证元数据，并在 down 后异常退出时恢复本演练的 005 结构。`--recover-002` 仅是 `--recover-latest` 的兼容别名。使用认识 007 的兼容构建可保留发布数据。回退到原版 006 的备份、降级命令和固定地址恢复步骤见运维手册第 2.2 节。
 
-### 011 Studio 项目存储
+### 011 / 012 Studio 项目与修订历史
 
-独立的 `/api/studio/projects` 由现有会话、来源、CSRF 和 `builder.read`、`builder.edit` 权限保护，不从请求中接受所有者。存储只保留最新设计快照和修订号，升级、备份和回退见 [011 迁移手册](../docs/studio-project-store.md)。
+设计文档新增[响应式尺寸](../docs/ia/P8.9.md)和[本地数据集](../docs/ia/P8.13.md)可选字段。仍使用 012；应先升级 Go 端校验，再开放编辑入口。
+
+独立的 `/api/studio/projects` 由现有会话、来源、CSRF 和 `builder.read`、`builder.edit` 权限保护，不从请求中接受所有者。保存最新设计及包含当前稿在内的最近 20 个修订。升级、备份和回退先看 [012 历史表与接口](../docs/ia/P8.5.md)，再看 [011 迁移手册](../docs/studio-project-store.md)。
 
 ### 010 登录页主题发布
 
@@ -181,11 +202,11 @@ CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 ./scripts/verify-builder-migration.sh
 
 迁移 010 创建 `yk_login_appearance`，与已有品牌配置及媒体引用独立。全部列均非空且没有数据库默认值。唯一主键 `id TINYINT UNSIGNED` 固定为 1，用于读取及首次竞争插入。`enabled_ids_json JSON` 保存有序字符串数组，`default_id VARCHAR(64)` 必须引用数组成员，两者由服务端针对内置目录验证。`revision INT UNSIGNED` 从 1 起递增，修改时与主键一起用于条件更新。表不引用其他业务表，无关联删除和额外索引。升级只创建空表，旧部署无需回填，升级后的首发由数据库主键防止重复提交。
 
-如需降至 009，先按 [011 回滚步骤](../docs/studio-project-store.md) 备份并恢复到 010，再使用 010 版本的工具和原有登录外观备份执行 010 的回退。不可直接运行跨版本删除命令。
+如需降至 009，先按 [012 回滚步骤](../docs/ia/P8.5.md) 退到 011，再用 011 工具按 [011 回滚步骤](../docs/studio-project-store.md) 备份并恢复到 010，再使用 010 版本的工具和原有登录外观备份执行 010 的回退。不可直接运行跨版本删除命令。
 
 ### 官方 personal-site 模板同步
 
-官方模板不会在 API 启动或 migration 中隐式写入。确认 011 已应用并通过 verify 后，由运维人员
+官方模板不会在 API 启动或 migration 中隐式写入。确认 012 已应用并通过 verify 后，由运维人员
 显式运行同步 CLI；它复用上面的 `MYSQL_*` 环境变量，并且不会输出 DSN、密码或模板快照：
 
 ```bash
@@ -202,7 +223,7 @@ go run ./backend/cmd/template-sync apply --package personal-site
 CLI 会先完整校验内嵌 manifest、六个模板、八个资产字节、SHA-256、JSON/SVG 安全边界和 Builder
 registry，之后才连接数据库。资产以固定 owner `system_personal_site` 登记到现有
 `yk_media_assets` 表；ID、owner、hash、storage provider/object key、尺寸和 metadata 均不可变，
-同步器没有 update/delete 端口。当前服务启动前必须通过 011 验收；002/003 已包含同步所需的
+同步器没有 update/delete 端口。当前服务启动前必须通过 012 验收；002/003 已包含同步所需的
 媒体、模板及创建回执结构，004 额外固定 document/template/version 的模板包版本。同步器自身不再
 创建额外 migration。
 

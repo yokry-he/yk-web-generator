@@ -113,11 +113,11 @@ writer_connections() {
 }
 
 # 仅允许在独占的 005 专项演练库回滚。MySQL 建表可能先于台账提交，
-# 所以同时检查 006 至 011 的表和所有较新台账，任何查询失败或异常结果都停止。
+# 所以同时检查 006 至 012 的表和所有较新台账，任何查询失败或异常结果都停止。
 check_005_rehearsal_boundary() {
   local post_005_tables ledger_exists post_005_ledger
-  post_005_tables="$(mysql_query "/* phase=post_005_tables */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('themes','theme_versions','yk_builder_publications','yk_business_connections','yk_business_queries','yk_business_actions','yk_business_members','yk_login_appearance','yk_studio_projects');")" || return 1
-  [[ "${post_005_tables}" == "0" ]] || { echo "检测到 006 至 011 的表或无法确认表状态，拒绝 005 回滚演练。" >&2; return 1; }
+  post_005_tables="$(mysql_query "/* phase=post_005_tables */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('themes','theme_versions','yk_builder_publications','yk_business_connections','yk_business_queries','yk_business_actions','yk_business_members','yk_login_appearance','yk_studio_projects','yk_studio_project_revisions');")" || return 1
+  [[ "${post_005_tables}" == "0" ]] || { echo "检测到 006 至 012 的表或无法确认表状态，拒绝 005 回滚演练。" >&2; return 1; }
   ledger_exists="$(mysql_query "/* phase=ledger_exists */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='yk_schema_migrations';")" || return 1
   case "${ledger_exists}" in
     0) return 0 ;;
@@ -480,7 +480,7 @@ complete_latest_recovery() {
   complete_interrupted_004_down || return 1
   echo "Completing migrations 003 and 002 down in version order before recovery..." >&2
   check_005_rehearsal_boundary || return 1
-  CONFIRM_DESTRUCTIVE_MIGRATION=011 migrate down --to 001 || return 1
+  CONFIRM_DESTRUCTIVE_MIGRATION=012 migrate down --to 001 || return 1
   ledger_rows="$(mysql_query "/* phase=recovery_ledger */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version IN ('002','003','004','005');")" || return 1
   [[ "${ledger_rows}" == "0" ]] || { echo "recovery could not confirm deletion of migration 002/003/004/005 ledger rows" >&2; return 1; }
   migrate up --to 005 || return 1
@@ -735,7 +735,7 @@ final_auth_metadata_rows="$(auth_metadata_row_count auth_metadata_rows_final)"
 check_005_rehearsal_boundary || fail "回滚前无法确认目标库仍满足 005 演练条件"
 echo "Rolling migrations 005, 004, 003, and 002 down to 001..."
 MIGRATION_DOWN=1
-CONFIRM_DESTRUCTIVE_MIGRATION=011 migrate down --to 001
+CONFIRM_DESTRUCTIVE_MIGRATION=012 migrate down --to 001
 
 after_schema_count="$(mysql_query "/* phase=after_down_schema */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (${builder_tables});")"
 [[ "${after_schema_count}" == "0" ]] || fail "Builder tables remain after rollback: ${after_schema_count}"

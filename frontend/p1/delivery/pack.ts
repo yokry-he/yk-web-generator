@@ -8,16 +8,21 @@ const template = import.meta.glob<string>(
   [
     '../../delivery/{index.html,main.ts,README.md,ignore.txt,tsconfig.json,vite.config.mjs,package.json,package-lock.json,release.mjs,release.test.mjs}',
     '../../delivery/server/{go.mod,*.go}',
+    '../../delivery/ops/*.{mjs,css,html,js}',
     '../../delivery/server/business/*.{go,html,css,js}',
-    '../../../docs/ia/{runtime,release}.md',
+    '../../../docs/ia/{runtime,release,P8.6}.md',
   ],
   { query: '?raw', import: 'default', eager: true },
 )
 export const runtime = import.meta.glob<string>(
   [
-    '../designer/{CanvasSurface,CanvasNode,InstanceView,WidgetBlock,BookingPreview,FormBlock,FlowNotice}.vue',
+    '../designer/{CanvasSurface,CanvasNode,InstanceView,WidgetBlock,BookingPreview,FormBlock,FormRecords,FlowNotice}.vue',
     '../designer/{canvas,appearance}.css',
     '../designer/appearanceStyle.ts',
+    '../designer/gradientLayers.ts',
+    '../designer/shape.ts',
+    '../designer/richText.ts',
+    '../designer/{responsive,containerLayout,borders}.ts',
     '../designer/{model,canvasStyle,booking,canvasDrop,canvasKeys,buttonStates,inspector,media,engine,bindings,variables,instances,widgets,useWidgetFocus,interaction,flowRuntime,visitor,motion,motionRuntime,appearance,designSystem}.ts',
     '../visitor/*.{ts,vue}',
     '!../visitor/*.test.ts',
@@ -31,7 +36,12 @@ export async function pack(source: Project, assets: Record<string, string>, sign
   const files = new Map<string, string | Blob>()
   for (const [key, body] of Object.entries(template)) {
     if (key.startsWith('../../../docs/ia/')) {
-      files.set(key.endsWith('/runtime.md') ? 'BUSINESS.md' : 'RELEASE.md', body)
+      const name = key.endsWith('/runtime.md')
+        ? 'BUSINESS.md'
+        : key.endsWith('/release.md')
+          ? 'RELEASE.md'
+          : 'OPERATIONS.md'
+      files.set(name, body)
       continue
     }
     const path = key.slice('../../delivery/'.length)
@@ -42,6 +52,14 @@ export async function pack(source: Project, assets: Record<string, string>, sign
     'src/main.ts',
     'package-lock.json',
     'release.mjs',
+    'OPERATIONS.md',
+    'ops/server.mjs',
+    'ops/app.mjs',
+    'ops/index.html',
+    'ops/view.html',
+    'ops/ops.css',
+    'ops/monitor.mjs',
+    'ops/github.mjs',
     'README.md',
     'server/main.go',
     'src/designer/CanvasSurface.vue',

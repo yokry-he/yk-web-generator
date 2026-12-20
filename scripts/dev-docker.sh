@@ -173,9 +173,9 @@ trap cleanup EXIT INT TERM
 start_docker_mysql
 wait_for_docker_mysql
 
-echo "应用并验证工作台迁移 011..."
-go run ./backend/cmd/migrate up --to 011
-go run ./backend/cmd/migrate verify --to 011
+echo "应用并验证工作台迁移 012..."
+go run ./backend/cmd/migrate up --to 012
+go run ./backend/cmd/migrate verify --to 012
 
 echo "引导/刷新平台管理员 (${PLATFORM_ADMIN_EMAIL})..."
 go run ./backend/cmd/seed-admin

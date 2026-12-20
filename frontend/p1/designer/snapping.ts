@@ -5,48 +5,56 @@ type Axis = 'x' | 'y'
 // 缩放后的矩形分别换算为逻辑像素，数学上共线的端点可能存在微小差值。
 const epsilon = 1e-8
 
-// 所有目标点都在纸张坐标系，只有返回的 value 是父级内偏移或尺寸。
+// 自由坐标按像素保存，窄屏需保留 32px 的可选区域；绝对定位横坐标为百分比。
+export function positionLimit(frame: TransformFrame, axis: Axis) {
+  if (axis === 'y') return 3200
+  return frame.free ? Math.max(0, Math.min(3200, frame.parent.width - 32)) : frame.widthBase
+}
+
+export interface SnapRange {
+  origin: number
+  // 活动边的纸张坐标 = 固定锚点 + factor * 尺寸；居中时系数为 +/- 0.5。
+  factor: number
+  min: number
+  max: number
+}
+
+// 移动时比较整框，缩放时只比较活动边；所有目标统一在纸张坐标系竞争。
 export function snapAxis(
   frame: TransformFrame,
   axis: Axis,
-  moving: boolean,
-  delta: number,
+  raw: number,
   crossDelta: number,
   tolerance: number,
+  resize?: SnapRange,
 ) {
-  const { box, parent, widthBase, siblings } = frame
+  const { box, parent, siblings } = frame
+  const moving = !resize
   const horizontal = axis === 'x'
   const pos = horizontal ? 'left' : 'top'
   const size = horizontal ? 'width' : 'height'
   const cross = horizontal ? 'top' : 'left'
   const extent = horizontal ? 'height' : 'width'
-  const min = horizontal && !moving ? widthBase / 100 : 0
-  const max = horizontal
-    ? moving
-      ? widthBase
-      : Math.max(min, Math.min(widthBase, frame.maxWidth ?? widthBase))
-    : moving
-      ? 3200
-      : 1600
-  const origin = moving ? parent[pos] : box[pos]
-  const initial = moving ? box[pos] - origin : box[size]
-  const raw = initial + delta
+  const { min, max, origin, factor } = resize ?? {
+    min: 0, max: positionLimit(frame, axis),
+    origin: parent[pos], factor: 1,
+  }
   let value = Math.max(min, Math.min(max, raw))
   let guide: number | undefined
   let peer: Box | undefined
   let distance = tolerance
   let crossDistance = Infinity
-  const crossCenter = box[cross] + box[extent] / 2 + (moving ? crossDelta : crossDelta / 2)
+  const crossCenter = box[cross] + box[extent] / 2 + crossDelta
 
-  function consider(line: number, inset: number, sibling?: Box) {
-    const target = line - origin - inset
-    const gap = Math.abs(raw - target)
+  function consider(line: number, inset: number, sibling?: Box, custom = false) {
+    const target = (line - origin - inset) / factor
+    const gap = Math.abs((raw - target) * factor)
     if (!Number.isFinite(target) || gap > distance + epsilon || target < min - epsilon || target > max + epsilon)
       return
-    if (horizontal && moving && inset > 0 && sibling && target + box.width > parent.width + epsilon) return
+    if (horizontal && moving && inset > 0 && (sibling || custom) && target + box.width > parent.width + epsilon) return
     const across = sibling ? Math.abs(crossCenter - sibling[cross] - sibling[extent] / 2) : 0
     // 等距先保留父级；同级共线时优先连接离拖动框更近的一项，最后按 DOM 顺序。
-    if (guide !== undefined && Math.abs(gap - distance) <= epsilon && across >= crossDistance) return
+    if (!custom && guide !== undefined && Math.abs(gap - distance) <= epsilon && across >= crossDistance) return
     value = Math.max(min, Math.min(max, target))
     guide = line
     peer = sibling
@@ -70,8 +78,16 @@ export function snapAxis(
         consider(end, 0, item)
       }
     }
+    for (const line of frame.guides ?? []) {
+      if (line.axis !== axis) continue
+      consider(line.at, 0, undefined, true)
+      if (moving) {
+        consider(line.at, length / 2, undefined, true)
+        consider(line.at, length, undefined, true)
+      }
+    }
   }
-  return { initial, value, guide, peer }
+  return { value, guide, peer }
 }
 
 // 两轴都结算后再取跨度，避免对角拖动时距离和线端落在旧位置。

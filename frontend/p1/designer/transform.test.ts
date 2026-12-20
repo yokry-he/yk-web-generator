@@ -10,6 +10,26 @@ const frame = {
 }
 
 describe('画布变换坐标', () => {
+  it('不等宽网格以实际起列及跨度计算百分比，扣除定位用的外边距', () => {
+    const sheet = document.createElement('div')
+    const parent = document.createElement('div')
+    const layer = document.createElement('div')
+    document.body.append(sheet)
+    sheet.append(parent)
+    parent.append(layer)
+    parent.dataset.columns = '3'
+    layer.dataset.columnSpan = '2'
+    parent.style.cssText = 'display: grid; grid-template-columns: 80px 140px 160px; column-gap: 10px'
+    layer.style.marginLeft = '16px'
+    sheet.getBoundingClientRect = () => new DOMRect(0, 0, 500, 400)
+    parent.getBoundingClientRect = sheet.getBoundingClientRect
+    layer.getBoundingClientRect = () => new DOMRect(132.5, 0, 125, 75)
+    const grid = measureTransform(sheet, layer, 125, false)!
+    sheet.remove()
+    expect(grid.widthBase).toBe(310)
+    expect(transform(grid, 'width', 55, 0, 0).changes).toEqual({ width: 50 })
+  })
+
   it.each([50, 75, 100, 125, 150])('缩放 %i：绝对定位使用内边距盒，流式网格使用单列内容宽', (zoom) => {
     const scale = zoom / 100
     const sheet = document.createElement('div')

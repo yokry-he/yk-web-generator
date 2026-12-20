@@ -1,0 +1,141 @@
+// 仅使用已启动的本机演示。隔离存储、不走业务 API，不解压或执行交付包。
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { chromium } from '../../../templates/admin-system-vue-nest/source/node_modules/playwright/index.mjs'
+
+const browser = await chromium.launch()
+const desktop = { width: 1440, height: 920 }
+try {
+  const context = await browser.newContext({ viewport: desktop, reducedMotion: 'reduce' })
+  context.setDefaultTimeout(8000)
+  await context.route('**/*', (route) => {
+    const url = new URL(route.request().url())
+    return url.origin === 'http://localhost:5182' && !url.pathname.startsWith('/api/') ? route.continue() : route.abort()
+  })
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  const click = (name) => button(name).click()
+  const field = (name) => page.getByLabel(name, { exact: true })
+  const selected = page.locator('.design-sheet .yk-canvas-selected')
+  const clip = () => selected.evaluate((el) => getComputedStyle(el).clipPath)
+  const offsets = () => selected.evaluate((el) => Array.from(el.children, (n) => [n.offsetLeft, n.offsetTop]))
+  async function add(name) {
+    await page.locator('.layer-tabs').getByText('添加', { exact: true }).click()
+    await click('添加' + name)
+  }
+  async function input(name, n) {
+    await field(name).fill(String(n))
+    await field(name).press('Enter')
+  }
+  async function drag(handle, dx, dy, cancel = false) {
+    await handle.scrollIntoViewIfNeeded()
+    const box = await handle.boundingBox()
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    assert.ok(await handle.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [x, y]))
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + dx, y + dy, { steps: 5 })
+    if (cancel) await page.keyboard.press('Escape')
+    await page.mouse.up()
+  }
+  async function narrow(selector) {
+    await page.setViewportSize({ width: 320, height: 740 })
+    await click('属性面板')
+    if (selector === '.shape-controls' && await button('图片裁剪与蒙版').getAttribute('aria-expanded') === 'false')
+      await click('图片裁剪与蒙版')
+    const panel = page.locator(selector).first()
+    await panel.scrollIntoViewIfNeeded()
+    assert.ok(await panel.evaluate((el) =>
+      el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth))
+    await page.keyboard.press('Escape')
+    await panel.waitFor({ state: 'hidden' })
+    await page.setViewportSize(desktop)
+  }
+
+  await page.goto('http://localhost:5182/p1/')
+  await button('新建项目').first().click()
+  await page.getByText('空白项目', { exact: true }).first().click()
+  await field('项目名称').fill('布局与形状验收')
+  await page.locator('button[type="submit"]').click()
+  await button('新建项目').last().click()
+  await click('进入设计器')
+  await click('首屏封面')
+  await click('网格布局')
+  await click('设为3列')
+  assert.equal(await selected.getAttribute('data-columns'), '3')
+  await click('纵向弹性布局')
+  await click('右上对齐')
+  await click('画布间距手柄')
+  for (const [name, dx, dy] of [['左外边距', -12, 0], ['左内边距', 12, 0], ['垂直间距', 0, 12]]) {
+    const handle = field('调整' + name)
+    const value = async () => Number(await handle.getAttribute('aria-valuenow'))
+    const before = await value()
+    await drag(handle, dx, dy, true)
+    assert.equal(await value(), before)
+    await drag(handle, dx, dy)
+    assert.equal(await value(), before + 12)
+    await click('撤销')
+    assert.equal(await value(), before)
+  }
+  const before = await offsets()
+  await click('保留位置转自由布局')
+  assert.equal(await selected.getAttribute('data-flow'), 'free')
+  assert.deepEqual(await offsets(), before)
+  await click('撤销')
+  await click('画布间距手柄')
+  await narrow('.layout-visual')
+
+  await add('矢量形状')
+  await click('矢量形状')
+  const first = button('多边形顶点 1')
+  await first.press('Shift+ArrowRight')
+  assert.match(await clip(), /^polygon\(60%/)
+  await click('撤销')
+  assert.match(await clip(), /^polygon\(50%/)
+  await click('插入顶点')
+  await button('多边形顶点 6').waitFor()
+  await click('删除顶点')
+  assert.equal(await button('多边形顶点 6').count(), 0)
+  const original = await clip()
+  await drag(first, 15, 10, true)
+  assert.equal(await clip(), original)
+  await drag(first, 15, 10)
+  assert.notEqual(await clip(), original)
+  await click('撤销')
+  assert.equal(await clip(), original)
+  await page.locator('.design-sheet .yk-canvas-section').first().click({ position: { x: 20, y: 16 } })
+  await add('图片')
+  await click('图片裁剪与蒙版')
+  await input('图片缩放', 185)
+  await input('图片焦点 X', 18)
+  await drag(button('图片焦点'), 30, 15)
+  assert.notEqual(await field('图片焦点 X').inputValue(), '18')
+  await field('形状蒙版').click()
+  await page.getByText('圆形', { exact: true }).click()
+  assert.match(await clip(), /^circle/)
+  await narrow('.shape-controls')
+  await click('预览')
+  const photo = page.locator('.yk-canvas-photo').first()
+  assert.equal(await photo.evaluate((el) => el.style.transform), 'scale(1.85)')
+  await click('退出预览')
+  await click('返回项目')
+  await click('交付工程')
+  const pending = page.waitForEvent('download')
+  await click('下载源码包')
+  const path = await (await pending).path()
+  const read = (file) => execFileSync('tar', ['-xOf', path, 'studio-site/src/' + file], { encoding: 'utf8' })
+  assert.match(read('designer/shape.ts'), /function shapeClip/)
+  const children = JSON.parse(read('site.json')).design.pages[0].nodes[0].children
+  const image = children.find((node) => node.kind === 'image')
+  const shape = children.find((node) => node.style.shapeMask === 'polygon')
+  assert.equal(shape.style.shapePoints.length, 10)
+  assert.equal(image.style.shapeMask, 'circle')
+  assert.equal(image.style.imageZoom, 185)
+  assert.deepEqual(errors, [])
+  console.log('布局与形状通过：间距拖动、保位转换、顶点、焦点、取消与撤销、窄屏、预览和交付。')
+} finally {
+  await browser.close()
+}

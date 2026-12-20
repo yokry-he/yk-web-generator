@@ -37,14 +37,18 @@ it('交付只使用已保存文档，识别服务类型、未使用资源与空�
   source.design.pages[0]!.nodes.push(root)
   expect(planDelivery(source)).toMatchObject({ dynamic: false, empty: ['次页'] })
   root.children.push(makeNode('form'), makeNode('booking'), makeNode('image'))
+  const records = { name: '客户咨询', access: 'owner', workflow: 'review' } as const
+  root.children[0]!.form!.records = records
   const previous = JSON.stringify(source)
   expect(planDelivery(source)).toMatchObject({
     dynamic: true,
     bookings: 1,
     site: { builtins: ['forest'] },
-    forms: [{ id: root.children[0]!.id }],
+    forms: [{ id: root.children[0]!.id, records }],
   })
   expect(JSON.stringify(source)).toBe(previous)
+  Object.assign(root.children[0]!.form!.records!, { access: 'public' })
+  expect(() => planDelivery(source)).toThrow(/权限/)
   source.archived = true
   expect(() => planDelivery(source)).toThrow()
 })

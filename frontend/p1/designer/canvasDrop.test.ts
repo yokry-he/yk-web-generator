@@ -64,6 +64,29 @@ describe('网格拖放', () => {
     })
   })
 
+  it('跨列后按实际图层分界插入，行首不借用上一行的末端', () => {
+    const { grid, third, drop } = fixture()
+    const wide = box(80, 90, 360, 80, 'wide')
+    wide.style.gridColumn = 'span 2'
+    grid.replaceChildren(wide, third, box(280, 200, 160, 70, 'right'))
+    expect(drop(300, 120, wide)).toMatchObject({ to: { index: 1 }, line: { left: '86%', height: '20%' } })
+    expect(drop(100, 225, third)).toMatchObject({ to: { index: 1 }, line: { top: '42.5%', height: '25%' } })
+    expect(drop(260, 224)?.to.index).toBe(2)
+  })
+
+  it('跨行时下半区仍属于同一图层，忽略悬浮层并避免原位拖放', () => {
+    const { grid, second, drop } = fixture()
+    const tall = box(80, 90, 160, 210, 'tall')
+    tall.style.gridRow = 'span 2'
+    const free = box(300, 180, 60, 50, 'free')
+    free.style.position = 'absolute'
+    const right = box(280, 200, 160, 70, 'right')
+    grid.replaceChildren(tall, second, free, right)
+    expect(drop(210, 240, tall)).toMatchObject({ to: { index: 1 }, line: { top: '15%', height: '52.5%' } })
+    expect(drop(100, 240, tall, tall)).toBeNull()
+    expect(drop(302, 220, free)).toMatchObject({ to: { index: 3 }, line: { top: '42.5%', height: '17.5%' } })
+  })
+
   it('行尾和下一行行首指向同一槽位，最后一行空列可追加', () => {
     const { drop, second, third } = fixture()
     expect(drop(400, 105, second)).toMatchObject({ to: { index: 2 }, line: { left: '86%' } })

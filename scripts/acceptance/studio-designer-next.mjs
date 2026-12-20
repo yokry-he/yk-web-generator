@@ -8,6 +8,10 @@ import { verifyDesignFlow } from './studio-designer-flow.mjs'
 import { verifyDesignPrecision } from './studio-designer-precision.mjs'
 import { verifyDesignNavigation } from './studio-designer-navigation.mjs'
 import { benchmarkDesigner } from './studio-designer-performance.mjs'
+import { verifyDesignSelection } from './studio-designer-selection.mjs'
+import { verifyWriting } from './studio-designer-writing.mjs'
+import { verifyCreation } from './studio-designer-creation.mjs'
+import { verifyRevision } from './studio-designer-revision.mjs'
 const live = process.argv.includes('--sandbox')
 const benchmark = process.argv.includes('--performance')
 assert.ok(!live || !benchmark, '性能验收只支持隔离演示')
@@ -43,6 +47,8 @@ const named = async (operation, name) => {
   await action(operation)
   await page.getByLabel('页面名称', { exact: true }).fill(name)
   await click('确定')
+  await page.getByLabel('页面名称', { exact: true }).waitFor({ state: 'hidden' })
+  assert.deepEqual(errors, [], operation + '后设计器应能正常切换选区')
   await checkTitle(name)
 }
 const openPreview = async () => {
@@ -74,14 +80,26 @@ try {
   const flow = process.argv.includes('--flow')
   const precision = process.argv.includes('--precision')
   const navigation = process.argv.includes('--navigation')
+  const selection = process.argv.includes('--selection')
+  const writing = process.argv.includes('--writing')
+  const creation = process.argv.includes('--creation')
+  const revision = process.argv.includes('--revision')
   if (benchmark) await benchmarkDesigner(fixture)
+  else if (revision) await verifyRevision(fixture, live)
+  else if (creation) await verifyCreation(fixture, live)
+  else if (writing) await verifyWriting(fixture)
+  else if (selection) await verifyDesignSelection(fixture)
   else if (navigation) await verifyDesignNavigation(fixture)
   else if (precision) await verifyDesignPrecision(fixture)
   else if (flow) await verifyDesignFlow(fixture)
   else if (process.argv.includes('--tools')) await verifyDesignTools(fixture)
   else await verifyPages()
   assert.deepEqual(errors, [])
-  if (!benchmark)
+  if (revision) console.log('AI 局部改版及交互编排通过：差异、试演、替换保护、撤销、重开与独立预览。')
+  else if (creation) console.log('AI 创作通过：页面、区块、选择采纳、窄屏、撤销、保存和刷新。')
+  else if (writing) console.log('文案提案通过：手动与模拟模型、越界拒绝、逐条确认、窄屏、撤销、保存和刷新。')
+  else if (selection) console.log('设计器通过：框选、跨容器批改、整组移动与取消、数据导入、筛选、排序、分页。')
+  else if (!benchmark)
     console.log(
       navigation
         ? '设计器 P5.7 通过：面板滚动、画布导航和高频编辑。'

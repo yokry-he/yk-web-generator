@@ -10,6 +10,12 @@ export const motionRanges = {
   transition: { min: 80, max: 1000 },
 }
 
+// 仅用于编辑输入；存档仍由引擎严格校验，不修正非法文档。
+export function motionTime(field: keyof typeof motionRanges, value: number) {
+  const { min, max } = motionRanges[field]
+  return Math.min(max, Math.max(min, Math.round(value)))
+}
+
 export interface MotionClip {
   effect: (typeof motionEffects)[number]
   duration: number

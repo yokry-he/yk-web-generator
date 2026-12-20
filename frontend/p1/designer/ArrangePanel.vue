@@ -39,7 +39,7 @@ const issue = computed(() => arrangeIssue(props))
 const distribution = computed(() => (props.nodes.length < 3 ? needThree : ''))
 const feedback = ref('')
 const focused = ref<ArrangeAction>()
-watch([() => props.nodes, () => props.device, () => props.zoom, () => props.viewport, issue], () => {
+watch([() => props.nodes, () => props.device, () => props.free, () => props.zoom, () => props.viewport, issue], () => {
   feedback.value = ''
 })
 
@@ -112,6 +112,7 @@ function navigate(event: KeyboardEvent) {
             </span>
           </template>
           {{ tool.key === 'width' ? '同宽（以最宽图层为准）' : tool.label }}
+          <template v-if="tool.key === 'width' && !issue">，适应内容和填充图层改宽后采用固定像素。</template>
           <template v-if="disabledReason(tool.key)">：{{ disabledReason(tool.key) }}</template>
         </NTooltip>
       </div>

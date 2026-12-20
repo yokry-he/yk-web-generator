@@ -1,9 +1,11 @@
 import type { AdvancedAppearance, NodeStyle, ShadowLayer } from './model'
 
 export const corners = ['radiusTopLeft', 'radiusTopRight', 'radiusBottomLeft', 'radiusBottomRight'] as const
-export const gradientFields = ['gradientType', 'gradientMiddle', 'gradientStop', 'gradientX', 'gradientY'] as const
-export const filterFields = ['filterBlur', 'brightness', 'contrast', 'saturation', 'grayscale'] as const
-export const maskFields = ['blendMode', 'mask', 'maskAngle', 'maskStart'] as const
+export const gradientFields = [
+  'gradientType', 'gradientStart', 'gradientMiddle', 'gradientStop', 'gradientStops', 'gradientX', 'gradientY', 'gradientOpacity',
+] as const
+export const filterFields = ['filterBlur', 'brightness', 'contrast', 'saturation', 'grayscale', 'hueRotate', 'sepia', 'invert'] as const
+export const maskFields = ['blendMode', 'backgroundBlendMode', 'mask', 'maskAngle', 'maskStart'] as const
 export const typography = ['letterSpacing', 'wordSpacing', 'fontStyle', 'textDecoration', 'textTransform'] as const
 export const maxShadows = 4
 
@@ -17,15 +19,19 @@ export const appearanceNumbers = {
   radiusBottomLeft: numeric('左下圆角', 0, 200, 0),
   radiusBottomRight: numeric('右下圆角', 0, 200, 0),
   gradientStop: numeric('中间色位置', 0, 100, 50, '%'),
+  gradientOpacity: numeric('渐变不透明度', 0, 100, 100, '%'),
   gradientX: numeric('渐变中心 X', 0, 100, 50, '%'),
   gradientY: numeric('渐变中心 Y', 0, 100, 50, '%'),
   maskAngle: numeric('蒙版角度', 0, 360, 180, '°'),
   maskStart: numeric('淡出起点', 0, 100, 40, '%'),
   filterBlur: numeric('图层模糊', 0, 32, 0, 'px', 0.1),
-  brightness: numeric('亮度', 0, 200, 100, '%'),
-  contrast: numeric('对比度', 0, 200, 100, '%'),
-  saturation: numeric('饱和度', 0, 300, 100, '%'),
-  grayscale: numeric('灰度', 0, 100, 0, '%'),
+  brightness: numeric('亮度', 0, 200, 100, '%', 0.1),
+  contrast: numeric('对比度', 0, 200, 100, '%', 0.1),
+  saturation: numeric('饱和度', 0, 300, 100, '%', 0.1),
+  grayscale: numeric('灰度', 0, 100, 0, '%', 0.1),
+  hueRotate: numeric('色相旋转', -180, 180, 0, '°', 0.1),
+  sepia: numeric('复古色调', 0, 100, 0, '%', 0.1),
+  invert: numeric('反相', 0, 100, 0, '%', 0.1),
   letterSpacing: numeric('字距', -5, 32, 0, 'px', 0.1),
   wordSpacing: numeric('词距', 0, 64, 0, 'px', 0.5),
 }
@@ -41,13 +47,15 @@ function choice<T extends string>(label: string, initial: NoInfer<T>, names: Rec
   const options = (Object.keys(names) as T[]).map((value) => ({ value, label: names[value] }))
   return { label, initial, options }
 }
+const blendModes = {
+  normal: '正常', multiply: '正片叠底', screen: '滤色', overlay: '叠加',
+  darken: '变暗', lighten: '变亮', 'soft-light': '柔光', difference: '差值',
+}
 export const appearanceChoices = {
   gradientType: choice('渐变类型', 'linear', { linear: '线性', radial: '径向' }),
   mask: choice('蒙版', 'none', { none: '无蒙版', linear: '线性淡出', radial: '径向淡出' }),
-  blendMode: choice('混合模式', 'normal', {
-    normal: '正常', multiply: '正片叠底', screen: '滤色', overlay: '叠加',
-    darken: '变暗', lighten: '变亮', 'soft-light': '柔光', difference: '差值',
-  }),
+  blendMode: choice('混合模式', 'normal', blendModes),
+  backgroundBlendMode: choice('背景混合模式', 'normal', blendModes),
   fontStyle: choice('字形', 'normal', { normal: '常规', italic: '斜体' }),
   textDecoration: choice('文字装饰', 'none', { none: '无', underline: '下划线', 'line-through': '删除线' }),
   textTransform: choice('大小写', 'none', {
@@ -57,15 +65,20 @@ export const appearanceChoices = {
 export type AppearanceChoice = keyof typeof appearanceChoices
 export type AppearanceNumber = keyof typeof appearanceNumbers
 export type AppearanceField = keyof AdvancedAppearance
-export type AppearancePanel = 'corners' | 'gradient' | 'shadows' | 'filters' | 'blend' | 'type'
-export type LayerMergeKey = `shadows:${number}:${keyof ShadowLayer}`
+export type AppearancePanel = 'corners' | 'borders' | 'gradient' | 'shadows' | 'filters' | 'blend' | 'type'
+export type LayerMergeKey = `shadows:${number}:${keyof ShadowLayer}` | `gradientStops:${number}:${'color' | 'position'}`
 
 // 不删除暂时停用的参数，切回原模式可继续编辑；取样和粘贴只处理当前可见的效果。
 export function activeAppearance(key: keyof NodeStyle, style: NodeStyle) {
   switch (key) {
     case 'gradientType':
+    case 'gradientStart':
+    case 'gradientStops':
+    case 'gradientOpacity':
     case 'gradientMiddle':
       return !!style.gradientEnd
+    case 'backgroundBlendMode':
+      return !!style.gradientEnd || !!style.backgroundImage
     case 'gradientAngle':
       return !!style.gradientEnd && style.gradientType !== 'radial'
     case 'gradientStop':
@@ -110,6 +123,8 @@ export function sameShadows(a?: ShadowLayer[], b?: ShadowLayer[]) {
 
 export function copyStyle(style: NodeStyle): NodeStyle {
   const copy = { ...style }
+  if (style.shapePoints) copy.shapePoints = [...style.shapePoints]
   if (style.shadows) copy.shadows = style.shadows.map((layer) => ({ ...layer }))
+  if (style.gradientStops) copy.gradientStops = style.gradientStops.map((stop) => ({ ...stop }))
   return copy
 }

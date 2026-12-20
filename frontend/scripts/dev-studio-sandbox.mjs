@@ -188,12 +188,11 @@ async function bootstrap() {
     requireSafe(inspect() === 'running')
     run('go', ['run', './backend/cmd/' + command, ...args], { ...db, ...extra, GOFLAGS: '-mod=readonly' })
   }
-  if (!ready) {
-    stage = '执行沙箱迁移 up --to 011'
-    go('migrate', ['up', '--to', '011'])
-  }
-  stage = '验证沙箱迁移 verify --to 011'
-  go('migrate', ['verify', '--to', '011'])
+  // 就绪标记仅表示已引导管理员。旧沙箱通过身份校验后也需要补上新增的版本表。
+  stage = '执行沙箱迁移 up --to 012'
+  go('migrate', ['up', '--to', '012'])
+  stage = '验证沙箱迁移 verify --to 012'
+  go('migrate', ['verify', '--to', '012'])
   if (!ready) {
     // seed-admin 会重置已有账号。若首次执行中断在写入账号之后，只补就绪标记。
     stage = '首次引导沙箱管理员'

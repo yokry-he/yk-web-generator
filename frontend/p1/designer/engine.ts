@@ -2,14 +2,19 @@ import {
   appearanceNumbers, copyStyle, inRange, isHexColor as color, maxShadows, sameShadows,
   shadowFields, validChoice, validLayer, type AppearanceChoice, type AppearanceNumber,
 } from './appearance'
+import { sameGradientStops, validGradientStops } from './gradientLayers'
 import { bindingCounts } from './bindings'
-import { expansionError, sameRecords, tokenKinds, validToken } from './designSystem'
+import { validShapePoints } from './shape'
+import { breakpointError, sameBreakpoints } from './responsive'
+import { validLine } from './borders'
+import { expansionError, sameRecords, sameThemes, themeLimit, tokenKinds, validToken } from './designSystem'
 import { canOverrideText, resolveInstance, sourcesFor } from './instances'
 import { maxMediaCount, validMedia } from './media'
 import {
   clipLimit, copyMotion, motionEasings, motionEffects, motionRanges, motionTriggers, sameMotion, stateEffects,
 } from './motion'
-import { variantFields, type ComponentVariant } from './model'
+import { gridTrackKeys, resizeAnchors, textRunFields, variantFields, type ComponentVariant, type TextRun } from './model'
+import { fonts, maxTextRuns, orderedTextBoundary, sameRuns, supportsRichText } from './richText'
 import type {
   Command,
   DesignDoc,
@@ -24,6 +29,7 @@ import type {
   NodePatch,
   NodeStyle,
   StyleToken,
+  StyleTheme,
   Variable,
   WidgetConfig,
 } from './model'
@@ -128,8 +134,8 @@ export function isHref(value: unknown): boolean {
 
 const range = (min: number, max: number) => (value: unknown) =>
   typeof value === 'number' && value >= min && value <= max
-const integer = (max: number) => (value: unknown) =>
-  typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max
+const integer = (max: number, min = 0) => (value: unknown) =>
+  typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
 const oneOf =
   (...allowed: unknown[]) =>
   (value: unknown) =>
@@ -150,6 +156,19 @@ function validShadows(value: unknown) {
 const appearanceNumber = (key: AppearanceNumber) => (value: unknown) => inRange(appearanceNumbers[key], value)
 const appearanceChoice = (key: AppearanceChoice) => (value: unknown) => validChoice(key, value)
 const styleRules: Record<keyof NodeStyle, (value: unknown, scope: ReferenceScope) => boolean> = {
+  imageFit: oneOf('cover', 'contain', 'fill'),
+  imageFocusX: range(0, 100),
+  imageFocusY: range(0, 100),
+  imageZoom: range(100, 400),
+  shapeMask: oneOf('none', 'circle', 'ellipse', 'rounded', 'diamond', 'polygon'),
+  shapeRadius: range(0, 50),
+  shapePoints: validShapePoints,
+  rotation: range(-360, 360),
+  originX: range(0, 100),
+  originY: range(0, 100),
+  aspectRatio: (value) => value === 0 || range(0.01, 100)(value),
+  lockAspect: (value) => typeof value === 'boolean',
+  resizeAnchor: oneOf('auto', ...resizeAnchors),
   direction: oneOf('row', 'column'),
   align: oneOf('start', 'center', 'end', 'stretch'),
   justify: oneOf('start', 'center', 'end', 'space-between'),
@@ -162,6 +181,10 @@ const styleRules: Record<keyof NodeStyle, (value: unknown, scope: ReferenceScope
   radiusBottomRight: appearanceNumber('radiusBottomRight'),
   shadows: validShadows,
   gradientType: appearanceChoice('gradientType'),
+  gradientStart: (value) => value === '' || color(value),
+  gradientStops: validGradientStops,
+  gradientOpacity: appearanceNumber('gradientOpacity'),
+  backgroundBlendMode: appearanceChoice('backgroundBlendMode'),
   gradientMiddle: (value) => value === '' || color(value),
   gradientStop: appearanceNumber('gradientStop'),
   gradientX: appearanceNumber('gradientX'),
@@ -175,6 +198,9 @@ const styleRules: Record<keyof NodeStyle, (value: unknown, scope: ReferenceScope
   contrast: appearanceNumber('contrast'),
   saturation: appearanceNumber('saturation'),
   grayscale: appearanceNumber('grayscale'),
+  hueRotate: appearanceNumber('hueRotate'),
+  sepia: appearanceNumber('sepia'),
+  invert: appearanceNumber('invert'),
   letterSpacing: appearanceNumber('letterSpacing'),
   wordSpacing: appearanceNumber('wordSpacing'),
   fontStyle: appearanceChoice('fontStyle'),
@@ -188,16 +214,48 @@ const styleRules: Record<keyof NodeStyle, (value: unknown, scope: ReferenceScope
   backgroundImage: isAsset,
   minHeight: range(0, 1600),
   width: range(1, 100),
+  widthMode: oneOf('percent', 'fixed', 'hug', 'fill'),
+  heightMode: oneOf('auto', 'fixed', 'hug', 'fill'),
+  widthPx: range(1, 3200),
+  heightPx: range(1, 3200),
+  marginTop: integer(320),
+  marginRight: integer(320),
+  marginBottom: integer(320),
+  marginLeft: integer(320),
   columns: integer(6),
+  track1: integer(100, 1),
+  track2: integer(100, 1),
+  track3: integer(100, 1),
+  track4: integer(100, 1),
+  track5: integer(100, 1),
+  track6: integer(100, 1),
+  freeLayout: (value) => typeof value === 'boolean',
+  freeX: range(0, 3200),
+  freeY: range(0, 3200),
+  columnSpan: integer(6, 1),
+  rowSpan: integer(12, 1),
   borderWidth: integer(12),
   borderColor: color,
+  borderTopWidth: integer(12),
+  borderRightWidth: integer(12),
+  borderBottomWidth: integer(12),
+  borderLeftWidth: integer(12),
+  borderTopColor: color,
+  borderRightColor: color,
+  borderBottomColor: color,
+  borderLeftColor: color,
+  borderTopStyle: validLine,
+  borderRightStyle: validLine,
+  borderBottomStyle: validLine,
+  borderLeftStyle: validLine,
   shadow: oneOf('none', 'sm', 'md'),
-  position: oneOf('flow', 'absolute'),
+  position: oneOf('flow', 'absolute', 'sticky'),
+  stickyTop: integer(320),
   x: range(0, 100),
   y: range(0, 3200),
   opacity: range(0, 100),
   lineHeight: range(1, 3),
-  fontFamily: oneOf('sans', 'serif', 'mono'),
+  fontFamily: oneOf(...Object.keys(fonts)),
   gradientEnd: (value) => value === '' || color(value),
   gradientAngle: range(0, 360),
   blur: range(0, 32),
@@ -256,8 +314,17 @@ export function validateVariables(value: unknown): asserts value is Variable[] {
 
 const fieldKind = oneOf('text', 'email', 'textarea')
 function validateForm(form: unknown): asserts form is FormConfig {
-  record(form, ['fields', 'submit', 'success'])
-  const { fields, submit, success } = form
+  record(form, ['fields', 'submit', 'success', 'records'])
+  const { fields, submit, success, records } = form
+  if (records !== undefined) {
+    record(records, ['name', 'access', 'workflow'])
+    check(
+      withinLimit(records.name, 40) && records.name.trim() && !/\p{Cc}/u.test(records.name),
+      '记录集名称应为 1 至 40 个字符',
+    )
+    check(records.access === 'staff' || records.access === 'owner', '记录读取权限无效')
+    check(records.workflow === 'receipt' || records.workflow === 'review', '记录处理流程无效')
+  }
   check(Array.isArray(fields) && fields.length >= 1 && fields.length <= 8, '表单应包含 1 至 8 个字段')
   check(withinLimit(submit, 20) && submit.trim(), '提交按钮文案应为 1 至 20 个字符')
   check(withinLimit(success, 200) && success.trim(), '提交成功提示应为 1 至 200 个字符')
@@ -274,10 +341,20 @@ function validateForm(form: unknown): asserts form is FormConfig {
 
 const widgetKind = oneOf('tabs', 'accordion', 'carousel', 'chart', 'table')
 function validateWidget(widget: unknown, scope: ReferenceScope): asserts widget is WidgetConfig {
-  record(widget, ['kind', 'items'])
-  const { kind, items } = widget
+  record(widget, ['kind', 'items', 'dataset'])
+  const { kind, items, dataset } = widget
   check(widgetKind(kind), '组件类型无效')
-  check(Array.isArray(items) && items.length >= 1 && items.length <= 12, '组件应包含 1 至 12 项')
+  if (dataset !== undefined) {
+    check(kind === 'table' || kind === 'chart', '只有表格和条形图能绑定数据集')
+    record(dataset, ['label', 'value', 'pageSize', 'searchable', 'sortable'])
+    for (const field of [dataset.label, dataset.value]) {
+      check(withinLimit(field, 32) && field.trim() && !/\p{Cc}/u.test(field), '列名应为 1 至 32 个字符')
+    }
+    check(dataset.label !== dataset.value && integer(12, 1)(dataset.pageSize) &&
+      typeof dataset.searchable === 'boolean' && typeof dataset.sortable === 'boolean', '数据集配置无效')
+  }
+  const limit = dataset ? 100 : 12
+  check(Array.isArray(items) && items.length >= 1 && items.length <= limit, '组件应包含 1 至 ' + limit + ' 项')
   for (const item of items) {
     record(item, ['label', 'value', 'asset'])
     const { label, value, asset } = item
@@ -343,9 +420,29 @@ function validateTokens(value: unknown): asserts value is StyleToken[] {
   }
 }
 
+function validateThemes(value: unknown, tokens: StyleToken[] = []): asserts value is StyleTheme[] {
+  check(Array.isArray(value) && value.length <= themeLimit, '项目最多包含 8 套主题')
+  const kinds = new Map(tokens.map((item) => [item.id, item.kind]))
+  const names = new Set<string>()
+  for (const theme of value) {
+    record(theme, ['name', 'values'])
+    const { name, values } = theme
+    check(withinLimit(name, 32) && name.trim() && !names.has(name.trim()), '主题名称应为 1 至 32 个字符且不可重复')
+    names.add(name.trim())
+    check(Array.isArray(values) && values.length > 0 && values.length <= tokens.length, '主题令牌数量无效')
+    const ids = new Set<string>()
+    for (const entry of values) {
+      record(entry, ['tokenId', 'value'])
+      const { tokenId, value } = entry
+      check(typeof tokenId === 'string' && !ids.has(tokenId) && validToken(kinds.get(tokenId), value), '主题令牌缺失、重复或值无效')
+      ids.add(tokenId)
+    }
+  }
+}
+
 function validateSystemFields(node: Record<string, unknown>) {
   if (node.tokenRefs !== undefined) {
-    check(Array.isArray(node.tokenRefs) && node.tokenRefs.length <= 7, '样式令牌引用无效')
+    check(Array.isArray(node.tokenRefs) && node.tokenRefs.length <= Object.keys(tokenKinds).length, '样式令牌引用无效')
     const fields = new Set<string>()
     for (const ref of node.tokenRefs) {
       record(ref, ['field', 'tokenId'])
@@ -388,6 +485,7 @@ function validateSystemFields(node: Record<string, unknown>) {
 
 const patchFields = [
   'text',
+  'textRuns',
   'asset',
   'href',
   'style',
@@ -463,8 +561,34 @@ function validateMotion(value: unknown, kind: NodeKind) {
   }
 }
 
+function validateTextRuns(value: unknown, text: string, kind: NodeKind, scope: ReferenceScope) {
+  check(supportsRichText(kind), '该图层不支持局部文字样式')
+  check(
+    Array.isArray(value) && value.length > 0 && value.length <= maxTextRuns &&
+      Object.getPrototypeOf(value) === Array.prototype && Reflect.ownKeys(value).length === value.length + 1,
+    '局部文字样式须为 1 至 64 个连续数组项',
+  )
+  const boundary = orderedTextBoundary(text)
+  let previous = 0
+  for (let i = 0; i < value.length; i++) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, i)
+    check(descriptor?.enumerable && 'value' in descriptor, '文字片段结构无效')
+    const item: unknown = descriptor.value
+    record(item, ['start', 'end', 'style'])
+    const { start, end, style } = item
+    check(typeof start === 'number' && typeof end === 'number' && Number.isInteger(start) && Number.isInteger(end) &&
+      start >= previous && start < end && end <= text.length, '文字片段须有序、不重叠且位于原文内')
+    check(boundary(start, 'start') === start && boundary(end, 'end') === end, '文字片段不能拆分字符或变量')
+    record(style, textRunFields)
+    check(Object.keys(style).length, '文字片段样式不能为空')
+    validateStyle(style, scope)
+    previous = end
+  }
+}
+
 function validateContent(node: Record<string, unknown>, scope: ReferenceScope) {
   check(isKind(node.kind) && typeof node.text === 'string', '节点类型或文本无效')
+  if (node.textRuns !== undefined) validateTextRuns(node.textRuns, node.text, node.kind, scope)
   if (node.motion !== undefined) validateMotion(node.motion, node.kind)
   if (node.name !== undefined) check(withinLimit(node.name, 60), '图层名称应为不超过 60 个字符的文本')
   if (node.locked !== undefined) check(typeof node.locked === 'boolean', '图层锁定状态无效')
@@ -662,8 +786,15 @@ function validateReferences(pages: DesignPage[], styleTokens?: StyleToken[]) {
   }
 }
 
+function validateBreakpoints(value: unknown) {
+  record(value, ['mobile', 'tablet', 'stackAt'])
+  const error = breakpointError(value)
+  check(!error, error)
+}
+
 function inspect(value: unknown): DesignIndex {
-  record(value, ['schemaVersion', 'pages', 'variables', 'media', 'styleTokens'])
+  record(value, ['schemaVersion', 'pages', 'variables', 'media', 'styleTokens', 'styleThemes', 'breakpoints'])
+  if (value.breakpoints !== undefined) validateBreakpoints(value.breakpoints)
   check(value.schemaVersion === 1 || value.schemaVersion === 2, '不支持的设计文档版本')
   check(
     Array.isArray(value.pages) && value.pages.length >= 1 && value.pages.length <= pageLimit,
@@ -671,6 +802,7 @@ function inspect(value: unknown): DesignIndex {
   )
   if (value.variables !== undefined) validateVariables(value.variables)
   if (value.styleTokens !== undefined) validateTokens(value.styleTokens)
+  if (value.styleThemes !== undefined) validateThemes(value.styleThemes, value.styleTokens)
   if (value.media !== undefined) validateMedia(value.media)
   const index = newIndex(value.media ?? [])
   for (const page of value.pages) validatePage(page, index)
@@ -798,11 +930,13 @@ function splice(
 
 function copyForm(form: FormConfig, renew = false): FormConfig {
   const fields = form.fields.map((field) => ({ ...field, id: renew ? crypto.randomUUID() : field.id }))
-  return { ...form, fields }
+  return { ...form, fields, ...(form.records && { records: { ...form.records } }) }
 }
 
 function copyWidget(widget: WidgetConfig): WidgetConfig {
-  return { ...widget, items: widget.items.map((item) => ({ ...item })) }
+  const copy = { ...widget, items: widget.items.map((item) => ({ ...item })) }
+  if (widget.dataset) copy.dataset = { ...widget.dataset }
+  return copy
 }
 
 function copyOverrides(items: InstanceText[]) {
@@ -842,6 +976,10 @@ interface CopyOptions {
   pageIds?: ReadonlySet<string>
 }
 
+function copyRuns(runs: TextRun[]) {
+  return runs.map(({ start, end, style }) => ({ start, end, style: { ...style } }))
+}
+
 function copyVariants(variants: ComponentVariant[]) {
   return variants.map((entry) => ({ ...entry, style: { ...entry.style } }))
 }
@@ -879,6 +1017,7 @@ function copyNodes(nodes: DesignNode[], renew: boolean, options: CopyOptions = {
     if (node.form) copy.form = copyForm(node.form, renew)
     if (node.widget) copy.widget = copyWidget(node.widget)
     if (node.motion) copy.motion = copyMotion(node.motion)
+    if (node.textRuns) copy.textRuns = copyRuns(node.textRuns)
     if (node.textOverrides) copy.textOverrides = copyOverrides(node.textOverrides)
     if (renew && node.kind === 'section') sections.set(node.id, copy.id)
     if (node.steps || node.toggleTarget) triggers.push(copy)
@@ -959,13 +1098,24 @@ function detachTargets(nodes: DesignNode[], removed: DesignNode) {
 function sameStyle(a?: NodeStyle, b?: NodeStyle) {
   if (a === b) return true
   if (!a || !b) return false
-  return styleFields.every((key) => key === 'shadows' ? sameShadows(a.shadows, b.shadows) : a[key] === b[key])
+  return styleFields.every((key) => {
+    if (key === 'shadows') return sameShadows(a.shadows, b.shadows)
+    if (key === 'gradientStops') return sameGradientStops(a.gradientStops, b.gradientStops)
+    if (key === 'shapePoints' && a.shapePoints && b.shapePoints)
+      return a.shapePoints.length === b.shapePoints.length && a.shapePoints.every((v, i) => v === b.shapePoints?.[i])
+    return a[key] === b[key]
+  })
 }
 
 function sameForm(a?: FormConfig, b?: FormConfig) {
   if (a === b) return true
   if (!a || !b || a.submit !== b.submit || a.success !== b.success || a.fields.length !== b.fields.length)
     return false
+  if (
+    a.records?.name !== b.records?.name ||
+    a.records?.access !== b.records?.access ||
+    a.records?.workflow !== b.records?.workflow
+  ) return false
   return a.fields.every((field, i) => {
     const other = b.fields[i]
     return (
@@ -980,6 +1130,9 @@ function sameForm(a?: FormConfig, b?: FormConfig) {
 function sameWidget(a?: WidgetConfig, b?: WidgetConfig) {
   if (a === b) return true
   if (!a || !b || a.kind !== b.kind || a.items.length !== b.items.length) return false
+  if (a.dataset?.label !== b.dataset?.label || a.dataset?.value !== b.dataset?.value ||
+      a.dataset?.pageSize !== b.dataset?.pageSize || a.dataset?.searchable !== b.dataset?.searchable ||
+      a.dataset?.sortable !== b.dataset?.sortable) return false
   return a.items.every(({ label, value, asset }, i) => {
     const other = b.items[i]
     return label === other.label && value === other.value && asset === other.asset
@@ -1017,6 +1170,7 @@ function sameVariants(a?: ComponentVariant[], b?: ComponentVariant[]) {
 function sameContent(a: DesignNode, b: DesignNode) {
   return (
     a.text === b.text &&
+    sameRuns(a.textRuns, b.textRuns) &&
     a.name === b.name &&
     a.locked === b.locked &&
     a.reusable === b.reusable &&
@@ -1047,6 +1201,8 @@ function patched(node: DesignNode, patch: NodePatch, scope: ReferenceScope) {
   record(patch, patchFields)
   if (node.locked) check(patch.locked === false && Object.keys(patch).length === 1, '请先单独解锁图层')
   const next = { ...node, ...patch }
+  // 行内编辑、旧版属性栏、批量文案提案只传原文；旧范围不能套在另一份内容上。
+  if (next.textRuns === undefined || (next.text !== node.text && !('textRuns' in patch))) delete next.textRuns
   if (node.reusable && !next.reusable) {
     if (Array.isArray(next.componentProps) && !next.componentProps.length) delete next.componentProps
     if (!('allowNested' in patch)) delete next.allowNested
@@ -1055,6 +1211,7 @@ function patched(node: DesignNode, patch: NodePatch, scope: ReferenceScope) {
     delete next.variants
   validateContent(next, scope)
   if (sameContent(node, next)) return node
+  if (patch.textRuns) next.textRuns = copyRuns(patch.textRuns)
   if (patch.style) next.style = copyStyle(patch.style)
   if (patch.tablet) next.tablet = copyStyle(patch.tablet)
   if (patch.mobile) next.mobile = copyStyle(patch.mobile)
@@ -1097,6 +1254,10 @@ function groupLayout(style: NodeStyle, count: number): NodeStyle {
   if (style.rowGap !== undefined) layout.rowGap = style.rowGap
   if (style.columnGap !== undefined) layout.columnGap = style.columnGap
   if (style.columns !== undefined) layout.columns = Math.min(count, style.columns)
+  // 断点可只覆盖一列而不设置 columns；组合只保留子项数量能用到的轨道。
+  for (const key of gridTrackKeys.slice(0, count)) {
+    if (style[key] !== undefined) layout[key] = style[key]
+  }
   return layout
 }
 function groupNodes(
@@ -1384,6 +1545,26 @@ function applySingle(
   scope: ReferenceScope,
 ): DesignDoc {
   const current = pageIndex(doc.pages, pageId)
+  if (command.type === 'breakpoints') {
+    record(command, ['type', 'value'])
+    validateBreakpoints(command.value)
+    if (sameBreakpoints(doc.breakpoints, command.value)) return doc
+    const next = { ...doc }
+    if (sameBreakpoints(command.value)) delete next.breakpoints
+    else next.breakpoints = { ...command.value }
+    return next
+  }
+  if (command.type === 'styleThemes') {
+    record(command, ['type', 'styleThemes'])
+    validateThemes(command.styleThemes, doc.styleTokens)
+    if (sameThemes(doc.styleThemes, command.styleThemes)) return doc
+    const next = { ...doc }
+    if (!command.styleThemes.length) delete next.styleThemes
+    else next.styleThemes = command.styleThemes.map(({ name, values }) => ({
+      name, values: values.map((entry) => ({ ...entry })),
+    }))
+    return next
+  }
   if (command.type === 'styleTokens') {
     record(command, ['type', 'styleTokens'])
     validateTokens(command.styleTokens)
@@ -1396,7 +1577,15 @@ function applySingle(
         check(!node.tokenRefs?.some((ref) => removed.has(ref.tokenId)), '令牌仍被引用，不能删除或更改类型')
       })
     }
-    return { ...doc, styleTokens: command.styleTokens.map((token) => ({ ...token })) }
+    const next = { ...doc, styleTokens: command.styleTokens.map((token) => ({ ...token })) }
+    // 删除令牌时同步清理历史配色，不能让同 ID 的新令牌继承旧值。
+    if (removed.size && doc.styleThemes) {
+      next.styleThemes = doc.styleThemes.map(({ name, values }) => ({
+        name, values: values.filter(({ tokenId }) => !removed.has(tokenId)),
+      })).filter((theme) => theme.values.length)
+      if (!next.styleThemes.length) delete next.styleThemes
+    }
+    return next
   }
   if (command.type === 'media') {
     record(command, ['type', 'media'])
@@ -1522,8 +1711,10 @@ function sameTree(a: DesignNode[], b: DesignNode[]): boolean {
 function sameDesign(a: DesignDoc, b: DesignDoc) {
   if (
     a.pages.length !== b.pages.length ||
+    !sameBreakpoints(a.breakpoints, b.breakpoints) ||
     !sameVariables(a.variables, b.variables) ||
     !sameRecords(a.styleTokens ?? [], b.styleTokens ?? []) ||
+    !sameThemes(a.styleThemes, b.styleThemes) ||
     !sameMedia(a.media, b.media)
   )
     return false

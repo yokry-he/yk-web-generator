@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 
 // 使用验收浏览器本次新建的空白项目，不连接账号或修改用户浏览器数据。
 export async function benchmarkDesigner({ page, saved }) {
+  const count = process.argv.includes('--large') ? 1000 : 600
   await saved()
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await page.evaluate(() => {
+  await page.evaluate((count) => {
     const key = 'yk-p1-design-v1'
     const storage = JSON.parse(localStorage.getItem(key))
     const id = decodeURIComponent(location.hash.split('/').at(-1))
@@ -17,7 +18,7 @@ export async function benchmarkDesigner({ page, saved }) {
         {
           id: 'home',
           name: '首页',
-          nodes: Array.from({ length: 600 }, (_, i) => ({
+          nodes: Array.from({ length: count }, (_, i) => ({
             id: 'n' + i,
             kind: 'heading',
             text: '内容图层 ' + i,
@@ -28,7 +29,7 @@ export async function benchmarkDesigner({ page, saved }) {
       ],
     }
     localStorage.setItem(key, JSON.stringify(storage))
-  })
+  }, count)
   await page.reload()
   await page.locator('[data-node-id="n0"]').waitFor()
   await page.evaluate(() => document.fonts.ready.then(() => true))
@@ -70,14 +71,18 @@ export async function benchmarkDesigner({ page, saved }) {
   await page.locator('[data-layer-id="n3"]').filter({ hasText: result.text }).waitFor()
   // 跨过屏幕外尚未挂载的图层，检查搜索复用虚拟树而不是展开全部节点。
   const search = page.getByLabel('搜索图层', { exact: true })
-  await search.fill('内容图层 599')
+  await search.fill('内容图层 ' + (count - 1))
   await search.press('Enter')
-  await page.locator('[data-layer-id="n599"]').waitFor()
-  await page.locator('[data-node-id="n599"].yk-canvas-selected').waitFor()
+  await page.locator('[data-layer-id="n' + (count - 1) + '"]').waitFor()
+  await page.locator('[data-node-id="n' + (count - 1) + '"].yk-canvas-selected').waitFor()
   assert.ok((await page.locator('[role="treeitem"]').count()) < 100)
   assert.equal(await page.evaluate(() => window.scrollY), 0)
   assert.ok(await search.evaluate((el) => document.activeElement === el))
   await saved()
-  console.log('600 个标题图层，预热 5 次，采样 20 次，单位 ms')
+  console.log(count + ' 个标题图层，预热 5 次，采样 20 次，单位 ms')
   console.table({ 单选: result.select, 改字: result.edit })
+  if (process.argv.includes('--budget')) {
+    assert.ok(result.select.p95 <= 25, '单选 P95 超过 25ms')
+    assert.ok(result.edit.p95 <= 50, '编辑 P95 超过 50ms')
+  }
 }

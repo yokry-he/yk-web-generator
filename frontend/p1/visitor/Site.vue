@@ -4,6 +4,7 @@ import CanvasSurface from '../designer/CanvasSurface.vue'
 import FlowNotice from '../designer/FlowNotice.vue'
 import { flowHostKey } from '../designer/interaction'
 import { sourcesFor } from '../designer/instances'
+import { deviceForWidth } from '../designer/responsive'
 import type { DesignDoc } from '../designer/model'
 import { liveSite } from '../designer/visitor'
 
@@ -68,7 +69,8 @@ onUnmounted(() => {
       :assets="assets"
       :variables="doc.variables"
       :sources="sources"
-      :device="width <= 700 ? 'mobile' : width <= 1024 ? 'tablet' : 'desktop'"
+      :device="deviceForWidth(width, doc.breakpoints)"
+      :stack-at="doc.breakpoints?.stackAt"
       preview
       :selected-id="null"
       @navigate="navigate"

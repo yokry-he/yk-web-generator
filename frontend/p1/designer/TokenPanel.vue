@@ -4,6 +4,8 @@ import { NButton, NInput, NSelect, NText, type InputInst, type SelectInst, type 
 import { IconPlus } from '@arco-design/web-vue/es/icon'
 import { labels } from './canvasStyle'
 import { tokenKinds, validToken } from './designSystem'
+import { displayValue, fontFamilies, tokenUsage } from './tokenThemes'
+import TokenThemes from './TokenThemes.vue'
 import type { Command, DesignDoc, DesignNode, StyleToken, TokenField } from './model'
 
 const props = defineProps<{
@@ -15,10 +17,16 @@ const props = defineProps<{
 
 type Kind = StyleToken['kind']
 type Mode = 'create' | 'edit' | 'remove'
-const kinds = { color: '颜色', spacing: '间距', radius: '圆角', fontSize: '字号' } satisfies Record<Kind, string>
+const kinds = {
+  color: '颜色', spacing: '间距', margin: '外边距', radius: '圆角', fontSize: '字号',
+  fontFamily: '字体', weight: '字重', lineHeight: '行高',
+} satisfies Record<Kind, string>
 const fields: Record<TokenField, string> = {
   color: '文字色', background: '背景色', borderColor: '边框色', fontSize: '字号',
   padding: '内边距', gap: '子项间距', radius: '圆角',
+  marginTop: '上外距', marginRight: '右外距', marginBottom: '下外距', marginLeft: '左外距',
+  radiusTopLeft: '左上圆角', radiusTopRight: '右上圆角', radiusBottomLeft: '左下圆角', radiusBottomRight: '右下圆角',
+  fontFamily: '字体', weight: '字重', lineHeight: '行高',
 }
 const kindOptions = Object.entries(kinds).map(([value, label]) => ({ value, label }))
 const limit = 64
@@ -26,20 +34,10 @@ const tokens = computed(() => props.doc.styleTokens ?? [])
 const full = computed(() => tokens.value.length >= limit)
 const selectedId = ref<string>()
 const selected = computed(() => tokens.value.find((item) => item.id === selectedId.value) ?? tokens.value[0])
-const references = computed(() => {
-  // 只统计实际存储的字段引用，不重复展开关联实例中的源图层。
-  const counts = new Map<string, number>()
-  function visit(node: DesignNode) {
-    for (const { tokenId } of node.tokenRefs ?? []) counts.set(tokenId, (counts.get(tokenId) ?? 0) + 1)
-    node.children.forEach(visit)
-  }
-  props.doc.pages.forEach((page) => page.nodes.forEach(visit))
-  return counts
-})
-const uses = computed(() => references.value.get(selected.value?.id) ?? 0)
-function displayValue(token: StyleToken) {
-  return token.kind === 'color' ? token.value : token.value + ' px'
-}
+const usage = computed(() => tokenUsage(props.doc))
+const uses = computed(() => usage.value.counts.get(selected.value?.id) ?? 0)
+const themeUses = computed(() => props.doc.styleThemes?.filter((theme) =>
+  theme.values.some(({ tokenId }) => tokenId === selected.value?.id)).length ?? 0)
 const options = computed(() => tokens.value.map((item) => ({
   value: item.id, label: item.name, kind: item.kind,
 })))
@@ -53,9 +51,14 @@ const name = ref('')
 const kind = ref<Kind>('color')
 const raw = ref('')
 const failure = ref('')
-const valueHint = computed(() => kind.value === 'color' ? '#RRGGBB' : kind.value === 'fontSize' ? '10–128' : '0–200')
+const hints: Record<Kind, string> = {
+  color: '#RRGGBB', fontSize: '10–128', spacing: '0–200', radius: '0–200', margin: '0–320 整数',
+  lineHeight: '1–3', weight: '400 / 500 / 600 / 700', fontFamily: fontFamilies.map((item) => item.label).join('、'),
+}
+const valueHint = computed(() => hints[kind.value])
+const weightOptions = ['400', '500', '600', '700'].map((value) => ({ label: value, value }))
 const numericValue = computed(() => /^(?:\d+\.?\d*|\.\d+)$/.test(raw.value.trim()) ? Number(raw.value) : NaN)
-const value = computed(() => kind.value === 'color' ? raw.value.trim() : numericValue.value)
+const value = computed(() => kind.value === 'color' || kind.value === 'fontFamily' ? raw.value.trim() : numericValue.value)
 const error = computed(() => {
   const trimmed = name.value.trim()
   if (!trimmed || [...trimmed].length > 32) return '名称需为 1–32 个字符'
@@ -122,8 +125,8 @@ function apply() {
       }
     }
     const common = { id, name: name.value.trim() }
-    const token: StyleToken = kind.value === 'color'
-      ? { ...common, kind: 'color', value: raw.value.trim() }
+    const token: StyleToken = kind.value === 'color' || kind.value === 'fontFamily'
+      ? { ...common, kind: kind.value, value: raw.value.trim() }
       : { ...common, kind: kind.value, value: numericValue.value }
     if (mode.value === 'create') next.push(token)
     else next[index] = token
@@ -193,6 +196,7 @@ function selectProps(label: string, current?: string): SelectProps {
 
 <template>
   <div ref="panel" class="token-panel">
+    <TokenThemes v-if="!mode" :doc="doc" :usage="usage" :execute="execute" />
     <section class="token-section" aria-label="项目令牌">
       <div class="token-row">
         <strong>项目令牌</strong>
@@ -206,6 +210,7 @@ function selectProps(label: string, current?: string): SelectProps {
       <div v-if="mode" class="token-editor" @keydown.esc.stop="close">
         <template v-if="mode === 'remove'">
           <strong role="alert">确认删除令牌「{{ selected.name }}」？</strong>
+          <span v-if="themeUses" class="token-note">同时从 {{ themeUses }} 套主题移除此值，空主题将删除。</span>
           <span v-if="uses" class="token-note" role="status">已有 {{ uses }} 处引用，请先解除绑定。</span>
         </template>
         <template v-else>
@@ -215,7 +220,10 @@ function selectProps(label: string, current?: string): SelectProps {
             <NSelect v-if="mode === 'create'" v-picker="opened === '令牌类型'" v-bind="selectProps('令牌类型', kind)"
               aria-label="令牌类型" :options="kindOptions" @update:value="changeKind" />
             <span v-else>{{ kinds[kind] }}</span>
-            <NInput v-model:value="raw" size="small" :placeholder="valueHint" @keydown.enter="enter"
+            <NSelect v-if="kind === 'fontFamily' || kind === 'weight'" v-picker="opened === '令牌值'"
+              v-bind="selectProps('令牌值', raw || undefined)" aria-label="令牌值" placeholder="选择值"
+              :options="kind === 'fontFamily' ? fontFamilies : weightOptions" @update:value="raw = $event" />
+            <NInput v-else v-model:value="raw" size="small" :placeholder="valueHint" @keydown.enter="enter"
               :input-props="{
                 'aria-label': '令牌值',
                 'aria-describedby': hintId,
@@ -224,7 +232,7 @@ function selectProps(label: string, current?: string): SelectProps {
               <template v-if="kind === 'color' && validToken(kind, value)" #prefix>
                 <span class="token-swatch" :style="{ backgroundColor: raw.trim() }" aria-hidden="true" />
               </template>
-              <template v-if="kind !== 'color'" #suffix>px</template>
+              <template v-if="kind !== 'color'" #suffix>{{ kind === 'lineHeight' ? '倍' : 'px' }}</template>
             </NInput>
           </div>
           <span :id="hintId" class="token-note" role="status">
@@ -253,7 +261,7 @@ function selectProps(label: string, current?: string): SelectProps {
           <span v-if="uses" class="token-note">解绑后可删除</span>
         </div>
       </template>
-      <span v-else class="token-note">暂无令牌，可新建颜色、间距、字号或圆角。</span>
+      <span v-else class="token-note">暂无令牌</span>
     </section>
 
     <section class="token-section token-layer" aria-label="图层绑定">

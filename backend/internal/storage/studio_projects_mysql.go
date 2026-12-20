@@ -20,8 +20,8 @@ import (
 
 type studioStore struct{ db *sql.DB }
 
-// NewStudioStore 复用已验收 011 的连接池，不执行迁移。owner 必须来自服务端认证会话。
-func NewStudioStore(db *sql.DB) studioproject.Store {
+// NewStudioStore 复用已验收 012 的连接池，不执行迁移。owner 必须来自服务端认证会话。
+func NewStudioStore(db *sql.DB) studioproject.VersionedStore {
 	return &studioStore{db: db}
 }
 
@@ -89,22 +89,29 @@ func (s *studioStore) List(ctx context.Context, owner string) ([]studioproject.R
 	return records, nil
 }
 
-func (s *studioStore) Get(ctx context.Context, owner, id string) (studioproject.Record, error) {
+func (s *studioStore) validateProject(owner, id string) error {
 	if err := s.validateOwner(owner); err != nil {
-		return studioproject.Record{}, err
+		return err
 	}
 	if !validStudioID(id) {
-		return studioproject.Record{}, errors.New("Studio 项目 ID 无效")
+		return errors.New("Studio 项目 ID 无效")
+	}
+	return nil
+}
+
+func (s *studioStore) Get(ctx context.Context, owner, id string) (studioproject.Record, error) {
+	if err := s.validateProject(owner, id); err != nil {
+		return studioproject.Record{}, err
 	}
 	return scanStudioProject(s.db.QueryRowContext(ctx, studioGet, owner, id))
 }
 
 func (s *studioStore) Save(ctx context.Context, owner, id string, expected int64, document json.RawMessage) (record studioproject.Record, err error) {
-	if err := s.validateOwner(owner); err != nil {
+	if err := s.validateProject(owner, id); err != nil {
 		return studioproject.Record{}, err
 	}
-	if !validStudioID(id) || !validStudioDocument(document) {
-		return studioproject.Record{}, errors.New("Studio 项目 ID 或草稿对象无效")
+	if !validStudioDocument(document) {
+		return studioproject.Record{}, errors.New("Studio 草稿对象无效")
 	}
 	if expected < 0 || expected == math.MaxInt64 {
 		return studioproject.Record{}, studioproject.ErrConflict
@@ -121,18 +128,23 @@ func (s *studioStore) Save(ctx context.Context, owner, id string, expected int64
 
 	now := time.Now().UnixMilli()
 	var result sql.Result
+	var projectKey []byte
 	if expected == 0 {
 		// 不先检查空行，直接由业务唯一键仲裁并发创建，绝不覆盖已有草稿。
-		var key [16]byte
-		rand.Read(key[:])
+		projectKey = make([]byte, 16)
+		rand.Read(projectKey)
 		result, err = tx.ExecContext(ctx, `INSERT INTO yk_studio_projects
 			(id, owner_id, project_id, document_json, revision, updated_ms)
-			VALUES (?, ?, ?, ?, 1, ?)`, key[:], owner, id, string(document), now)
+			VALUES (?, ?, ?, ?, 1, ?)`, projectKey, owner, id, string(document), now)
 		var duplicate *mysql.MySQLError
 		if errors.As(err, &duplicate) && duplicate.Number == 1062 && duplicateKeyName(duplicate.Message) == studioOwnerProjectKey {
 			return studioproject.Record{}, studioproject.ErrConflict
 		}
 	} else {
+		projectKey, err = lockStudioRevision(ctx, tx, owner, id, expected)
+		if err != nil {
+			return studioproject.Record{}, err
+		}
 		result, err = tx.ExecContext(ctx, `UPDATE yk_studio_projects
 			SET document_json = ?, revision = revision + 1, updated_ms = GREATEST(updated_ms, ?)
 			WHERE owner_id = ? AND project_id = ? AND revision = ?`, string(document), now, owner, id, expected)
@@ -144,20 +156,16 @@ func (s *studioStore) Save(ctx context.Context, owner, id string, expected int64
 	if err != nil {
 		return studioproject.Record{}, fmt.Errorf("确认 Studio 项目写入行数: %w", err)
 	}
-	if count == 0 && expected > 0 {
-		// 只检查本人的键，其他账号下有同名项目时也返回未找到。
-		var exists int
-		err := tx.QueryRowContext(ctx, "SELECT 1 FROM yk_studio_projects WHERE owner_id = ? AND project_id = ?", owner, id).Scan(&exists)
-		if errors.Is(err, sql.ErrNoRows) {
-			return studioproject.Record{}, studioproject.ErrNotFound
-		}
-		if err != nil {
-			return studioproject.Record{}, fmt.Errorf("检查 Studio 项目修订冲突: %w", err)
-		}
-		return studioproject.Record{}, studioproject.ErrConflict
-	}
 	if count != 1 {
 		return studioproject.Record{}, fmt.Errorf("Studio 项目写入行数异常: %d", count)
+	}
+	if err := appendStudioRevision(ctx, tx, projectKey, expected+1); err != nil {
+		return studioproject.Record{}, err
+	}
+	if cutoff := expected + 1 - studioRevisionLimit; cutoff > 0 {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM yk_studio_project_revisions WHERE project_key = ? AND revision <= ?", projectKey, cutoff); err != nil {
+			return studioproject.Record{}, fmt.Errorf("淘汰 Studio 项目过期快照: %w", err)
+		}
 	}
 	// MySQL 会规范化 JSON。持有写锁时读回本次快照，避免提交后读到下一次保存。
 	record, err = scanStudioProject(tx.QueryRowContext(ctx, studioGet, owner, id))

@@ -11,6 +11,7 @@ export interface Snapshot {
   updated: number
   document: Omit<Project, 'id' | 'updated' | 'lastOpen' | 'revision' | 'summaryOnly'>
 }
+export type Revision = Pick<Snapshot, 'revision' | 'updated'>
 export class ProjectError extends Error {}
 
 export function signIn() {
@@ -19,6 +20,7 @@ export function signIn() {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const owner = authSession.state.value.session?.user.id
+  if (accountMode && !owner) throw new ProjectError('expired')
   const headers = new Headers(init?.headers)
   if (owner) headers.set('X-Studio-Account', owner)
   const options = { ...init, headers, signal: AbortSignal.timeout(12000) }
@@ -51,7 +53,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ProjectError(codes[response.status] || 'unavailable')
   }
-  return response.json()
+  const result = await response.json()
+  // 读取大快照期间另一个请求可能已令会话失效，不能把旧账号的内容交给新会话。
+  if (owner && authSession.state.value.session?.user.id !== owner) throw new ProjectError('expired')
+  return result
 }
 
 export function unpack(row: Snapshot, lastOpen = row.updated): Project {
@@ -68,13 +73,40 @@ export async function openAccount() {
 }
 export async function fetchProject(project: Project) {
   const full = await request<Snapshot>(endpoint + '/' + apiPathSegment(project.id))
+  if (full?.id !== project.id || !validRevision(full)) throw new ProjectError('invalidProject')
   return unpack(full, project.lastOpen)
+}
+
+function revisionsPath(id: string) {
+  return endpoint + '/' + apiPathSegment(id) + '/revisions'
+}
+function validRevision(row: Revision) {
+  return Number.isSafeInteger(row?.revision) && row.revision > 0 && Number.isSafeInteger(row.updated) && row.updated > 0
+}
+export async function fetchRevisions(id: string): Promise<Revision[]> {
+  const result = await request<{ revisions: Revision[] }>(revisionsPath(id))
+  if (!Array.isArray(result?.revisions) || !result.revisions.every(validRevision))
+    throw new ProjectError('invalidProject')
+  return result.revisions
+    .map(({ revision, updated }) => ({ revision, updated }))
+    .sort((a, b) => b.revision - a.revision)
+}
+export async function fetchRevision(id: string, revision: number) {
+  if (!Number.isSafeInteger(revision) || revision < 1) throw new ProjectError('invalidProject')
+  const row = await request<Snapshot>(revisionsPath(id) + '/' + revision)
+  if (row?.id !== id || !validRevision(row) || row.revision !== revision) throw new ProjectError('invalidProject')
+  return unpack(row)
+}
+
+// 历史、列表和当前项目共用一份可提交字段清单，不把服务器或设备元数据带回正文。
+export function projectDocument(project: Project): Snapshot['document'] {
+  const { name, kind, cover, goal, pages, roles, rules, data, favorite, archived, version, design } = project
+  return { name, kind, cover, goal, pages, roles, rules, data, favorite, archived, version, design }
 }
 // 与 Go 的 studioBodyLimit 同步。按实际 UTF-8 请求计量，不能用 JS 字符数估算中文内容。
 const bodyLimit = 1 << 20
 function serialize(project: Project) {
-  const { id: _id, revision = 0, updated: _updated, lastOpen: _opened, ...document } = project
-  const body = JSON.stringify({ revision, document })
+  const body = JSON.stringify({ revision: project.revision ?? 0, document: projectDocument(project) })
   return { body, remaining: bodyLimit - new TextEncoder().encode(body).length }
 }
 export function uploadBudget(project: Project) {
@@ -92,6 +124,8 @@ export async function writeProject(project: Project): Promise<Project> {
     headers: { 'Content-Type': 'application/json' },
     body,
   })
+  if (result?.id !== id || !validRevision(result) || result.revision <= (project.revision ?? 0) || !result.document)
+    throw new ProjectError('invalidProject')
   return unpack(result, lastOpen)
 }
 export async function signOut() {

@@ -6,6 +6,7 @@ import {
   NCheckbox,
   NDrawer,
   NDrawerContent,
+  NDropdown,
   NEmpty,
   NInput,
   NSelect,
@@ -16,12 +17,16 @@ import {
   IconArrowUp,
   IconBranch,
   IconClose,
+  IconCopy,
   IconDelete,
   IconPlus,
+  IconSort,
   IconThunderbolt,
 } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import { locate } from './engine'
+import FlowDiagnostics from './FlowDiagnostics.vue'
+import { diagnoseFlow, flowSections } from './flowDiagnostics'
 import { containerOptions } from './inspector'
 import type { DesignNode, DesignPage, FlowStep, NodePatch } from './model'
 
@@ -51,6 +56,7 @@ const removing = ref<number>()
 const replaceLink = ref(false)
 const actionFields = new Map<number, SelectInst>()
 let sequence = 0
+let presetPair: [number, number] | undefined
 
 // 嵌套源取最近的已引用源。该源本身也是合法目标，但不能引用外层容器。
 const source = computed(() => {
@@ -91,20 +97,19 @@ const imported = computed<FlowStep | undefined>(() => {
   const page = props.pages.find(({ id }) => '#' + id === originalHref.value)
   if (page) return { action: 'navigate', target: page.id }
 })
-// 只有原链接被完整保留为跳页动作，才可直接转换；改掉带入的目标也要再次确认。
-const needsConsent = computed(
-  () =>
-    !!originalHref.value &&
-    !rows.value.some(
-      (row) => row.action === 'navigate' && '#' + row.target === originalHref.value && !row.condition,
-    ),
-)
+// 跳页会终止流程；复制、调序后，排在其他无条件跳转之后的原链接已经不可达。
+const needsConsent = computed(() => {
+  if (!originalHref.value) return false
+  const jump = rows.value.find(row => row.action === 'navigate' && !row.condition)
+  return !jump || '#' + jump.target !== originalHref.value
+})
 
 function copyStep({ action, target, condition }: FlowStep): FlowStep {
   return condition ? { action, target, condition: { ...condition } } : { action, target }
 }
 
 function open() {
+  presetPair = undefined
   const initial = imported.value ? [imported.value] : (props.node.steps ?? [])
   rows.value = initial.map((step) => ({ ...copyStep(step), key: ++sequence }))
   removing.value = undefined
@@ -160,6 +165,15 @@ const incomplete = computed(() =>
       errors.value[i].condition,
   ),
 )
+// 仅检查已填完的连续步骤，未定的写入或跳转不能作为后续推断的依据。
+const sectionIndex = computed(() => flowSections(props.page.nodes))
+const issues = computed(() => {
+  if (!show.value || !rows.value.length || incomplete.value === 0) return []
+  if (rows.value.length === 1 && !rows.value[0].condition && rows.value[0].action !== 'scroll') return []
+  const count = incomplete.value < 0 ? rows.value.length : incomplete.value
+  const needsSections = rows.value.some((row, i) => i < count && (row.condition || usesSection(row.action)))
+  return diagnoseFlow(rows.value, needsSections ? sectionIndex.value : new Map(), count)
+})
 const canApply = computed(
   () =>
     show.value &&
@@ -181,21 +195,37 @@ function capture(key: number, field: unknown) {
   if (field) actionFields.set(key, field as SelectInst)
   else actionFields.delete(key)
 }
-async function focusRow(index: number) {
+async function focusRow(index: number, reveal = false) {
   await nextTick()
   if (!show.value) return
   const row = rows.value[index]
-  if (row) actionFields.get(row.key)?.focus()
-  else document.getElementById(id + '-add')?.focus()
+  if (!row) return document.getElementById(id + '-add')?.focus()
+  actionFields.get(row.key)?.focus()
+  if (reveal) document.getElementById(id + '-step-' + row.key)?.scrollIntoView({ block: 'center' })
 }
 function add(...actions: Action[]) {
   const index = rows.value.length
   if (index + actions.length > limit) return
   for (const action of actions) rows.value.push({ key: ++sequence, action, target: '' })
+  if (actions[0] === 'show' && actions[1] === 'scroll') {
+    presetPair = [rows.value[index].key, rows.value[index + 1].key]
+  }
   void focusRow(index)
+}
+function chooseTarget(row: Row, value: string) {
+  row.target = value
+  // 仅新建组合首次选取时补齐另一个空目标；已保存、已拆开或已改过的动作互不联动。
+  if (!presetPair?.includes(row.key)) return
+  const [first, second] = presetPair
+  presetPair = undefined
+  const index = rows.value.findIndex(item => item.key === first)
+  if (index < 0 || rows.value[index + 1]?.key !== second) return
+  const other = rows.value[row.key === first ? index + 1 : index]
+  if (!other.target) other.target = value
 }
 function changeAction(row: Row, action: Action) {
   if (action === row.action) return
+  if (presetPair?.includes(row.key)) presetPair = undefined
   if (!usesSection(action) || !usesSection(row.action)) row.target = ''
   row.action = action
 }
@@ -203,9 +233,17 @@ function setCondition(row: Row, checked: boolean) {
   if (checked) row.condition = { sectionId: '', state: 'visible' }
   else delete row.condition
 }
-function move(index: number, offset: -1 | 1) {
-  const to = index + offset
-  if (!rows.value[to]) return
+function duplicate(index: number) {
+  const row = rows.value[index]
+  if (!row || rows.value.length >= limit || removing.value !== undefined) return
+  rows.value.splice(index + 1, 0, { ...copyStep(row), key: ++sequence })
+  void focusRow(index + 1)
+}
+const positions = computed(() => rows.value.map(({ action }, key) => ({
+  label: `第 ${key + 1} 步 · ${actions[action]}`, key,
+})))
+function move(index: number, to: number) {
+  if (!rows.value[to] || to === index || removing.value !== undefined) return
   const [row] = rows.value.splice(index, 1)
   rows.value.splice(to, 0, row)
   void focusRow(to)
@@ -276,6 +314,12 @@ function finishRemove(confirm: boolean) {
           </div>
           <div v-if="!sections.length" class="flow-note">{{ source ? '当前组件' : '本页' }}暂无可用容器</div>
           <div v-else-if="source" class="flow-note">当前组件已关联实例，仅可选择组件内的容器。</div>
+          <FlowDiagnostics
+            v-if="issues.some(Boolean)"
+            :issues="issues"
+            :disabled="removing !== undefined"
+            @locate="focusRow($event, true)"
+          />
           <NEmpty
             v-if="!rows.length"
             class="flow-empty"
@@ -300,7 +344,14 @@ function finishRemove(confirm: boolean) {
                 <NButton :id="id + '-keep'" size="small" @click="finishRemove(false)">保留</NButton>
                 <NButton type="error" size="small" secondary @click="finishRemove(true)">确认删除</NButton>
               </div>
-              <div v-else class="flow-step" role="group" :aria-label="'第 ' + (i + 1) + ' 步'">
+              <div
+                v-else
+                :id="id + '-step-' + row.key"
+                class="flow-step"
+                role="group"
+                :aria-label="'第 ' + (i + 1) + ' 步'"
+                :aria-describedby="issues[i] ? id + '-reason-' + row.key : undefined"
+              >
                 <div class="flow-toolbar">
                   <NSelect
                     :ref="(field) => capture(row.key, field)"
@@ -311,16 +362,47 @@ function finishRemove(confirm: boolean) {
                     @update:value="changeAction(row, $event)"
                   />
                   <div class="flow-tools">
-                    <Tool class="flow-tool" :label="'上移动作 ' + (i + 1)" :disabled="!i" @click="move(i, -1)">
+                    <Tool
+                      class="flow-tool"
+                      :label="'上移动作 ' + (i + 1)"
+                      :disabled="!i || removing !== undefined"
+                      @click="move(i, i - 1)"
+                    >
                       <IconArrowUp />
                     </Tool>
                     <Tool
                       class="flow-tool"
                       :label="'下移动作 ' + (i + 1)"
-                      :disabled="i === rows.length - 1"
-                      @click="move(i, 1)"
+                      :disabled="i === rows.length - 1 || removing !== undefined"
+                      @click="move(i, i + 1)"
                     >
                       <IconArrowDown />
+                    </Tool>
+                    <NDropdown
+                      trigger="click"
+                      placement="bottom-end"
+                      :options="positions.map(item => ({ ...item, disabled: item.key === i }))"
+                      @select="move(i, $event)"
+                    >
+                      <NButton
+                        quaternary
+                        native-focus-behavior
+                        class="flow-tool"
+                        :aria-label="'移动动作 ' + (i + 1) + ' 到指定位置'"
+                        aria-haspopup="menu"
+                        title="移到指定位置"
+                        :disabled="rows.length < 2 || removing !== undefined"
+                      >
+                        <template #icon><IconSort /></template>
+                      </NButton>
+                    </NDropdown>
+                    <Tool
+                      class="flow-tool"
+                      :label="'复制动作 ' + (i + 1)"
+                      :disabled="rows.length >= limit || removing !== undefined"
+                      @click="duplicate(i)"
+                    >
+                      <IconCopy />
                     </Tool>
                     <Tool class="flow-tool" :label="'删除动作 ' + (i + 1)" @click="askRemove(row.key)">
                       <IconDelete />
@@ -351,7 +433,7 @@ function finishRemove(confirm: boolean) {
                   :value="row.target || null"
                   :fallback-option="false"
                   :status="errors[i].target ? 'error' : undefined"
-                  @update:value="row.target = $event"
+                  @update:value="chooseTarget(row, $event)"
                 />
                 <span v-if="errors[i].target" :id="id + '-error-' + i" class="flow-error" role="alert">
                   {{ errors[i].target }}
@@ -392,6 +474,9 @@ function finishRemove(confirm: boolean) {
                   />
                 </div>
                 <span v-if="errors[i].condition" class="flow-error" role="alert">{{ errors[i].condition }}</span>
+                <div v-if="issues[i]" :id="id + '-reason-' + row.key" class="flow-reason">
+                  {{ issues[i]?.reason }}
+                </div>
               </div>
             </li>
           </ol>
@@ -429,6 +514,7 @@ function finishRemove(confirm: boolean) {
   gap: 14px;
 }
 .flow-body {
+  --flow-caution: light-dark(#89500c, #ffca80);
   container-type: inline-size;
   color: var(--body);
   font-size: 13px;
@@ -478,6 +564,14 @@ function finishRemove(confirm: boolean) {
 }
 .flow-error {
   color: light-dark(#b12b34, #ffa2a7);
+}
+.flow-reason {
+  color: var(--flow-caution);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  border-inline-start: 2px solid currentColor;
+  padding-inline-start: 8px;
 }
 .flow-warning {
   overflow-wrap: anywhere;
@@ -563,8 +657,16 @@ function finishRemove(confirm: boolean) {
     gap: 4px;
   }
 }
+@container (max-width: 338px) {
+  .flow-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .flow-tools {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+}
 @container (max-width: 268px) {
-  .flow-toolbar,
   .flow-condition {
     grid-template-columns: minmax(0, 1fr);
   }

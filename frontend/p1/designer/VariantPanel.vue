@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, h, ref, useId, watch, type ObjectDirective } from 'vue'
 import { NButton, NInput, NInputNumber, NModal, NSelect, NText, type SelectInst, type SelectProps } from 'naive-ui'
-import { IconDelete, IconEdit, IconPalette, IconPlus, IconUndo } from '@arco-design/web-vue/es/icon'
+import { IconCopy, IconDelete, IconEdit, IconLayers, IconPalette, IconPlus, IconUndo } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import InspectorColor from './InspectorColor.vue'
 import { nodeStyle } from './canvasStyle'
+import { DesignSources, projectStyles } from './designSystem'
 import { ranges, replaceField, shadowOptions } from './inspector'
 import { variantFields, type DesignDoc, type DesignNode, type NodePatch } from './model'
 import { reusableCatalog } from './reusableCatalog'
+import { componentImpact } from './componentImpact'
 import {
   variantLabels,
   variantLimit,
@@ -76,17 +78,29 @@ const references = computed(() => {
   return linked.filter(({ node }) => node.variantId === selected.value?.id).length
 })
 const blocked = computed(() => (references.value ? '已被 ' + references.value + ' 个实例引用，不能删除。' : ''))
+const masked = computed(() => {
+  if (!instance.value || !selected.value) return []
+  const local = props.node
+  return variantFields.filter((field) => selected.value?.style[field] !== undefined && (
+    local.style[field] !== undefined || local.tokenRefs?.some((ref) => ref.field === field)
+  )).map((field) => variantLabels[field])
+})
 function choose(value: string) {
   if (open.value || !options.value.some((item) => item.value === value)) return
   if (!instance.value) selectedId.value = value
   else if (!readOnly.value && value !== (props.node.variantId ?? '')) emit('patch', { variantId: value })
 }
 
-// 色样只展示源桌面外观和变体，避免源上的定位、布局、极大字号影响属性栏。
+// 先解析源令牌再叠加变体，色样与画布遵循同一覆盖顺序。
+const baseStyle = computed(() => {
+  const node = source.value
+  if (!node?.tokenRefs?.length) return node?.style
+  return projectStyles([node], new DesignSources(props.doc.styleTokens).tokens)[0].style
+})
 function sample(style: VariantStyle = {}, compact = false) {
   const root = source.value
   if (!root) return
-  const merged = { ...root.style, ...style }
+  const merged = { ...baseStyle.value, ...style }
   const { color, backgroundColor, borderColor, borderWidth, borderStyle, borderRadius, boxShadow, opacity } =
     nodeStyle(root, merged)
   return {
@@ -102,11 +116,26 @@ function sample(style: VariantStyle = {}, compact = false) {
   }
 }
 
-const titles = { create: '新建变体', edit: '编辑变体', remove: '删除变体' }
+const titles = { create: '新建变体', copy: '复制变体', combine: '组合变体', edit: '编辑变体', remove: '删除变体' }
 const open = ref(false)
 const action = ref<keyof typeof titles>('create')
 const name = ref('')
 const style = ref<VariantStyle>({})
+const overlayId = ref('')
+const overlays = computed(() => options.value.filter((item) => item.value !== selected.value?.id))
+const impact = computed(() => action.value === 'edit' && selected.value
+  ? componentImpact(props.doc, props.node.id, selected.value.id) : undefined)
+const conflicts = computed(() => {
+  const top = items.value.find((item) => item.id === overlayId.value)
+  return variantFields.filter((key) => top?.style[key] !== undefined && selected.value?.style[key] !== undefined &&
+    top.style[key] !== selected.value.style[key]).map((key) => variantLabels[key])
+})
+function combine(id: string) {
+  const overlay = items.value.find((item) => item.id === id)
+  if (!selected.value || !overlay || overlay === selected.value) return
+  overlayId.value = id
+  style.value = { ...selected.value.style, ...overlay.style }
+}
 const failure = ref('')
 const nameError = computed(() =>
   variantNameError(name.value, items.value, action.value === 'edit' ? selected.value?.id : undefined),
@@ -117,7 +146,8 @@ const canConfirm = computed(() => {
   const current = selected.value
   if (action.value === 'remove') return !!current && !references.value
   if (nameError.value || styleError.value) return false
-  if (action.value === 'create') return !full.value
+  if (action.value === 'combine') return !full.value && overlays.value.some((item) => item.value === overlayId.value)
+  if (action.value === 'create' || action.value === 'copy') return !full.value
   if (!current) return false
   return (
     current.name !== name.value.trim() ||
@@ -135,11 +165,21 @@ watch([() => props.node.id, instance, readOnly, () => props.node.variants], () =
 function begin(mode: keyof typeof titles) {
   if (instance.value || readOnly.value || open.value) return
   if (mode === 'create' ? full.value : !selected.value) return
+  if ((mode === 'copy' || mode === 'combine') && full.value) return
+  if (mode === 'combine' && !overlays.value.length) return
   if (mode === 'remove' && references.value) return
   action.value = mode
   const current = mode === 'create' ? undefined : selected.value
   name.value = current?.name ?? ''
+  if ((mode === 'copy' || mode === 'combine') && current) {
+    for (let i = 1; i <= variantLimit; i++) {
+      const suffix = (mode === 'combine' ? ' 组合' : ' 副本') + (i === 1 ? '' : ' ' + i)
+      name.value = [...current.name.trim()].slice(0, variantNameLimit - suffix.length).join('') + suffix
+      if (!nameError.value) break
+    }
+  }
   style.value = { ...current?.style }
+  if (mode === 'combine') combine(overlays.value[0].value)
   failure.value = ''
   open.value = true
 }
@@ -155,7 +195,7 @@ function confirm() {
   if (!canConfirm.value) return
   const next = items.value.slice()
   const current = selected.value
-  if (action.value === 'create') {
+  if (action.value === 'create' || action.value === 'copy' || action.value === 'combine') {
     let key: string
     try {
       key = crypto.randomUUID()
@@ -236,6 +276,11 @@ function restoreFocus() {
         @update:value="choose"
       />
       <div v-if="!instance" class="variant-tools">
+        <Tool v-if="items.length > 1" label="组合变体" aria-haspopup="dialog"
+          :disabled="readOnly || full" @click="begin('combine')"><IconLayers aria-hidden="true" /></Tool>
+        <Tool label="复制变体" aria-haspopup="dialog" :disabled="readOnly || full" @click="begin('copy')">
+          <IconCopy aria-hidden="true" />
+        </Tool>
         <Tool label="编辑变体" aria-haspopup="dialog" :disabled="readOnly" @click="begin('edit')">
           <IconEdit aria-hidden="true" />
         </Tool>
@@ -253,6 +298,9 @@ function restoreFocus() {
     <span v-if="blocked" :id="id + '-blocked'" class="variant-note" role="status">{{ blocked }}</span>
     <span v-else-if="missing && source" class="variant-note" role="status">原变体已失效，请重新选择。</span>
     <span v-else-if="instance && source && !items.length" class="variant-note">源组件暂无变体</span>
+    <span v-if="masked.length" class="variant-note" role="status">
+      实例优先于变体：{{ masked.join('、') }}
+    </span>
 
     <NModal
       v-model:show="open"
@@ -291,11 +339,21 @@ function restoreFocus() {
           @keydown.enter="submitName"
         />
         <NText v-if="name && nameError" :id="id + '-error'" type="error" role="alert">{{ nameError }}</NText>
+        <template v-if="action === 'combine'">
+          <span class="variant-note">基础：{{ selected?.name }} · 叠加外观</span>
+          <NSelect aria-label="叠加变体" :options="overlays" :value="overlayId" @update:value="combine" />
+          <span class="variant-note" role="status">
+            {{ conflicts.length ? '叠加值优先：' + conflicts.join('、') : '没有冲突的外观项' }}
+          </span>
+        </template>
+        <span v-if="impact" class="variant-note" role="status">
+          引用范围：{{ impact.pages }} 页 · {{ impact.direct }} 个直接实例 · {{ impact.rows.length - impact.direct }} 个间接实例
+        </span>
         <div class="variant-preview" aria-label="变体色样" role="img">
           <span class="variant-sample" :style="sample(style)">示例 Aa</span>
         </div>
         <div
-          v-for="field in variantFields"
+          v-for="field in action === 'combine' ? [] : variantFields"
           :id="id + '-row-' + field"
           :key="field"
           class="variant-row"

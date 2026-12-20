@@ -2,7 +2,7 @@
 import { useId } from 'vue'
 import { NInputNumber, NSlider } from 'naive-ui'
 import { vSliderLabel } from './inspector'
-import { motionRanges } from './motion'
+import { motionRanges, motionTime } from './motion'
 
 const { field, value } = defineProps<{ field: keyof typeof motionRanges; value: number }>()
 const emit = defineEmits<{ change: [value: number] }>()
@@ -11,8 +11,8 @@ const labels = { duration: '片段时长', delay: '开始延迟', transition: '�
 
 function change(next: number | null) {
   if (next === null || !Number.isFinite(next)) return
-  const { min, max } = motionRanges[field]
-  emit('change', Math.min(max, Math.max(min, Math.round(next))))
+  const ms = motionTime(field, next)
+  if (ms !== value) emit('change', ms)
 }
 </script>
 

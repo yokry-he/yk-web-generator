@@ -1,12 +1,16 @@
 import { appearanceNumbers, corners } from './appearance'
 import { ranges, replaceField } from './inspector'
-import { spacingParts, type SpacingPart } from './layout'
+import { marginEdges, spacingParts, type SpacingEdge } from './layout'
 import type { DesignNode, Device, NodeKind, NodePatch, NodeStyle } from './model'
 import type { TransformFrame } from './transform'
 
 type Box = TransformFrame['box']
-type DirectField = SpacingPart | 'radius' | (typeof corners)[number]
-export const directRanges = { ...ranges, ...appearanceNumbers }
+type DirectField = SpacingEdge | (typeof marginEdges)[number]['key'] | 'radius' | (typeof corners)[number]
+const marginRange = { min: 0, max: 320 }
+export const directRanges = {
+  ...ranges, ...appearanceNumbers,
+  marginTop: marginRange, marginRight: marginRange, marginBottom: marginRange, marginLeft: marginRange,
+}
 
 export interface DirectGrip {
   field: DirectField
@@ -18,19 +22,42 @@ export interface DirectGrip {
   dy: number
   // 条带起点相对选区，右侧和下侧反向增长。
   from?: number
+  outside?: boolean
 }
+
+const pixels = (value: string) => parseFloat(value) || 0
 
 // 取首个真实行、列缝隙，不能用子层数量推断换行，也不能把自由定位项当作流式插槽。
 function gapCenters(element: HTMLElement, scale: number, style: NodeStyle) {
-  const base = element.getBoundingClientRect()
   const centers: Partial<Record<'columnGap' | 'rowGap', number>> = {}
-  let previous: DOMRect | undefined
+  if (style.freeLayout) return centers
+  // 网格直接读取已解析的轨道，跨列、非等宽列和未填满单元格的内容不能代表列宽。
+  const css = getComputedStyle(element)
+  if (css.display === 'grid') {
+    const cols = css.gridTemplateColumns.split(/\s+/)
+    const rows = css.gridTemplateRows.split(/\s+/)
+    if (cols.length > 1 && cols[0].endsWith('px'))
+      centers.columnGap = pixels(css.borderLeftWidth) + pixels(css.paddingLeft) + pixels(cols[0]) + pixels(css.columnGap) / 2
+    if (rows.length > 1 && rows[0].endsWith('px'))
+      centers.rowGap = pixels(css.borderTopWidth) + pixels(css.paddingTop) + pixels(rows[0]) + pixels(css.rowGap) / 2
+    if (cols[0].endsWith('px') && (rows[0].endsWith('px') || rows[0] === 'none')) return centers
+  }
+  const base = element.getBoundingClientRect()
+  let previous: Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom'> | undefined
   let rowBottom = -Infinity
   let colRight = -Infinity
   for (const child of element.children) {
     if (!(child instanceof HTMLElement) || child.hidden || child.style.position === 'absolute') continue
-    const rect = child.getBoundingClientRect()
-    if (!rect.width || !rect.height) continue
+    const box = child.getBoundingClientRect()
+    if (!box.width || !box.height) continue
+    const item = getComputedStyle(child)
+    if (item.position === 'absolute' || item.position === 'fixed') continue
+    const rect = {
+      left: box.left - pixels(item.marginLeft) * scale,
+      right: box.right + pixels(item.marginRight) * scale,
+      top: box.top - pixels(item.marginTop) * scale,
+      bottom: box.bottom + pixels(item.marginBottom) * scale,
+    }
     if (previous) {
       const right = rect.left >= previous.right - 0.01
       const below = rect.top >= previous.bottom - 0.01
@@ -61,21 +88,27 @@ export function directGrips(
   kind: NodeKind,
   style: NodeStyle,
   boundRadius = false,
+  positioned = style.position === 'absolute',
 ) {
   const result: DirectGrip[] = []
   const unit = 1 / scale
   const margin = 11 * unit
   if (width < 2 * margin || height < 2 * margin) return result
-  // 旧手柄、中央双击区和已放置的手柄始终优先。以屏幕像素判断碰撞。
+  // 尺寸手柄、中央双击区和已放置的手柄始终优先。以屏幕像素判断碰撞。
   const taken = [
     { x: width, y: height / 2 },
-    { x: width / 2, y: height + 8 * unit },
+    { x: width / 2, y: positioned ? height : height + 8 * unit },
     { x: width / 2, y: height / 2 },
   ]
-  if (Math.min(width, height) >= 52 * unit) taken.push({ x: width, y: height })
+  if (positioned) {
+    taken.push({ x: 0, y: height / 2 }, { x: width / 2, y: 0 },
+      { x: 0, y: 0 }, { x: width, y: 0 }, { x: 0, y: height }, { x: width, y: height })
+  } else if (Math.min(width, height) >= 52 * unit) taken.push({ x: width, y: height })
   function place(grip: DirectGrip) {
-    const x = Math.max(margin, Math.min(grip.x, width - margin))
-    const y = Math.max(margin, Math.min(grip.y, height - margin))
+    // 外距不足一个命中区时向内收，不能让零外距手柄撑开画布或被边缘截断。
+    const room = grip.outside ? grip.initial : 0
+    const x = Math.max(margin - (grip.dx < 0 ? room : 0), Math.min(grip.x, width - margin + (grip.dx > 0 ? room : 0)))
+    const y = Math.max(margin - (grip.dy < 0 ? room : 0), Math.min(grip.y, height - margin + (grip.dy > 0 ? room : 0)))
     if (taken.some((p) => Math.abs(p.x - x) < 23 * unit && Math.abs(p.y - y) < 23 * unit)) return false
     taken.push({ x, y })
     result.push({ ...grip, x, y })
@@ -87,7 +120,7 @@ export function directGrips(
     const dx = key.endsWith('Left') ? 1 : -1
     const dy = key.startsWith('radiusTop') ? 1 : -1
     const initial = style[key] ?? style.radius ?? (kind === 'button' ? 6 : 0)
-    const inset = Math.max(dx < 0 && dy < 0 ? 24 * unit : 13 * unit,
+    const inset = Math.max(positioned || (dx < 0 && dy < 0) ? 24 * unit : 13 * unit,
       Math.min(initial * 0.4 + 8 * unit, width / 4, height / 4))
     const placed = place({
       field: split ? key : 'radius', label: split ? appearanceNumbers[key].label : '圆角', initial, dx, dy,
@@ -114,12 +147,13 @@ export function directGrips(
     }
   }
 
-  const border = style.borderWidth ?? 0
   for (const { key, short } of spacingParts.padding) {
     const dx = key === 'paddingLeft' ? 1 : key === 'paddingRight' ? -1 : 0
     const dy = key === 'paddingTop' ? 1 : key === 'paddingBottom' ? -1 : 0
     const initial = style[key] ?? style.padding ?? (kind === 'button' ? (dx ? 22 : 12) : 0)
     const edge = dx < 0 ? width : dy < 0 ? height : 0
+    const side = dx ? (dx > 0 ? 'Left' : 'Right') : (dy > 0 ? 'Top' : 'Bottom')
+    const border = style[`border${side}Width`] ?? style.borderWidth ?? 0
     const from = edge + (dx || dy) * border
     const label = short + '内边距'
     const placed = [0.33, 0.67, 0.5, 0.2, 0.8].some((ratio) =>
@@ -131,8 +165,30 @@ export function directGrips(
     )
     // 短文本的两侧可能被左上圆角和右侧宽度手柄占满，向内避让一个命中区。
     if (!placed && dx && width >= 72 * unit) {
-      const x = dx > 0 ? 38 * unit : width - 24 * unit
-      place({ field: key, label, initial, from, dx, dy, x, y: height / 2 })
+      const offsets = positioned ? [24, 48] : [dx > 0 ? 38 : 24]
+      for (const inset of offsets) {
+        if (inset * unit >= width / 2) break
+        const x = dx > 0 ? inset * unit : width - inset * unit
+        if (place({ field: key, label, initial, from, dx, dy, x, y: height / 2 })) break
+      }
+    }
+  }
+  if (!positioned) {
+    for (const { key, short } of marginEdges) {
+      const dx = key === 'marginLeft' ? -1 : key === 'marginRight' ? 1 : 0
+      const dy = key === 'marginTop' ? -1 : key === 'marginBottom' ? 1 : 0
+      const initial = style[key] ?? 0
+      const from = dx > 0 ? width : dy > 0 ? height : 0
+      const grip = { field: key, label: short + '外边距', initial, from, dx, dy, outside: true }
+      const placed = [0.67, 0.33, 0.8, 0.2, 0.5].some((ratio) => place({
+        ...grip,
+        x: dx ? from + dx * initial / 2 : width * ratio,
+        y: dy ? from + dy * initial / 2 : height * ratio,
+      }))
+      if (!placed && dx && width >= 180 * unit) {
+        const inset = 62 * unit
+        place({ ...grip, x: dx < 0 ? inset : width - inset, y: height / 2 })
+      }
     }
   }
   return result

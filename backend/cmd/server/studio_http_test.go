@@ -21,10 +21,11 @@ const (
 )
 
 type studioTestStore struct {
-	owner  string
-	record studioproject.Record
-	calls  int
-	err    error
+	owner   string
+	record  studioproject.Record
+	history []studioproject.Record
+	calls   int
+	err     error
 }
 
 func (s *studioTestStore) List(_ context.Context, owner string) ([]studioproject.Record, error) {
@@ -43,6 +44,30 @@ func (s *studioTestStore) Get(_ context.Context, owner, id string) (studioprojec
 	return s.record, s.err
 }
 
+func (s *studioTestStore) ListRevisions(ctx context.Context, owner, id string) ([]studioproject.Revision, error) {
+	if _, err := s.Get(ctx, owner, id); err != nil {
+		return nil, err
+	}
+	var list []studioproject.Revision
+	for i := len(s.history) - 1; i >= 0; i-- {
+		r := s.history[i]
+		list = append(list, studioproject.Revision{Revision: r.Revision, Updated: r.Updated})
+	}
+	return list, nil
+}
+
+func (s *studioTestStore) GetRevision(ctx context.Context, owner, id string, revision int64) (studioproject.Record, error) {
+	if _, err := s.Get(ctx, owner, id); err != nil {
+		return studioproject.Record{}, err
+	}
+	for _, r := range s.history {
+		if r.Revision == revision {
+			return r, nil
+		}
+	}
+	return studioproject.Record{}, studioproject.ErrNotFound
+}
+
 func (s *studioTestStore) Save(_ context.Context, owner, id string, expected int64, doc json.RawMessage) (studioproject.Record, error) {
 	s.calls++
 	if s.err != nil {
@@ -56,6 +81,7 @@ func (s *studioTestStore) Save(_ context.Context, owner, id string, expected int
 	}
 	s.owner = owner
 	s.record = studioproject.Record{ID: id, Revision: expected + 1, Updated: 1234, Document: doc}
+	s.history = append(s.history, s.record)
 	return s.record, nil
 }
 
@@ -73,14 +99,96 @@ func studioRequest(h http.Handler, owner, permissions, method, path, body string
 func TestStudioStaleAccount(t *testing.T) {
 	store := &studioTestStore{}
 	h := withStudioRoutes(http.NotFoundHandler(), store)
-	r := httptest.NewRequest("GET", studioProjectsPath, nil)
-	actor := authn.NewApplicationActor("bob", "session", authn.RoleSnapshot{}, permissionSnapshots("builder.read"))
-	r = r.WithContext(authn.ContextWithApplicationActor(r.Context(), actor))
-	r.Header.Set("X-Studio-Account", "alice")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != http.StatusUnauthorized || store.calls != 0 {
-		t.Fatal("账号已切换的旧窗口不得读取新账号的项目")
+	for _, path := range []string{studioProjectsPath, studioTestPath + "/revisions", studioTestPath + "/revisions/1"} {
+		r := httptest.NewRequest("GET", path, nil)
+		actor := authn.NewApplicationActor("bob", "session", authn.RoleSnapshot{}, permissionSnapshots("builder.read"))
+		r = r.WithContext(authn.ContextWithApplicationActor(r.Context(), actor))
+		r.Header.Set("X-Studio-Account", "alice")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusUnauthorized || store.calls != 0 {
+			t.Fatalf("账号已切换的旧窗口不得读取新账号的项目: %s", path)
+		}
+	}
+}
+
+func TestStudioRevisions(t *testing.T) {
+	store := &studioTestStore{}
+	h := withStudioRoutes(http.NotFoundHandler(), store)
+	const path = studioTestPath + "/revisions"
+	const design = `,"design":{"schemaVersion":2,"pages":[{"id":"home","name":"首页","nodes":[]}],"media":[{"id":"upload-01234567-89ab-4cde-89ab-0123456789ab","name":"图片","favorite":false,"src":"data:image/webp;base64,AQ=="}]}}`
+	withImage := strings.TrimSuffix(studioTestDoc, "}") + design
+	save := func(revision int, doc string, status int) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"revision":%d,"document":%s}`, revision, doc)
+		w := studioRequest(h, "alice", "builder.edit", "PUT", studioTestPath, body)
+		if w.Code != status {
+			t.Fatalf("保存版本 %d: %d %s", revision, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	get := func(owner, url string, status int) string {
+		t.Helper()
+		w := studioRequest(h, owner, "builder.read", "GET", url+"?owner=alice", "")
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s %s: %d %s", owner, url, w.Code, w.Body)
+		}
+		return strings.TrimSpace(w.Body.String())
+	}
+	get("alice", path, 404)
+	first := strings.TrimSpace(save(0, withImage, 200))
+	save(1, studioTestDoc, 200)
+	save(1, withImage, 409)
+	if list := get("alice", path, 200); list != `{"revisions":[{"revision":2,"updated":1234},{"revision":1,"updated":1234}]}` {
+		t.Fatalf("历史只应返回倒序元数据: %s", list)
+	}
+	if get("alice", path+"/1", 200) != first || get("alice", path+"/2", 200) != get("alice", studioTestPath, 200) {
+		t.Fatal("历史详情必须保留当时的完整项目和内嵌图片")
+	}
+	get("alice", path+"/3", 404)
+	for _, url := range []string{path, path + "/1"} {
+		if get("bob", url, 404) != get("alice", path+"/3", 404) {
+			t.Fatal("不可见项目与不存在版本的错误不应有区别")
+		}
+	}
+	save(2, withImage, 200)
+	if get("alice", path+"/1", 200) != first || !strings.Contains(get("alice", path+"/3", 200), "data:image/webp") {
+		t.Fatal("恢复应创建新版本且不修改旧版本")
+	}
+	store.err = errors.New("内部详情")
+	for _, url := range []string{path, path + "/1"} {
+		if strings.Contains(get("alice", url, 500), "内部详情") {
+			t.Fatal("历史查询泄漏存储错误")
+		}
+	}
+}
+
+func TestStudioRevisionAuthorizationAndPaths(t *testing.T) {
+	store := &studioTestStore{}
+	h := withStudioRoutes(http.NotFoundHandler(), store)
+	const path = studioTestPath + "/revisions"
+	for _, url := range []string{path, path + "/1"} {
+		if w := studioRequest(h, "", "", "GET", url, ""); w.Code != 401 {
+			t.Fatalf("未登录访问 %s: %d", url, w.Code)
+		}
+		if w := studioRequest(h, "alice", "builder.edit", "GET", url, ""); w.Code != 403 {
+			t.Fatalf("无读取权限访问 %s: %d", url, w.Code)
+		}
+		for _, method := range []string{"PUT", "POST", "DELETE"} {
+			w := studioRequest(h, "alice", "builder.edit builder.read", method, url, studioTestCreate)
+			if w.Code != 405 || w.Header().Get("Allow") != "GET" {
+				t.Fatalf("历史必须只读: %s %s: %d", method, url, w.Code)
+			}
+		}
+	}
+	for _, number := range []string{"", "0", "01", "+1", "-1", "1.5", "1e3", "9223372036854775808", "%31"} {
+		w := studioRequest(h, "alice", "builder.read", "GET", path+"/"+number, "")
+		if w.Code != 400 {
+			t.Errorf("应拒绝修订号 %q: %d", number, w.Code)
+		}
+	}
+	if w := studioRequest(h, "alice", "builder.read", "GET", path+"/1/extra", ""); w.Code != 404 || store.calls != 0 {
+		t.Fatalf("非法路由调用了存储: %d, %d", w.Code, store.calls)
 	}
 }
 

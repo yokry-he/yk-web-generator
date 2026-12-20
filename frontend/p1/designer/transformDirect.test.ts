@@ -12,6 +12,20 @@ const box = { width: 500, height: 280, left: 15, top: 45 }
 const layer = document.createElement('div')
 
 describe('画布样式手柄', () => {
+  it('自由层或绝对定位层的八个尺寸命中区都不遮挡直调手柄', () => {
+    for (const scale of [0.5, 1, 1.5]) {
+      const grips = directGrips(layer, box, scale, 'section', { padding: 8 }, false, true)
+      expect(grips.some(({ field }) => field === 'radius')).toBe(true)
+      expect(grips.filter(({ field }) => field.startsWith('padding'))).toHaveLength(4)
+      for (const grip of grips) {
+        for (const x of [0, box.width / 2, box.width]) {
+          for (const y of [0, box.height / 2, box.height])
+            expect(Math.max(Math.abs(grip.x - x), Math.abs(grip.y - y)) * scale).toBeGreaterThanOrEqual(23)
+        }
+      }
+    }
+  })
+
   it('向内增加右、下内距，单次补丁只替换本端对应分项', () => {
     const grips = directGrips(layer, box, 1, node.kind, { ...node.style, ...node.tablet })
     const right = grips.find((g) => g.field === 'paddingRight')!

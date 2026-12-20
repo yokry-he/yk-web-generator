@@ -223,6 +223,10 @@ describe('BuilderCanvas', () => {
     await flushPromises()
 
     const internal = wrapper.get('[data-internal-link]').element
+    // 这里要断言原生 dispatchEvent 的取消结果，不能用 trigger。Vue 的嵌套捕获监听
+    // 会忽略与挂载同毫秒的事件；等挂载时间戳过去再模拟用户点击。
+    const mountedAt = Date.now()
+    await vi.waitUntil(() => Date.now() > mountedAt, { interval: 1 })
     expect(internal.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(false)
     expect(wrapper.emitted('navigate')).toEqual([['/work']])
     for (const modifier of ['metaKey', 'ctrlKey', 'shiftKey', 'altKey'] as const) {

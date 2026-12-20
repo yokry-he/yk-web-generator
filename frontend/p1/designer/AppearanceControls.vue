@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, useId, type ObjectDirective } from 'vue'
+import { computed, defineAsyncComponent, ref, useId, type ObjectDirective } from 'vue'
+import { borderFields } from './borders'
 import { NButton, NSelect, NTooltip, type SelectProps } from 'naive-ui'
 import { IconClose, IconDown, IconRight, IconUndo } from '@arco-design/web-vue/es/icon'
 import {
@@ -11,8 +12,12 @@ import { gradientImage } from './appearanceStyle'
 import { replaceField } from './inspector'
 import type { NodeStyle, ShadowLayer } from './model'
 import AppearanceNumber from './AppearanceNumber.vue'
+import GradientPreview from './GradientPreview.vue'
 import InspectorColor from './InspectorColor.vue'
 import ShadowLayers from './ShadowLayers.vue'
+
+const BorderControls = defineAsyncComponent(() => import('./BorderControls.vue'))
+const GradientLayers = defineAsyncComponent(() => import('./GradientLayers.vue'))
 
 const props = defineProps<{
   panel: AppearancePanel
@@ -22,11 +27,12 @@ const props = defineProps<{
   button: boolean
   context: string
 }>()
-const emit = defineEmits<{ change: [next: NodeStyle, continuous?: AppearanceField | LayerMergeKey] }>()
+const emit = defineEmits<{ change: [next: NodeStyle, continuous?: AppearanceField | 'gradientAngle' | LayerMergeKey] }>()
 const id = useId()
 const open = ref(false)
 const opened = ref<AppearanceChoice>()
 const panels = {
+  borders: { title: '独立边框', fields: borderFields },
   corners: { title: '独立圆角', fields: corners },
   gradient: { title: '渐变细节', fields: gradientFields },
   blend: { title: '蒙版与混合', fields: maskFields },
@@ -39,11 +45,34 @@ const count = computed(() => group.value.fields.filter((key) => props.values[key
 const overridden = computed(() => group.value.fields.some((key) => props.local?.[key] !== undefined))
 const resetPrefix = computed(() => props.inherited ? '恢复继承：' : '清除')
 const fields = computed(() => {
+  if (props.panel === 'borders') return []
   const all: readonly AppearanceField[] = group.value.fields
-  return all.filter((key) => key !== 'shadows' && activeAppearance(key, props.values))
+  return all.filter((key) => key !== 'shadows' && key !== 'gradientStops' && activeAppearance(key, props.values))
 })
-const sample = computed(() => gradientImage(props.values, props.values.background ??
-  (props.button || props.values.backgroundImage ? '#1d293d' : '#ffffff')))
+const start = computed(() => props.values.gradientStart || props.values.background ||
+  (props.button || props.values.backgroundImage ? '#1d293d' : '#ffffff'))
+const sample = computed(() => gradientImage(props.values, start.value))
+
+type Direction = Pick<NodeStyle, 'gradientAngle' | 'gradientX' | 'gradientY'>
+function direction(patch: Direction, continuous?: keyof Direction) {
+  const next = { ...props.local }
+  let changed = false
+  for (const key of ['gradientAngle', 'gradientX', 'gradientY'] as const) {
+    const value = patch[key]
+    const current = props.values[key] ?? (key === 'gradientAngle' ? 135 : appearanceNumbers[key].initial)
+    if (value === undefined || value === current) continue
+    next[key] = value
+    changed = true
+  }
+  if (changed) emit('change', next, continuous)
+}
+function swap() {
+  const end = props.values.gradientEnd
+  if (!end || end.toLowerCase() === start.value.toLowerCase()) return
+  // 仅交换端点，保留中间色位置、径向中心及其他端的继承关系。
+  const key = props.values.gradientStart ? 'gradientStart' : 'background'
+  emit('change', { ...props.local, [key]: end, gradientEnd: start.value })
+}
 
 function isNumber(key: AppearanceField): key is NumberField {
   return Object.hasOwn(appearanceNumbers, key)
@@ -54,9 +83,11 @@ function isChoice(key: AppearanceField): key is AppearanceChoice {
 function label(key: AppearanceField) {
   if (isNumber(key)) return appearanceNumbers[key].label
   if (isChoice(key)) return appearanceChoices[key].label
+  if (key === 'gradientStart') return '渐变起色'
   return '渐变中间色'
 }
 function numberValue(key: NumberField) {
+  if (key === 'gradientOpacity' && props.values.backgroundImage) return props.values.gradientOpacity ?? 60
   const radius = props.values.radius ?? (props.button ? 6 : 0)
   return props.values[key] ?? (props.panel === 'corners' ? radius : appearanceNumbers[key].initial)
 }
@@ -139,6 +170,22 @@ function disableMiddle() {
     <div v-show="open" :id="id + '-body'">
       <div v-if="open" :key="context" class="appearance-fields" :class="{ 'appearance-corners': panel === 'corners' }">
         <ShadowLayers v-if="panel === 'shadows'" :layers="values.shadows ?? []" @change="shadows" />
+        <BorderControls
+          v-if="panel === 'borders'" :values="values" :local="local" :inherited="!!inherited"
+          @change="(next, key) => emit('change', next, key)"
+        />
+        <GradientPreview
+          v-if="panel === 'gradient' && sample"
+          :values="values"
+          :start="start"
+          @change="direction"
+          @swap="swap"
+        />
+        <GradientLayers
+          v-if="panel === 'gradient' && sample"
+          :values="values" :start="start" :local="local" :inherited="!!inherited"
+          @change="(next, key) => emit('change', next, key)"
+        />
         <div
           v-for="field in fields"
           :id="id + '-' + field"
@@ -175,6 +222,18 @@ function disableMiddle() {
             v-bind="selectProps(field)"
             @update:value="choose(field, $event)"
           />
+          <div v-else-if="field === 'gradientStart'" class="appearance-color">
+            <InspectorColor label="渐变起色" :value="start" placeholder="跟随背景色"
+              @change="set('gradientStart', $event, true)" />
+            <NTooltip v-if="inherited?.gradientStart && values.gradientStart" :delay="250">
+              <template #trigger>
+                <NButton size="tiny" quaternary circle aria-label="起色跟随背景色" @click="set('gradientStart', '')">
+                  <template #icon><IconClose /></template>
+                </NButton>
+              </template>
+              起色跟随背景色
+            </NTooltip>
+          </div>
           <div v-else-if="field === 'gradientMiddle'" class="appearance-color">
             <InspectorColor
               label="渐变中间色"
@@ -274,6 +333,11 @@ function disableMiddle() {
 }
 @container (max-width: 271px) {
   .appearance-field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container (max-width: 302px) {
+  .appearance-field:has(.appearance-color) {
     grid-template-columns: minmax(0, 1fr);
   }
 }

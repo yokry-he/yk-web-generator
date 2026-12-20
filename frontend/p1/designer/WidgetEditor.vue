@@ -8,6 +8,7 @@ import {
   IconImage,
   IconImageClose,
   IconPlus,
+  IconStorage,
 } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import InspectorAsset from './InspectorAsset.vue'
@@ -17,12 +18,12 @@ import { assetUrl } from './canvasStyle'
 import { useWidgetFocus } from './useWidgetFocus'
 
 const props = defineProps<{ config: WidgetConfig; assets: Record<string, string> }>()
-const emit = defineEmits<{ change: [config: WidgetConfig] }>()
+const emit = defineEmits<{ change: [config: WidgetConfig]; dataset: [] }>()
 type Item = WidgetConfig['items'][number]
 type Field = 'label' | 'value'
 const id = 'widget-editor-' + crypto.randomUUID()
 const list = ref<HTMLElement>()
-const limit = 12
+const limit = computed(() => props.config.dataset ? 100 : 12)
 const items = computed(() => props.config.items)
 const selection = useWidgetFocus()?.index ?? ref(0)
 const active = computed(() => Math.min(selection.value, items.value.length - 1))
@@ -169,7 +170,7 @@ async function focus(target: string, select = false) {
 
 function add() {
   const index = items.value.length
-  if (index >= limit) return
+  if (index >= limit.value) return
   const item: Item = {
     label: fields.value.label + ' ' + (index + 1),
     value: props.config.kind === 'chart' ? '0' : '',
@@ -226,6 +227,14 @@ function setAsset(index: number, asset?: string) {
       {{ widgetLabels[config.kind] }}
       <span class="widget-editor-count">{{ items.length }} / {{ limit }}</span>
     </div>
+    <NButton
+      v-if="config.kind === 'table' || config.kind === 'chart'"
+      block
+      size="small"
+      @click="emit('dataset')"
+    >
+      <template #icon><IconStorage /></template>{{ config.dataset ? '管理数据集' : '绑定数据集' }}
+    </NButton>
     <div ref="list" class="widget-editor-list" role="group" :aria-label="widgetLabels[config.kind] + '项目'">
       <div
         v-for="(item, index) in items"

@@ -87,7 +87,7 @@ const overrides = computed<GlobalThemeOverrides>(() => {
       </template>
       <NSpin v-else :description="$t('loading')" />
     </main>
-    <NMessageProvider v-else :max="1" placement="bottom"
+    <NMessageProvider v-else :max="1" placement="bottom" container-class="studio-messages"
       ><NDialogProvider><Workspace /></NDialogProvider
     ></NMessageProvider>
   </NConfigProvider>

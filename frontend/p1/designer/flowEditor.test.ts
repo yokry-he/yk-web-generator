@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
-import { NSelect } from 'naive-ui'
+import { NDropdown, NSelect } from 'naive-ui'
 import { nextTick } from 'vue'
 import { afterEach, expect, it } from 'vitest'
 import FlowEditor from './FlowEditor.vue'
@@ -188,6 +188,49 @@ it('表单成功提示按码点计数，空白和超长不能提交，不写入�
   expect(view.emitted('patch')).toEqual([[{ steps: [{ action: 'notice', target }] }]])
 })
 
+it('复制动作独立保留条件，按目标步号调序后可取消或一次应用', async () => {
+  const steps: FlowStep[] = [
+    { action: 'toggle', target: 'block', condition: { sectionId: 'details', state: 'visible' } },
+    { action: 'notice', target: '完成' },
+  ]
+  view = editor(layer('btn', 'button', { steps }))
+  await click('交互编排')
+  await click('复制动作 1')
+  await choose('容器状态 2', 'hidden')
+  expect(select('容器状态 1').props('value')).toBe('visible')
+  await click('取消')
+  expect(view.emitted('patch')).toBeUndefined()
+  await click('交互编排')
+  expect(select('动作类型 2').props('value')).toBe('notice')
+  await click('复制动作 1')
+  await choose('容器状态 2', 'hidden')
+  view.findAllComponents(NDropdown)[0].vm.$emit('select', 2)
+  await flushPromises()
+  expect(select('动作类型 3').element.contains(document.activeElement)).toBe(true)
+  await click('应用编排')
+  expect(view.emitted('patch')).toEqual([[{
+    steps: [
+      { action: 'toggle', target: 'block', condition: { sectionId: 'details', state: 'hidden' } },
+      steps[1], steps[0],
+    ],
+    href: '', toggleTarget: '',
+  }]])
+  expect(steps).toHaveLength(2)
+  expect(steps[0].condition?.state).toBe('visible')
+})
+
+it('复制跳转并移到带入链接之前时，不能以不可达的原目标绕过替换确认', async () => {
+  view = editor(layer('btn', 'button', { href: '#more' }))
+  await click('交互编排')
+  await click('复制动作 1')
+  await choose('目标页面 2', 'home')
+  expect(button('应用编排').disabled).toBe(false)
+  await click('上移动作 2')
+  expect(button('应用编排').disabled).toBe(true)
+  await toggle('确认替换原链接')
+  expect(button('应用编排').disabled).toBe(false)
+})
+
 it('最多八步，删除最后一步后可恢复基本模式', async () => {
   view = editor(layer('btn', 'button', { steps: [{ action: 'hide', target: 'block' }] }))
   await click('交互编排')
@@ -198,6 +241,7 @@ it('最多八步，删除最后一步后可恢复基本模式', async () => {
   await click('交互编排')
   for (let i = 0; i < 7; i++) await click('添加动作')
   expect(button('添加动作').disabled).toBe(true)
+  expect(button('复制动作 1').disabled).toBe(true)
   expect(button('上移动作 1').disabled).toBe(true)
   expect(button('下移动作 8').disabled).toBe(true)
 })
@@ -246,6 +290,70 @@ it('Esc 优先取消删除，再关闭抽屉并将焦点还给入口', async () 
   await escape()
   expect(entry.getAttribute('aria-expanded')).toBe('false')
   expect(document.activeElement).toBe(entry)
+  expect(view.emitted('patch')).toBeUndefined()
+})
+
+it('只为新建显示并滚动组合补齐一次目标，另选和重开已有流程都不联动', async () => {
+  view = editor()
+  await click('交互编排')
+  await click('显示并滚动')
+  await choose('目标容器 1', 'details')
+  expect(select('目标容器 2').props('value')).toBe('details')
+  expect(button('应用编排').disabled).toBe(false)
+  await choose('目标容器 2', 'aside')
+  expect(select('目标容器 1').props('value')).toBe('details')
+  await click('取消')
+  expect(view.emitted('patch')).toBeUndefined()
+  const steps: FlowStep[] = [{ action: 'show', target: 'details' }, { action: 'scroll', target: 'details' }]
+  await view.setProps({ node: layer('other', 'button', { steps }) })
+  await click('交互编排')
+  await choose('目标容器 1', 'aside')
+  expect(select('目标容器 2').props('value')).toBe('details')
+  await click('应用编排')
+  expect(view.emitted('patch')).toEqual([[{ steps: [{ action: 'show', target: 'aside' }, steps[1]], href: '', toggleTarget: '' }]])
+})
+
+it('定位冲突步骤时焦点与原因关联；调序后更新，删除确认中暂停定位，提醒不阻止应用', async () => {
+  const steps: FlowStep[] = [
+    { action: 'navigate', target: 'more' },
+    { action: 'notice', target: '已保存' },
+  ]
+  view = editor(layer('contact', 'form', { steps }))
+  await click('交互编排')
+  const locate = '定位第 2 步：跳转后不执行'
+  await click(locate)
+  expect(select('动作类型 2').element.contains(document.activeElement)).toBe(true)
+  const step = document.querySelector('[aria-label="第 2 步"]')!
+  expect(document.getElementById(step.getAttribute('aria-describedby')!)?.textContent).toContain('第 1 步跳转')
+  await click('删除动作 2')
+  expect(button(locate).disabled).toBe(true)
+  await escape()
+  await click('上移动作 2')
+  expect(document.querySelector('[aria-label="编排检查"]')).toBeNull()
+  await click('下移动作 1')
+  expect(button(locate).disabled).toBe(false)
+  expect(view.emitted('patch')).toBeUndefined()
+  await click('应用编排')
+  expect(view.emitted('patch')).toEqual([[{ steps }]])
+})
+
+it('变化的条件实时影响后续诊断，未填完的步骤不参与推断', async () => {
+  view = editor(layer('btn', 'button', { steps: [
+    { action: 'hide', target: 'block' },
+    { action: 'scroll', target: 'details' },
+  ] }))
+  await click('交互编排')
+  await click('定位第 2 步：目标不可见')
+  await toggle('执行条件 1')
+  expect(document.querySelector('[aria-label="编排检查"]')).toBeNull()
+  expect(button('应用编排').disabled).toBe(true)
+  await choose('条件容器 1', 'aside')
+  expect(document.querySelector('[aria-label="编排检查"]')).toBeNull()
+  await toggle('执行条件 1')
+  await toggle('执行条件 2')
+  await choose('条件容器 2', 'details')
+  await click('定位第 2 步：条件不成立')
+  await click('取消')
   expect(view.emitted('patch')).toBeUndefined()
 })
 

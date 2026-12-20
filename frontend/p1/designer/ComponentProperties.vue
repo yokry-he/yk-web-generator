@@ -43,7 +43,7 @@ const rows = computed(() => fields.value.map((field) => {
     ? props.node.customText || undefined
     : props.node.textOverrides?.find((entry) => entry.id === field.targetId)?.text
   const value = props.node.propValues?.find((entry) => entry.id === field.id)?.value ?? legacy
-  return { field, target, uses, value }
+  return { field, target, uses, value, legacy }
 }))
 const draft = ref<{ id?: string; targetId: string; name: string }>()
 const input = ref<InputInst>()
@@ -123,10 +123,11 @@ function update(field: ComponentProp, value?: PropValue['value']) {
         <NButton size="small" type="primary" :disabled="locked || !!error" @click="save">应用属性</NButton>
       </div>
     </div>
-    <div v-for="{ field, target, uses, value } in rows" :key="field.id" class="prop-fields">
+    <div v-for="{ field, target, uses, value, legacy } in rows" :key="field.id" class="prop-fields">
       <div class="prop-row">
         <span class="prop-name">{{ field.name }}</span>
         <template v-if="instance">
+          <small class="prop-state">{{ legacy ? '旧文案' : value !== undefined ? '已覆盖' : '跟随源' }}</small>
           <NSwitch
             v-if="field.kind === 'visible'"
             :aria-label="'显示：' + field.name"
@@ -188,6 +189,10 @@ function update(field: ComponentProp, value?: PropValue['value']) {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.prop-state {
+  flex: none;
+  color: var(--muted);
 }
 .prop-description {
   color: var(--muted);

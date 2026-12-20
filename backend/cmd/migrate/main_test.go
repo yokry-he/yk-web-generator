@@ -44,26 +44,26 @@ func TestRunCLIRejectsInvalidSyntaxBeforeOpeningDatabase(t *testing.T) {
 	}
 }
 
-func TestUsageAdvertisesLatestStudioProjectsMigration(t *testing.T) {
+func TestUsageAdvertisesLatestStudioRevisionsMigration(t *testing.T) {
 	var usage bytes.Buffer
 	writeUsage(&usage)
 	for _, line := range []string{
-		"migrate verify --to 011",
-		"migrate up --to 011",
-		"删除 Studio 项目表",
-		"CONFIRM_DESTRUCTIVE_MIGRATION=011 migrate down --to 001",
+		"migrate verify --to 012",
+		"migrate up --to 012",
+		"删除 Studio 项目表和全部修订历史",
+		"CONFIRM_DESTRUCTIVE_MIGRATION=012 migrate down --to 001",
 	} {
 		if !strings.Contains(usage.String(), line) {
 			t.Errorf("usage is missing %q:\n%s", line, usage.String())
 		}
 	}
-	if strings.Contains(usage.String(), "--to 010") || strings.Contains(usage.String(), "MIGRATION=010") {
-		t.Fatalf("帮助中仍保留过期的 010 目标或确认值:\n%s", usage.String())
+	if strings.Contains(usage.String(), "--to 011") || strings.Contains(usage.String(), "MIGRATION=011") {
+		t.Fatalf("帮助中仍保留过期的 011 目标或确认值:\n%s", usage.String())
 	}
 }
 
 func TestRunCLIDownRequiresExactConfirmation(t *testing.T) {
-	for _, confirmation := range []string{"", "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", " 011 ", "true"} {
+	for _, confirmation := range []string{"", "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", " 012 ", "true"} {
 		var stdout, stderr bytes.Buffer
 		opened := false
 		code := runCLIWithRunner(context.Background(), []string{"down", "--to", "001"}, func(key string) string {
@@ -73,7 +73,7 @@ func TestRunCLIDownRequiresExactConfirmation(t *testing.T) {
 			return ""
 		}, &stdout, &stderr,
 			func(context.Context, storage.MySQLConfig) (*sql.DB, error) { opened = true; return nil, nil }, nil)
-		if code != 2 || opened || !strings.Contains(stderr.String(), "CONFIRM_DESTRUCTIVE_MIGRATION=011") {
+		if code != 2 || opened || !strings.Contains(stderr.String(), "CONFIRM_DESTRUCTIVE_MIGRATION=012") {
 			t.Fatalf("confirmation=%q code=%d opened=%v stderr=%q", confirmation, code, opened, stderr.String())
 		}
 	}
@@ -93,8 +93,11 @@ func TestRunCLIStatusVerifyUpAndDownCallRunner(t *testing.T) {
 		{"up", []string{"up", "--to", "005"}, "", "up:005", "up migration target 005 completed"},
 		{"verify-studio", []string{"verify", "--to", "011"}, "", "verify:011", "verified migration target 011"},
 		{"up-studio", []string{"up", "--to", "011"}, "", "up:011", "up migration target 011 completed"},
-		{"down-studio", []string{"down", "--to", "010"}, "011", "down:010", "down migration target 010 completed"},
-		{"down", []string{"down", "--to", "001"}, "011", "down:001", "down migration target 001 completed"},
+		{"verify-revisions", []string{"verify", "--to", "012"}, "", "verify:012", "verified migration target 012"},
+		{"up-revisions", []string{"up", "--to", "012"}, "", "up:012", "up migration target 012 completed"},
+		{"down-revisions", []string{"down", "--to", "011"}, "012", "down:011", "down migration target 011 completed"},
+		{"down-studio", []string{"down", "--to", "010"}, "012", "down:010", "down migration target 010 completed"},
+		{"down", []string{"down", "--to", "001"}, "012", "down:001", "down migration target 001 completed"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			db := openNoopDB(t)

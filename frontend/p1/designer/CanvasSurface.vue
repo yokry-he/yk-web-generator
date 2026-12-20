@@ -23,6 +23,7 @@ const emit = defineEmits<{
   select: [id: string | null, extend?: boolean]
   context: [id: string, event: MouseEvent]
   command: [command: Command]
+  duplicate: [ids: string[], offset: undefined, to: Destination]
   insert: [kind: NodeKind, to: Destination]
   navigate: [pageId: string]
 }>()
@@ -137,6 +138,15 @@ function run(steps: FlowStep[]) {
 }
 
 // Vue 的 Set.has 依赖单个键；增删差集只会更新选区发生变化的图层。
+const primary = reactive(new Set<string>())
+watch(
+  () => props.selectedId,
+  (id, last) => {
+    if (last) primary.delete(last)
+    if (id) primary.add(id)
+  },
+  { immediate: true },
+)
 const additional = reactive(new Set<string>())
 watch(
   () => props.multiple,
@@ -150,6 +160,7 @@ watch(
 const canvas = reactive({
   props,
   additional,
+  primary,
   section,
   run,
   toggle(id: string) {
@@ -171,10 +182,12 @@ const canvas = reactive({
 })
 
 const source = shallowRef<HTMLElement | null>(null)
+let copying = false
 const hint = shallowRef<DropHint | null>(null)
 const moveType = 'application/x-yk-canvas-move'
 
 function resetDrag() {
+  copying = false
   source.value = null
   hint.value = null
 }
@@ -197,7 +210,8 @@ function startDrag(event: DragEvent) {
     return
   }
   source.value = layer
-  event.dataTransfer.effectAllowed = 'move'
+  copying = event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey
+  event.dataTransfer.effectAllowed = copying ? 'copy' : 'move'
   event.dataTransfer.setData(moveType, layer.dataset.nodeId!)
 }
 
@@ -207,13 +221,13 @@ function resolveDrop(event: DragEvent) {
   if (source.value) {
     if (!root.value.contains(source.value)) return null
   } else if (!transfer.types.includes(kindType)) return null
-  return dropHint(root.value, event, source.value)
+  return dropHint(root.value, event, copying ? null : source.value)
 }
 
 function dragOver(event: DragEvent) {
   hint.value = resolveDrop(event)
   if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = hint.value ? (source.value ? 'move' : 'copy') : 'none'
+    event.dataTransfer.dropEffect = hint.value ? (source.value && !copying ? 'move' : 'copy') : 'none'
   }
 }
 
@@ -226,10 +240,12 @@ function dragLeave(event: DragEvent) {
 function drop(event: DragEvent) {
   const target = resolveDrop(event)
   const id = source.value?.dataset.nodeId
+  const copy = copying
   resetDrag()
   if (!target || !event.dataTransfer) return
   if (id !== undefined) {
-    emit('command', { type: 'move', id, to: target.to })
+    if (copy) emit('duplicate', [id], undefined, target.to)
+    else emit('command', { type: 'move', id, to: target.to })
     return
   }
   // 拖动过程中浏览器只公开类型，实际内容必须在 drop 时读取并校验。
@@ -256,7 +272,8 @@ function drop(event: DragEvent) {
     <!-- 切页只重建作品节点，保留提示播报区和实例传入 class 所在的单根。 -->
     <span v-if="expansionIssue" class="yk-canvas-missing" role="alert">{{ expansionIssue }}</span>
     <template v-else-if="layers.length" :key="page.id">
-      <CanvasNode v-for="node of layers" :key="node.id" :node="node" :canvas="canvas" />
+      <!-- 节点用不可变快照；选区、设备和变量由节点直接订阅稳定的 canvas 上下文。 -->
+      <CanvasNode v-for="node of layers" :key="node.id" v-memo="[node, page.id]" :node="node" :canvas="canvas" />
     </template>
     <FlowNotice v-if="preview && !parentHost" ref="notice" :page-id="page.id" @restore="focusCanvas()" />
     <slot v-if="!page.nodes.length && !preview" />

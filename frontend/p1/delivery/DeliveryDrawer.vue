@@ -108,7 +108,7 @@ async function download() {
                   '多页源码与引用的图片',
                   '项目蓝图与依赖锁',
                   plan.dynamic ? '业务服务、店员后台与测试' : '静态构建与本地测试',
-                  'Git 版本发布与回退脚本',
+                  'Git 版本发布、回退与本机运维台',
                 ]"
                 :key="name"
                 class="delivery-item"
@@ -117,6 +117,9 @@ async function download() {
               </li>
             </ul>
           </section>
+          <NAlert v-if="plan.forms.some((form) => form.records?.workflow === 'review')" type="warning">
+            存在待审核流程。启用店员后台后，可在 /api/staff/ 处理申请。
+          </NAlert>
           <p class="delivery-note">
             仅导出当前保存的版本。工程包含蓝图、隐藏图层与项目变量，请先检查敏感内容。不会复制工作台账号、业务记录或发布到外网。
           </p>
@@ -124,7 +127,9 @@ async function download() {
             工作台预览仍使用样例数据。独立服务启动后，预约和表单才会写入本地数据目录。
           </p>
           <NAlert v-if="failure" type="error" role="alert">{{ failure }}</NAlert>
-          <NAlert v-if="status" type="success" role="status">{{ status }}。解压后查看 README.md。</NAlert>
+          <NAlert v-if="status" type="success" role="status"
+            >{{ status }}。解压后查看 README.md。本机运维台：<code>node release.mjs ops</code></NAlert
+          >
         </template>
       </div>
       <template #footer>

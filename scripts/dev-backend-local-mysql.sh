@@ -119,9 +119,9 @@ start_local_mysql
 wait_for_mysql
 ensure_local_database
 
-echo "应用并验证工作台迁移 011..."
-go run ./backend/cmd/migrate up --to 011
-go run ./backend/cmd/migrate verify --to 011
+echo "应用并验证工作台迁移 012..."
+go run ./backend/cmd/migrate up --to 012
+go run ./backend/cmd/migrate verify --to 012
 go run ./backend/cmd/migrate status
 export BUILDER_PERSISTENCE_ENABLED="true"
 

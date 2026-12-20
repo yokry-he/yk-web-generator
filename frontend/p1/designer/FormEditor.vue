@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
-import { NButton, NCheckbox, NInput, NRadioButton, NRadioGroup } from 'naive-ui'
+import { NButton, NCheckbox, NInput, NRadioButton, NRadioGroup, NSwitch } from 'naive-ui'
 import { IconArrowDown, IconArrowUp, IconDelete, IconPlus } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import { radioTheme } from './controls'
@@ -22,7 +22,17 @@ const messages = [
 ] as const
 
 // 一次文本编辑只生成一步历史。字段用下标定位，配置替换（含撤销、重做）时丢弃旧草稿。
-type Target = number | 'submit' | 'success'
+type Target = number | 'submit' | 'success' | 'records'
+type Records = NonNullable<FormConfig['records']>
+function bind(enabled: boolean) {
+  const config = { ...props.config }
+  if (enabled) config.records = { name: '表单记录', access: 'staff', workflow: 'receipt' }
+  else delete config.records
+  emit('change', config)
+}
+function configure(patch: Partial<Records>) {
+  if (props.config.records) emit('change', { ...props.config, records: { ...props.config.records, ...patch } })
+}
 const draft = ref<{ target: Target; value: string }>()
 const removing = ref<number>()
 watch(
@@ -65,6 +75,8 @@ function commit() {
   if (!value.trim()) return
   if (typeof target === 'number') {
     if (value !== props.config.fields[target].label) update(target, { label: value })
+  } else if (target === 'records') {
+    if (value.trim() !== props.config.records?.name) configure({ name: value.trim() })
   } else if (value !== props.config[target]) {
     emit('change', { ...props.config, [target]: value })
   }
@@ -146,6 +158,57 @@ function remove(index: number) {
 
 <template>
   <div class="form-editor" @keydown="onKey">
+    <div class="form-editor-heading">
+      业务记录
+      <NSwitch size="small" aria-label="绑定业务记录" :value="!!config.records" @update:value="bind" />
+    </div>
+    <div v-if="config.records" class="form-editor-binding">
+      <label :for="id + '-records'">记录集名称</label>
+      <NInput size="small" v-bind="textProps('records', config.records.name, 40, '记录集名称')" />
+      <span
+        v-if="draft?.target === 'records' && !draft.value.trim()"
+        :id="id + '-error'"
+        role="alert"
+        class="form-editor-error"
+        >{{ emptyMessage }}</span
+      >
+      <span>记录可见范围</span>
+      <NRadioGroup
+        size="small"
+        class="form-editor-kinds"
+        :name="id + '-access'"
+        aria-label="记录可见范围"
+        :value="config.records.access"
+        :theme-overrides="radioTheme"
+        @update:value="configure({ access: $event })"
+      >
+        <NRadioButton class="form-editor-kind" value="staff">仅店员</NRadioButton>
+        <NRadioButton class="form-editor-kind" value="owner">提交人可查</NRadioButton>
+      </NRadioGroup>
+      <span v-if="config.records.access === 'owner'" class="form-editor-count"
+        >同一浏览器可查本人最近 20 条提交。</span
+      >
+      <span>提交后</span>
+      <NRadioGroup
+        size="small"
+        class="form-editor-kinds"
+        :name="id + '-workflow'"
+        aria-label="记录处理流程"
+        :value="config.records.workflow"
+        :theme-overrides="radioTheme"
+        @update:value="configure({ workflow: $event })"
+      >
+        <NRadioButton class="form-editor-kind" value="receipt">直接收件</NRadioButton>
+        <NRadioButton class="form-editor-kind" value="review">店员审核</NRadioButton>
+      </NRadioGroup>
+      <div class="form-editor-endpoint">
+        <strong>{{ config.records.access === 'owner' ? 'GET / POST' : 'POST' }}</strong> /api/forms
+      </div>
+      <span class="form-editor-count"
+        >{{ config.fields.length }} 个字段按标识绑定 ·
+        {{ config.records.workflow === 'review' ? '待审核 → 通过 / 拒绝' : '已收件' }}</span
+      >
+    </div>
     <div class="form-editor-heading">
       表单字段
       <span class="form-editor-count">{{ config.fields.length }} / {{ fieldLimit }}</span>
@@ -283,6 +346,20 @@ function remove(index: number) {
 .form-editor-field + .form-editor-field {
   border-top: 1px solid var(--line);
   padding-top: 12px;
+}
+.form-editor-binding {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+}
+.form-editor-endpoint {
+  color: var(--accent);
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+  overflow-wrap: anywhere;
 }
 
 .form-editor-row {

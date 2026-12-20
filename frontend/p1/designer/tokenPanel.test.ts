@@ -272,3 +272,51 @@ it('仅容器、表单和实例提供子项间距，命令失败不伪造选中�
     })
   }
 })
+
+it('回车只保存一次主题，拒绝重名和输入法确认；删除须再次确认且不改变生效值', async () => {
+  const doc = project([blue, space])
+  const { view, click, input, execute, button } = setup(doc)
+  await click('另存当前')
+  const field = input('主题名称')
+  expect(document.activeElement).toBe(field.element)
+  await field.setValue('  晴天 ')
+  await field.trigger('keydown', { key: 'Enter', isComposing: true })
+  expect(execute).not.toHaveBeenCalled()
+  const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  field.element.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(true)
+  expect(execute).toHaveBeenCalledOnce()
+  const updated = applyCommand(doc, 'home', execute.mock.calls[0][0])
+  await view.setProps({ doc: updated })
+  expect(updated.styleThemes?.[0].name).toBe('晴天')
+  expect(view.find('input[aria-label="主题名称"]').exists()).toBe(false)
+  await click('另存当前')
+  await input('主题名称').setValue('晴天')
+  expect(button('保存主题').element.disabled).toBe(true)
+  await input('主题名称').trigger('keydown', { key: 'Escape' })
+  await click('删除主题')
+  expect(execute).toHaveBeenCalledOnce()
+  await click('确认删除主题')
+  expect(execute).toHaveBeenLastCalledWith({ type: 'styleThemes', styleThemes: [] })
+  expect(applyCommand(updated, 'home', execute.mock.calls[1][0])).toEqual(doc)
+})
+
+it('预览不写入，失败显示提示；字体和字重按预设保存', async () => {
+  const used: DesignNode = { ...text, id: 'nested', tokenRefs: [{ field: 'color', tokenId: blue.id }] }
+  const { view, click, choose, input, execute } = setup(project([blue], [used]))
+  expect(view.text()).toContain('影响 1 处绑定')
+  expect(execute).not.toHaveBeenCalled()
+  execute.mockReturnValueOnce(false)
+  await click('应用主题')
+  expect(view.text()).toContain('主题未应用')
+  for (const [kind, value] of [['fontFamily', 'mono'], ['weight', '600']]) {
+    await click('新建令牌')
+    await input('令牌名称').setValue('示例')
+    await choose('令牌类型', kind)
+    await choose('令牌值', value)
+    await click('应用令牌')
+    expect(execute).toHaveBeenLastCalledWith({
+      type: 'styleTokens', styleTokens: [blue, expect.objectContaining({ kind, value: kind === 'weight' ? 600 : value })],
+    })
+  }
+})

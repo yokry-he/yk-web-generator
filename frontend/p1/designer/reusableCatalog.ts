@@ -1,10 +1,28 @@
 import { labels } from './canvasStyle'
 import { canOverrideText } from './instances'
+import { mediaReferences } from './media'
 import type { DesignDoc, DesignNode, DesignPage } from './model'
 
 interface Entry {
   node: DesignNode
   page: DesignPage
+}
+
+export const builtinNames: Record<string, string> = {
+  hero: '山景',
+  cabin: '木屋',
+  museum: '美术馆',
+  forest: '森林',
+  cafe: '咖啡馆',
+  form: '表单',
+}
+
+// 仅收集最外层源树；内层源的真实素材字段由 mediaReferences 统一统计一次。
+export function componentMedia(doc: DesignDoc) {
+  function roots(nodes: DesignNode[]): DesignNode[] {
+    return nodes.flatMap((item) => item.reusable ? [item] : roots(item.children))
+  }
+  return mediaReferences({ ...doc, pages: doc.pages.map((page) => ({ ...page, nodes: roots(page.nodes) })) })
 }
 
 export function componentTitle(node: DesignNode) {

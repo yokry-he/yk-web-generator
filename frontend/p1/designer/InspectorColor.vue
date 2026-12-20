@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NButton, NColorPicker, NInput } from 'naive-ui'
 import { normalizeColor } from './inspector'
+import { colorShelf, readColor } from './colorShelf'
+import InspectorColorTools from './InspectorColorTools.vue'
 
-const props = defineProps<{ label: string; value?: string; placeholder: string }>()
+const props = defineProps<{ label: string; value?: string; placeholder: string; context?: string }>()
 const emit = defineEmits<{ change: [value: string] }>()
 const swatches = ['#171e2d', '#616d81', '#e6e9f0', '#ffffff', '#335cec', '#007663', '#ba4537', '#f0b34a']
 const open = ref(false)
@@ -18,11 +20,56 @@ function reset() {
 watch(() => props.value, reset)
 function pick(value: string | null) {
   const next = normalizeColor(value)
-  if (next) emit('change', next)
+  if (!next) return
+  colorShelf.value.remember(next)
+  emit('change', next)
 }
+// 拖动期间实时预览，松手才记入最近颜色；点预设色不触发 complete，关闭时补记。
+let pending: string | null = null
+const pickerKey = ref(0)
+const generation = ref(0)
+let pickerUsed = false
+// 拾色器拖动会监听 document，关闭后也可能收到上一轮的移动和松手事件。
+// 仅更换实际打开过的拾色器，普通改选复用整行控件。
+const pickerHandlers = computed(() => {
+  const current = generation.value
+  return {
+    'update:show'(shown: boolean) {
+      if (current !== generation.value) return
+      if (shown) pickerUsed = true
+      open.value = shown
+    },
+    'update:value'(value: string | null) {
+      if (current !== generation.value) return
+      const next = normalizeColor(value)
+      if (!next) return
+      pickerUsed = true
+      pending = next
+      emit('change', next)
+    },
+    complete() {
+      if (current === generation.value) finish()
+    },
+  }
+})
+function clearContext() {
+  generation.value++
+  if (pickerUsed) pickerKey.value++
+  pickerUsed = false
+  pending = null
+  open.value = false
+  reset()
+}
+watch(() => props.context, clearContext, { flush: 'sync' })
+onBeforeUnmount(clearContext)
+function finish() {
+  if (pending) colorShelf.value.remember(pending)
+  pending = null
+}
+watch(open, (shown) => { if (!shown) finish() })
 function edit(value: string) {
   draft.value = value
-  pick(value.startsWith('#') ? value : '#' + value)
+  pick(readColor(value))
 }
 function onTriggerKeydown(event: KeyboardEvent) {
   if (!open.value) return
@@ -39,13 +86,14 @@ function onInputKeydown(event: KeyboardEvent) {
 <template>
   <div class="inspector-color">
     <NColorPicker
-      v-model:show="open"
+      :key="pickerKey"
+      :show="open"
       :value="color"
       :modes="['hex']"
       :show-alpha="false"
       :swatches="swatches"
       placement="bottom-end"
-      @update:value="pick"
+      v-on="pickerHandlers"
     >
       <template #trigger="{ onClick, ref: triggerRef }">
         <NButton
@@ -68,6 +116,7 @@ function onInputKeydown(event: KeyboardEvent) {
     </NColorPicker>
     <NInput
       size="small"
+      class="inspector-hex"
       :input-props="{ 'aria-label': label + '十六进制值', spellcheck: false, autocomplete: 'off' }"
       :value="draft ?? color ?? ''"
       :placeholder="placeholder"
@@ -75,6 +124,7 @@ function onInputKeydown(event: KeyboardEvent) {
       @blur="reset"
       @keydown="onInputKeydown"
     />
+    <InspectorColorTools :label="label" :color="color" :context="context" @pick="pick" />
   </div>
 </template>
 
@@ -82,12 +132,13 @@ function onInputKeydown(event: KeyboardEvent) {
 .inspector-color {
   display: grid;
   min-width: 0;
-  grid-template-columns: 32px minmax(0, 1fr);
-  gap: 6px;
+  grid-template-columns: 28px minmax(0, 1fr) 28px;
+  gap: 4px;
   align-items: center;
+  container-type: inline-size;
 }
 .inspector-color-trigger {
-  width: 32px;
+  width: 28px;
   height: 28px;
   padding: 0;
 }
@@ -100,5 +151,18 @@ function onInputKeydown(event: KeyboardEvent) {
 }
 .inspector-empty {
   background: linear-gradient(135deg, transparent 45%, var(--muted) 47% 53%, transparent 55%);
+}
+@container (max-width: 145px) {
+  .inspector-hex {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .inspector-color-trigger {
+    grid-column: 1 / 3;
+    width: 100%;
+  }
+  .inspector-swatch {
+    width: 42px;
+  }
 }
 </style>

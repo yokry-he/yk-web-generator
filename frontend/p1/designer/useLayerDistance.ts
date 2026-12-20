@@ -1,11 +1,12 @@
 import { shallowRef, watch, type Ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
+import type { DesignNode } from './model'
 import { layerDistance, type LayerDistance } from './transformRulers'
 
 export function useLayerDistance(
   sheet: Ref<HTMLElement | undefined>,
   zoom: Readonly<Ref<number>>,
-  enabled: () => boolean,
+  selection: () => DesignNode | undefined,
 ) {
   const comparison = shallowRef<LayerDistance>()
   let target: Element | null = null
@@ -25,14 +26,14 @@ export function useLayerDistance(
   }
   // 不接管点击、按键或拖动。只在 Alt 悬停目标改变时读取布局。
   useEventListener(sheet, 'pointermove', (event: PointerEvent) => {
-    if (!event.altKey || event.buttons || !(event.target instanceof Element) || !enabled()) {
+    if (!event.altKey || event.buttons || !(event.target instanceof Element) || !selection()) {
       if (target) clear()
       return
     }
     compare(event.target.closest('.yk-canvas-node'))
   })
   useEventListener(window, 'keydown', (event) => {
-    if (event.key !== 'Alt' || event.repeat || !enabled()) return
+    if (event.key !== 'Alt' || event.repeat || !selection()) return
     if (sheet.value?.querySelector('[data-canvas-key-scope]')) return
     compare(sheet.value?.querySelector('.yk-canvas-node:hover:not(:has(.yk-canvas-node:hover))') ?? null)
   })
@@ -42,6 +43,7 @@ export function useLayerDistance(
   useEventListener(sheet, ['pointerleave', 'pointerdown'], clear, { capture: true })
   useEventListener(() => sheet.value?.parentElement, 'scroll', clear, { passive: true })
   useEventListener(window, ['blur', 'resize'], clear)
-  watch([enabled, zoom, sheet], clear)
+  // 键盘改选或改字后，即使指针还停在原图层，旧选区的距离也已失效。
+  watch([selection, zoom, sheet], clear)
   return comparison
 }

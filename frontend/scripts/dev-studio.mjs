@@ -6,11 +6,13 @@ import { resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { parseEnv } from 'node:util'
 import { createServer } from 'vite'
+import { sandboxAIEnv } from './studio-ai-env.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const frontend = resolve(root, 'frontend')
 const envFile = resolve(root, process.env.YK_DEV_ENV_FILE || 'deployments/private.env')
 const config = parseEnv(await readFile(envFile, 'utf8'))
+const aiConfig = await sandboxAIEnv()
 const webPort = Number(process.env.YK_STUDIO_PORT || 5182)
 const apiPort = Number(process.env.YK_STUDIO_API_PORT || 8092)
 const origin = 'http://localhost:' + webPort
@@ -30,6 +32,7 @@ const api = spawn(binary, [], {
   stdio: 'inherit',
   env: {
     ...process.env,
+    ...aiConfig,
     PORT: String(apiPort),
     YK_DEV_LOOPBACK_ONLY: 'true',
     AUTH_PUBLIC_ORIGIN: origin,

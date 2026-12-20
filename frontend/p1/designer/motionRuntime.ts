@@ -40,6 +40,16 @@ export function playTimeline(el: HTMLElement, motion: NodeMotion, opacity = 100)
   return el.animate(frames, { duration: total, fill: 'backwards' })
 }
 
+// 同步冻结小样与画布。只暂停会等到下一帧才生效，显式写入时间才能精确停在同一毫秒。
+export function pauseTimeline(animations: Animation[], total: number, at = Number(animations[0]?.currentTime)) {
+  const ms = Math.max(0, Math.min(total, Math.round(at) || 0))
+  for (const animation of animations) {
+    if (animation.playState !== 'paused') animation.pause()
+    animation.currentTime = ms
+  }
+  return ms
+}
+
 // 一个页面共用一份系统与工作台偏好监听；仅在存在订阅者时持有浏览器资源。
 const listeners = new Set<(reduced: boolean) => void>()
 let preference: MediaQueryList | undefined

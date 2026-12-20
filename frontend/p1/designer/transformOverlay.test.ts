@@ -70,6 +70,112 @@ async function setup(zoom = 100, device: Device = 'desktop', direct = false) {
 const down = { pointerId: 5, button: 0, clientX: 100, clientY: 100 }
 
 describe('变换手柄', () => {
+  it('偏心旋转按纸张缩放测量，取消不写入，松手只修改当前端一次', async () => {
+    const { wrapper, handle, tick, layer } = await setup(150, 'tablet')
+    await wrapper.setProps({ node: { ...node, style: { ...node.style, originX: 0, originY: 0 } } })
+    const grip = handle('旋转图层')
+    const start = { ...down, clientX: 70, clientY: 10 }
+    const end = { ...down, clientX: 110, clientY: 51 }
+    await grip.trigger('pointerdown', start)
+    await grip.trigger('pointermove', end)
+    await tick()
+    expect(wrapper.get('.transform-readout').text()).toBe('旋转 90°')
+    expect(layer.getAttribute('style')).toBeNull()
+    await grip.trigger('keydown', { key: 'Escape' })
+    await grip.trigger('pointerup', end)
+    await grip.trigger('pointerdown', start)
+    await grip.trigger('pointerup', start)
+    expect(wrapper.emitted('patch')).toBeUndefined()
+    await grip.trigger('pointerdown', start)
+    await grip.trigger('pointerup', end)
+    expect(wrapper.emitted('patch')).toEqual([[{ tablet: { padding: 12, rotation: 90 } }]])
+    await grip.trigger('keydown', { key: 'ArrowLeft', shiftKey: true })
+    expect(wrapper.emitted('patch')?.at(-1)).toEqual([{ tablet: { padding: 12, rotation: -15 } }])
+  })
+
+  it('定位层在低缩放保留八向手柄；流式层不出现反向手柄，居中键不修改定位', async () => {
+    const { wrapper, handle } = await setup(50)
+    expect(wrapper.findAll('.transform-handle')).toHaveLength(9)
+    await handle('从左上角调整宽度和最小高度').trigger('keydown', { key: 'ArrowLeft', shiftKey: true })
+    await handle('从上方调整最小高度').trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.emitted('patch')).toEqual([
+      [{ style: { ...node.style, x: 7.5, width: 27.5 } }],
+      [{ style: { ...node.style, y: 21, minHeight: 59 } }],
+    ])
+    await wrapper.setProps({ device: 'mobile' })
+    expect(wrapper.findAll('.transform-handle')).toHaveLength(2)
+    const width = handle('调整宽度')
+    await width.trigger('pointerdown', down)
+    await width.trigger('pointerup', { ...down, clientX: 110, ctrlKey: true })
+    expect(wrapper.emitted('patch')?.at(-1)).toEqual([{ mobile: { position: 'flow', width: 30 } }])
+  })
+
+  it('拖动中切换等比和居中立即重算，精确读数与一次提交都使用原始快照', async () => {
+    const { wrapper, tick, handle } = await setup(125, 'tablet')
+    const grip = handle('从左上角调整宽度和最小高度')
+    const end = { ...down, clientX: 86, clientY: 95 }
+    await grip.trigger('pointerdown', down)
+    await grip.trigger('pointermove', end)
+    await tick()
+    const info = () => wrapper.get('.transform-readout').text()
+    expect(info()).toContain('111.2 × 64 px')
+    await grip.trigger('keydown', { key: 'Shift', shiftKey: true })
+    await tick()
+    expect(info()).toContain('111.2 × 66.72 px')
+    await grip.trigger('keydown', { key: 'Meta', metaKey: true, shiftKey: true })
+    await tick()
+    expect(info()).toContain('122.4 × 73.44 px')
+    expect(info()).toContain('等比 · 居中')
+    expect(info()).toContain('左 28.8  上 13.28')
+    expect(wrapper.emitted('patch')).toBeUndefined()
+    await grip.trigger('keyup', { key: 'Meta', shiftKey: true })
+    await tick()
+    expect(info()).toContain('111.2 × 66.72 px')
+    expect(info()).not.toContain('居中')
+    await grip.trigger('pointerup', { ...end, ctrlKey: true, shiftKey: true })
+    expect(wrapper.emitted('patch')).toEqual([[{
+      tablet: { padding: 12, width: 30.6, minHeight: 73.44, x: 7.2, y: 13.28 },
+    }]])
+  })
+
+  it('自由布局缩放只改自由坐标；Escape 丢弃预览并保留历史', async () => {
+    const { wrapper, layer, tick, handle } = await setup(100, 'tablet')
+    layer.parentElement!.dataset.flow = 'free'
+    const grip = handle('从左下角调整宽度和最小高度')
+    const end = { ...down, clientX: 89, clientY: 106, ctrlKey: true }
+    await grip.trigger('pointerdown', down)
+    await grip.trigger('pointermove', end)
+    await tick()
+    await grip.trigger('keydown', { key: 'Escape' })
+    await grip.trigger('pointerup', end)
+    expect(wrapper.emitted('patch')).toBeUndefined()
+    expect(wrapper.find('.transform-preview').exists()).toBe(false)
+    await grip.trigger('pointerdown', down)
+    await grip.trigger('pointerup', end)
+    expect(wrapper.emitted('patch')).toEqual([[{
+      tablet: { padding: 12, width: 30.5, minHeight: 72, freeX: 29, freeY: 14 },
+    }]])
+  })
+
+  it('固定尺寸写像素，填充和包裹仅在调整该轴时切为固定，不复制其他继承字段', async () => {
+    const { wrapper, handle } = await setup(100, 'tablet')
+    const style = { ...node.style, widthMode: 'fixed', widthPx: 100, heightMode: 'hug', minHeight: 8 } as const
+    await wrapper.setProps({ node: { ...node, style } })
+    await handle('从左侧调整宽度').trigger('keydown', { key: 'ArrowLeft' })
+    await handle('从上方调整高度').trigger('keydown', { key: 'ArrowDown' })
+    await wrapper.setProps({ node: { ...node, style: { ...style, widthMode: 'fill' } } })
+    const grip = handle('调整宽度和高度')
+    await grip.trigger('pointerdown', down)
+    await grip.trigger('pointerup', down)
+    await grip.trigger('pointerdown', down)
+    await grip.trigger('pointerup', { ...down, clientX: 120 })
+    expect(wrapper.emitted('patch')).toEqual([
+      [{ tablet: { padding: 12, widthPx: 101, x: 9.75 } }],
+      [{ tablet: { padding: 12, heightMode: 'fixed', heightPx: 59, y: 21 } }],
+      [{ tablet: { padding: 12, widthMode: 'fixed', widthPx: 120 } }],
+    ])
+  })
+
   it('样式拖动按滚动后的纸张原点结算；取消、错误指针和中间帧不写历史', async () => {
     const { wrapper, tick, layer, handle } = await setup(150, 'tablet', true)
     const grip = handle('调整左内边距')

@@ -1,0 +1,19 @@
+{
+  "id": "board",
+  "kind": "section",
+  "text": "作品",
+  "style": { "freeLayout": true, "columns": 4, "minHeight": 360, "columnGap": 16 },
+  "tablet": { "freeLayout": false },
+  "mobile": { "freeLayout": false, "columns": 1 },
+  "children": [
+    {
+      "id": "caption",
+      "kind": "heading",
+      "text": "图层",
+      "style": { "freeX": 80.5, "freeY": 24, "width": 60, "columnSpan": 3, "rowSpan": 2 },
+      "tablet": { "columnSpan": 2 },
+      "mobile": { "rowSpan": 1 },
+      "children": []
+    }
+  ]
+}

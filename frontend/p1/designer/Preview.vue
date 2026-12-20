@@ -2,7 +2,8 @@
 import { computed, provide, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useMediaQuery, useTitle } from '@vueuse/core'
+import { useWindowSize, useTitle } from '@vueuse/core'
+import { deviceForWidth } from './responsive'
 import { NEmpty, useMessage } from 'naive-ui'
 import { IconArrowLeft } from '@arco-design/web-vue/es/icon'
 import { canEdit, projects, snapshot } from '../studio'
@@ -20,8 +21,7 @@ const { t } = useI18n()
 const message = useMessage()
 const builtin = useAssets()
 const assets = computed(() => mergeMedia(builtin.value, preview.value.doc?.media))
-const mobile = useMediaQuery('(max-width: 700px)')
-const tablet = useMediaQuery('(max-width: 1024px)')
+const { width } = useWindowSize()
 const project = computed(() => projects.value.find((p) => p.id === route.params.id))
 const preview = computed(() => {
   const source = project.value
@@ -74,7 +74,8 @@ function navigate(pageId: string) {
       :assets="assets"
       :variables="preview.doc?.variables"
       :sources="sources"
-      :device="mobile ? 'mobile' : tablet ? 'tablet' : 'desktop'"
+      :device="deviceForWidth(width, preview.doc?.breakpoints)"
+      :stack-at="preview.doc?.breakpoints?.stackAt"
       :preview="true"
       :selected-id="null"
       @navigate="navigate"

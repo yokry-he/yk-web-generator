@@ -4,12 +4,15 @@ import { NButton } from 'naive-ui'
 import { IconImage } from '@arco-design/web-vue/es/icon'
 import type { DesignNode, NodeStyle } from './model'
 import { buttonStyle, type ButtonState } from './buttonStates'
+import { photoStyle } from './shape'
 import { flowHostKey, interactions } from './interaction'
 import { motionVisibleKey, vMotion } from './motionRuntime'
 import { instanceLayout } from './instances'
 import { canvasKeysBlocked } from './canvasKeys'
+import { useContainerLayout } from './containerLayout'
 import { resolveText } from './variables'
-import { assetUrl, labels, nodeStyle, deviceStyle, type CanvasContext } from './canvasStyle'
+import { runStyle, supportsRichText, textParts, textSelectionKey } from './richText'
+import { assetUrl, labels, nodeStyle, deviceStyle, instancePlacement, type CanvasContext } from './canvasStyle'
 import WidgetBlock from './WidgetBlock.vue'
 import { widgetLabels } from './widgets'
 import BookingPreview from './BookingPreview.vue'
@@ -17,16 +20,27 @@ import { liveSite } from './visitor'
 import FormBlock from './FormBlock.vue'
 import InstanceView from './InstanceView.vue'
 
-const { node, canvas, parentLocked } = defineProps<{
+const { node, canvas, parentLocked, parentFree, parentColumns, parentDirection, index } = defineProps<{
   node: DesignNode
   canvas: CanvasContext
   parentLocked?: boolean
+  parentFree?: boolean
+  parentColumns?: number
+  parentDirection?: NodeStyle['direction']
+  index?: number
 }>()
 const locked = computed(() => !!(parentLocked || node.locked))
 const preview = computed(() => canvas.props.preview)
-const selected = computed(() => !preview.value && canvas.props.selectedId === node.id)
+const selected = computed(() => !preview.value && canvas.primary.has(node.id))
 const editing = computed(() => !preview.value && canvas.editing === node.id)
-const text = computed(() => resolveText(node.text, canvas.props.variables))
+const parts = computed(() => node.textRuns?.length
+  ? textParts(node.text, node.textRuns).map((part) => ({
+      start: part.start,
+      text: resolveText(part.text, canvas.props.variables),
+      style: part.style && runStyle(part.style),
+    }))
+  : undefined)
+const text = computed(() => parts.value?.map((part) => part.text).join('') ?? resolveText(node.text, canvas.props.variables))
 const label = computed(() =>
   node.widget
     ? widgetLabels[node.widget.kind]
@@ -34,12 +48,17 @@ const label = computed(() =>
       ? '容器（预览初始隐藏）'
       : labels[node.kind],
 )
-const style = computed<NodeStyle>((previous) =>
+const layer = ref<HTMLElement>()
+const baseStyle = computed<NodeStyle>((previous) =>
   node.kind === 'instance'
     ? instanceLayout(node, canvas.props.sources?.get(node.sourceId ?? ''), canvas.props.device, previous)
     : deviceStyle(node, canvas.props.device),
 )
+const style = node.kind === 'section'
+  ? useContainerLayout(layer, baseStyle, () => canvas.props.stackAt)
+  : baseStyle
 const flow = computed(() => {
+  if (node.kind === 'section' && style.value.freeLayout) return 'free'
   if (node.kind === 'section') return style.value.columns ? 'grid' : (style.value.direction ?? 'column')
 })
 const src = computed(() => {
@@ -80,8 +99,16 @@ const buttonState = computed<ButtonState | undefined>(() => {
   if (pressed.value) return 'selected'
   if (runtime.value && (style.value.hoverColor || style.value.hoverBackground)) return 'hover'
 })
+const item = computed(() =>
+  node.kind === 'instance' && (parentFree || parentColumns)
+    ? instancePlacement(style.value, node, canvas.props.sources?.get(node.sourceId ?? ''), canvas.props.device)
+    : style.value,
+)
 const css = computed(() => {
-  const base = nodeStyle(node, style.value, src.value)
+  const base = nodeStyle(node, item.value, src.value, {
+    freeLayout: parentFree, columns: parentColumns, direction: parentDirection, index,
+  })
+  if (editing.value && node.kind === 'image') delete base.clipPath
   if (transition.value) {
     base['--yk-state-time'] = transition.value.duration + 'ms'
     base['--yk-state-easing'] = transition.value.easing
@@ -161,12 +188,54 @@ watch(src, () => {
   broken.value = false
 })
 
-const layer = ref<HTMLElement>()
 const editor = ref<HTMLElement>()
+const textSelection = inject(textSelectionKey, null)
+function rememberRange() {
+  const el = editor.value
+  if (!textSelection || !el || !editing.value || !supportsRichText(node.kind)) return
+  const selection = window.getSelection()
+  if (!selection?.rangeCount || !el.contains(selection.anchorNode) || !el.contains(selection.focusNode)) return
+  // 行内编辑尚未提交时不可把草稿偏移用于旧原文。
+  if (selection.isCollapsed || el.textContent !== node.text) {
+    textSelection.value = undefined
+    return
+  }
+  const range = selection.getRangeAt(0)
+  const prefix = range.cloneRange()
+  prefix.selectNodeContents(el)
+  prefix.setEnd(range.startContainer, range.startOffset)
+  const start = prefix.toString().length
+  textSelection.value = { id: node.id, text: node.text, start, end: start + range.toString().length }
+}
 const canEdit = computed(() => ['text', 'heading', 'button', 'image', 'form', 'widget'].includes(node.kind))
 
+function focusLayer(target: HTMLElement) {
+  const id = target.dataset.nodeId
+  if (!id) return
+  canvas.select(id)
+  target.focus({ preventScroll: true })
+}
+
+// 重叠图层按实际绘制顺序循环。只在显式穿透时命中测试，不遍历整棵设计树。
+function through(event: MouseEvent | KeyboardEvent) {
+  const el = layer.value
+  const surface = el?.closest('.yk-canvas-design')
+  if (!el || !surface) return
+  const box = el.getBoundingClientRect()
+  const x = event instanceof MouseEvent ? event.clientX : box.left + box.width / 2
+  const y = event instanceof MouseEvent ? event.clientY : box.top + box.height / 2
+  const stack = document.elementsFromPoint(x, y).filter((item): item is HTMLElement =>
+    item instanceof HTMLElement && item.matches('.yk-canvas-node') &&
+    surface.contains(item) && !item.closest('.yk-instance-scope'),
+  )
+  const current = stack.findIndex((item) => item.classList.contains('yk-canvas-selected'))
+  if (stack.length) focusLayer(stack[(current < 0 ? 1 : current + 1) % stack.length])
+}
 function select(event?: MouseEvent | KeyboardEvent) {
-  if (!preview.value && !editing.value) canvas.select(node.id, event?.shiftKey || event?.ctrlKey || event?.metaKey)
+  if (preview.value || editing.value) return
+  const extend = event?.shiftKey || event?.ctrlKey || event?.metaKey
+  if (event?.altKey && !extend) return through(event)
+  canvas.select(node.id, extend)
 }
 function context(event: MouseEvent) {
   if (preview.value || editing.value) return
@@ -174,7 +243,13 @@ function context(event: MouseEvent) {
   canvas.context(node.id, event)
 }
 
-async function begin() {
+async function begin(event?: MouseEvent) {
+  if (preview.value || event?.altKey) return
+  if (node.kind === 'section') {
+    const first = layer.value?.querySelector<HTMLElement>(':scope > .yk-canvas-node')
+    if (first) focusLayer(first)
+    return
+  }
   if (preview.value || !canEdit.value || editing.value || locked.value) return
   if (!selected.value || canvas.props.multiple?.length) select()
   canvas.editing = node.id
@@ -182,12 +257,14 @@ async function begin() {
   if (!editor.value) return
   editor.value.focus({ preventScroll: true })
   window.getSelection()?.selectAllChildren(editor.value)
+  rememberRange()
 }
 
 function finish(save: boolean, restoreFocus = false) {
   if (!editing.value || !editor.value) return
   // 清空可编辑区域后浏览器可能留下一个用于放置光标的 br。
   const text = editor.value.textContent ? editor.value.innerText.replace(/\r\n?/g, '\n') : ''
+  if (!save && textSelection) textSelection.value = undefined
   canvas.editing = null
   if (save && text !== node.text) canvas.change(node.id, text)
   // 编辑期间外层没有 tabindex，须等图层恢复可聚焦后再交回焦点。
@@ -206,7 +283,9 @@ function onKey(event: KeyboardEvent) {
   }
   if (event.target !== layer.value || event.defaultPrevented) return
   if (!['Enter', ' ', 'F2', 'Escape'].includes(key) || canvasKeysBlocked(document)) return
-  if (key === 'Enter' || key === ' ') select(event)
+  if (key === 'Enter' && node.kind === 'section' && selected.value && !canvas.props.multiple?.length &&
+      !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) begin()
+  else if (key === 'Enter' || key === ' ') select(event)
   else if (key === 'F2' && canEdit.value) begin()
   else if (key === 'Escape') canvas.select(null)
   else return
@@ -241,9 +320,12 @@ onBeforeUnmount(() => {
     :data-node-id="node.id"
     :data-flow="flow"
     :data-columns="flow === 'grid' ? style.columns : undefined"
+    :data-width-mode="item.widthMode"
+    :data-height-mode="item.heightMode"
+    :data-column-span="parentColumns && css.gridColumn ? item.columnSpan : undefined"
     :data-label="(node.name || label) + (locked ? ' · 已锁定' : '')"
     :style="css"
-    :draggable="!preview && !locked && canvas.editing === null"
+    :draggable="!preview && !locked && canvas.editing === null && !(parentFree && selected)"
     :tabindex="section ? -1 : preview || editing ? undefined : 0"
     :role="!preview || section ? 'group' : node.kind === 'heading' ? 'heading' : undefined"
     :aria-level="preview && node.kind === 'heading' ? 2 : undefined"
@@ -256,11 +338,15 @@ onBeforeUnmount(() => {
   >
     <template v-if="node.kind === 'section'">
       <CanvasNode
-        v-for="child of node.children"
+        v-for="(child, childIndex) of node.children"
         :key="child.id"
         :node="child"
         :canvas="canvas"
         :parent-locked="locked"
+        :parent-free="flow === 'free'"
+        :parent-columns="flow === 'grid' ? style.columns : undefined"
+        :parent-direction="flow === 'row' ? 'row' : undefined"
+        :index="flow === 'free' ? childIndex : undefined"
       />
     </template>
     <InstanceView v-else-if="node.kind === 'instance'" :key="canvas.props.page.id" :node="node" :canvas="canvas" />
@@ -270,6 +356,7 @@ onBeforeUnmount(() => {
         v-if="src && !broken"
         :key="src"
         class="yk-canvas-photo"
+        :style="photoStyle(style)"
         :src="src"
         :alt="text"
         :draggable="false"
@@ -290,6 +377,9 @@ onBeforeUnmount(() => {
         aria-multiline="true"
         :aria-label="node.kind === 'image' ? '图片替代文本' : label"
         @blur="finish(true)"
+        @pointerup="rememberRange"
+        @keyup="rememberRange"
+        @input="rememberRange"
         @dragstart.prevent.stop
         >{{ node.text }}</span
       >
@@ -299,8 +389,12 @@ onBeforeUnmount(() => {
         :role="preview && node.kind === 'form' ? 'heading' : undefined"
         :aria-level="preview && node.kind === 'form' ? 2 : undefined"
         :aria-hidden="interactive || href ? true : undefined"
-        >{{ text }}</span
       >
+        <template v-if="parts">
+          <span v-for="part in parts" :key="part.start" class="yk-canvas-run" :style="part.style">{{ part.text }}</span>
+        </template>
+        <template v-else>{{ text }}</template>
+      </span>
       <!-- 由作品决定文字排版和外观，预览仅增加覆盖整个按钮的原生交互区域。 -->
       <NButton
         v-if="interactive"

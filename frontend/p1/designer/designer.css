@@ -18,10 +18,14 @@
 }
 .design-toolbar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  padding: 10px 18px;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
+  padding: 9px 16px;
+  gap: 16px;
   border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.design-file {
+  gap: 10px;
 }
 .design-file,
 .design-info {
@@ -29,7 +33,7 @@
 }
 .design-info {
   display: grid;
-  gap: 2px;
+  line-height: 1.45;
 }
 .design-status {
   color: var(--muted);
@@ -44,13 +48,84 @@
 }
 .design-actions {
   justify-self: end;
-  gap: 10px;
+  gap: 8px;
 }
-.design-rule {
-  width: 1px;
-  height: 20px;
-  margin: 0 10px;
-  background: var(--line);
+.design-history {
+  gap: 2px;
+  padding-right: 10px;
+  border-right: 1px solid var(--line);
+}
+.design-devices .segment {
+  margin-left: 6px;
+}
+.design-command-trigger.n-button {
+  height: 36px;
+  padding-inline: 8px;
+  color: var(--body);
+}
+.design-command-name {
+  margin-left: 6px;
+}
+.design-command-hint {
+  margin-left: 8px;
+  padding: 2px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--muted);
+  font: 12px/1.25 var(--font);
+  white-space: nowrap;
+}
+.design-command-panel {
+  width: min(510px, 100% - 24px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 12px 40px #12192926;
+}
+.design-command-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.design-command-list {
+  max-height: min(368px, 100dvh - 120px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  scroll-padding: 6px;
+}
+.design-command-item {
+  display: flex;
+  align-items: center;
+  min-height: 42px;
+  padding: 6px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.design-command-group {
+  color: var(--muted);
+  font-size: 12px;
+  margin-right: 14px;
+}
+.design-command-label {
+  flex: 1;
+}
+.design-command-item[aria-selected='true'] {
+  color: var(--accent);
+  background: var(--wash);
+}
+.design-command-item[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.design-command-empty {
+  padding: 12px 12px 24px;
 }
 .design-zoom.n-button {
   width: 84px;
@@ -72,16 +147,36 @@
 .design-right {
   /* 将绝对定位的辅助内容留在各自的滚动区，不把文档撑出视口。 */
   position: relative;
+  flex: none;
   overflow: auto;
   overscroll-behavior: contain;
 }
-.design-left {
-  width: clamp(224px, 16%, 300px);
-  border-right: 1px solid var(--line);
+.design-divider {
+  position: relative;
+  flex: 0 0 8px;
+  background: var(--subtle);
+  touch-action: none;
+  user-select: none;
+  cursor: col-resize;
 }
-.design-right {
-  width: clamp(278px, 19%, 340px);
-  border-left: 1px solid var(--line);
+.design-divider::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 3px;
+  height: 40px;
+  background: color-mix(in srgb, var(--muted) 40%, transparent);
+  border-radius: 3px;
+}
+.design-divider:is(:hover, :focus-visible, [data-canvas-key-scope]) {
+  background: var(--wash);
+  outline-offset: -2px;
+}
+.design-divider:is(:hover, :focus-visible, [data-canvas-key-scope])::after {
+  background: var(--accent);
+  height: 100%;
 }
 .design-workarea {
   display: grid;
@@ -97,6 +192,8 @@
   grid-area: 2 / 1;
 }
 .design-strip {
+  /* 减少动效的全局时长也可能让上一断点的间距保留一帧。 */
+  transition-property: none;
   padding: 4px 10px;
   justify-content: space-between;
   border-bottom: 1px solid var(--line);
@@ -153,6 +250,7 @@
 .design-viewport.is-panning .design-sheet,
 .design-viewport.is-panning .yk-canvas-design,
 .design-viewport.is-panning .direct-grip,
+.design-viewport.is-panning .transform-rotate,
 .design-viewport.is-panning .transform-handle {
   pointer-events: none;
 }
@@ -210,6 +308,23 @@
 .design-no-selection {
   margin-top: 60px;
 }
+@media (max-width: 1199px) {
+  /* 视口先于媒体查询回调更新，不能让待卸载的桌面栏挤占画布。 */
+  .design-body > .design-left,
+  .design-body > .design-right,
+  .design-body > .design-divider,
+  .design-strip .design-focus {
+    display: none;
+  }
+  .design-command-name,
+  .design-command-trigger .design-command-hint {
+    display: none;
+  }
+  .design-command-trigger.n-button {
+    width: 36px;
+    padding: 0;
+  }
+}
 @media (max-width: 900px) {
   .design-toolbar {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -235,11 +350,14 @@
   .design-tools {
     gap: 3px;
   }
-  .design-rule {
-    margin: 0 4px;
+  .design-history {
+    padding-right: 5px;
   }
 }
 @media (max-width: 500px) {
+  .design-strip .design-pan {
+    display: none;
+  }
   .design-strip {
     gap: 2px;
     padding-inline: 6px;
@@ -260,8 +378,26 @@
     width: 38px;
     padding: 0;
   }
+  .design-actions {
+    gap: 2px;
+  }
+  .design-file {
+    gap: 4px;
+  }
   .design-zoom.n-button {
     width: 74px;
     padding-inline: 4px;
+  }
+}
+@media (max-width: 360px) {
+  .design-strip .design-path {
+    display: none;
+  }
+  .design-history {
+    gap: 0;
+    padding-right: 2px;
+  }
+  .design-page-name {
+    max-width: 48px;
   }
 }

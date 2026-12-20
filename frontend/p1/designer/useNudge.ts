@@ -4,6 +4,7 @@ import type { Command, DesignNode, Device } from './model'
 import { nudge } from './nudge'
 import { measureTransform } from './transform'
 import { canvasKeysBlocked } from './canvasKeys'
+import { measureChildren, translation } from './selectionDrag'
 
 type ReadRef<T> = Readonly<Ref<T>>
 
@@ -30,7 +31,7 @@ function sameSelection(target: HTMLElement, nodes: readonly DesignNode[], multip
   if (!parent || !target.matches(selectedLayer) || target.closest(busy)) return false
   if (!multiple.length) return nodes.length === 1 && target.dataset.nodeId === nodes[0].id
 
-  // useSelection 会过滤不在同级的 ID。残缺选区、过渡中的 DOM 均不能退化成部分移动。
+  // 跨容器、残缺选区、过渡中的 DOM 均不能退化成部分移动。
   const ids = new Set(multiple)
   if (nodes.length !== multiple.length || ids.size !== nodes.length) return false
   if (nodes.some((node) => !ids.has(node.id))) return false
@@ -61,6 +62,15 @@ export function useNudge(options: NudgeOptions) {
 
     const frame = measureTransform(sheet, target, zoom.value, true)
     if (!frame) return
+    if (frame.free && nodes.length > 1) {
+      const cells = measureChildren(target.parentElement!, new Set(multiple.value))
+      const shift = translation(nodes, cells, device.value, sources.value, true, frame.widthBase)
+      if (!shift) return
+      event.preventDefault()
+      const command = shift(dx, dy).command()
+      if (command) execute(command, 'nudge:' + JSON.stringify([device.value, ...nodes.map((node) => node.id)]))
+      return
+    }
     const selection = { nodes, sources: sources.value, device: device.value, widthBase: frame.widthBase }
     const command = nudge(selection, dx ? 'x' : 'y', dx || dy)
     if (command === undefined) return
