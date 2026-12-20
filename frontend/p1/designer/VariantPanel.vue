@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, h, ref, useId, watch, type ObjectDirective } from 'vue'
-import { NButton, NInput, NInputNumber, NModal, NSelect, NText, type SelectInst, type SelectProps } from 'naive-ui'
+import { computed, defineAsyncComponent, h, inject, ref, useId, watch, type ObjectDirective } from 'vue'
+import { NButton, NInput, NInputNumber, NModal, NRadio, NRadioGroup, NSelect, NText, type SelectInst, type SelectProps } from 'naive-ui'
 import { IconCopy, IconDelete, IconEdit, IconLayers, IconPalette, IconPlus, IconUndo } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import InspectorColor from './InspectorColor.vue'
@@ -10,15 +10,23 @@ import { ranges, replaceField, shadowOptions } from './inspector'
 import { variantFields, type DesignDoc, type DesignNode, type NodePatch } from './model'
 import { reusableCatalog } from './reusableCatalog'
 import { componentImpact } from './componentImpact'
+import { systemEditorKey } from './systemEditor'
 import {
+  combineVariants,
+  variantConflicts,
   variantLabels,
   variantLimit,
+  variantMasks,
   variantNameError,
   variantNameLimit,
   variantStyleError,
+  variantValue,
+  type VariantField,
   type VariantStyle,
 } from './variant'
 
+const InstanceStateEditor = defineAsyncComponent(() => import('./InstanceStateEditor.vue'))
+const editor = inject(systemEditorKey, null)
 const props = defineProps<{ node: DesignNode; doc: DesignDoc; locked: boolean }>()
 const emit = defineEmits<{ patch: [patch: NodePatch] }>()
 const id = useId()
@@ -30,8 +38,13 @@ const source = computed(() => {
   if (instance.value) return catalog.value.sources.get(props.node.sourceId ?? '')?.node
   return props.node.reusable ? props.node : undefined
 })
-const readOnly = computed(() => props.locked || !!props.node.locked || !source.value)
+const readOnly = computed(() => props.locked || !!props.node.locked || !source.value || !!editor?.locked.value)
+const stateOpen = ref(false)
 const items = computed(() => source.value?.variants ?? [])
+const canCompose = computed(() => instance.value && editor && source.value && (
+  items.value.length || source.value.componentProps?.length || source.value.kind === 'button'
+))
+watch([() => props.doc, () => props.node, readOnly], () => (stateOpen.value = false))
 const full = computed(() => items.value.length >= variantLimit)
 const options = computed(() => {
   const follow = '跟随源组件'
@@ -78,15 +91,9 @@ const references = computed(() => {
   return linked.filter(({ node }) => node.variantId === selected.value?.id).length
 })
 const blocked = computed(() => (references.value ? '已被 ' + references.value + ' 个实例引用，不能删除。' : ''))
-const masked = computed(() => {
-  if (!instance.value || !selected.value) return []
-  const local = props.node
-  return variantFields.filter((field) => selected.value?.style[field] !== undefined && (
-    local.style[field] !== undefined || local.tokenRefs?.some((ref) => ref.field === field)
-  )).map((field) => variantLabels[field])
-})
+const masked = computed(() => instance.value && selected.value ? variantMasks(props.node, selected.value.style) : [])
 function choose(value: string) {
-  if (open.value || !options.value.some((item) => item.value === value)) return
+  if (open.value || stateOpen.value || !options.value.some((item) => item.value === value)) return
   if (!instance.value) selectedId.value = value
   else if (!readOnly.value && value !== (props.node.variantId ?? '')) emit('patch', { variantId: value })
 }
@@ -125,16 +132,21 @@ const overlayId = ref('')
 const overlays = computed(() => options.value.filter((item) => item.value !== selected.value?.id))
 const impact = computed(() => action.value === 'edit' && selected.value
   ? componentImpact(props.doc, props.node.id, selected.value.id) : undefined)
-const conflicts = computed(() => {
-  const top = items.value.find((item) => item.id === overlayId.value)
-  return variantFields.filter((key) => top?.style[key] !== undefined && selected.value?.style[key] !== undefined &&
-    top.style[key] !== selected.value.style[key]).map((key) => variantLabels[key])
-})
+const overlay = computed(() => items.value.find((item) => item.id === overlayId.value))
+const keepBase = ref<VariantField[]>([])
+const conflicts = computed(() => variantConflicts(selected.value?.style ?? {}, overlay.value?.style ?? {}))
+const overlayWins = computed(() => conflicts.value.filter((key) => !keepBase.value.includes(key)))
 function combine(id: string) {
-  const overlay = items.value.find((item) => item.id === id)
-  if (!selected.value || !overlay || overlay === selected.value) return
+  if (!selected.value || !overlays.value.some((item) => item.value === id)) return
   overlayId.value = id
-  style.value = { ...selected.value.style, ...overlay.style }
+  keepBase.value = []
+  if (overlay.value) style.value = combineVariants(selected.value.style, overlay.value.style, [])
+}
+function resolveConflict(key: VariantField, value: string) {
+  if (!selected.value || !overlay.value || !conflicts.value.includes(key)) return
+  keepBase.value = keepBase.value.filter((field) => field !== key)
+  if (value === 'base') keepBase.value.push(key)
+  style.value = combineVariants(selected.value.style, overlay.value.style, keepBase.value)
 }
 const failure = ref('')
 const nameError = computed(() =>
@@ -231,6 +243,12 @@ function restoreFocus() {
   <section v-if="instance || source" ref="panel" class="variant-panel" aria-label="外观变体">
     <div class="variant-heading">
       <h3 class="variant-title"><IconPalette class="variant-icon" aria-hidden="true" />外观变体</h3>
+      <NButton
+        v-if="canCompose" class="variant-compose" size="small" secondary type="primary"
+        aria-haspopup="dialog" @click="stateOpen = true"
+      >
+        <template #icon><IconLayers aria-hidden="true" /></template>组合状态
+      </NButton>
       <template v-if="!instance">
         <span class="variant-count">{{ items.length }} / {{ variantLimit }}</span>
         <NButton
@@ -302,6 +320,11 @@ function restoreFocus() {
       实例优先于变体：{{ masked.join('、') }}
     </span>
 
+    <InstanceStateEditor
+      v-if="stateOpen && source && canCompose"
+      :node="node" :source="source" :doc="doc" :locked="readOnly"
+      @close="stateOpen = false"
+    />
     <NModal
       v-model:show="open"
       preset="card"
@@ -339,12 +362,24 @@ function restoreFocus() {
           @keydown.enter="submitName"
         />
         <NText v-if="name && nameError" :id="id + '-error'" type="error" role="alert">{{ nameError }}</NText>
-        <template v-if="action === 'combine'">
+        <template v-if="action === 'combine' && selected && overlay">
           <span class="variant-note">基础：{{ selected?.name }} · 叠加外观</span>
           <NSelect aria-label="叠加变体" :options="overlays" :value="overlayId" @update:value="combine" />
-          <span class="variant-note" role="status">
-            {{ conflicts.length ? '叠加值优先：' + conflicts.join('、') : '没有冲突的外观项' }}
+          <span v-if="!conflicts.length" class="variant-note">没有冲突的外观项</span>
+          <span v-else class="variant-note" role="status">
+            {{ overlayWins.length ? '叠加值优先：' + overlayWins.map(key => variantLabels[key]).join('、') : '冲突项均保留基础值' }}
           </span>
+          <div v-for="field in conflicts" :key="field" class="variant-conflict">
+            <strong>{{ variantLabels[field] }}</strong>
+            <NRadioGroup
+              :name="id + '-conflict-' + field" :aria-label="'组合' + variantLabels[field]" role="radiogroup"
+              class="variant-values" :value="keepBase.includes(field) ? 'base' : 'overlay'"
+              @update:value="resolveConflict(field, $event)"
+            >
+              <NRadio value="base">基础 {{ variantValue(field, selected.style) }}</NRadio>
+              <NRadio value="overlay">叠加 {{ variantValue(field, overlay.style) }}</NRadio>
+            </NRadioGroup>
+          </div>
         </template>
         <span v-if="impact" class="variant-note" role="status">
           引用范围：{{ impact.pages }} 页 · {{ impact.direct }} 个直接实例 · {{ impact.rows.length - impact.direct }} 个间接实例
@@ -458,6 +493,21 @@ function restoreFocus() {
 }
 .variant-title {
   font-size: 14px;
+}
+.variant-compose {
+  margin-left: auto;
+}
+.variant-conflict,
+.variant-values {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.variant-conflict {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  justify-content: space-between;
 }
 .variant-icon {
   width: 16px;

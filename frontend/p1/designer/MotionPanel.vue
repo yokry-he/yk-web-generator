@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { NButton, NPopconfirm, NSelect, NSwitch } from 'naive-ui'
-import { IconArrowDown, IconArrowUp, IconClockCircle, IconDelete, IconDown, IconPlus, IconRight } from '@arco-design/web-vue/es/icon'
+import { IconArrowDown, IconArrowUp, IconClockCircle, IconCopy, IconDelete, IconDown, IconPlus, IconRight } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import type { DesignNode, Device, NodePatch } from './model'
 import { deviceStyle, labels } from './canvasStyle'
@@ -36,6 +36,13 @@ const triggerOptions = computed(() =>
 const effectOptions = options(effects)
 const stateOptions = options(states)
 const easingOptions = options(easings)
+// 坐标按 CSS 缓动函数归一化，SVG 中的纵轴向上表示进度增加。
+const curves = [
+  { value: 'linear', label: '匀速', path: 'M0 1 L1 0' },
+  { value: 'ease-in', label: '加速', path: 'M0 1 C.42 1 1 0 1 0' },
+  { value: 'ease-out', label: '减速', path: 'M0 1 C0 1 .58 0 1 0' },
+  { value: 'ease-in-out', label: '缓入出', path: 'M0 1 C.42 1 .58 0 1 0' },
+] as const
 const id = useId()
 const open = ref(false)
 const index = ref(0)
@@ -76,6 +83,15 @@ function add(trigger = motion.value.trigger) {
   const clip: MotionClip = { effect, duration: 400, delay: 0, easing: 'ease-out' }
   apply({ ...motion.value, trigger, clips: [...clips.value, clip] })
   index.value = length
+  focusTrack()
+}
+function duplicate() {
+  if (!active.value || clips.value.length >= clipLimit) return
+  const next = index.value + 1
+  const copy = clips.value.slice()
+  copy.splice(next, 0, { ...active.value })
+  apply({ ...motion.value, clips: copy })
+  index.value = next
   focusTrack()
 }
 function move(offset: -1 | 1) {
@@ -160,6 +176,7 @@ function updateTransition(change: Partial<MotionTransition>, key?: string) {
           />
           <div class="motion-actions">
             <span class="motion-count" role="status">片段 {{ index + 1 }} / {{ clips.length }}</span>
+            <Tool label="复制动效片段" :disabled="clips.length >= clipLimit" @click="duplicate"><IconCopy /></Tool>
             <Tool label="上移动效片段" :disabled="index === 0" @click="move(-1)"><IconArrowUp /></Tool>
             <Tool label="下移动效片段" :disabled="index === clips.length - 1" @click="move(1)"><IconArrowDown /></Tool>
             <NPopconfirm positive-text="删除" negative-text="取消" @positive-click="remove">
@@ -178,10 +195,25 @@ function updateTransition(change: Partial<MotionTransition>, key?: string) {
           </div>
           <MotionTime field="duration" :value="active.duration" @change="edit({ duration: $event }, 'duration')" />
           <MotionTime field="delay" :value="active.delay" @change="edit({ delay: $event }, 'delay')" />
-          <div class="motion-row">
-            <span>缓动曲线</span>
-            <NSelect size="small" aria-label="片段缓动曲线" :options="easingOptions" :value="active.easing"
-              @update:value="edit({ easing: $event })" />
+          <div class="motion-curves" role="group" aria-label="片段缓动曲线">
+            <span class="motion-curve-title">缓动曲线 · {{ easings[active.easing] }}</span>
+            <NButton
+              v-for="curve in curves" :key="curve.value"
+              size="small" class="motion-curve" native-focus-behavior
+              :type="active.easing === curve.value ? 'primary' : 'default'"
+              :secondary="active.easing === curve.value"
+              :aria-pressed="active.easing === curve.value"
+              :aria-label="easings[curve.value]"
+              @click="active.easing !== curve.value && edit({ easing: curve.value })"
+            >
+              <span class="motion-curve-label">
+                <svg width="32" height="19" viewBox="0 0 1 1" preserveAspectRatio="none" fill="none" aria-hidden="true">
+                  <path d="M0 0 V1 H1" vector-effect="non-scaling-stroke" stroke="currentColor" opacity=".3" />
+                  <path :d="curve.path" vector-effect="non-scaling-stroke" stroke="currentColor" stroke-width="2" />
+                </svg>
+                {{ curve.label }}
+              </span>
+            </NButton>
           </div>
         </template>
         <NButton dashed class="motion-add" :disabled="clips.length >= clipLimit" @click="add()">
@@ -263,12 +295,40 @@ function updateTransition(change: Partial<MotionTransition>, key?: string) {
   align-items: center;
 }
 .motion-actions {
+  flex-wrap: wrap;
   border-top: 1px solid var(--line);
   padding-top: 6px;
   font-weight: 600;
 }
 .motion-count {
   margin-right: auto;
+}
+.motion-curves {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.motion-curve-title {
+  grid-column: 1 / -1;
+}
+.motion-curve {
+  height: 56px;
+  padding: 0;
+  font-size: 12px;
+}
+.motion-curve-label {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+.motion-curve:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+@container (max-width: 220px) {
+  .motion-curves {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .motion-switch {
   justify-content: space-between;

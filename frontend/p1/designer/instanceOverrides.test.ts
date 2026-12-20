@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { NSelect } from 'naive-ui'
 import { nextTick, ref } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createHistory } from './engine'
 import { instanceOverrides, overrideCount } from './instanceOverrides'
+import { planInstanceReset } from './instanceStateReset'
 import { systemEditorKey } from './systemEditor'
 import InstancePanel from './InstancePanel.vue'
 import ReusablePanel from './ReusablePanel.vue'
@@ -72,6 +74,77 @@ it('清单列出全部显式覆盖，含零值、关闭、空字符串和后来�
     expect(history.doc).toBe(doc)
     expect(history.canUndo).toBe(false)
   }
+})
+
+it('合并还原按最终继承链审阅，不丢未选项；一次撤销与重做', () => {
+  const keys = ['variant', 'child:a', 'child:b', 'style:fontSize', 'style:opacity', 'token:fontSize', 'tablet:fontSize']
+  const plan = planInstanceReset(doc, source, node, keys)!
+  expect(plan.patch).toEqual({ variantId: '', textOverrides: [], style: {}, tokenRefs: [], tablet: { radius: 0 } })
+  const restored = (key: string) => plan.rows.find((row) => row.key === key)?.restored
+  expect(restored('style:fontSize')).toBe('18px')
+  expect(restored('token:fontSize')).toBe('18px')
+  expect(restored('tablet:fontSize')).toBe('19px')
+  const history = createHistory(doc)
+  history.dispatch('home', { type: 'patch', id: node.id, patch: plan.patch })
+  const next = history.doc.pages[0].nodes[0]
+  expect(next.propValues).toEqual([{ id: 'visible', value: false }])
+  expect(next.mobile).toBe(node.mobile)
+  expect(overrideCount(next)).toBe(5)
+  history.undo()
+  expect(history.doc).toBe(doc)
+  expect(history.canUndo).toBe(false)
+  history.redo()
+  expect(history.doc.pages[0].nodes[0]).toBe(next)
+})
+
+it('锁定、来源错位、重复或消失的覆盖不能部分还原', () => {
+  for (const keys of [[], ['root'], ['variant', 'variant'], ['variant', 'prop:missing']]) {
+    expect(planInstanceReset(doc, source, node, keys)).toBeUndefined()
+  }
+  expect(planInstanceReset(doc, source, { ...node, locked: true }, ['variant'])).toBeUndefined()
+  expect(planInstanceReset(doc, { ...source, id: 'foreign' }, node, ['variant'])).toBeUndefined()
+})
+
+it('筛选隔离勾选，锁定和快照变化让批量确认失效', async () => {
+  const execute = vi.fn(() => true)
+  const locked = ref(false)
+  const view = mount(InstancePanel, {
+    props: { doc, node, locked: false }, attachTo: document.body,
+    global: { provide: { [systemEditorKey]: { execute, locked, selected: ref([node]) } } },
+  })
+  const details = view.get<HTMLDetailsElement>('details')
+  details.element.open = true
+  await details.trigger('toggle')
+  const query = view.get('input[aria-label="搜索覆盖差异"]')
+  const selectAll = () => view.get('.diff-filter [role="checkbox"]').trigger('click')
+  const prepare = async () => {
+    await selectAll()
+    await view.get('.diff-filter button[aria-haspopup="dialog"]').trigger('click')
+    expect(document.body.textContent).toContain('还原 2 项，保留 10 项')
+  }
+  await selectAll()
+  await query.setValue('不存在')
+  expect(view.text()).toContain('无匹配覆盖')
+  await query.setValue('旧')
+  expect(view.text()).toContain('还原所选（0）')
+  await prepare()
+  locked.value = true
+  await nextTick()
+  expect(document.querySelector('.diff-review')).toBeNull()
+  locked.value = false
+  await nextTick()
+  await prepare()
+  await view.setProps({ doc: { ...doc } })
+  expect(document.querySelector('.diff-review')).toBeNull()
+  await query.setValue('')
+  const filter = view.findAllComponents(NSelect).find((item) => item.attributes('aria-label') === '筛选覆盖类型')!
+  filter.vm.$emit('update:value', 'prop')
+  await nextTick()
+  expect(view.findAll('.diff-row')).toHaveLength(1)
+  await view.setProps({ node: { ...node, propValues: [] } })
+  expect(filter.props('value')).toBe('')
+  expect(view.findAll('.diff-row')).toHaveLength(11)
+  expect(execute).not.toHaveBeenCalled()
 })
 
 it('旧稿默认无差异，根文案与属性按各自存储位置清除，不误删其他属性', () => {

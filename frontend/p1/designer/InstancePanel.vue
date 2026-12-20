@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
+import { computed, inject, ref, useId, watch } from 'vue'
 import { NButton, NCheckbox, NInput, NPagination, NSelect } from 'naive-ui'
 import { IconBookmark, IconLeft, IconLink, IconLocation, IconRight, IconUndo } from '@arco-design/web-vue/es/icon'
 import type { DesignDoc, DesignNode, InstanceText } from './model'
@@ -7,6 +7,8 @@ import { canOverrideText } from './instances'
 import ComponentProperties from './ComponentProperties.vue'
 import InstanceOverrides from './InstanceOverrides.vue'
 import { overrideCount } from './instanceOverrides'
+import { instanceOwner } from './instanceState'
+import { systemEditorKey } from './systemEditor'
 import { childTextLayers, componentTitle, reusableCatalog } from './reusableCatalog'
 
 const props = defineProps<{ node: DesignNode; doc: DesignDoc; locked: boolean }>()
@@ -24,7 +26,9 @@ const sourceLabel = computed(() => {
   const entry = source.value
   return entry ? entry.page.name + ' / ' + componentTitle(entry.node) : '未找到源组件'
 })
-const readOnly = computed(() => props.locked || !!props.node.locked || !source.value)
+const editor = inject(systemEditorKey, null)
+const owner = computed(() => isInstance.value && source.value ? instanceOwner(props.doc, props.node.id) : undefined)
+const readOnly = computed(() => props.locked || !!props.node.locked || !!editor?.locked.value || !source.value)
 const countCodePoints = (value: string) => Array.from(value).length
 const textLimit = 500
 const overrideLimit = 32
@@ -154,6 +158,7 @@ watch(
         </template>
         <span v-else role="status">未找到源组件</span>
       </div>
+      <span v-if="owner" class="instance-owner">{{ owner }}</span>
       <div class="instance-actions">
         <NButton
           size="small"
@@ -166,7 +171,7 @@ watch(
         <NButton size="small" :disabled="readOnly" @click="emit('detach')">解除关联</NButton>
       </div>
       <InstanceOverrides
-        v-if="source" :doc="doc" :source="source.node" :node="node" :locked="readOnly"
+        v-if="source" :doc="doc" :source="source.node" :node="node" :locked="readOnly" :owner="owner"
         @locate="source && emit('locate', source.page.id, $event)"
       />
       <template v-if="target">
@@ -353,6 +358,11 @@ watch(
 .instance-origin .instance-page {
   flex: none;
   max-width: 38%;
+}
+.instance-owner {
+  overflow-wrap: anywhere;
+  color: var(--accent);
+  font-size: 12px;
 }
 .instance-actions,
 .instance-field {

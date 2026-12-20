@@ -13,8 +13,10 @@ const props = defineProps<{
   node: DesignNode
   instances: { node: DesignNode }[]
   locked: boolean
+  stage?: (patch: NodePatch) => void
 }>()
 const editor = inject(systemEditorKey, null)
+const readOnly = computed(() => props.locked || !!props.node.locked || !!editor?.locked.value)
 const instance = computed(() => props.node.kind === 'instance')
 const fields = computed(() => props.source.componentProps ?? [])
 const targets = computed(() => {
@@ -60,7 +62,11 @@ function edit(field?: ComponentProp) {
   nextTick(() => input.value?.focus())
 }
 function patch(changes: NodePatch, key?: string) {
-  if (!editor || props.locked) return false
+  if (!editor || readOnly.value) return false
+  if (props.stage) {
+    props.stage(changes)
+    return true
+  }
   return editor.execute({ type: 'patch', id: props.node.id, patch: changes }, key)
 }
 function save() {
@@ -81,8 +87,11 @@ function save() {
 }
 function update(field: ComponentProp, value?: PropValue['value']) {
   if (!instance.value) return
-  const propValues = props.node.propValues?.filter((item) => item.id !== field.id) ?? []
-  if (typeof value === 'boolean' || value?.trim()) propValues.push({ id: field.id, value })
+  const propValues = props.node.propValues?.slice() ?? []
+  const index = propValues.findIndex((item) => item.id === field.id)
+  if (typeof value === 'boolean' || value?.trim()) {
+    propValues[index === -1 ? propValues.length : index] = { id: field.id, value }
+  } else if (index !== -1) propValues.splice(index, 1)
   const changes: NodePatch = { propValues }
   if (field.targetId === props.source.id && props.node.customText) changes.customText = ''
   if (props.node.textOverrides?.some((item) => item.id === field.targetId))
@@ -97,7 +106,7 @@ function update(field: ComponentProp, value?: PropValue['value']) {
       <strong class="prop-name">组件属性</strong>
       <template v-if="!instance">
         <small>{{ fields.length }} / 16</small>
-        <Tool label="添加组件属性" :disabled="locked || !!draft || !options.length || fields.length >= 16" @click="edit()">
+        <Tool label="添加组件属性" :disabled="readOnly || !!draft || !options.length || fields.length >= 16" @click="edit()">
           <IconPlus />
         </Tool>
       </template>
@@ -120,7 +129,7 @@ function update(field: ComponentProp, value?: PropValue['value']) {
       <small v-if="error" role="status">{{ error }}</small>
       <div class="prop-row">
         <NButton size="small" @click="draft = undefined">取消</NButton>
-        <NButton size="small" type="primary" :disabled="locked || !!error" @click="save">应用属性</NButton>
+        <NButton size="small" type="primary" :disabled="readOnly || !!error" @click="save">应用属性</NButton>
       </div>
     </div>
     <div v-for="{ field, target, uses, value, legacy } in rows" :key="field.id" class="prop-fields">
@@ -132,15 +141,15 @@ function update(field: ComponentProp, value?: PropValue['value']) {
             v-if="field.kind === 'visible'"
             :aria-label="'显示：' + field.name"
             :value="typeof value === 'boolean' ? value : !target?.hidden"
-            :disabled="locked"
+            :disabled="readOnly"
             @update:value="update(field, $event)"
           />
-          <Tool :label="'重置属性：' + field.name" :disabled="locked || value === undefined" @click="update(field)">
+          <Tool :label="'重置属性：' + field.name" :disabled="readOnly || value === undefined" @click="update(field)">
             <IconUndo />
           </Tool>
         </template>
         <template v-else>
-          <Tool :label="'重命名属性：' + field.name" :disabled="locked || !!draft" @click="edit(field)">
+          <Tool :label="'重命名属性：' + field.name" :disabled="readOnly || !!draft" @click="edit(field)">
             <IconEdit />
           </Tool>
           <NPopconfirm
@@ -148,7 +157,7 @@ function update(field: ComponentProp, value?: PropValue['value']) {
             @positive-click="patch({ componentProps: fields.filter((item) => item.id !== field.id) })"
           >
             <template #trigger>
-              <Tool :label="'删除属性：' + field.name" :disabled="locked || !!draft || !!uses"><IconDelete /></Tool>
+              <Tool :label="'删除属性：' + field.name" :disabled="readOnly || !!draft || !!uses"><IconDelete /></Tool>
             </template>
             删除该组件属性？
           </NPopconfirm>
@@ -157,12 +166,15 @@ function update(field: ComponentProp, value?: PropValue['value']) {
       <small v-if="!instance && target" class="prop-description">
         {{ field.kind === 'text' ? '文本' : '显隐' }} · {{ componentTitle(target) }} · {{ uses }} 个实例覆盖
       </small>
+      <small v-else-if="target && value !== undefined" class="prop-description">
+        源值：{{ field.kind === 'visible' ? (target.hidden ? '隐藏' : '显示') : target.text || '空文案' }}
+      </small>
       <NInput
         v-if="instance && field.kind === 'text'"
         type="textarea" size="small" :autosize="{ minRows: 1, maxRows: 4 }"
         :input-props="{ 'aria-label': '属性：' + field.name }"
         :value="typeof value === 'string' ? value : ''" :placeholder="target?.text || '跟随源组件'"
-        :maxlength="500" :count-graphemes="count" :disabled="locked"
+        :maxlength="500" :count-graphemes="count" :disabled="readOnly"
         @update:value="update(field, $event)"
       />
     </div>

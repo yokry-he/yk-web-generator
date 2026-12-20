@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { NButton } from 'naive-ui'
+import { IconAlignLeft, IconAlignRight, IconSkipNext, IconSkipPrevious } from '@arco-design/web-vue/es/icon'
+import Tool from '../Tool.vue'
 import MotionPlayer from './MotionPlayer.vue'
 import { motionTime, timeline, type MotionClip, type NodeMotion } from './motion'
 import { useMotionDrag } from './useMotionDrag'
@@ -20,7 +22,7 @@ const emit = defineEmits<{
 }>()
 const player = ref<InstanceType<typeof MotionPlayer>>()
 const drag = useMotionDrag()
-const draft = ref<{ index: number; field: Field; value: number }>()
+const draft = ref<{ index: number; field: Field; value: number; snapped: boolean }>()
 const committed = computed(() => timeline(props.motion.clips))
 const sequence = computed(() => {
   const clips = props.motion.clips
@@ -33,29 +35,63 @@ const sequence = computed(() => {
 const active = computed(() => sequence.value.tracks[draft.value?.index ?? props.index])
 // 缩短时保留原刻度，避免短片段的末端反向追赶指针。
 const span = computed(() => Math.max(sequence.value.total, committed.value.total))
+const canSeek = computed(() => !draft.value && player.value?.available)
+
+// 起帧相对上一段末尾，尾帧相对本段开始。无法精确对齐时不截断到邻近值。
+function alignedValue(i: number, field: Field) {
+  const ms = player.value?.position
+  const track = committed.value.tracks[i]
+  if (!track || ms === undefined) return
+  const value = field === 'delay' ? ms - (track.start - track.clip.delay) : ms - track.start
+  if (motionTime(field, value) === value && value !== track.clip[field]) return value
+}
+function commitAtHead(i: number, field: Field, value: number) {
+  const node = props.nodeId
+  const ms = player.value?.position
+  emit('retime', i, field, value, false)
+  // 播放器会丢弃旧时间轴。仅对齐成功后才在新时间轴恢复同一帧。
+  nextTick(() => {
+    const track = committed.value.tracks[i]
+    if (ms !== undefined && node === props.nodeId && i === props.index &&
+      (field === 'delay' ? track?.start : track?.end) === ms) player.value?.seek(ms)
+  })
+}
+function align(field: Field) {
+  const value = alignedValue(props.index, field)
+  if (!draft.value && value !== undefined) commitAtHead(props.index, field, value)
+}
 
 function begin(event: PointerEvent, i: number) {
   const lane = event.currentTarget as HTMLElement
   const width = lane.getBoundingClientRect().width
   if (!width) return
-  const field = (event.target as HTMLElement).closest('.motion-grip') ? 'duration' : 'delay'
+  const handle = (event.target as HTMLElement).closest('.motion-key')
+  const field = handle?.classList.contains('motion-grip') ? 'duration' : 'delay'
   const original = props.motion.clips[i][field]
   const msPerPixel = committed.value.total / width
+  const target = alignedValue(i, field)
   const move = (x: number) => {
     // 点击选片、触屏纵向滚动不应打断暂停帧或写入细微的时间变化。
     if (!draft.value && Math.abs(x - event.clientX) < 2) return
-    const value = motionTime(field, original + (x - event.clientX) * msPerPixel)
-    if (!draft.value) {
-      player.value?.stop()
-      draft.value = { index: i, field, value }
-    } else draft.value.value = value
+    const raw = original + (x - event.clientX) * msPerPixel
+    const snapped = target !== undefined && !!player.value?.available && Math.abs(raw - target) <= 5 * msPerPixel
+    const value = snapped ? target : motionTime(field, raw)
+    if (draft.value?.value !== value || draft.value.snapped !== snapped) {
+      draft.value = { index: i, field, value, snapped }
+    }
   }
   if (!drag.start(event, move, (commit) => {
-    const value = draft.value?.value
+    const change = draft.value
     draft.value = undefined
     if (!commit) return
     emit('select', i)
-    if (value !== undefined && value !== original) emit('retime', i, field, value, false)
+    if (!change && handle) {
+      const track = committed.value.tracks[i]
+      player.value?.seek(field === 'delay' ? track.start : track.end)
+    } else if (change && change.value !== original) {
+      if (change.snapped) commitAtHead(i, field, change.value)
+      else emit('retime', i, field, change.value, false)
+    }
   })) return
   lane.closest('button')?.focus({ preventScroll: true })
 }
@@ -81,7 +117,7 @@ watch([() => props.nodeId, () => props.motion], drag.abort)
       :label="label"
       :opacity="opacity"
       :motion="motion"
-      :total="sequence.total"
+      :total="committed.total"
       :span="span"
       :editing="!!draft"
     >
@@ -105,7 +141,8 @@ watch([() => props.nodeId, () => props.motion], drag.abort)
               class="motion-bar"
               :style="{ left: (100 * start) / span + '%', width: (100 * clip.duration) / span + '%' }"
             >
-              <span class="motion-grip" title="调整片段时长" />
+              <span class="motion-key motion-start" title="起始帧 · 拖动调整延迟" />
+              <span class="motion-key motion-grip" title="结束帧 · 拖动调整时长" />
             </span>
           </span>
         </NButton>
@@ -116,8 +153,21 @@ watch([() => props.nodeId, () => props.motion], drag.abort)
     </MotionPlayer>
     <div v-if="active" class="motion-range">
       <span>{{ active.start }} – {{ active.end }} ms</span>
+      <span v-if="draft?.snapped" class="motion-snapped">已吸附</span>
       <span v-if="draft?.field === 'delay'">延迟 {{ active.clip.delay }} ms</span>
       <span v-else>时长 {{ active.clip.duration }} ms</span>
+    </div>
+    <div v-if="active" class="motion-keys" role="group" aria-label="关键帧">
+      <span class="motion-keys-title">关键帧</span>
+      <Tool label="定位到起始帧" :disabled="!canSeek" @click="player?.seek(active.start)"><IconSkipPrevious /></Tool>
+      <Tool label="定位到结束帧" :disabled="!canSeek" @click="player?.seek(active.end)"><IconSkipNext /></Tool>
+      <span class="motion-keys-divider" />
+      <Tool label="起始帧对齐播放头" :disabled="!!draft || alignedValue(index, 'delay') === undefined" @click="align('delay')">
+        <IconAlignLeft />
+      </Tool>
+      <Tool label="结束帧对齐播放头" :disabled="!!draft || alignedValue(index, 'duration') === undefined" @click="align('duration')">
+        <IconAlignRight />
+      </Tool>
     </div>
   </div>
 </template>
@@ -141,6 +191,23 @@ watch([() => props.nodeId, () => props.motion], drag.abort)
 }
 .motion-tracks {
   position: relative;
+}
+.motion-keys {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.motion-keys-title {
+  margin-right: auto;
+  font-weight: 600;
+}
+.motion-keys-divider {
+  margin-inline: 4px;
+  height: 16px;
+  border-left: 1px solid var(--line);
+}
+.motion-snapped {
+  color: var(--accent);
 }
 .motion-track {
   display: grid;
@@ -180,26 +247,47 @@ watch([() => props.nodeId, () => props.motion], drag.abort)
 }
 .motion-bar {
   position: absolute;
-  top: 8px;
-  height: 16px;
+  top: 10px;
+  height: 12px;
+  container: motion-bar / inline-size;
   border-radius: 3px;
   background: color-mix(in srgb, var(--accent) 52%, var(--surface));
 }
-.motion-grip {
+.motion-key {
   position: absolute;
-  inset: -8px -12px -8px auto;
+  top: -10px;
+  height: 32px;
   display: grid;
   place-items: center;
   width: 22px;
   cursor: ew-resize;
 }
-.motion-grip::after {
+.motion-start {
+  left: -11px;
+}
+.motion-grip {
+  right: -11px;
+}
+.motion-key::after {
   content: '';
-  width: 4px;
-  height: 18px;
+  width: 10px;
+  height: 10px;
+  transform: rotate(45deg);
+  background: var(--surface);
+  border: 2px solid var(--accent);
+}
+.motion-grip::after {
   background: var(--ink);
-  border: 1px solid var(--surface);
-  border-radius: 2px;
+  border-color: var(--surface);
+}
+@container motion-bar (max-width: 16px) {
+  .motion-start::after {
+    display: none;
+  }
+  .motion-grip::after {
+    width: 8px;
+    height: 8px;
+  }
 }
 .motion-track[aria-pressed='true'] .motion-bar {
   background: var(--accent);

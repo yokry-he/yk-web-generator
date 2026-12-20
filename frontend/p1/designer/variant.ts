@@ -1,5 +1,5 @@
 import { normalizeColor, ranges, shadowOptions } from './inspector'
-import { variantFields, type ComponentVariant } from './model'
+import { variantFields, type ComponentVariant, type DesignNode } from './model'
 
 export const variantLimit = 8
 export const variantNameLimit = 32
@@ -16,6 +16,37 @@ export const variantLabels = {
   shadow: '阴影',
   fontSize: '字号',
 } satisfies Record<VariantField, string>
+
+export function variantConflicts(base: VariantStyle, overlay: VariantStyle) {
+  return variantFields.filter((key) =>
+    base[key] !== undefined && overlay[key] !== undefined && base[key] !== overlay[key],
+  )
+}
+
+export function combineVariants(base: VariantStyle, overlay: VariantStyle, keepBase: VariantField[]) {
+  const result = { ...base, ...overlay }
+  for (const key of variantConflicts(base, overlay)) {
+    if (keepBase.includes(key)) Object.assign(result, { [key]: base[key] })
+  }
+  return result
+}
+
+export function variantValue(key: VariantField, style: VariantStyle) {
+  const value = style[key]
+  if (key === 'shadow') return shadowOptions.find((option) => option.value === value)?.label
+  return typeof value === 'number' ? value + (key === 'opacity' ? '%' : 'px') : value
+}
+
+export function variantMasks(node: DesignNode, style: VariantStyle) {
+  return variantFields.flatMap((key) => {
+    if (style[key] === undefined) return []
+    if (node.style[key] !== undefined || node.tokenRefs?.some((ref) => ref.field === key)) return [variantLabels[key]]
+    const devices = []
+    if (node.tablet?.[key] !== undefined) devices.push('平板')
+    if (node.mobile?.[key] !== undefined) devices.push('手机')
+    return devices.length ? [variantLabels[key] + '（' + devices.join('、') + '）'] : []
+  })
+}
 
 export function variantNameError(value: string, items: ComponentVariant[], editingId?: string) {
   const name = value.trim()

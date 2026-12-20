@@ -105,6 +105,28 @@ it('新建只在应用时分配 UUID，名称去空白后计数，样式不混�
   ])
 })
 
+it('组合冲突逐项决定，切换叠加项清空旧选择，保留零值及无冲突字段', async () => {
+  const overlay = { ...red, style: { ...red.style, radius: 12, background: '#aa2233' } }
+  const variants = [blue, overlay, { id: 'other', name: '备选', style: { radius: 16 } }]
+  const view = mountPanel({ ...source, variants })
+  await click('组合变体')
+  const keepRadius = () => document.querySelector<HTMLInputElement>('[aria-label="组合圆角"] input[value="base"]')!
+  keepRadius().click()
+  await nextTick()
+  const top = view.findAllComponents(NSelect).find((select) => select.attributes('aria-label') === '叠加变体')!
+  top.vm.$emit('update:value', 'other')
+  await nextTick()
+  expect(keepRadius().checked).toBe(false)
+  top.vm.$emit('update:value', red.id)
+  await nextTick()
+  keepRadius().click()
+  await nextTick()
+  expect(patches(view)).toEqual([])
+  await click('应用变体')
+  expect(patches(view)[0].variants?.at(-1)?.style).toEqual({ ...overlay.style, radius: 0 })
+  expect(overlay.style.radius).toBe(12)
+})
+
 it('取消和 Escape 不写入，焦点回到入口；切换选区不沿用草稿', async () => {
   const view = mountPanel()
   const edit = button('编辑变体')

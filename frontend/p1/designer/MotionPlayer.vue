@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { IconPause, IconPlayArrow, IconRecordStop, IconRotateRight } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
+import MotionScroll from './MotionScroll.vue'
 import type { NodeMotion } from './motion'
 import { observePreference, pauseTimeline, playTimeline } from './motionRuntime'
 import { useMotionDrag } from './useMotionDrag'
@@ -18,16 +19,25 @@ const props = defineProps<{
 const sample = ref<HTMLElement>()
 const status = ref<'idle' | 'playing' | 'paused'>('idle')
 const elapsed = ref(0)
-const progress = computed(() => props.total ? elapsed.value * 100 / props.total : 0)
+const progress = computed(() => props.span ? elapsed.value * 100 / props.span : 0)
 const reduced = ref(false)
 const supported = ref(true)
-const blocked = computed(() => reduced.value || !supported.value || props.editing)
+const available = computed(() => !reduced.value && supported.value)
+const blocked = computed(() => !available.value || props.editing)
+// 只向轨道提供静止的播放头，播放时不让整组关键帧随时钟重绘。
+const position = computed(() => {
+  if (!available.value || status.value === 'playing') return
+  // 初始零位不吸附，否则常规拖回零延迟会意外启动透明入场的首帧。
+  if (status.value === 'paused' || elapsed.value > 0) return elapsed.value
+})
 const drag = useMotionDrag()
 let animations: Animation[] = []
 let unsubscribe: (() => void) | undefined
 let frame = 0
+let resumeAfterEdit = false
 
 function clear() {
+  resumeAfterEdit = false
   cancelAnimationFrame(frame)
   for (const animation of animations) {
     animation.onfinish = null
@@ -41,7 +51,7 @@ function stop() {
   drag.abort()
   clear()
 }
-defineExpose({ stop })
+defineExpose({ stop, seek, position, available })
 
 function prepare() {
   if (blocked.value || !sample.value) return false
@@ -70,6 +80,7 @@ function tick() {
   frame = requestAnimationFrame(tick)
 }
 function replay() {
+  if (blocked.value) return
   stop()
   if (!prepare()) return
   status.value = 'playing'
@@ -82,6 +93,7 @@ function seek(ms?: number) {
   elapsed.value = pauseTimeline(animations, props.total, ms)
 }
 function resume() {
+  if (blocked.value) return
   if (elapsed.value === props.total) return replay()
   for (const animation of animations) animation.play()
   status.value = 'playing'
@@ -133,6 +145,20 @@ onMounted(() => {
   document.addEventListener('visibilitychange', hide)
 })
 watch([() => props.motion, () => props.nodeId, () => props.opacity], stop)
+watch(() => props.editing, (editing) => {
+  if (editing) {
+    drag.abort()
+    if (status.value !== 'playing') return
+    cancelAnimationFrame(frame)
+    elapsed.value = pauseTimeline(animations, props.total)
+    status.value = 'paused'
+    resumeAfterEdit = true
+  } else if (resumeAfterEdit) {
+    // 提交新动效会先清除旧动画；仅取消或原位松手时继续原来的试播。
+    resumeAfterEdit = false
+    resume()
+  }
+})
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', hide)
   unsubscribe?.()
@@ -152,19 +178,24 @@ onBeforeUnmount(() => {
       </Tool>
       <Tool
         :label="status === 'paused' ? '继续播放' : '暂停播放'"
-        :disabled="status === 'idle'"
+        :disabled="blocked || status === 'idle'"
         @click="status === 'playing' ? seek() : resume()"
       >
         <IconPlayArrow v-if="status === 'paused'" />
         <IconPause v-else />
       </Tool>
-      <Tool label="停止播放" :disabled="status === 'idle' && !elapsed" @click="stop"><IconRecordStop /></Tool>
+      <Tool label="停止播放" :disabled="blocked || (status === 'idle' && !elapsed)" @click="stop"><IconRecordStop /></Tool>
     </div>
     <span v-if="reduced || !supported" class="motion-message" role="status">
       {{ reduced ? '已启用减少动态效果' : '当前浏览器不支持试播' }}
     </span>
+    <MotionScroll
+      v-if="motion.trigger === 'scroll' || motion.trigger === 'reenter'"
+      :motion="motion" :disabled="!available" :editing="editing" :playing="status === 'playing'"
+      @play="replay" @reset="stop"
+    />
     <div class="motion-readout" aria-hidden="true">
-      <span><strong class="motion-elapsed">{{ elapsed }}</strong> / {{ total }} ms</span>
+      <span><strong class="motion-elapsed">{{ elapsed }}</strong> / {{ span }} ms</span>
       <span>{{ progress.toFixed(1) }}%</span>
     </div>
     <div class="motion-scale" aria-hidden="true">
@@ -184,9 +215,9 @@ onBeforeUnmount(() => {
         aria-label="动效预览进度"
         :aria-disabled="blocked"
         aria-valuemin="0"
-        :aria-valuemax="total"
+        :aria-valuemax="span"
         :aria-valuenow="elapsed"
-        :aria-valuetext="`${elapsed} 毫秒，共 ${total} 毫秒`"
+        :aria-valuetext="`${elapsed} 毫秒，共 ${span} 毫秒`"
         @pointerdown="scrub"
         @keydown="keySeek"
       >
