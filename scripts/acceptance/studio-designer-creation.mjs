@@ -1,5 +1,65 @@
 import assert from 'node:assert/strict'
 
+// 只使用本次页面生成的编号和固定回复；不调用 DSH，也不接触系统剪贴板。
+export async function verifyHandoff({ page, sheet, click, btn, saved }) {
+  const panel = page.locator('.plan-body')
+  const source = panel.locator('.creation-source')
+  const instruction = page.getByLabel('创作要求')
+  const reply = page.getByLabel('DSH 回复 JSON')
+  const heading = sheet.locator('.yk-canvas-heading')
+  const requestId = async () => {
+    const request = await source.locator('.creation-request').textContent()
+    return JSON.parse(request.split('\n').find((line) => line.startsWith('{"requestId":'))).requestId
+  }
+  await click('AI 创作')
+  await click('DSH 交接')
+  await instruction.fill('生成陶艺展页面')
+  const previous = await requestId()
+  await instruction.fill('生成春季陶艺展页面')
+  const current = await requestId()
+  assert.ok(current && current !== previous)
+  for (const width of [320, 390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 850 })
+    await page.waitForFunction(() =>
+      ['.creation-source', '.writing-body'].every((sel) => {
+        const el = document.querySelector(sel)
+        return el && el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1
+      }),
+    )
+    for (const name of ['手动导入', 'DSH 交接', '复制 DSH 请求']) {
+      const box = await btn(name).boundingBox()
+      assert.ok(box && box.x >= 0 && box.x + box.width <= width + 1, name + ' 超出视口：' + width)
+    }
+  }
+  const title = '泥火生春'
+  const proposal = { pages: [{ name: '陶艺展', blocks: [{ kind: 'hero', title, description: '春季开幕' }] }] }
+  const review = async (id, data) => {
+    await reply.fill(JSON.stringify({ requestId: id, proposal: data }))
+    await click('审阅提案')
+  }
+  await review(previous, proposal)
+  await source.getByRole('alert').filter({ hasText: '请求编号不匹配' }).waitFor()
+  assert.ok(await btn('应用所选').isDisabled())
+  await review(current, { ...proposal, extra: '越界字段' })
+  await panel.getByRole('alert').waitFor()
+  assert.equal(await source.getByRole('alert').count(), 0)
+  assert.ok(await btn('应用所选').isDisabled())
+  await review(current, proposal)
+  await panel.locator('.plan-paper').getByText(title, { exact: true }).waitFor()
+  assert.equal(await heading.count(), 0)
+  await click('应用所选 · 1')
+  await heading.waitFor()
+  assert.equal(await heading.innerText(), title)
+  await click('撤销')
+  await heading.waitFor({ state: 'detached' })
+  await click('重做')
+  await heading.waitFor()
+  await saved()
+  await page.reload()
+  await btn('AI 创作').waitFor()
+  await page.locator('.design-left').getByText('陶艺展', { exact: true }).first().waitFor()
+}
+
 export async function verifyCreation({ page, sheet, click, btn, text, saved }, live) {
   const panel = page.locator('.plan-body')
   const preview = panel.locator('.plan-paper')

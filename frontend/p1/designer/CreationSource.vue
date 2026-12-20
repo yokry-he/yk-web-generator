@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NInput, NAlert, NButton, NCheckbox, NSelect, NTabs, NTabPane, useMessage } from 'naive-ui'
-import { IconCopy, IconThunderbolt, IconEdit } from '@arco-design/web-vue/es/icon'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { NInput, NAlert, NButton, NCheckbox, NSelect, useMessage } from 'naive-ui'
+import { IconCopy, IconThunderbolt, IconEdit, IconSwap } from '@arco-design/web-vue/es/icon'
 import { accountMode } from '../repository'
 import { authSession } from '../../src/features/auth/session'
 import { canWriteLocally } from './localWriting'
@@ -15,6 +15,7 @@ import {
   type Usage,
 } from './aiProvider'
 import type { CreationTask } from './creationPlan'
+import { createHandoff, handoffLimit, handoffTooLong, readHandoff } from './handoff'
 
 const props = defineProps<{
   taskType: CreationTask
@@ -27,8 +28,20 @@ const props = defineProps<{
 const emit = defineEmits<{ reset: []; result: [value: string]; busy: [value: boolean] }>()
 const owner = authSession.state.value.session?.user.id ?? ''
 const message = useMessage()
+const sources = computed(() => [
+  ...(props.offline ? [{ name: 'rules', label: '快速草拟' }] : []),
+  { name: 'local', label: '本机生成' },
+  ...(accountMode ? [{ name: 'remote', label: 'DeepSeek' }] : []),
+  { name: 'manual', label: '手动导入' },
+])
 const mode = ref(props.offline ? 'rules' : 'local')
+const dsh = computed(() => mode.value === 'dsh')
+const handoff = shallowRef<ReturnType<typeof createHandoff>>()
+const requestText = computed(() => (dsh.value ? handoff.value?.prompt ?? '' : props.request))
+const requestPreview = ref<HTMLElement>()
+const reply = ref('')
 const raw = ref('')
+const imported = computed(() => (dsh.value ? reply.value : raw.value))
 const error = ref('')
 const local = ref<boolean>()
 const model = ref<StudioModel>()
@@ -48,10 +61,8 @@ const remote = computed(() => mode.value === 'remote')
 const canGenerate = computed(() => props.ready && (remote.value ? model.value && consent.value : local.value))
 let task: AbortController | undefined
 let probe: AbortController | undefined
+let copyVersion = 0
 
-onMounted(async () => {
-  local.value = await canWriteLocally()
-})
 async function checkModel() {
   probe?.abort()
   error.value = ''
@@ -80,6 +91,7 @@ function chooseModel(value: StudioModel) {
   taskModels(owner)[props.taskType] = value
 }
 function cancel() {
+  copyVersion++
   task?.abort()
   task = undefined
   pending.value = false
@@ -92,26 +104,48 @@ function reset() {
   error.value = ''
   emit('reset')
 }
+function resetSource() {
+  reset()
+  reply.value = ''
+  handoff.value = undefined
+  // 只有新的有效请求才分配编号。输入回复、复制重试或校验失败不更换编号。
+  if (!dsh.value || !props.ready) return
+  try {
+    handoff.value = createHandoff(props.request)
+  } catch {
+    error.value = '无法生成请求编号，请在安全环境中重试'
+  }
+}
 watch(
-  () => props.request,
+  [() => props.taskType, () => props.request, () => props.ready],
   () => {
     raw.value = ''
-    reset()
+    resetSource()
   },
   { flush: 'sync' },
 )
-watch(mode, () => {
+watch(
+  mode,
+  async (source, previous) => {
+    if (previous !== undefined) {
+      probe?.abort()
+      probe = undefined
+      resetSource()
+    }
+    if (source === 'remote') void checkModel()
+    if (source === 'local' && local.value === undefined) local.value = await canWriteLocally()
+  },
+  { immediate: true },
+)
+function close() {
   probe?.abort()
   probe = undefined
-  reset()
-  if (remote.value) void checkModel()
-})
-onBeforeUnmount(() => {
-  probe?.abort()
-  probe = undefined
+  handoff.value = undefined
+  reply.value = ''
   cancel()
-})
-defineExpose({ cancel })
+}
+onBeforeUnmount(close)
+defineExpose({ cancel: close })
 function propose() {
   if (!props.offline || pending.value || props.offlineDisabled) return
   reset()
@@ -159,78 +193,124 @@ async function generate() {
   }
 }
 async function copyRequest() {
+  if (!props.ready || !requestText.value) return
+  const version = ++copyVersion
+  error.value = ''
   try {
-    await navigator.clipboard.writeText(props.request)
-    message.success('已复制完整请求')
+    await navigator.clipboard.writeText(requestText.value)
+    if (version === copyVersion) message.success(dsh.value ? '已复制 DSH 请求' : '已复制完整请求')
   } catch {
+    if (version !== copyVersion) return
     error.value = '无法访问剪贴板，请手动复制请求'
+    const preview = requestPreview.value
+    if (preview) {
+      preview.closest('details')?.setAttribute('open', '')
+      preview.focus()
+      window.getSelection()?.selectAllChildren(preview)
+    }
+  }
+}
+function updateImport(value: string) {
+  reset()
+  if (!dsh.value) raw.value = value
+  else if (value.length > handoffLimit) {
+    // 不用 maxlength 截断，避免有效 JSON 后的多余内容被静默丢弃。
+    reply.value = ''
+    error.value = handoffTooLong
+  } else reply.value = value
+}
+function reviewImport() {
+  if (mode.value === 'manual') return emit('result', raw.value)
+  if (!dsh.value || !props.ready || !handoff.value) return
+  try {
+    emit('result', readHandoff(reply.value, handoff.value.requestId))
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '无法读取 DSH 回复'
   }
 }
 </script>
 <template>
   <div class="creation-source">
-    <NTabs
-      type="line"
-      size="small"
-      v-model:value="mode"
-      :tabs-padding="0"
-      :theme-overrides="{ tabGapSmallLine: '12px', tabFontSizeSmall: '13px' }"
+    <div class="creation-sources" role="group" aria-label="提案来源">
+      <NButton
+        v-for="source in sources"
+        :key="source.name"
+        class="creation-option"
+        text
+        size="small"
+        :type="mode === source.name ? 'primary' : 'default'"
+        :aria-pressed="mode === source.name"
+        @click="mode = source.name"
+        >{{ source.label }}</NButton
+      >
+      <NButton
+        class="creation-handoff"
+        type="primary"
+        size="small"
+        :secondary="!dsh"
+        :aria-pressed="dsh"
+        @click="mode = 'dsh'"
+        ><template #icon><IconSwap /></template>DSH 交接</NButton
+      >
+    </div>
+    <template v-if="mode === 'rules'">
+      <slot name="rules" />
+      <div class="creation-line">
+        <span>本地规则匹配，不调用模型</span>
+        <NButton size="small" :disabled="offlineDisabled" @click="propose">预览草案</NButton>
+      </div>
+    </template>
+    <span v-else-if="mode === 'local'" role="status">{{
+      local === undefined
+        ? '检测本机模型…'
+        : local
+          ? '本机中文模型已就绪'
+          : '本机中文模型不可用，可手动导入提案'
+    }}</span>
+    <template v-else-if="remote">
+      <div v-if="model" class="creation-model">
+        <strong>模型</strong>
+        <NSelect
+          aria-label="DeepSeek 模型"
+          :title="model"
+          size="small"
+          :value="model"
+          :options="options"
+          :disabled="pending || options?.length === 1"
+          @update:value="chooseModel"
+        />
+      </div>
+      <div v-else class="creation-line" role="status">
+        <span>{{ checking ? '检查服务…' : '远端模型未配置或暂不可用' }}</span>
+        <NButton v-if="!checking" text size="small" @click="checkModel">重新检测</NButton>
+      </div>
+    </template>
+    <NButton v-else-if="mode === 'manual'" size="small" :disabled="!ready" @click="copyRequest"
+      ><template #icon><IconCopy /></template>复制请求</NButton
     >
-      <NTabPane v-if="offline" name="rules" tab="快速草拟">
-        <slot name="rules" />
-        <div class="creation-line">
-          <span>本地规则匹配，不调用模型</span>
-          <NButton size="small" :disabled="offlineDisabled" @click="propose">预览草案</NButton>
-        </div>
-      </NTabPane>
-      <NTabPane name="local" tab="本机生成">
-        <span role="status">{{
-          local === undefined
-            ? '检测本机模型…'
-            : local
-              ? '本机中文模型已就绪'
-              : '本机中文模型不可用，可手动导入提案'
-        }}</span>
-      </NTabPane>
-      <NTabPane v-if="accountMode" name="remote" tab="DeepSeek">
-        <div v-if="model" class="creation-model">
-          <strong>模型</strong>
-          <NSelect
-            aria-label="DeepSeek 模型"
-            :title="model"
-            size="small"
-            :value="model"
-            :options="options"
-            :disabled="pending || options?.length === 1"
-            @update:value="chooseModel"
-          />
-        </div>
-        <div v-else class="creation-line" role="status">
-          <span>{{ checking ? '检查服务…' : '远端模型未配置或暂不可用' }}</span>
-          <NButton v-if="!checking" text size="small" @click="checkModel">重新检测</NButton>
-        </div>
-      </NTabPane>
-      <NTabPane name="manual" tab="手动导入">
-        <NButton size="small" :disabled="!props.ready" @click="copyRequest"
-          ><template #icon><IconCopy /></template>复制请求</NButton
-        >
-      </NTabPane>
-    </NTabs>
     <slot v-if="mode !== 'rules'" name="prompt" />
-    <details v-if="mode !== 'rules'" :open="remote">
-      <summary class="creation-details">查看请求 · {{ request.length }} 字符</summary>
-      <pre class="creation-request">{{ request }}</pre>
+    <p v-if="dsh" class="creation-privacy">
+      {{ ready ? '请核对资料后再复制到 DSH。请求不会自动发送。' : '请先填写有效的创作要求。' }}
+    </p>
+    <details v-if="mode !== 'rules' && requestText" :key="mode" :open="remote || dsh">
+      <summary class="creation-details">查看请求 · {{ requestText.length }} 字符</summary>
+      <pre ref="requestPreview" class="creation-request" tabindex="0">{{ requestText }}</pre>
+      <NButton v-if="dsh" class="creation-copy" size="small" type="primary" secondary @click="copyRequest"
+        ><template #icon><IconCopy /></template>复制 DSH 请求</NButton
+      >
     </details>
-    <template v-if="mode === 'manual'">
+    <template v-if="mode === 'manual' || dsh">
       <NInput
-        v-model:value="raw"
+        :key="mode"
+        :value="imported"
+        :disabled="dsh && !handoff"
         type="textarea"
-        :input-props="{ 'aria-label': '提案 JSON' }"
+        :input-props="{ 'aria-label': dsh ? 'DSH 回复 JSON' : '提案 JSON', spellcheck: false }"
         :autosize="{ minRows: 2, maxRows: 5 }"
-        placeholder="粘贴提案 JSON"
-        @update:value="reset"
+        :placeholder="dsh ? '粘贴完整的 DSH 回复 JSON' : '粘贴提案 JSON'"
+        @update:value="updateImport"
       />
-      <NButton size="small" :disabled="!raw.trim()" @click="emit('result', raw)"
+      <NButton size="small" :disabled="!imported.trim() || (dsh && !handoff)" @click="reviewImport"
         ><template #icon><IconEdit /></template>审阅提案</NButton
       >
     </template>
@@ -260,10 +340,48 @@ async function copyRequest() {
 <style scoped>
 .creation-source {
   display: grid;
+  container-type: inline-size;
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   color: var(--muted);
   font-size: 13px;
+}
+.creation-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+}
+.creation-option {
+  min-height: 32px;
+  flex: none;
+}
+.creation-option[aria-pressed='true'] {
+  box-shadow: inset 0 -2px currentColor;
+}
+.creation-handoff {
+  margin-inline-start: auto;
+  flex: none;
+}
+@container (max-width: 380px) {
+  .creation-handoff {
+    flex-basis: 100%;
+  }
+}
+.creation-privacy {
+  margin: 0;
+  line-height: 1.6;
+}
+.creation-copy {
+  margin-top: 8px;
+}
+.creation-option:focus-visible,
+.creation-details:focus-visible,
+.creation-request:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .creation-line {
   display: flex;
@@ -282,6 +400,7 @@ async function copyRequest() {
   gap: 12px;
 }
 .creation-request {
+  color: var(--body);
   font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
@@ -290,6 +409,7 @@ async function copyRequest() {
   padding: 8px;
   max-height: 150px;
   overflow: auto;
+  user-select: text;
   background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
 </style>

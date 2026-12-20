@@ -10,7 +10,7 @@ import { verifyDesignNavigation } from './studio-designer-navigation.mjs'
 import { benchmarkDesigner } from './studio-designer-performance.mjs'
 import { verifyDesignSelection } from './studio-designer-selection.mjs'
 import { verifyWriting } from './studio-designer-writing.mjs'
-import { verifyCreation } from './studio-designer-creation.mjs'
+import { verifyCreation, verifyHandoff } from './studio-designer-creation.mjs'
 import { verifyRevision } from './studio-designer-revision.mjs'
 const live = process.argv.includes('--sandbox')
 const benchmark = process.argv.includes('--performance')
@@ -83,9 +83,11 @@ try {
   const selection = process.argv.includes('--selection')
   const writing = process.argv.includes('--writing')
   const creation = process.argv.includes('--creation')
+  const handoff = process.argv.includes('--handoff')
   const revision = process.argv.includes('--revision')
   if (benchmark) await benchmarkDesigner(fixture)
   else if (revision) await verifyRevision(fixture, live)
+  else if (handoff) await verifyHandoff(fixture)
   else if (creation) await verifyCreation(fixture, live)
   else if (writing) await verifyWriting(fixture)
   else if (selection) await verifyDesignSelection(fixture)
@@ -96,6 +98,7 @@ try {
   else await verifyPages()
   assert.deepEqual(errors, [])
   if (revision) console.log('AI 局部改版及交互编排通过：差异、试演、替换保护、撤销、重开与独立预览。')
+  else if (handoff) console.log('DSH 交接通过：窄屏、过期与非法回复、预览、应用、撤销和刷新。')
   else if (creation) console.log('AI 创作通过：页面、区块、选择采纳、窄屏、撤销、保存和刷新。')
   else if (writing) console.log('文案提案通过：手动与模拟模型、越界拒绝、逐条确认、窄屏、撤销、保存和刷新。')
   else if (selection) console.log('设计器通过：框选、跨容器批改、整组移动与取消、数据导入、筛选、排序、分页。')

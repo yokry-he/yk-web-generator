@@ -1,4 +1,4 @@
-# P9.1–P9.4：从提案到可编辑页面和交互
+# P9.1–P9.5：从提案到可编辑页面和交互
 
 进入项目设计器，从画布工具栏或命令面板打开「AI 创作」。原「文案提案」入口直接打开改写任务。没有模型也能编辑、预览、生成交付包。
 
@@ -22,6 +22,16 @@
 - **本机生成**：检查浏览器 [Prompt API](https://developer.chrome.com/docs/ai/prompt-api) 的中文能力，不主动下载模型，不自动改走远端。实际可用性取决于浏览器和设备。
 - **DeepSeek**：仅[账号版](http://localhost:5183/studio/)提供。选择该选项时检查服务状态，须确认本次请求和可能费用后才会发送。请求变化要重新勾选。生成中可停止，完成后显示用量。超时、限流、断流或非法回复不采纳，不自动重试。取消不会退回服务商已经计算的用量。
 - **手动导入**：可自行编写 JSON 或先复制请求再粘贴完整回复。复制会把请求写入系统剪贴板。提案、模型状态、密钥不会作为项目字段保留；只有应用后的内容进入保存和交付。
+
+## DSH 交接
+
+演示版和账号版的五种任务都支持手动往返 DeepSeek Harness（DSH）。不必在 Studio 配置密钥，也不会启动本机程序、自动读取剪贴板或调用模型接口。
+
+1. 在「AI 创作」选择任务，填写要求，选择「DSH 交接」。检查展开的完整请求和参考资料，确认可以外发后点击「复制 DSH 请求」。剪贴板权限受限时可直接选中请求手动复制。
+2. 在 DSH 新会话选择模型，粘贴并发送。建议使用空目录和不带工具的会话，避免附带其他文件。实际发送及费用由 DSH 和所选服务商处理。
+3. 将完整回复粘回「DSH 回复 JSON」，点击「审阅提案」。在预览中确认变更后再应用。修改要求、切换来源或重新打开面板后，请重新复制请求，不要手改编号复用旧回复。
+
+`handoff.ts` 仅接受含本次 `requestId` 和对象 `proposal` 的 JSON，也允许单个 json 代码块。上限为 48,000 个 UTF-16 码元（含围栏和空白），拒绝重复字段、过深嵌套和不匹配的编号。编号用于避免误用旧回复，不证明身份；提案仍须通过原任务的结构、范围和应用校验。普通「手动导入」直接使用下方示例格式，不加交接字段。切回原来源即可停用交接，不涉及项目格式或后端迁移。
 
 ## 可选的远端配置
 
@@ -67,10 +77,12 @@ YK_STUDIO_DEEPSEEK_API_KEY=
 npm --prefix frontend test -- p1/designer/writingReview.test.ts p1/designer/localWriting.test.ts p1/designer/creationPlan.test.ts p1/designer/aiProvider.test.ts
 npm --prefix frontend test -- p1/designer/redesign.test.ts p1/designer/flowProposal.test.ts p1/designer/flowDiagnostics.test.ts p1/designer/proposalPreview.test.ts
 npm --prefix frontend test -- scripts/studio-ai-env.test.mjs
+npm --prefix frontend test -- p1/designer/handoff.test.ts p1/designer/creationSource.test.ts
 go test -race ./backend/internal/studioai ./backend/cmd/server -run 'TestStudioAI'
 node scripts/acceptance/studio-designer-next.mjs --writing
 node scripts/acceptance/studio-designer-next.mjs --creation
 node scripts/acceptance/studio-designer-next.mjs --revision
+node scripts/acceptance/studio-designer-next.mjs --handoff
 node scripts/acceptance/studio-designer-next.mjs --creation --sandbox
 node scripts/acceptance/studio-designer-next.mjs --revision --sandbox
 ```

@@ -21,7 +21,7 @@
 - [表格和条形图数据集](P8.13.md)、[性能与回归](P8.14.md)、[项目备份恢复](P8.14-recovery.md)。
 - P8.15–P8.16：[多选变换与吸附](Studio-A-notes.md)、[复制、穿透与下钻](Studio-D-notes.md)、[旋转与锚点](Studio-C-notes.md)、[布局手柄](Studio-B-notes.md)、[自定义断点](Studio-F-notes.md)。
 - P8.17–P8.18：[多层背景](Studio-A-notes.md)、[图片与形状](Studio-B-notes.md)、[局部文字样式](Studio-C-notes.md)、[边框与效果](Studio-F-notes.md)、[组件嵌套与更新](Studio-D-notes.md)、[项目主题与令牌](Studio-E-notes.md)。
-- [P9.1–P9.4 AI 创作](P9-writing.md)：按任务选择模型，预览原生页面与局部样式，逐步试演交互，审阅后批量应用。
+- [P9.1–P9.5 AI 创作](P9-writing.md)：按任务选择模型或手动交接给 DSH，预览原生页面与局部样式，逐步试演交互，审阅后批量应用。
 
 ## 使用与边界
 
