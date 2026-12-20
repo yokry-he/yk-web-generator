@@ -5,6 +5,7 @@ import { IconCheckCircle, IconDownload, IconFile, IconStorage, IconCode } from '
 import { canEdit, snapshot, type Project } from '../studio'
 import { useAssets } from '../designer/assets'
 import { planDelivery } from './manifest'
+import PreflightReport from './PreflightReport.vue'
 
 const props = defineProps<{ project: Project }>()
 const emit = defineEmits<{ close: [] }>()
@@ -93,13 +94,7 @@ async function download() {
             <dt class="delivery-key"><IconCode aria-hidden="true" />独立工程</dt>
             <dd class="delivery-value">{{ plan.dynamic ? 'Vue + Go' : 'Vue · 可选 Go 托管' }}</dd>
           </dl>
-          <NAlert v-if="plan.empty.length" type="warning">空白页面：{{ plan.empty.join('、') }}</NAlert>
-          <NAlert v-if="plan.unlinked.length" type="warning"
-            >从首页没有找到通往以下页面的站内链接：{{
-              plan.unlinked.join('、')
-            }}。请检查导航或准备直达链接。</NAlert
-          >
-          <NAlert v-if="missing" type="warning">部分图片尚未就绪。若持续缺失，请返回设计器替换素材。</NAlert>
+          <PreflightReport :plan="plan" :assets="assets" />
           <section>
             <h3>交付清单</h3>
             <ul class="delivery-files">
