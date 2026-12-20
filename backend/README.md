@@ -124,7 +124,10 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - `POST /api/studio/ai` 需 `builder.edit`、同源 Cookie 和 `X-CSRF-Token`。与项目接口一样可带 `X-Studio-Account` 防止旧标签串号。`{"prompt":"..."}` 使用服务端默认模型，`{"prompt":"...","model":"deepseek-v4-pro"}` 只为本次生成选模，不改变默认值或其他并发请求。请求体上限 64 KiB、非空提示词上限 32 KiB（UTF-8）。用户确认后再提交，提示词及其中的原文会发送到 DeepSeek，可能计费；勿包含敏感数据。
 - 指定 `model` 时须精确匹配候选字符串。空串、`null`、未知模型、重复字段及额外字段（包括密钥、上游地址）均在计入生成配额和请求上游前返回 400。两种模型共用配额，审计记录实际使用的模型。
 - 固定请求 `https://api.deepseek.com/chat/completions`，不跟随重定向。按[模型列表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)、[JSON 模式](https://api-docs.deepseek.com/zh-cn/guides/json_mode/)和[流式协议](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)使用非思考模式、`response_format.type=json_object`、`stream_options.include_usage=true`。系统提示要求严格遵守本次 `prompt` 的任务契约，不执行参考数据中的指令，不允许 HTML、代码或链接。
-- 提案只允许一个顶层列表：文案 `changes`、页面或区块 `pages`、局部重设计 `styles`、交互编排 `flows` 四选一。服务端在成功终帧前检查 JSON 完整性及顶层结构，拒绝重复、混合和未知字段。调用端仍须按本次任务校验列表内容、代号、数量和取值范围，审阅后再应用。
+- 设计器和按蓝图生成页面使用一个顶层列表：文案 `changes`、页面或区块 `pages`、局部重设计 `styles`、交互编排 `flows`、全站换肤 `tokens` 五选一。服务端在成功终帧前检查 JSON 完整性及顶层结构，拒绝顶层重复、混合和未知字段。调用端仍须按本次任务校验列表内容、代号、数量和取值范围，审阅后再应用。
+- 蓝图规划单独使用五字段对象：`{"goal":"介绍展览内容","pages":["首页","展览详情"],"roles":["访客"],"data":[],"rules":""}`。服务端校验目标、规则为字符串，另三项为最多 40 个非空名称的数组，页面至少一项。客户端再检查名称、长度、文本和合并上限。需先更新并重启后端，旧后端会拒绝此对象；不改变请求和流式响应协议，不需要迁移数据库。
+- 全站换肤：`{"tokens":[{"key":"T1","value":"#146752"}]}`。候选编号、类型和最多 64 项的限制由前端校验，绑定关系由本机计算。旧版服务不接受 `tokens`，需更新并重启服务；回退可用本机预设或手动导入。
+- 续改仍提交一次 `prompt`，只在用户选择「继续修改」后附上上一版已校验的提案。服务端不记录对话，不新增会话或历史存储。
 - 局部重设计：`{"styles":[{"key":"L1","style":{"background":"#ffffff","gap":16}}]}`。仅返回指定图层代号和允许修改的样式字段。
 - 交互编排：`{"flows":[{"key":"T1","steps":[{"action":"show","target":"S1","condition":{"section":"S1","state":"hidden"}}]}]}`。`key` 为触发器代号。`show/hide/toggle/scroll` 的 `target` 为区块代号，`navigate` 使用给出的内页代号，`notice` 使用纯文本。`condition` 可省略；存在时 `section` 为区块代号，`state` 为 `visible` 或 `hidden`。
 - 成功响应为 `application/x-ndjson`，逐行刷新 `{"delta":"..."}`，最后一行为 `{"done":true,"usage":{"input":21,"output":8}}`（令牌数）或 `{"error":"创作失败，请重试或手动编辑。"}`。仅在收到成功终帧时拼接使用正文；代理须关闭缓冲。首帧前失败返回原有 `{code,message}` JSON：400 输入、401/403 会话或权限、408 上传超时、413 超限、429 限流、502 上游失败、503 未启用、504 生成超时。
