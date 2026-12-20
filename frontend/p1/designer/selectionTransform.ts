@@ -1,5 +1,5 @@
 import { selectionLayers, type Cell } from './selectionDrag'
-import { selectionSpacing } from './selectionSpacing'
+import { gapLost, smartGaps } from './smartGap'
 import { resizeDirections, transformPatch, type Handle, type TransformFrame } from './transform'
 import { guideSpan, snapAxis } from './snapping'
 import type { Axis } from './transformRulers'
@@ -15,7 +15,7 @@ export function selectionTransform(
   nodes: readonly DesignNode[], cells: Cell[], device: Device, sources: ReadonlyMap<string, DesignNode>,
   frame: TransformFrame, scale: number, handle: Handle, centered = false,
 ) {
-  const { box, parent, widthBase, siblings = [] } = frame
+  const { box, parent, widthBase } = frame
   const selection = selectionLayers(nodes, cells, device, sources, !!frame.free, widthBase)
   if (!selection || !(scale > 0) || !(box.width > 0 && box.height > 0)) return
   const { x, y, unit, maxX, shift } = selection
@@ -85,7 +85,7 @@ export function selectionTransform(
     if (commands.length) return { type: 'batch', commands }
   }
 
-  return (dx: number, dy: number, { tolerance = 0, proportional = false }: Options = {}) => {
+  function pass(dx: number, dy: number, { tolerance = 0, proportional = false }: Options, spacing: boolean) {
     proportional ||= uniform
     if (!Number.isFinite(dx)) dx = 0
     if (!Number.isFinite(dy)) dy = 0
@@ -107,28 +107,13 @@ export function selectionTransform(
     function resolve(axis: Axis, dir: number, r: typeof w, delta: number) {
       const horizontal = axis === 'x'
       const pos = horizontal ? 'left' : 'top'
-      const size = horizontal ? 'width' : 'height'
-      const raw = moving ? target[pos] - parent[pos] : target[size]
       const min = (proportional ? Math.max(w.min, h.min) : r.min) * r.size
       const max = (proportional ? Math.min(w.max, h.max) : r.max) * r.size
       const disabled = moving ? !delta : (!proportional && !delta) || (!dx && !dy) || !dir || min > max
       if (disabled) return { value: moving ? box[pos] - parent[pos] : r.size, error: Infinity }
-      const cross = horizontal ? target.top - box.top : target.left - box.left
-      const snap = snapAxis(frame, axis, raw, cross, tolerance, moving ? undefined : { ...r, min, max })
-      const factor = moving ? 1 : r.factor
-      let distance = snap.guide === undefined ? Infinity : Math.abs((snap.value - raw) * factor)
-      if (tolerance > 0 && !centered) {
-        const { delta: offset } = selectionSpacing(target, siblings, axis, dir)
-        const candidate = raw + offset / factor
-        if (Math.abs(offset) <= tolerance && Math.abs(offset) < distance &&
-          (moving || (candidate >= min && candidate <= max))) {
-          distance = Math.abs(offset)
-          snap.value = candidate
-          snap.guide = undefined
-        }
-      }
+      const snap = snapAxis(frame, axis, target, tolerance, moving ? undefined : { ...r, min, max }, spacing)
       if (snap.guide !== undefined) guides.push({ axis, at: snap.guide, peer: snap.peer })
-      return { value: snap.value, error: distance / r.size }
+      return { value: snap.value, error: snap.distance / r.size, byGap: snap.byGap }
     }
     const a = resolve('x', hx, w, dx)
     const b = resolve('y', hy, h, dy)
@@ -158,8 +143,11 @@ export function selectionTransform(
       return stops.some(t => Math.abs(start + t * length - at) < 0.001)
         ? [{ axis, at, ...guideSpan(axis, target, parent, peer) }] : []
     })
-    const gaps = tolerance > 0 ? (['x', 'y'] as const).flatMap(axis =>
-      selectionSpacing(target, siblings, axis, axis === 'x' ? hx : hy).gaps) : []
-    return { box: target, lines, gaps, command }
+    const gaps = smartGaps(frame, target, tolerance, hx, hy)
+    return { result: { box: target, lines, gaps, command }, lost: gapLost(gaps, a.byGap, b.byGap) }
+  }
+  return (dx: number, dy: number, options: Options = {}) => {
+    const first = pass(dx, dy, options, true)
+    return first.lost ? pass(dx, dy, options, false).result : first.result
   }
 }

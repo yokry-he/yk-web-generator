@@ -4,6 +4,7 @@ import { resizeAnchors, type TransformStyle } from './model'
 import { rotateVector, rotationGeometry, type RotationSpace } from './transformRotation'
 import { sizeAxes } from './layout'
 import { guideSpan, positionLimit, snapAxis } from './snapping'
+import { gapLost, smartGaps } from './smartGap'
 import type { Axis, Guide } from './transformRulers'
 
 // 旧的右、下、右下名称供键盘、样式和验收脚本继续使用。
@@ -180,19 +181,30 @@ function resizeRange(frame: TransformFrame, axis: Axis, direction: number, cente
 
 type Snap = ReturnType<typeof snapAxis>
 
-function result(frame: TransformFrame, box: Box, changes: Changes, x?: Snap, y?: Snap) {
-  return {
+function result(frame: TransformFrame, box: Box, changes: Changes, x?: Snap, y?: Snap, tolerance = 0, hx = 0, hy = 0) {
+  const gaps = smartGaps(frame, box, tolerance, hx, hy)
+  const resolved = {
     box,
     changes,
+    gaps,
     guideX: x?.guide,
     guideY: y?.guide,
     spanX: x?.guide === undefined ? undefined : guideSpan('x', box, frame.parent, x.peer),
     spanY: y?.guide === undefined ? undefined : guideSpan('y', box, frame.parent, y.peer),
   }
+  return { result: resolved, lost: gapLost(gaps, x?.byGap, y?.byGap) }
 }
 
 export function transform(
   frame: TransformFrame, handle: Handle, dx: number, dy: number, tolerance: number, options: ResizeOptions = {},
+) {
+  const first = resolveTransform(frame, handle, dx, dy, tolerance, options, true)
+  if (first.lost) return resolveTransform(frame, handle, dx, dy, tolerance, options, false).result
+  return first.result
+}
+
+function resolveTransform(
+  frame: TransformFrame, handle: Handle, dx: number, dy: number, tolerance: number, options: ResizeOptions, spacing: boolean,
 ) {
   const { parent, widthBase, free } = frame
   const box = { ...frame.box }
@@ -204,8 +216,9 @@ export function transform(
   const percent = (value: number) => round(value * 100 / widthBase)
 
   if (handle === 'move') {
-    const x = dx ? snapAxis(frame, 'x', left + dx, dy, tolerance) : undefined
-    const y = dy ? snapAxis(frame, 'y', top + dy, dx, tolerance) : undefined
+    const target = { ...box, left: box.left + dx, top: box.top + dy }
+    const x = dx ? snapAxis(frame, 'x', target, tolerance, undefined, spacing) : undefined
+    const y = dy ? snapAxis(frame, 'y', target, tolerance, undefined, spacing) : undefined
     if (x && round(left) !== round(x.value)) {
       box.left = parent.left + x.value
       if (free) {
@@ -217,7 +230,7 @@ export function transform(
       box.top = parent.top + y.value
       changes[free ? 'freeY' : 'y'] = round(y.value)
     }
-    return result(frame, box, changes, x, y)
+    return result(frame, box, changes, x, y, tolerance)
   }
 
   const centered = !!options.centered && frame.positioned !== false
@@ -251,17 +264,15 @@ export function transform(
     height = scale * h.size
   }
 
-  const crossX = (width - w.size) * (0.5 - w.pivot)
-  const crossY = (height - h.size) * (0.5 - h.pivot)
+  const target = { left: w.origin - w.pivot * width, top: h.origin - h.pivot * height, width, height }
   let x = horizontal && (dx || proportional) && w.min <= w.max
-    ? snapAxis(frame, 'x', width, crossY, tolerance, w) : undefined
+    ? snapAxis(frame, 'x', target, tolerance, w, spacing) : undefined
   let y = vertical && (dy || proportional) && h.min <= h.max
-    ? snapAxis(frame, 'y', height, crossX, tolerance, h) : undefined
+    ? snapAxis(frame, 'y', target, tolerance, h, spacing) : undefined
 
   if (proportional && (x || y)) {
     // 两条线要求的比例不一致时，选比例改变量更小的一条，不显示未实际对齐的线。
-    const byWidth = x && (!y || y.guide === undefined || (x.guide !== undefined &&
-      Math.abs(x.value - width) / w.size <= Math.abs(y.value - height) / h.size))
+    const byWidth = x && (!y || x.distance / Math.abs(w.factor) / w.size <= y.distance / Math.abs(h.factor) / h.size)
     if (byWidth && x) {
       width = x.value
       height = width * h.size / w.size
@@ -320,5 +331,5 @@ export function transform(
       changes[free ? 'freeY' : 'y'] = round(box.top - parent.top)
     }
   }
-  return result(frame, box, changes, x, y)
+  return result(frame, box, changes, x, y, tolerance, dirX, dirY)
 }

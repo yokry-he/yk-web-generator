@@ -1,3 +1,11 @@
+<script lang="ts">
+import type { FunctionalComponent } from 'vue'
+
+// 由独立的渲染作用域订阅列表和布局，父层切换选中态、拖放提示或行内编辑时不再遍历兄弟层。
+// 只返回插槽，保持画布的直接子元素关系，供布局、框选和拖放测量使用。
+export const CanvasLayerList: FunctionalComponent = (_, { slots }) => slots.default?.()
+</script>
+
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { NButton } from 'naive-ui'
@@ -108,7 +116,7 @@ const css = computed(() => {
   const base = nodeStyle(node, item.value, src.value, {
     freeLayout: parentFree, columns: parentColumns, direction: parentDirection, index,
   })
-  if (editing.value && node.kind === 'image') delete base.clipPath
+  if (node.kind === 'image' && editing.value) delete base.clipPath
   if (transition.value) {
     base['--yk-state-time'] = transition.value.duration + 'ms'
     base['--yk-state-easing'] = transition.value.easing
@@ -263,7 +271,7 @@ async function begin(event?: MouseEvent) {
 function finish(save: boolean, restoreFocus = false) {
   if (!editing.value || !editor.value) return
   // 清空可编辑区域后浏览器可能留下一个用于放置光标的 br。
-  const text = editor.value.textContent ? editor.value.innerText.replace(/\r\n?/g, '\n') : ''
+  const text = save && editor.value.textContent ? editor.value.innerText.replace(/\r\n?/g, '\n') : ''
   if (!save && textSelection) textSelection.value = undefined
   canvas.edit()
   if (save && text !== node.text) canvas.change(node.id, text)
@@ -336,10 +344,12 @@ onBeforeUnmount(() => {
     @dblclick.stop="begin"
     @keydown="onKey"
   >
-    <template v-if="node.kind === 'section'">
+    <CanvasLayerList v-if="node.kind === 'section'">
+      <!-- 子项沿用不可变快照；父级锁定、布局或列数变化时仍须重算子项位置。 -->
       <CanvasNode
         v-for="(child, childIndex) of node.children"
         :key="child.id"
+        v-memo="[child, locked, flow, style.columns]"
         :node="child"
         :canvas="canvas"
         :parent-locked="locked"
@@ -348,7 +358,7 @@ onBeforeUnmount(() => {
         :parent-direction="flow === 'row' ? 'row' : undefined"
         :index="flow === 'free' ? childIndex : undefined"
       />
-    </template>
+    </CanvasLayerList>
     <InstanceView v-else-if="node.kind === 'instance'" :key="canvas.props.page.id" :node="node" :canvas="canvas" />
     <hr v-else-if="node.kind === 'divider'" class="yk-canvas-rule" />
     <template v-else-if="node.kind === 'image' && !editing">

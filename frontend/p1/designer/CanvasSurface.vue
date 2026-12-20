@@ -3,7 +3,7 @@ import { computed, inject, nextTick, provide, reactive, shallowRef, useId, watch
 import type { Command, DesignNode, Destination, FlowStep, NodeKind } from './model'
 import { labels, type CanvasProps } from './canvasStyle'
 import { closestLayer, dropHint, kindType, type DropHint } from './canvasDrop'
-import CanvasNode from './CanvasNode.vue'
+import CanvasNode, { CanvasLayerList } from './CanvasNode.vue'
 import FlowNotice from './FlowNotice.vue'
 import { runFlow } from './flowRuntime'
 import { DesignSources, expansionError, projectStyles } from './designSystem'
@@ -11,6 +11,7 @@ import { flowHostKey } from './interaction'
 import './canvas.css'
 
 const props = defineProps<CanvasProps>()
+const pageId = computed(() => props.page.id)
 // 独立工程也可能接收到未经过编辑器的快照，展开前统一检查整页预算。
 const expansionIssue = computed(() => expansionError([props.page.nodes], props.sources, 'canvas'))
 const layers = computed(() => {
@@ -211,7 +212,7 @@ function resetDrag() {
   hint.value = null
 }
 
-watch([() => props.page.id, () => props.preview], async () => {
+watch([pageId, () => props.preview], async () => {
   const within = root.value?.contains(document.activeElement) || notice.value?.hasFocus()
   canvas.edit()
   visibility.clear()
@@ -291,11 +292,11 @@ function drop(event: DragEvent) {
   >
     <!-- 切页只重建作品节点，保留提示播报区和实例传入 class 所在的单根。 -->
     <span v-if="expansionIssue" class="yk-canvas-missing" role="alert">{{ expansionIssue }}</span>
-    <template v-else-if="layers.length" :key="page.id">
+    <CanvasLayerList v-else-if="layers.length" :key="pageId">
       <!-- 节点用不可变快照；选区、设备和变量由节点直接订阅稳定的 canvas 上下文。 -->
-      <CanvasNode v-for="node of layers" :key="node.id" v-memo="[node, page.id]" :node="node" :canvas="canvas" />
-    </template>
-    <FlowNotice v-if="preview && !parentHost" ref="notice" :page-id="page.id" @restore="focusCanvas()" />
+      <CanvasNode v-for="node of layers" :key="node.id" v-memo="[node, pageId]" :node="node" :canvas="canvas" />
+    </CanvasLayerList>
+    <FlowNotice v-if="preview && !parentHost" ref="notice" :page-id="pageId" @restore="focusCanvas()" />
     <slot v-if="!page.nodes.length && !preview" />
     <template v-if="hint">
       <div class="yk-canvas-target" :style="hint.container" aria-hidden="true" />

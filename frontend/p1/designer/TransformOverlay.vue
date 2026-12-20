@@ -12,6 +12,7 @@ import { rotateVector, rotationAngle, rotationCenter } from './transformRotation
 import { directGrips, directPatch, directRanges, projectGrip, type DirectGrip, type GripPreview } from './transformDirect'
 import { projectStyles } from './designSystem'
 import DirectHandles from './DirectHandles.vue'
+import SmartGapMarks from './smartGapMarks.vue'
 import type { Guide } from './transformRulers'
 
 const props = withDefaults(
@@ -330,7 +331,7 @@ function positionReadout(
   rect: DOMRect,
   viewport: HTMLElement,
   pointer: PointerEvent,
-  { box, spanX, spanY, direct, angle }: Preview,
+  { box, spanX, spanY, direct, angle, gaps }: Preview,
 ) {
   const view = viewport.getBoundingClientRect()
   const s = scale.value
@@ -343,11 +344,18 @@ function positionReadout(
   const compact = direct || angle !== undefined
   const width = Math.min(compact ? 144 : 284, Math.max(0, right - left))
   // 行高 18，内边距共 10；极窄视口为距离与四边留出折行空间。
-  const height = compact ? 28 : (distances.value ? 64 : 46) + (width < 210 ? 36 : 18)
+  const height = compact ? 28 : (distances.value ? 82 : 64) + (width < 210 ? 36 : 18)
   const vertical = spanX?.gap !== undefined ? spanX : { start: box.top, length: box.height }
   const horizontal = spanY?.gap !== undefined ? spanY : { start: box.left, length: box.width }
-  const above = Math.min(pointer.clientY - 24, originY + vertical.start * s - 30) - height
-  const below = Math.max(pointer.clientY + 24, originY + (vertical.start + vertical.length) * s + 24)
+  let first = vertical.start
+  let last = vertical.start + vertical.length
+  for (const gap of gaps ?? []) {
+    if (gap.axis !== 'y') continue
+    first = Math.min(first, gap.start)
+    last = Math.max(last, gap.end)
+  }
+  const above = Math.min(pointer.clientY - 24, originY + first * s - 30) - height
+  const below = Math.max(pointer.clientY + 24, originY + last * s + 24)
   let x = pointer.clientX - width / 2
   let y = above >= top ? above : below
   if (y + height > bottom) {
@@ -381,7 +389,7 @@ function schedulePreview() {
     readout.value = positionReadout(sheet.value, rect, viewport, latest, preview.value)
   })
 }
-useEventListener(() => sheet.value?.parentElement, 'scroll', schedulePreview, { passive: true })
+useEventListener('scroll', schedulePreview, { passive: true, capture: true })
 
 function commit(result: Preview) {
   const patch = result.direct
@@ -562,6 +570,7 @@ function onKey(event: KeyboardEvent, handle: Grip) {
           <span v-else class="transform-grip" aria-hidden="true" />
         </NButton>
       </div>
+      <SmartGapMarks v-if="preview?.gaps?.length" :gaps="preview.gaps" :scale="scale" />
       <div
         :id="description"
         :class="preview ? 'transform-readout' : 'transform-description'"
@@ -576,6 +585,9 @@ function onKey(event: KeyboardEvent, handle: Grip) {
           <strong>{{ precise(box.width) }} × {{ precise(box.height) }} px</strong>
           <span v-if="!preview">，旋转 {{ angle }}°</span>
           <span v-if="preview?.constraint" class="transform-constraint">{{ preview.constraint }}</span>
+          <span v-if="preview && !layout.space" class="transform-coordinates">
+            画布 X {{ precise(box.left) }} · Y {{ precise(box.top) }} px
+          </span>
           <span class="transform-spacing">{{ spacing }}</span>
           <span v-if="distances" class="transform-spacing">{{ distances }}</span>
         </template>
@@ -790,8 +802,12 @@ function onKey(event: KeyboardEvent, handle: Grip) {
   margin-inline-start: 8px;
   white-space: nowrap;
 }
+.transform-coordinates,
 .transform-spacing {
   display: block;
   white-space: pre-wrap;
+}
+.transform-coordinates {
+  font-weight: 600;
 }
 </style>

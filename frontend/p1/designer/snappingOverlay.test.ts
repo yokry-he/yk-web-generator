@@ -105,6 +105,36 @@ it('移动实例时只测量一次，滚动重算预览与窄屏提示，结束�
   expect(wrapper.find('.transform-guide').exists()).toBe(false)
 })
 
+it('窗口滚动改变纸张原点时，静止指针重新吸附并按新坐标提交，不重测邻层', async () => {
+  const { wrapper, sheet, measure, handle } = await setup()
+  const peer = sheet.querySelector<HTMLElement>('[data-node-id="peer"]')!
+  measure.mockReturnValue(new DOMRect(214, 50, 40, 40))
+  const other = document.createElement('div')
+  other.dataset.nodeId = 'other'
+  other.getBoundingClientRect = () => new DOMRect(394, 50, 40, 40)
+  peer.after(other)
+  await tick()
+  const grip = handle('move')
+  const end = { ...down, clientX: 280 }
+  await grip.trigger('pointerdown', down)
+  await grip.trigger('pointermove', end)
+  await tick()
+  // 指针落在 220，距左侧邻层右边缘恰好 6px，滚动前先贴边。
+  expect(wrapper.get('.transform-readout').text()).toContain('画布 X 214 · Y 20 px')
+  expect(wrapper.get<HTMLElement>('.transform-guide-x').element.style.left).toBe('214px')
+  expect(wrapper.find('.smart-gap-equal').exists()).toBe(false)
+  sheet.getBoundingClientRect = () => new DOMRect(28, 30, 400, 300)
+  window.dispatchEvent(new Event('scroll'))
+  await tick()
+  expect(wrapper.get('.transform-readout').text()).toContain('画布 X 234 · Y 20 px')
+  expect(wrapper.find('.transform-guide-x').exists()).toBe(false)
+  expect(wrapper.findAll('.smart-gap-equal').map(mark => mark.text())).toEqual(['20', '20'])
+  await grip.trigger('pointerup', end)
+  expect(wrapper.emitted('patch')).toEqual([[{ tablet: { buttonMode: 'selected', x: 58.5 } }]])
+  expect(measure).toHaveBeenCalledTimes(1)
+  expect(wrapper.find('.smart-gap').exists()).toBe(false)
+})
+
 it('按下与松开 Alt 即时切换，松手前关闭吸附以最后状态结算', async () => {
   const { wrapper, handle } = await setup(150)
   const resize = handle('resize')

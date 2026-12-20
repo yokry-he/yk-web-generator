@@ -4,6 +4,7 @@ import { useEventListener, useMutationObserver, useResizeObserver } from '@vueus
 import { canvasKeysBlocked } from './canvasKeys'
 import { measureChildren } from './selectionDrag'
 import { selectionTransform } from './selectionTransform'
+import SmartGapMarks from './smartGapMarks.vue'
 import { measureTransform, type Handle, type TransformFrame } from './transform'
 import type { Command, DesignNode, Device } from './model'
 import type { Guide } from './transformRulers'
@@ -26,7 +27,7 @@ const scale = computed(() => props.zoom / 100)
 type Projection = ReturnType<NonNullable<ReturnType<typeof selectionTransform>>>
 const preview = shallowRef<Projection>()
 const label = shallowRef('')
-const origin = shallowRef({ x: 0, y: 0 })
+const origin = shallowRef({ x: 0, y: 0, viewLeft: 0, viewTop: 0, height: 0 })
 const observed = shallowRef<HTMLElement[]>([])
 const layout = shallowRef<TransformFrame['box']>()
 const box = computed(() => preview.value?.box ?? layout.value)
@@ -35,6 +36,20 @@ const precise = (v: number) => Math.round(v * 100) / 100
 const left = (v: number) => origin.value.x + v * scale.value
 const top = (v: number) => origin.value.y + v * scale.value
 const size = computed(() => box.value ? precise(box.value.width) + ' × ' + precise(box.value.height) + ' px' : '')
+const readoutTop = computed(() => {
+  const p = preview.value
+  if (!p) return
+  let first = p.box.top
+  let last = first + p.box.height
+  for (const gap of p.gaps) {
+    if (gap.axis !== 'y') continue
+    first = Math.min(first, gap.start)
+    last = Math.max(last, gap.end)
+  }
+  const above = top(first) - 88
+  const below = top(last) + 26
+  return px(above >= 4 || below + 64 > origin.value.height ? Math.max(4, above) : below)
+})
 
 function locate() {
   const { sheet, viewport } = props
@@ -43,6 +58,7 @@ function locate() {
   origin.value = {
     x: paper.left - view.left + sheet.clientLeft * scale.value,
     y: paper.top - view.top + sheet.clientTop * scale.value,
+    viewLeft: view.left, viewTop: view.top, height: view.height,
   }
   return { x: paper.left + sheet.clientLeft * scale.value, y: paper.top + sheet.clientTop * scale.value }
 }
@@ -103,11 +119,17 @@ function plan(handle: Handle, snap: boolean) {
   const center = handle === 'move' ? normal : make(true)
   return { frame, normal, center, uniform: cells.some(c => c.layoutSize) }
 }
+let replay: (() => void) | undefined
 function prepare(handle: Handle) {
   const p = plan(handle, props.snap !== false)
   if (!p) return
   const move = handle === 'move'
-  return (dx: number, dy: number, keys: PointerEvent | KeyboardEvent) => {
+  const start = origin.value
+  const { viewport } = props
+  const draw = (dx: number, dy: number, keys: PointerEvent | KeyboardEvent) => {
+    // CanvasSelection 已计入画布自身滚动，只需补偿窗口滚动造成的视口位移。
+    dx += (start.viewLeft - origin.value.viewLeft) / scale.value
+    dy += (start.viewTop - origin.value.viewTop) / scale.value
     const centered = !move && (keys.metaKey || keys.ctrlKey)
     const project = centered && p.center ? p.center : p.normal
     const proportional = !move && (p.uniform || keys.shiftKey)
@@ -117,12 +139,19 @@ function prepare(handle: Handle) {
     })
     preview.value = result
     label.value = move
-      ? precise(result.box.left - p.frame.box.left) + ' , ' + precise(result.box.top - p.frame.box.top) + ' px'
-      : [proportional && '等比', centered && '居中', size.value].filter(Boolean).join(' · ')
+      ? '位移 X ' + precise(result.box.left - p.frame.box.left) + ' · Y ' + precise(result.box.top - p.frame.box.top) + ' px'
+      : [proportional && '等比', centered && '居中'].filter(Boolean).join(' · ')
     return result.command
+  }
+  return (dx: number, dy: number, keys: PointerEvent | KeyboardEvent) => {
+    const { scrollLeft, scrollTop } = viewport
+    replay = () => draw(dx + (viewport.scrollLeft - scrollLeft) / scale.value,
+      dy + (viewport.scrollTop - scrollTop) / scale.value, keys)
+    return draw(dx, dy, keys)
   }
 }
 function reset() {
+  replay = undefined
   preview.value = undefined
 }
 defineExpose({ prepare, reset })
@@ -151,7 +180,11 @@ function schedule() {
 }
 watch([() => props.selected, () => props.device, () => props.zoom, () => props.sheet, () => props.sources],
   refresh, { flush: 'post', immediate: true })
-useEventListener(() => props.viewport, 'scroll', locate, { passive: true })
+useEventListener('scroll', event => {
+  if (event.target instanceof Element && !event.target.contains(props.viewport)) return
+  locate()
+  replay?.()
+}, { passive: true, capture: true })
 useResizeObserver(observed, schedule)
 useMutationObserver(() => props.sheet, (records) => {
   const parent = observed.value[1]
@@ -175,15 +208,14 @@ onBeforeUnmount(() => cancelAnimationFrame(raf))
         :style="line.axis === 'x'
           ? { left: px(left(line.at)), top: px(top(line.start)), height: px(line.length * scale) }
           : { left: px(left(line.start)), top: px(top(line.at)), width: px(line.length * scale) }" />
-      <div v-for="(gap, index) in preview.gaps" :key="index" class="selection-gap"
-        :style="gap.axis === 'x'
-          ? { left: px(left(gap.start)), top: px(top(gap.cross)), width: px((gap.end-gap.start)*scale) }
-          : { top: px(top(gap.start)), left: px(left(gap.cross)), height: px((gap.end-gap.start)*scale) }">
-        <span class="selection-distance">{{ precise(gap.end - gap.start) }}</span>
-      </div>
+      <SmartGapMarks v-if="preview.gaps.length" :gaps="preview.gaps" :origin="origin" :scale="scale" />
       <span class="selection-readout"
         :style="{ left: 'clamp(4px,' + px(left(box.left)) + ',100% - 208px)',
-          top: 'clamp(4px,' + px(top(box.top) - 42) + ',100% - 40px)' }">{{ label }}</span>
+          top: 'clamp(4px,' + readoutTop + ',100% - 68px)' }">
+        <strong>{{ size }}</strong>
+        <span>画布 X {{ precise(box.left) }} · Y {{ precise(box.top) }} px</span>
+        <span v-if="label">{{ label }}</span>
+      </span>
     </template>
   </div>
 </template>
@@ -205,27 +237,22 @@ onBeforeUnmount(() => cancelAnimationFrame(raf))
   outline-style: dashed;
   background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
-.selection-line, .selection-gap {
+.selection-line {
   position: absolute;
   min-width: 1px;
   min-height: 1px;
   background: var(--accent);
 }
-.selection-gap {
+.selection-readout {
+  position: absolute;
   display: grid;
-  place-content: center;
-  background: var(--ink);
-}
-.selection-distance, .selection-readout {
-  padding: 2px 4px;
+  text-align: center;
+  padding: 4px 6px;
   background: var(--ink);
   color: var(--surface);
   border-radius: 4px;
-  font: 12px/16px var(--font);
+  font: 12px/18px var(--font);
   font-variant-numeric: tabular-nums;
-}
-.selection-readout {
-  position: absolute;
   max-width: min(200px, 100% - 8px);
   overflow-wrap: anywhere;
 }

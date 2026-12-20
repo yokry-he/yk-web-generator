@@ -1,4 +1,5 @@
 import type { TransformFrame } from './transform'
+import { neighborSpacing } from './smartGap'
 
 type Box = TransformFrame['box']
 type Axis = 'x' | 'y'
@@ -23,10 +24,10 @@ export interface SnapRange {
 export function snapAxis(
   frame: TransformFrame,
   axis: Axis,
-  raw: number,
-  crossDelta: number,
+  targetBox: Box,
   tolerance: number,
   resize?: SnapRange,
+  spacing = true,
 ) {
   const { box, parent, siblings } = frame
   const moving = !resize
@@ -35,6 +36,7 @@ export function snapAxis(
   const size = horizontal ? 'width' : 'height'
   const cross = horizontal ? 'top' : 'left'
   const extent = horizontal ? 'height' : 'width'
+  const raw = moving ? targetBox[pos] - parent[pos] : targetBox[size]
   const { min, max, origin, factor } = resize ?? {
     min: 0, max: positionLimit(frame, axis),
     origin: parent[pos], factor: 1,
@@ -44,7 +46,7 @@ export function snapAxis(
   let peer: Box | undefined
   let distance = tolerance
   let crossDistance = Infinity
-  const crossCenter = box[cross] + box[extent] / 2 + crossDelta
+  const crossCenter = targetBox[cross] + targetBox[extent] / 2
 
   function consider(line: number, inset: number, sibling?: Box, custom = false) {
     const target = (line - origin - inset) / factor
@@ -86,8 +88,20 @@ export function snapAxis(
         consider(line.at, length, undefined, true)
       }
     }
+    // 居中缩放同时改变两边，不能沿用单活动边的间距公式。等距与参考线同距时保留参考线。
+    if (spacing && siblings && siblings.length >= 2 && Math.abs(factor) === 1 &&
+        targetBox.width > 0 && targetBox.height > 0) {
+      const { delta } = neighborSpacing(targetBox, siblings, axis, moving ? 0 : factor)
+      const candidate = raw + delta / factor
+      const error = Math.abs(delta)
+      if (error <= tolerance + epsilon && (guide === undefined || error < distance - epsilon) &&
+          candidate >= min && candidate <= max &&
+          !(horizontal && moving && candidate + box.width > parent.width + epsilon)) {
+        return { value: candidate, guide: undefined, peer: undefined, distance: error, byGap: true }
+      }
+    }
   }
-  return { value, guide, peer }
+  return { value, guide, peer, distance: guide === undefined ? Infinity : distance }
 }
 
 // 两轴都结算后再取跨度，避免对角拖动时距离和线端落在旧位置。

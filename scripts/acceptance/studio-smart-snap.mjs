@@ -1,0 +1,157 @@
+// 只在新的演示上下文中通过设计器创建临时图层，不接入账号、模型或现有项目。
+import assert from 'node:assert/strict'
+import { chromium } from '../../templates/admin-system-vue-nest/source/node_modules/playwright/index.mjs'
+
+const browser = await chromium.launch()
+try {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', serviceWorkers: 'block',
+  })
+  context.setDefaultTimeout(7000)
+  const errors = []
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url())
+    if (url.origin === 'http://localhost:5182' && !url.pathname.startsWith('/api/')) return route.continue()
+    errors.push('演示触发外站或业务接口请求')
+    return route.abort()
+  })
+  await context.addInitScript(() => Object.defineProperty(window, 'LanguageModel', { value: undefined }))
+  const page = await context.newPage()
+  page.on('pageerror', error => errors.push(error.message))
+  const button = name => page.getByRole('button', { name, exact: true })
+  const click = name => button(name).click()
+  const text = name => page.getByText(name, { exact: true })
+  const sheet = page.locator('.design-sheet')
+  const layers = sheet.locator('.yk-canvas-section > [data-node-id]')
+  const move = sheet.locator('.transform-move')
+  const info = page.locator('.transform-readout, .selection-readout')
+  const marks = page.locator('.smart-gap-equal[data-axis="x"]')
+  const near = (value, expected) => assert.ok(Math.abs(value - expected) < 0.2, value + ' 应接近 ' + expected)
+  const fixed = async (name) => {
+    // 示例层从默认模式切到下一项。上一个菜单退场时，同名选项可能仍在页面上。
+    const field = page.locator('.inspector-panel [aria-label="' + name + '"]')
+    await field.click()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await field.getByText('固定像素', { exact: true }).waitFor()
+  }
+  const field = async (name, value) => {
+    const input = page.locator('input[aria-label="' + name + '"]')
+    await input.fill(String(value))
+    await input.blur()
+  }
+  async function drag(locator, dx) {
+    await locator.hover()
+    const rect = await locator.boundingBox()
+    const x = Math.round(rect.x + rect.width / 2)
+    const y = Math.round(rect.y + rect.height / 2)
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + dx, y, { steps: 4 })
+    await info.waitFor()
+  }
+  async function cancel() {
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await info.waitFor({ state: 'detached' })
+    assert.equal(await page.locator('.smart-gap').count(), 0)
+  }
+  async function checkGaps(gap, zoom) {
+    await marks.nth(1).waitFor()
+    const labels = marks.locator('.smart-gap-label')
+    assert.deepEqual(await labels.allTextContents(), [String(gap), String(gap)])
+    const readout = await info.boundingBox()
+    const view = await page.locator('.design-viewport').boundingBox()
+    assert.ok(readout.x >= view.x && readout.x + readout.width <= view.x + view.width)
+    assert.ok(readout.y >= view.y && readout.y + readout.height <= view.y + view.height)
+    for (const i of [0, 1]) {
+      near((await marks.nth(i).boundingBox()).width, gap * zoom)
+      const label = await labels.nth(i).boundingBox()
+      near(label.height, 18)
+      assert.ok(label.y + label.height <= readout.y || label.y >= readout.y + readout.height)
+    }
+  }
+
+  await page.goto('http://localhost:5182/p1/')
+  await button('新建项目').first().click()
+  await text('空白项目').first().click()
+  await page.getByLabel('项目名称', { exact: true }).fill('等距验收')
+  await page.locator('button[type="submit"]').click()
+  await button('新建项目').last().click()
+  await click('进入设计器')
+  await click('首屏封面')
+  await sheet.locator('.yk-canvas-heading').first().click()
+  await click('选中父层 首屏封面')
+  await page.getByLabel('自由布局', { exact: true }).click()
+  const row = async i => page.locator('[data-layer-id="' + await layers.nth(i).getAttribute('data-node-id') + '"]')
+  if (await layers.count() === 3) {
+    await (await row(2)).click()
+    await click('复制图层')
+  }
+  for (const [i, x] of [40, 156, 344, 496].entries()) {
+    await (await row(i)).click()
+    await fixed('宽度模式')
+    await field('固定宽度', 96)
+    await fixed('高度模式')
+    await field('固定高度', 88)
+    await field('自由位置 X', x)
+    await field('自由位置 Y', 148)
+  }
+  await (await row(1)).click()
+  await click('锁定当前层')
+  await move.waitFor({ state: 'detached' })
+  await click('解锁当前层')
+  await click('画布缩放')
+  await text('75%').click()
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.design-sheet')).zoom === '0.75')
+  const middle = layers.nth(1)
+  const initial = await middle.boundingBox()
+  await drag(move, 24)
+  await checkGaps(56, 0.75)
+  assert.match(await info.innerText(), /96 × 88 px/)
+  assert.match(await info.innerText(), /画布 X 192 · Y 148 px/)
+  assert.deepEqual(await middle.boundingBox(), initial)
+  near((await marks.first().boundingBox()).x, initial.x - 20 * 0.75)
+  await page.keyboard.down('Alt')
+  await marks.first().waitFor({ state: 'detached' })
+  await info.filter({ hasText: '画布 X 188' }).waitFor()
+  await page.keyboard.up('Alt')
+  await checkGaps(56, 0.75)
+  await cancel()
+  assert.deepEqual(await middle.boundingBox(), initial)
+  await drag(move, 24)
+  await checkGaps(56, 0.75)
+  await page.mouse.up()
+  near((await middle.boundingBox()).x, initial.x + 27)
+  await click('撤销')
+  assert.deepEqual(await middle.boundingBox(), initial)
+  await drag(sheet.locator('.transform-width'), 51)
+  await checkGaps(20, 0.75)
+  assert.match(await info.innerText(), /168 × 88 px/)
+  await cancel()
+
+  await (await row(2)).click({ modifiers: ['Shift'] })
+  await page.locator('.selection-bounds').waitFor()
+  await drag(middle, 11)
+  await checkGaps(38, 0.75)
+  assert.match(await info.innerText(), /284 × 88 px/)
+  assert.match(await info.innerText(), /画布 X 174 · Y 148 px/)
+  await cancel()
+  await (await row(1)).click()
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.locator('.design-right').waitFor({ state: 'hidden' })
+  await drag(move, 24)
+  await checkGaps(56, 0.75)
+  const viewport = page.locator('.design-viewport')
+  await viewport.evaluate(view => view.scrollBy(24, 0))
+  await info.filter({ hasText: '画布 X 220' }).waitFor()
+  assert.equal(await marks.count(), 0)
+  await viewport.evaluate(view => view.scrollBy(-24, 0))
+  await checkGaps(56, 0.75)
+  await cancel()
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  assert.deepEqual(errors, [])
+  console.log('等距验收通过：单选、多选、拉伸、锁定、75% 缩放、坐标尺寸、Alt、取消、撤销和窄屏滚动。')
+} finally {
+  await browser.close()
+}

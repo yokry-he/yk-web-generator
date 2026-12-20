@@ -111,4 +111,78 @@ export async function benchmarkDesigner({ page, saved }) {
     assert.ok(result.select.p95 <= selectBudget, '单选 P95 超过 ' + selectBudget + 'ms')
     assert.ok(result.edit.p95 <= editBudget, '编辑 P95 超过 ' + editBudget + 'ms')
   }
+  if (process.argv.includes('--drag')) await measureDrag(page, count)
+}
+
+// 在同一个临时演示项目中再造自由布局。测量连续移动中实际变化的读数，不把空闲帧算作反馈。
+async function measureDrag(page, count) {
+  await page.evaluate((count) => {
+    const key = 'yk-p1-design-v1'
+    const storage = JSON.parse(localStorage.getItem(key))
+    const id = decodeURIComponent(location.hash.split('/').at(-1))
+    const project = storage[storage.space].find((p) => String(p.id) === id)
+    if (location.pathname !== '/p1/' || project?.design?.pages[0].nodes.length !== count)
+      throw Error('自由布局压力样本只能使用本次创建的演示数据')
+    project.design.pages[0].nodes = [{
+      id: 'frame', kind: 'section', text: '自由布局', style: { freeLayout: true, heightMode: 'fixed', heightPx: 3150 },
+      children: Array.from({ length: count - 1 }, (_, i) => ({
+        id: 'drag' + i, kind: 'heading', text: String(i), children: [],
+        style: {
+          fontSize: 14, widthMode: 'fixed', widthPx: 42, heightMode: 'fixed', heightPx: 24,
+          freeX: 12 + (i % 14) * 52, freeY: 54 + Math.floor(i / 14) * 42,
+        },
+      })),
+    }]
+    localStorage.setItem(key, JSON.stringify(storage))
+  }, count)
+  await page.reload()
+  const sheet = page.locator('.design-sheet')
+  const layer = sheet.locator('[data-node-id="drag30"]')
+  await layer.click()
+  assert.equal(await sheet.locator('[data-node-id]').count(), count)
+  const handle = sheet.locator('.transform-move')
+  await handle.hover()
+  const original = await layer.boundingBox()
+  const box = await handle.boundingBox()
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  await page.mouse.down()
+  await page.mouse.move(x + 15, y + 20)
+  const info = page.locator('.transform-readout')
+  await info.waitFor()
+  const stop = await info.evaluateHandle((node) => {
+    const samples = []
+    let start = 0
+    const onMove = () => { start = performance.now() }
+    const observer = new MutationObserver(() => {
+      if (!start) return
+      node.getBoundingClientRect()
+      const now = performance.now()
+      samples.push({ time: now, latency: now - start })
+      start = 0
+    })
+    observer.observe(node, { childList: true, characterData: true, subtree: true })
+    window.addEventListener('pointermove', onMove, true)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('pointermove', onMove, true)
+      return samples.slice(5)
+    }
+  })
+  await page.mouse.move(x + 407, y + 183, { steps: 90 })
+  const samples = await stop.evaluate((finish) => finish())
+  await stop.dispose()
+  assert.ok(samples.length >= 40, '拖动期间未获得足够多的不同读数')
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await info.waitFor({ state: 'detached' })
+  assert.deepEqual(await layer.boundingBox(), original)
+  const intervals = samples.slice(1).map((s, i) => s.time - samples[i].time)
+  const stats = (data) => {
+    data.sort((a, b) => a - b)
+    const value = (p) => Number(data[Math.ceil(data.length * p) - 1].toFixed(2))
+    return { median: value(0.5), p95: value(0.95) }
+  }
+  console.log(count + ' 层自由布局，连续拖动 90 步，采集 ' + samples.length + ' 个变化读数，单位 ms')
+  console.table({ 指针到尺寸反馈: stats(samples.map((s) => s.latency)), 变化读数间隔: stats(intervals) })
 }
