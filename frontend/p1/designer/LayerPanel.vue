@@ -10,6 +10,7 @@ import {
   NSelect,
   NTree,
   type SelectInst,
+  type TreeDragInfo,
   type TreeInst,
   type TreeOption,
   type TreeProps,
@@ -26,6 +27,7 @@ import {
   IconEyeInvisible,
   IconFile,
   IconFileImage,
+  IconFullscreen,
   IconH1,
   IconImage,
   IconInteraction,
@@ -44,9 +46,11 @@ import type { Command, DesignNode, DesignPage, NodeKind, Variable, WidgetKind } 
 import { radioTheme } from './controls'
 import { indexLayers, layerMoves, type LayerMove, type LayerPosition } from './layerMove'
 import { useLayerDrag } from './layerMoveDrag'
+import { useLayerIsolation } from './layerIsolation'
 import { resolveText } from './variables'
 import { widgetLabels } from './widgets'
 import LayerPageMenu from './LayerPageMenu.vue'
+import LayerIsolation from './LayerIsolation.vue'
 import LayerSearch from './LayerSearch.vue'
 
 const props = defineProps<{
@@ -120,13 +124,20 @@ const tabTheme = { ...radioTheme, buttonHeightSmall: '32px' }
 const tab = ref<'layers' | 'add'>('layers')
 const empty = computed(() => props.page.nodes.length === 0)
 const tree = ref<TreeInst | null>(null)
-const collapsed = ref(new Set<string>())
+const search = ref<InstanceType<typeof LayerSearch>>()
+const index = computed(() => props.layerIndex ?? indexLayers(props.page.nodes))
 const selection = computed(() => {
   const ids = new Set(props.multiple)
   if (props.selectedId) ids.add(props.selectedId)
   return ids
 })
 const selectedKeys = computed(() => [...selection.value])
+const isolation = useLayerIsolation(index, selection, () => props.selectedId)
+const { root, previous: previousRoot, visible, outside, collapsed, query } = isolation
+const outline = computed(() => {
+  const branch = root.value && index.value.get(root.value)
+  return branch ? [branch.node] : props.page.nodes
+})
 // NTree 仍接收完整且有序的受控选区；行属性按键订阅，改选不再刷新全部可见行的按钮和图标。
 const selected = shallowReactive(new Set<string>())
 watch(
@@ -142,7 +153,7 @@ watch(
 watch(
   [() => props.page.id, empty],
   () => {
-    collapsed.value.clear()
+    isolation.reset()
     tab.value = empty.value ? 'add' : 'layers'
   },
   { immediate: true },
@@ -155,7 +166,6 @@ watch(
   },
 )
 
-const index = computed(() => props.layerIndex ?? indexLayers(props.page.nodes))
 function layerLabel(id: string) {
   const node = index.value.get(id)?.node
   if (!node) return ''
@@ -187,7 +197,9 @@ function sameOutline(rows: TreeOption[], nodes: DesignNode[]): boolean {
   )
 }
 const layers = computed<{ data: TreeOption[]; branches: string[] }>((previous) => {
-  if (previous && sameOutline(previous.data, props.page.nodes)) return previous
+  const base = root.value ? index.value.get(root.value) : undefined
+  if (previous && sameOutline(previous.data, outline.value) &&
+      (!base || previous.data[0]?.ancestorLocked === !!base.parent?.locked)) return previous
   const branches: string[] = []
 
   function options(nodes: DesignNode[]): TreeOption[] {
@@ -210,7 +222,8 @@ const layers = computed<{ data: TreeOption[]; branches: string[] }>((previous) =
         reusable,
         locked,
         hasSteps,
-        depth,
+        depth: depth - (base?.depth ?? 1) + 1,
+        ancestorLocked: !!parent?.locked,
         typeLabel: label,
         lock,
         hidden,
@@ -221,9 +234,10 @@ const layers = computed<{ data: TreeOption[]; branches: string[] }>((previous) =
           hasSteps && h(IconInteraction, { role: 'img', 'aria-label': '已编排交互', class: 'layer-source-icon' }),
           hidden && h(IconEyeInvisible, { 'aria-hidden': true, class: 'layer-hidden-icon' }),
           lock && h(IconLock, { 'aria-hidden': true, class: 'layer-lock-icon' }),
+          kind === 'section' && id !== root.value && isolateButton(id, name.value),
           hint.value?.id === id
             ? h('span', { class: 'layer-drop-label' }, dropLabels[hint.value.position])
-            : movable && moveButton(id, name.value),
+            : movable && id !== root.value && moveButton(id, name.value),
         ],
         prefix: () =>
           h(icon, {
@@ -238,7 +252,7 @@ const layers = computed<{ data: TreeOption[]; branches: string[] }>((previous) =
     })
   }
 
-  const data = options(props.page.nodes)
+  const data = options(outline.value)
   return { data, branches }
 })
 const insertionLocked = computed(() => {
@@ -268,7 +282,7 @@ function select(
   _options: (TreeOption | null)[],
   { node }: { node: TreeOption | null },
 ) {
-  if (typeof node?.key === 'string') {
+  if (typeof node?.key === 'string' && visible.value.has(node.key)) {
     confirmedLayer.value = node.key
     emit('select', node.key, extend)
   }
@@ -289,8 +303,18 @@ const selectedIndex = computed(() => props.selectedId && index.value.get(props.s
 async function revealSelected() {
   const instance = tree.value
   const path = selectedPath.value
-  if (!instance || !path.length) return
-  for (const parent of path.slice(1)) collapsed.value.delete(parent)
+  if (!instance) return
+  const top = isolation.takeScroll()
+  if (top !== undefined) {
+    await nextTick()
+    if (tree.value === instance) instance.scrollTo({ top })
+    return
+  }
+  if (!path.length || !visible.value.has(path[0])) return
+  for (const parent of path.slice(1)) {
+    if (!visible.value.has(parent)) break
+    collapsed.value.delete(parent)
+  }
   await nextTick()
   if (tree.value !== instance || selectedPath.value !== path) return
   // 虚拟列表的普通 key 定位会把每次改选的行顶到首行。有视口后使用最近边缘定位，
@@ -301,24 +325,51 @@ async function revealSelected() {
 watch([tree, selectedPath, selectedIndex], revealSelected, { flush: 'post' })
 
 function selectMatch(id: string) {
+  if (dragging.value || !visible.value.has(id)) return
   // 重访当前命中不会触发选区监听，树内单独定位，画布仍由外层响应搜索事件。
   if (id === props.selectedId) void revealSelected()
   emit('select', id, false, 'search')
 }
 
 function moves(id: string) {
-  return layerMoves(index.value, props.pages, id)
+  const resolve = layerMoves(index.value, props.pages, id)
+  return (target: string, position: LayerPosition) => {
+    if (!visible.value.has(target)) return null
+    const command = resolve(target, position)
+    return command && isolation.allows(command) ? command : null
+  }
 }
 function submit(command: LayerMove) {
-  emit('pageCommand', command)
+  if (isolation.allows(command)) emit('pageCommand', command)
 }
 const { area, dragging, tracking, hint, start, over, leave, drop, end, scrolled } = useLayerDrag(
   tree,
-  index,
+  visible,
   moves,
   collapsed,
   submit,
 )
+function startMove(info: TreeDragInfo) {
+  if (info.node.key === root.value) return info.event.preventDefault()
+  start(info)
+}
+function scrollTree(event: Event) {
+  isolation.recordScroll(event)
+  scrolled(event)
+}
+function changeScope(id?: string, all = false) {
+  if (dragging.value) return
+  if (id) isolation.enter(id)
+  else isolation.exit(all)
+  void nextTick(() => search.value?.focus())
+}
+function escapeScope(event: KeyboardEvent) {
+  if (!root.value || event.isComposing || event.defaultPrevented || dragging.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  changeScope()
+}
+watch(root, () => { confirmedLayer.value = '' })
 const { width: treeWidth } = useElementSize(area)
 const dropLabels = { before: '前面', after: '后面', inside: '嵌套' }
 const positions = [
@@ -336,7 +387,7 @@ const targets = computed(() => {
   const options = []
   const move = resolve.value
   if (move) {
-    for (const [id, layer] of index.value) {
+    for (const [id, layer] of visible.value) {
       if (positions.some(({ value }) => move(id, value))) {
         options.push({ value: id, label: layer.number + ' ' + layerLabel(id) })
       }
@@ -361,6 +412,24 @@ function confirmMove() {
   if (!command) return
   closeMove()
   submit(command)
+}
+
+function isolateButton(id: string, name: string) {
+  return h(NButton, {
+    class: 'layer-isolate-button',
+    quaternary: true,
+    nativeFocusBehavior: true,
+    title: '隔离此容器',
+    'aria-label': '隔离容器：' + name,
+    disabled: !!dragging.value,
+    onKeydown: (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') event.stopPropagation()
+    },
+    onClick: (event: MouseEvent) => {
+      event.stopPropagation()
+      changeScope(id)
+    },
+  }, { icon: () => h(IconFullscreen, { 'aria-hidden': true, class: 'layer-move-icon' }) })
 }
 
 function moveButton(id: string, name: string) {
@@ -450,20 +519,35 @@ function drag(event: DragEvent, kind: NodeKind) {
         <NRadioButton value="layers" class="layer-tab">
           <span class="layer-tab-label"><IconLayers class="layer-tab-icon" aria-hidden="true" />图层</span>
         </NRadioButton>
-        <NRadioButton value="add" class="layer-tab">
+        <NRadioButton value="add" class="layer-tab" :disabled="!!root && (!selectedId || !!outside)">
           <span class="layer-tab-label"><IconPlus class="layer-tab-icon" aria-hidden="true" />添加</span>
         </NRadioButton>
       </NRadioGroup>
-      <LayerSearch
-        v-if="tab === 'layers' && !empty"
-        :key="page.id"
-        :layers="index"
-        :selected-id="selectedId"
-        :sources="sources"
-        :variables="variables"
-        :disabled="!!dragging"
-        @select="selectMatch"
-      />
+      <div v-if="tab === 'layers' && !empty" class="layer-navigation" @keydown.esc="escapeScope">
+        <LayerIsolation
+          v-if="root"
+          :name="layerLabel(root)"
+          :previous="previousRoot ? layerLabel(previousRoot) : undefined"
+          :outside="outside"
+          :disabled="!!dragging"
+          @back="changeScope()"
+          @exit="changeScope(undefined, true)"
+          @locate="selectMatch(root)"
+        />
+        <LayerSearch
+          :key="page.id"
+          ref="search"
+          v-model:query="query"
+          :layers="visible"
+          :label="layerLabel"
+          :isolated="!!root"
+          :selected-id="selectedId"
+          :sources="sources"
+          :variables="variables"
+          :disabled="!!dragging"
+          @select="selectMatch"
+        />
+      </div>
     </div>
 
     <!-- 虚拟滚动容器会覆盖 role。保留 NTree 的拖动源，在捕获阶段确定落点，
@@ -478,8 +562,9 @@ function drag(event: DragEvent, kind: NodeKind) {
       :aria-multiselectable="empty ? undefined : true"
       @click.capture="modifiers"
       @keydown.capture="modifiers"
+      @keydown.esc="escapeScope"
       @focusout="confirmedLayer = ''"
-      @scroll.capture="scrolled"
+      @scroll.capture="scrollTree"
       @dragenter.capture.stop="over"
       @dragover.capture.stop="over"
       @dragleave="leave"
@@ -493,7 +578,7 @@ function drag(event: DragEvent, kind: NodeKind) {
       </NEmpty>
       <NTree
         v-else
-        :key="page.id"
+        :key="JSON.stringify([page.id, root])"
         ref="tree"
         :data-layer-target="confirmedLayer"
         aria-label="页面图层"
@@ -511,7 +596,7 @@ function drag(event: DragEvent, kind: NodeKind) {
         :node-props="nodeProps"
         :selected-keys="selectedKeys"
         :expanded-keys="expanded"
-        @dragstart="start"
+        @dragstart="startMove"
         @dragend="end"
         @update:expanded-keys="expand"
         @update:selected-keys="select"
@@ -656,9 +741,16 @@ function drag(event: DragEvent, kind: NodeKind) {
   display: flex;
   flex-direction: column;
   flex: none;
+  max-height: 72%;
+  overflow-y: auto;
   gap: 12px;
   padding: 14px 12px 12px;
   border-bottom: 1px solid var(--line);
+}
+.layer-navigation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
 }
 .layer-page-row {
   display: grid;
@@ -749,6 +841,7 @@ function drag(event: DragEvent, kind: NodeKind) {
   text-align: center;
   pointer-events: none;
 }
+.layer-tree-area :deep(.layer-isolate-button),
 .layer-tree-area :deep(.layer-move-button) {
   flex: none;
   width: 28px;
@@ -756,6 +849,7 @@ function drag(event: DragEvent, kind: NodeKind) {
   padding: 0;
   color: var(--muted);
 }
+.layer-tree-area :deep(.layer-isolate-button:focus-visible),
 .layer-tree-area :deep(.layer-move-button:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: -2px;

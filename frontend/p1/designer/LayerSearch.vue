@@ -1,20 +1,24 @@
 <script setup lang="ts">
-import { computed, ref, useId } from 'vue'
-import { NButton, NInput, type InputInst } from 'naive-ui'
+import { computed, ref, useId, watch } from 'vue'
+import { NButton, NInput, NVirtualList, type InputInst, type VirtualListInst } from 'naive-ui'
 import { IconDown, IconSearch, IconUp } from '@arco-design/web-vue/es/icon'
 import type { indexLayers } from './layerMove'
-import { layerSearchText } from './layerSearch'
+import { layerSearchPath, layerSearchText } from './layerSearch'
 import type { DesignNode, Variable } from './model'
 
 const props = defineProps<{
   layers: ReturnType<typeof indexLayers>
   selectedId: string | null
+  label?: (id: string) => string
+  isolated?: boolean
   sources?: ReadonlyMap<string, DesignNode>
   variables?: Variable[]
   disabled: boolean
 }>()
 const emit = defineEmits<{ select: [id: string] }>()
 const input = ref<InputInst | null>(null)
+const results = ref<VirtualListInst | null>(null)
+defineExpose({ focus: () => input.value?.inputElRef?.focus({ preventScroll: true }) })
 const statusId = useId()
 const inputProps = {
   'aria-label': '搜索图层',
@@ -22,7 +26,7 @@ const inputProps = {
   autocomplete: 'off',
   enterkeyhint: 'search',
 } as const
-const query = ref('')
+const query = defineModel<string>('query', { default: '' })
 const keyword = computed(() => query.value.trim().toLowerCase())
 
 // 引擎以不可变快照替换修改路径。变量换版使整批文本失效，源组件换版只影响引用它的实例。
@@ -50,7 +54,8 @@ const matches = computed(() => {
   const positions = new Map<string, number>()
   if (term) {
     for (const item of entries.value) {
-      if (!item.text.includes(term)) continue
+      if (!item.text.includes(term) && !(term.startsWith('#') && term === '#' + props.layers.get(item.id)?.number))
+        continue
       positions.set(item.id, ids.length)
       ids.push(item.id)
     }
@@ -62,6 +67,13 @@ const current = computed(() => {
   return id ? (matches.value.positions.get(id) ?? -1) : -1
 })
 const count = computed(() => matches.value.ids.length)
+const hits = computed(() => matches.value.ids.map(key => ({ key })))
+function path(id: string) {
+  return props.label ? layerSearchPath(props.layers, id, props.label) : ''
+}
+watch([results, current, keyword], () => {
+  results.value?.scrollTo({ index: Math.max(current.value, 0), debounce: current.value >= 0 })
+}, { flush: 'post' })
 const status = computed(() => {
   if (!keyword.value) return ''
   if (!count.value) return '无匹配'
@@ -113,7 +125,7 @@ const actions = [
       size="small"
       clearable
       :disabled="disabled"
-      placeholder="搜索图层"
+      :placeholder="isolated ? '搜索隔离分支' : '搜索图层'"
       :input-props="inputProps"
     >
       <template #prefix><IconSearch v-if="!query" class="layer-search-icon" aria-hidden="true" /></template>
@@ -136,6 +148,35 @@ const actions = [
       </NButton>
     </template>
   </div>
+  <NVirtualList
+    v-if="label && count"
+    ref="results"
+    class="layer-matches"
+    role="group"
+    aria-label="匹配图层"
+    :items="hits"
+    :item-size="42"
+    :style="{ height: Math.min(count, 3) * 42 + 'px' }"
+    @keydown="keydown"
+  >
+    <template #default="{ item }">
+      <NButton
+        quaternary
+        native-focus-behavior
+        class="layer-hit"
+        :aria-current="item.key === selectedId ? 'true' : undefined"
+        :aria-label="'定位图层：' + path(item.key) + ' / ' + label(item.key)"
+        :title="path(item.key) + ' / ' + label(item.key)"
+        :disabled="disabled"
+        @click="emit('select', item.key)"
+      >
+        <span class="layer-hit-content">
+          <span class="layer-hit-title">{{ label(item.key) }}</span>
+          <span class="layer-hit-path">{{ path(item.key) }}</span>
+        </span>
+      </NButton>
+    </template>
+  </NVirtualList>
 </template>
 
 <style scoped>
@@ -173,5 +214,42 @@ const actions = [
   flex: none;
   width: 15px;
   height: 15px;
+}
+.layer-matches {
+  min-width: 0;
+  container-type: inline-size;
+  overscroll-behavior: contain;
+}
+.layer-hit {
+  width: 100%;
+  height: 42px;
+  justify-content: flex-start;
+  padding: 0 8px;
+}
+.layer-hit[aria-current] {
+  background: var(--wash);
+  color: var(--accent);
+}
+.layer-hit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.layer-hit-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: calc(100cqi - 16px);
+  line-height: 18px;
+  text-align: left;
+  font-size: 13px;
+}
+.layer-hit-title,
+.layer-hit-path {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.layer-hit-path {
+  color: var(--muted);
+  font-size: 12px;
 }
 </style>

@@ -1,14 +1,19 @@
 import { appearanceNumbers, corners } from './appearance'
+import { gridDividers, splitGridTrack, type GridDivider } from './gridTrack'
 import { ranges, replaceField } from './inspector'
 import { marginEdges, spacingParts, type SpacingEdge } from './layout'
-import type { DesignNode, Device, NodeKind, NodePatch, NodeStyle } from './model'
+import { gridTrackKeys, type GridTrack, type DesignNode, type Device, type NodeKind, type NodePatch, type NodeStyle } from './model'
 import type { TransformFrame } from './transform'
 
 type Box = TransformFrame['box']
-type DirectField = SpacingEdge | (typeof marginEdges)[number]['key'] | 'radius' | (typeof corners)[number]
+type DirectField = SpacingEdge | (typeof marginEdges)[number]['key'] | 'radius' | (typeof corners)[number] | GridTrack
 const marginRange = { min: 0, max: 320 }
+// End 由覆盖层统一派发，实际像素上限由每对列的可用宽度决定。
+const trackRange = { min: 0, max: Number.MAX_SAFE_INTEGER }
 export const directRanges = {
   ...ranges, ...appearanceNumbers,
+  track1: trackRange, track2: trackRange, track3: trackRange,
+  track4: trackRange, track5: trackRange, track6: trackRange,
   marginTop: marginRange, marginRight: marginRange, marginBottom: marginRange, marginLeft: marginRange,
 }
 
@@ -23,16 +28,16 @@ export interface DirectGrip {
   // 条带起点相对选区，右侧和下侧反向增长。
   from?: number
   outside?: boolean
+  track?: GridDivider
 }
 
 const pixels = (value: string) => parseFloat(value) || 0
 
 // 取首个真实行、列缝隙，不能用子层数量推断换行，也不能把自由定位项当作流式插槽。
-function gapCenters(element: HTMLElement, scale: number, style: NodeStyle) {
+function gapCenters(element: HTMLElement, scale: number, style: NodeStyle, css: CSSStyleDeclaration) {
   const centers: Partial<Record<'columnGap' | 'rowGap', number>> = {}
   if (style.freeLayout) return centers
   // 网格直接读取已解析的轨道，跨列、非等宽列和未填满单元格的内容不能代表列宽。
-  const css = getComputedStyle(element)
   if (css.display === 'grid') {
     const cols = css.gridTemplateColumns.split(/\s+/)
     const rows = css.gridTemplateRows.split(/\s+/)
@@ -130,8 +135,11 @@ export function directGrips(
     if (placed && !split) break
   }
 
+  let dividers: GridDivider[] = []
   if (kind === 'section' || kind === 'form') {
-    const centers = gapCenters(element, scale, style)
+    const css = getComputedStyle(element)
+    const centers = gapCenters(element, scale, style, css)
+    if (kind === 'section') dividers = gridDividers(css, style)
     for (const { key, short } of spacingParts.gap) {
       const center = centers[key]
       if (center === undefined) continue
@@ -191,11 +199,30 @@ export function directGrips(
       }
     }
   }
+  for (const track of dividers) {
+    const x = track.start + track.width + track.gap / 2
+    for (const y of [16 * unit, height - 16 * unit, height * 0.25, height * 0.75, height / 2]) {
+      if (place({
+        field: gridTrackKeys[track.index], label: '第' + (track.index + 1) + '列宽',
+        x, y, dx: 1, dy: 0, from: track.start, initial: track.width, track,
+      })) break
+    }
+  }
   return result
 }
 
-export function projectGrip(grip: DirectGrip, x: number, y: number) {
+export interface GripPreview {
+  grip: DirectGrip
+  value: number
+  split?: ReturnType<typeof splitGridTrack>
+}
+
+export function projectGrip(grip: DirectGrip, x: number, y: number): GripPreview {
   const { initial, field, dx, dy } = grip
+  if (grip.track) {
+    const split = splitGridTrack(grip.track, initial + x)
+    return { grip, value: Math.round(split.width), split }
+  }
   // 圆角沿向内的对角线增大，也允许只沿一轴操作。
   const delta = dx && dy ? (Math.abs(x) >= Math.abs(y) ? dx * x : dy * y) : dx * x + dy * y
   const { min, max } = directRanges[field]
@@ -205,10 +232,13 @@ export function projectGrip(grip: DirectGrip, x: number, y: number) {
   return { grip, value }
 }
 
-export type GripPreview = ReturnType<typeof projectGrip>
-
-export function directPatch(node: DesignNode, device: Device, { grip, value }: GripPreview): NodePatch | null {
-  if (node.locked || grip.initial === value) return null
+export function directPatch(node: DesignNode, device: Device, { grip, value, split }: GripPreview): NodePatch | null {
+  if (node.locked) return null
   const key = device === 'desktop' ? 'style' : device
+  if (grip.track) {
+    const { patch } = split && value === Math.round(split.width) ? split : splitGridTrack(grip.track, value)
+    return Object.keys(patch).length ? { [key]: { ...node[key], ...patch } } : null
+  }
+  if (grip.initial === value) return null
   return { [key]: replaceField(node[key], grip.field, value) }
 }

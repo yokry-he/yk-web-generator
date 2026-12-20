@@ -1,11 +1,13 @@
-import { isHexColor, sameShadows } from './appearance'
+import { corners, isHexColor, sameShadows, typography } from './appearance'
 import { deviceStyle } from './canvasStyle'
 import { projectStyles } from './designSystem'
 import { sameGradientStops } from './gradientLayers'
 import { resolveInstance } from './instances'
 import { indexLayers } from './layerMove'
+import { spacingParts } from './layout'
+import { gridTrackKeys } from './model'
 import { selectionIssue } from './selectionQuickAi'
-import type { Command, DesignDoc, DesignNode, Device, NodePatch, NodeStyle } from './model'
+import type { Command, DesignDoc, DesignNode, Device, NodePatch, NodeStyle, StyleToken } from './model'
 
 export type LinkField = keyof NodeStyle
 export type LinkSource = Device | 'inherit'
@@ -20,10 +22,37 @@ function sameValue(field: LinkField, a: NodeStyle, b: NodeStyle) {
   return left === right || (isHexColor(left) && isHexColor(right) && left.toLowerCase() === right.toLowerCase())
 }
 
+// 定位、尺寸模式与父容器的坐标系关联，不能当作普通外观批量覆写或清除。
+const placement = new Set<LinkField>([
+  'position', 'x', 'y', 'freeLayout', 'freeX', 'freeY', 'stickyTop', 'columnSpan', 'rowSpan',
+  'widthMode', 'heightMode', 'widthPx', 'heightPx', 'lockAspect', 'aspectRatio', 'resizeAnchor', ...gridTrackKeys,
+])
+const text = new Set<LinkField>(['color', 'fontFamily', 'fontSize', 'weight', 'lineHeight', 'textAlign', ...typography])
+const flow = new Set<LinkField>([
+  'columns', 'direction', 'wrap', 'align', 'justify', 'gap', 'rowGap', 'columnGap', 'padding',
+  'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'width', 'minHeight', 'maxWidth', 'grow', 'self',
+])
+
+function batchConstraint(node: DesignNode, styles: NodeStyle[], rigid: boolean, field: LinkField) {
+  if (placement.has(field)) return '定位或尺寸约束'
+  if (text.has(field) && node.textRuns?.length) return '局部文字格式'
+  if (rigid && flow.has(field)) return '固定尺寸或自由定位'
+  if (field === 'columns' && (styles.some((style) => gridTrackKeys.some((key) => style[key] !== undefined)) ||
+    node.children.some((child) => [child.style, child.tablet, child.mobile].some((style) =>
+      style?.columnSpan || style?.rowSpan || style?.widthMode === 'fixed' || style?.position === 'absolute'))))
+    return '自定义轨道或子层约束'
+  if ((field === 'gap' || field === 'padding') &&
+      styles.some((style) => spacingParts[field].some(({ key }) => style[key] !== undefined))) return '分项间距'
+  if (field === 'radius' && styles.some((style) => corners.some((key) => style[key] !== undefined))) return '分角圆角'
+  return ''
+}
+
 // 对照与画布按同一顺序解析实例和令牌。只投影选中层的根样式，不展开子树。
-function compareRows(doc: DesignDoc, node: DesignNode, source?: DesignNode) {
+function compareRows(
+  node: DesignNode, tokens: ReadonlyMap<string, StyleToken>, source: DesignNode | undefined,
+  batch: boolean, rigid: boolean,
+) {
   const root = source ? resolveInstance(node, { ...source, children: [] }) : { ...node, children: [] }
-  const tokens = new Map(doc.styleTokens?.map((item) => [item.id, item]))
   const [projected] = projectStyles([root], tokens)
   const desktop = projected.style
   const tablet = deviceStyle(projected, 'tablet')
@@ -50,14 +79,38 @@ function compareRows(doc: DesignDoc, node: DesignNode, source?: DesignNode) {
         else from = different ? '本端覆盖' : '同值覆盖'
       }
       else if (device !== 'desktop' && base === '桌面基础') from = '继承桌面'
-      return { value: style[field], from, override, different }
+      return { value: style[field], from, override, different, style }
     }
     const cells = { desktop: cell('desktop', desktop), tablet: cell('tablet', tablet), mobile: cell('mobile', mobile) }
     return {
-      field, bound: !!binding, cells, different: cells.mobile.different || cells.tablet.different,
+      node, field, bound: !!binding, cells, different: cells.mobile.different || cells.tablet.different,
+      constraint: batch ? batchConstraint(node, [desktop, tablet, mobile], rigid, field) : '',
       smallDifferent: !sameValue(field, tablet, mobile),
     }
-  }).sort((a, b) => Number(b.different) - Number(a.different))
+  })
+}
+
+type Member = ReturnType<typeof compareRows>[number]
+
+// 汇总值仅供展示。命令始终读取各层自己的源端，不能将第一层的样式广播给整个选区。
+function sharedRow(members: Member[]) {
+  const { field } = members[0]
+  function summarize(device: Device) {
+    const first = members[0].cells[device]
+    const mixed = members.some((item) => !sameValue(field, first.style, item.cells[device].style))
+    const overrides = members.filter((item) => item.cells[device].override).length
+    const common = members.every((item) => item.cells[device].from === first.from)
+    const from = common ? first.from : device === 'desktop' ? '多种来源' : overrides + '/' + members.length + ' 覆盖'
+    return {
+      value: mixed ? undefined : first.value, mixed, from, override: overrides > 0,
+      different: members.some((item) => item.cells[device].different),
+    }
+  }
+  return {
+    field, members, bound: members.some((item) => item.bound),
+    cells: { desktop: summarize('desktop'), tablet: summarize('tablet'), mobile: summarize('mobile') },
+    different: members.some((item) => item.different),
+  }
 }
 
 export function breakpointLink(
@@ -65,15 +118,41 @@ export function breakpointLink(
 ) {
   const page = doc.pages.find((item) => item.id === pageId)
   const node = selected.length === 1 ? selected[0] : undefined
-  if (!node || !page) return { issue: selected.length > 1 ? '仅支持单选图层' : '未选择图层', rows: [] }
-  const issue = selectionIssue(selected, indexLayers(page.nodes)) || (readOnly ? '当前为只读状态' : '')
-  const source = node.sourceId ? sources?.get(node.sourceId) : undefined
-  return { node, issue, rows: compareRows(doc, node, source) }
+  const ids = new Set(selected.map((item) => item.id))
+  const empty = { nodes: [], rows: [], node: undefined }
+  if (!selected.length) return { ...empty, issue: '未选择图层' }
+  if (!page || ids.size !== selected.length) return { ...empty, issue: '选区已变化，请重新选择图层' }
+  const index = indexLayers(page.nodes)
+  const batch = selected.length > 1
+  const issue = selectionIssue(selected, index) ||
+    (batch && selected.some((item) => !index.get(item.id)?.movable) ? '选区包含锁定的子层' : '') ||
+    (readOnly ? '当前为只读状态' : '')
+  const tokens = new Map(doc.styleTokens?.map((item) => [item.id, item]))
+  const groups = new Map<LinkField, Member[]>()
+  for (const item of selected) {
+    let rigid = false
+    for (let layer = index.get(item.id); batch && layer; layer = layer.parent) {
+      if (layer.node !== item && ids.has(layer.node.id)) return { ...empty, issue: '不能同时联动容器与其子层' }
+      const { style, tablet, mobile } = layer.node
+      if ([style, tablet, mobile].some((s) => s?.freeLayout || s?.position === 'absolute' ||
+          s?.heightMode === 'fixed' || s?.widthMode === 'fixed' || s?.lockAspect)) rigid = true
+    }
+    const source = item.sourceId ? sources?.get(item.sourceId) : undefined
+    for (const row of compareRows(item, tokens, source, batch, rigid)) {
+      const group = groups.get(row.field)
+      if (group) group.push(row)
+      else groups.set(row.field, [row])
+    }
+  }
+  const rows = [...groups.values()].filter((group) => group.length === selected.length).map(sharedRow)
+    .sort((a, b) => Number(b.different) - Number(a.different))
+  return { node, nodes: selected, issue, rows }
 }
 
 export type BreakpointLink = ReturnType<typeof breakpointLink>
 
-export function canLink(row: BreakpointLink['rows'][number], source: LinkSource, target: Device) {
+export function canLinkMember(row: Member, source: LinkSource, target: Device) {
+  if (row.constraint) return false
   if (source === 'inherit') return row.cells[target].override
   // 令牌是桌面绑定。只允许删除小端覆盖以恢复跟随，不能把解析值固化或改写底值。
   if (row.bound || source === target || row.cells[source].value === undefined) return false
@@ -81,26 +160,32 @@ export function canLink(row: BreakpointLink['rows'][number], source: LinkSource,
   return target === 'desktop' ? row.cells[source].different : row.smallDifferent
 }
 
+export function canLink(row: BreakpointLink['rows'][number], source: LinkSource, target: Device) {
+  return row.members.some((member) => canLinkMember(member, source, target))
+}
+
 export function linkCommand(
   link: BreakpointLink, source: LinkSource, targets: Device[], fields: LinkField[],
-): Command | undefined {
-  const { node, issue, rows } = link
-  if (issue || !node || !fields.length || !targets.length) return
-  const patch: NodePatch = {}
-  for (const device of targets) {
-    const key = device === 'desktop' ? 'style' : device
-    const next = { ...node[key] }
-    let changed = false
-    for (const row of rows) {
-      if (!fields.includes(row.field) || !canLink(row, source, device)) continue
-      if (source === 'inherit') delete next[row.field]
-      // 批量修改桌面时，未覆盖的小端会自动跟随，不额外固化同值。
-      else if (device !== 'desktop' && targets.includes('desktop') && !row.cells[device].override) continue
-      else Object.assign(next, { [row.field]: row.cells[source].value })
-      changed = true
+): Extract<Command, { type: 'batch' }> | undefined {
+  if (link.issue || !fields.length || !targets.length || (source !== 'inherit' && targets.includes(source))) return
+  const patches = new Map<string, NodePatch>()
+  for (const { field, members } of link.rows) {
+    if (!fields.includes(field)) continue
+    for (const member of members) {
+      const { node, cells } = member
+      for (const device of targets) {
+        if (!canLinkMember(member, source, device)) continue
+        // 修改桌面时，未覆盖的小端会自动跟随，不额外固化同值。
+        if (device !== 'desktop' && targets.includes('desktop') && !cells[device].override) continue
+        const key = device === 'desktop' ? 'style' : device
+        const patch = patches.get(node.id) ?? {}
+        const next = patch[key] ??= { ...node[key] }
+        if (source === 'inherit') delete next[field]
+        else Object.assign(next, { [field]: cells[source].value })
+        patches.set(node.id, patch)
+      }
     }
-    if (changed) patch[key] = next
   }
-  // 补丁按端整体替换，必须从该端的稀疏覆盖出发。纯 patch 批次保留设计器选区。
-  if (Object.keys(patch).length) return { type: 'batch', commands: [{ type: 'patch', id: node.id, patch }] }
+  // 引擎整端替换。每个图层只发一条 patch，保持选区并共用一次撤销。
+  if (patches.size) return { type: 'batch', commands: [...patches].map(([id, patch]) => ({ type: 'patch', id, patch })) }
 }

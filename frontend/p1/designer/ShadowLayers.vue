@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch, type CSSProperties } from 'vue'
 import { NButton, NSwitch, NTooltip } from 'naive-ui'
-import { IconArrowDown, IconArrowUp, IconCopy, IconDelete, IconPlus } from '@arco-design/web-vue/es/icon'
+import { IconArrowDown, IconArrowUp, IconCopy, IconDelete, IconLocation, IconPlus } from '@arco-design/web-vue/es/icon'
 import { maxShadows, shadowNumbers, validLayer, type LayerMergeKey } from './appearance'
+import { useAppearanceDrag } from './appearanceDrag'
+import { applyAppearance } from './appearanceStyle'
 import type { ShadowLayer } from './model'
 import AppearanceNumber from './AppearanceNumber.vue'
 import InspectorColor from './InspectorColor.vue'
@@ -12,6 +14,16 @@ const emit = defineEmits<{ change: [layers: ShadowLayer[], key?: LayerMergeKey] 
 const id = useId()
 const index = ref(0)
 const selected = computed(() => props.layers[index.value])
+type Offset = Pick<ShadowLayer, 'x' | 'y'>
+const { draft, start, cancel } = useAppearanceDrag<Offset>(setOffset)
+const offset = computed(() => draft.value ?? selected.value)
+const preview = computed(() => {
+  const shadows = props.layers.map((layer, i) => i === index.value ? { ...layer, ...draft.value } : layer)
+  const css: CSSProperties = {}
+  applyAppearance(css, { shadows }, false, false)
+  return css
+})
+watch([index, () => props.layers], cancel)
 watch(() => props.layers.length, (length) => {
   index.value = Math.min(index.value, Math.max(0, length - 1))
 })
@@ -48,11 +60,53 @@ function remove() {
 }
 function update<K extends keyof ShadowLayer>(key: K, value: ShadowLayer[K]) {
   if (!selected.value || selected.value[key] === value) return
-  const layer = { ...selected.value, [key]: value }
+  replace({ ...selected.value, [key]: value }, key === 'inset' ? undefined : `shadows:${index.value}:${key}`)
+}
+function replace(layer: ShadowLayer, key?: LayerMergeKey) {
   if (!validLayer(layer)) return
   const layers = props.layers.slice()
   layers[index.value] = layer
-  emit('change', layers, key === 'inset' ? undefined : `shadows:${index.value}:${key}`)
+  emit('change', layers, key)
+}
+function setOffset({ x, y }: Offset) {
+  const layer = selected.value
+  if (!layer || (layer.x === x && layer.y === y)) return
+  replace({ ...layer, x, y })
+}
+function clamp(axis: keyof Offset, value: number) {
+  const { min, max } = shadowNumbers[axis]
+  return Math.max(min, Math.min(max, value))
+}
+function percent(axis: keyof Offset) {
+  const { min, max } = shadowNumbers[axis]
+  return (offset.value[axis] - min) * 100 / (max - min) + '%'
+}
+function begin(event: PointerEvent) {
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  if (!box.width || !box.height) return
+  const layer = selected.value
+  const grabbed = (event.target as HTMLElement).classList.contains('shadow-knob')
+  function coordinate(axis: keyof Offset, client: number) {
+    const { min, max } = shadowNumbers[axis]
+    const origin = axis === 'x' ? box.left : box.top
+    const down = axis === 'x' ? event.clientX : event.clientY
+    const scale = (max - min) / (axis === 'x' ? box.width : box.height)
+    // 拖手柄按位移计算，点击其余区域则直接跳到对应偏移。
+    return clamp(axis, grabbed ? layer[axis] + Math.round((client - down) * scale) : Math.round(min + (client - origin) * scale))
+  }
+  start(event, (e) => ({ x: coordinate('x', e.clientX), y: coordinate('y', e.clientY) }))
+}
+function keydown(event: KeyboardEvent) {
+  if (draft.value || event.ctrlKey || event.altKey || event.metaKey) return
+  const key = event.key
+  if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home'].includes(key)) return
+  event.stopPropagation()
+  event.preventDefault()
+  if (key === 'Home') return setOffset({ x: 0, y: 0 })
+  const axis = key === 'ArrowLeft' || key === 'ArrowRight' ? 'x' : 'y'
+  const step = event.shiftKey ? 10 : 1
+  const delta = key === 'ArrowUp' || key === 'ArrowLeft' ? -step : step
+  update(axis, clamp(axis, selected.value[axis] + delta))
 }
 </script>
 
@@ -99,13 +153,36 @@ function update<K extends keyof ShadowLayer>(key: K, value: ShadowLayer[K]) {
           {{ action.label }}
         </NTooltip>
       </div>
+      <div class="shadow-direct">
+        <div class="shadow-pad" role="group" tabindex="0" :aria-label="'第 ' + (index + 1) + ' 层阴影方向'"
+          :aria-describedby="id + '-offset'" @pointerdown="begin" @keydown="keydown">
+          <span class="shadow-knob" :style="{ left: percent('x'), top: percent('y') }" aria-hidden="true" />
+        </div>
+        <div class="shadow-proof">
+          <div class="shadow-swatches" aria-hidden="true">
+            <span class="shadow-tile" :style="preview" />
+          </div>
+          <div class="shadow-line">
+            <span :id="id + '-offset'" class="shadow-readout">X {{ offset.x }} · Y {{ offset.y }} px</span>
+            <NTooltip :delay="250">
+              <template #trigger>
+                <NButton size="small" quaternary circle aria-label="阴影居中" :disabled="!offset.x && !offset.y"
+                  @click="setOffset({ x: 0, y: 0 })">
+                  <template #icon><IconLocation /></template>
+                </NButton>
+              </template>
+              阴影居中
+            </NTooltip>
+          </div>
+        </div>
+      </div>
       <div class="shadow-fields">
         <div v-for="(spec, field) in shadowNumbers" :key="field" class="shadow-field">
           {{ spec.label }}
           <AppearanceNumber
             :spec="spec"
             :label="'阴影' + spec.label"
-            :value="selected[field]"
+            :value="field === 'x' || field === 'y' ? offset[field] : selected[field]"
             @change="update(field, $event)"
             @clear="update(field, spec.initial)"
           />
@@ -145,6 +222,68 @@ function update<K extends keyof ShadowLayer>(key: K, value: ShadowLayer[K]) {
 }
 .shadow-fields {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr));
+}
+.shadow-direct {
+  display: grid;
+  grid-template-columns: min(42%, 112px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+.shadow-pad {
+  margin: 7px;
+  aspect-ratio: 1;
+  position: relative;
+  border-radius: 5px;
+  background:
+    linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat,
+    linear-gradient(var(--line), var(--line)) center / 1px 100% no-repeat,
+    var(--subtle);
+  box-shadow: 0 0 0 1px var(--line);
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+  scroll-margin-block: 90px 16px;
+}
+.shadow-pad:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.shadow-knob {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  cursor: move;
+}
+.shadow-proof {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.shadow-swatches {
+  display: grid;
+  place-items: center;
+  height: 68px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--subtle);
+}
+.shadow-tile {
+  width: min(50%, 56px);
+  height: 32px;
+  border-radius: 5px;
+  background: var(--surface);
+}
+.shadow-readout {
+  flex: 1 1 68px;
+  color: var(--body);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .shadow-field {
   align-items: center;

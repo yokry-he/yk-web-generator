@@ -368,6 +368,21 @@ function mark(value: boolean) {
 }
 function action(key: string) {
   switch (key) {
+    case 'quickBold':
+    case 'quickAlign': {
+      const layer = node.value
+      if (!layer || !editable.value || readOnly.value || !['heading', 'text', 'button'].includes(layer.kind)) return
+      const field = device.value === 'desktop' ? 'style' : device.value
+      const current = deviceStyle(layer, device.value)
+      const next = { ...layer[field] }
+      if (key === 'quickBold') {
+        if (layer.tokenRefs?.some((ref) => ref.field === 'weight')) return
+        next.weight = (current.weight ?? (layer.kind === 'heading' ? 700 : 400)) >= 600 ? 400 : 700
+      } else {
+        next.textAlign = current.textAlign === 'center' ? 'right' : current.textAlign === 'right' ? 'left' : 'center'
+      }
+      return patch({ [field]: next })
+    }
     case 'enter':
       if (node.value?.children.length) reveal(node.value.children[0].id)
       return
@@ -874,7 +889,9 @@ const commands = computed<DesignerCommand[]>(() => [
           />
           <LayerActions
             ref="actions"
-            :viewport="!inline && !measuring && !panning && !drawer ? viewport : undefined"
+            :device="device"
+            :viewport="!drawer ? viewport : undefined"
+            :tools-hidden="inline || measuring || panning"
             :has-parent="!!position?.parent"
             :mixed="mixed"
             :node="node"
@@ -932,6 +949,7 @@ const commands = computed<DesignerCommand[]>(() => [
           >
             <CanvasSurface
               :page="page"
+              :drop-document="preview ? undefined : doc"
               :sources="sources"
               :variables="doc.variables"
               :stack-at="limits?.stackAt"

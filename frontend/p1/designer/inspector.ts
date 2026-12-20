@@ -73,6 +73,10 @@ export const selfOptions = [
   { value: 'end', label: '终点' },
   { value: 'stretch', label: '拉伸' },
 ] satisfies { value: NonNullable<NodeStyle['self']>; label: string }[]
+export const weights = [400, 500, 600, 700].map((value, index) => ({
+  value,
+  label: ['常规', '中等', '半粗', '粗体'][index] + ' · ' + value,
+}))
 export const fontOptions = [
   { value: 'sans', label: '无衬线' },
   { value: 'serif', label: '衬线' },

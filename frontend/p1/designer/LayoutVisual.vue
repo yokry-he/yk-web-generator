@@ -69,7 +69,7 @@ function convert() {
             <template #icon><IconDragArrow /></template>
           </NButton>
         </template>
-        画布间距手柄
+        {{ !values.freeLayout && (values.columns ?? 0) > 1 ? '画布间距与列比例手柄' : '画布间距手柄' }}
       </NTooltip>
     </div>
     <div v-if="!values.freeLayout" class="visual-body" :class="{ 'visual-grid': values.columns }">

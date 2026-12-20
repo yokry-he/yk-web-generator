@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, ref, watch } from 'vue'
 import { NButton, NInput, NPopconfirm, NSelect, NSwitch, type InputInst } from 'naive-ui'
-import { IconDelete, IconEdit, IconPlus, IconUndo } from '@arco-design/web-vue/es/icon'
+import { IconDelete, IconEdit, IconLocation, IconPlus, IconUndo } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import type { ComponentProp, DesignNode, NodePatch, PropValue } from './model'
 import { canOverrideText } from './instances'
+import { slotValue } from './instanceSlots'
 import { componentTitle } from './reusableCatalog'
 import { systemEditorKey } from './systemEditor'
 
@@ -13,8 +14,10 @@ const props = defineProps<{
   node: DesignNode
   instances: { node: DesignNode }[]
   locked: boolean
+  owner?: string
   stage?: (patch: NodePatch) => void
 }>()
+const emit = defineEmits<{ locate: [id: string] }>()
 const editor = inject(systemEditorKey, null)
 const readOnly = computed(() => props.locked || !!props.node.locked || !!editor?.locked.value)
 const instance = computed(() => props.node.kind === 'instance')
@@ -41,11 +44,7 @@ const rows = computed(() => fields.value.map((field) => {
   const target = targets.value.get(field.targetId)
   const uses = props.instances.filter(({ node }) => node.propValues?.some((v) => v.id === field.id)).length
   // 新增命名属性不改变原有实例；第一次修改时才把该图层的旧覆盖迁到属性值。
-  const legacy = field.targetId === props.source.id
-    ? props.node.customText || undefined
-    : props.node.textOverrides?.find((entry) => entry.id === field.targetId)?.text
-  const value = props.node.propValues?.find((entry) => entry.id === field.id)?.value ?? legacy
-  return { field, target, uses, value, legacy }
+  return { field, target, uses, ...slotValue(props.source, props.node, field) }
 }))
 const draft = ref<{ id?: string; targetId: string; name: string }>()
 const input = ref<InputInst>()
@@ -144,7 +143,14 @@ function update(field: ComponentProp, value?: PropValue['value']) {
             :disabled="readOnly"
             @update:value="update(field, $event)"
           />
-          <Tool :label="'重置属性：' + field.name" :disabled="readOnly || value === undefined" @click="update(field)">
+          <NPopconfirm v-if="owner" positive-text="确认重置" negative-text="取消"
+            @positive-click="update(field)">
+            <template #trigger>
+              <Tool :label="'重置属性：' + field.name" :disabled="readOnly || value === undefined"><IconUndo /></Tool>
+            </template>
+            {{ owner }}。重置「{{ field.name }}」？
+          </NPopconfirm>
+          <Tool v-else :label="'重置属性：' + field.name" :disabled="readOnly || value === undefined" @click="update(field)">
             <IconUndo />
           </Tool>
         </template>
@@ -163,12 +169,16 @@ function update(field: ComponentProp, value?: PropValue['value']) {
           </NPopconfirm>
         </template>
       </div>
-      <small v-if="!instance && target" class="prop-description">
-        {{ field.kind === 'text' ? '文本' : '显隐' }} · {{ componentTitle(target) }} · {{ uses }} 个实例覆盖
-      </small>
-      <small v-else-if="target && value !== undefined" class="prop-description">
-        源值：{{ field.kind === 'visible' ? (target.hidden ? '隐藏' : '显示') : target.text || '空文案' }}
-      </small>
+      <div v-if="target" class="prop-row">
+        <small v-if="!instance" class="prop-description">
+          {{ field.kind === 'text' ? '文本' : '显隐' }} · {{ componentTitle(target) }} · {{ uses }} 个实例覆盖
+        </small>
+        <small v-else class="prop-description">
+          源值：{{ field.kind === 'visible' ? (target.hidden ? '隐藏' : '显示') : target.text || '空文案' }}
+        </small>
+        <Tool v-if="!stage && target.id !== node.id" :label="'定位属性目标：' + field.name"
+          @click="emit('locate', target.id)"><IconLocation /></Tool>
+      </div>
       <NInput
         v-if="instance && field.kind === 'text'"
         type="textarea" size="small" :autosize="{ minRows: 1, maxRows: 4 }"
@@ -207,6 +217,8 @@ function update(field: ComponentProp, value?: PropValue['value']) {
   color: var(--muted);
 }
 .prop-description {
+  flex: 1;
+  min-width: 0;
   color: var(--muted);
   overflow-wrap: anywhere;
 }

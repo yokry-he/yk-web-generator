@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, type CSSProperties } from 'vue'
 import { NButton } from 'naive-ui'
-import { directRanges, type DirectGrip, type GripPreview } from './transformDirect'
+import { directRanges, projectGrip, type DirectGrip, type GripPreview } from './transformDirect'
 
 const props = defineProps<{ grips: DirectGrip[]; preview?: GripPreview; scale: number }>()
 defineEmits<{
@@ -10,15 +10,57 @@ defineEmits<{
   cancel: [event: PointerEvent]
 }>()
 const px = (n: number) => n + 'px'
-const valueOf = (grip: DirectGrip) =>
-  props.preview?.grip.field === grip.field ? props.preview.value : grip.initial
+function labelOf({ track, label }: DirectGrip) {
+  return track ? '第' + (track.index + 1) + '、' + (track.index + 2) + '列比例' : label
+}
+function valueOf(grip: DirectGrip) {
+  if (props.preview?.grip.field === grip.field) return props.preview.value
+  return grip.track ? Math.round(grip.initial) : grip.initial
+}
+function textOf(grip: DirectGrip) {
+  const { track } = grip
+  if (!track) return valueOf(grip) + ' px'
+  const split = props.preview?.grip.field === grip.field ? props.preview.split : undefined
+  const left = split?.left ?? track.weights[track.index]
+  const right = split?.right ?? track.weights[track.index + 1]
+  return left + 'fr : ' + right + 'fr'
+}
+function gripX(grip: DirectGrip) {
+  const split = props.preview?.grip.field === grip.field ? props.preview.split : undefined
+  if (!split || !grip.track) return grip.x
+  return grip.track.start + split.width + grip.track.gap / 2
+}
 
 const hovered = ref<DirectGrip['field']>()
 const focused = ref<DirectGrip['field']>()
 const highlighted = computed(() => {
   if (props.preview) return props.preview
   const grip = props.grips.find((item) => item.field === (hovered.value ?? focused.value))
-  return grip && grip.from !== undefined ? { grip, value: grip.initial } : undefined
+  return grip && grip.from !== undefined ? projectGrip(grip, 0, 0) : undefined
+})
+const feedback = computed(() => {
+  if (!highlighted.value || highlighted.value.grip.from === undefined) return
+  const { grip, value } = highlighted.value
+  const delta = Math.round((value - grip.initial) * 100) / 100
+  const x = gripX(grip) * props.scale
+  const y = grip.y * props.scale
+  return {
+    text: textOf(grip),
+    delta: grip.track || !delta ? '' : (delta > 0 ? '+' : '') + delta,
+    style: {
+      left: 'clamp(2px, ' + px(grip.dx ? (x >= 114 ? x - 112 : x + 16) : x - 48) + ', 100% - 98px)',
+      top: 'clamp(2px, ' + px(grip.dx ? y - 11 : y >= 40 ? y - 38 : y + 16) + ', 100% - 24px)',
+    },
+  }
+})
+const columns = computed(() => {
+  const track = highlighted.value?.grip.track
+  const split = highlighted.value?.split
+  if (!track || !split) return
+  return [
+    { left: px(track.start), width: px(split.width) },
+    { left: px(track.start + split.width + track.gap), width: px(track.span - split.width) },
+  ]
 })
 const band = computed<CSSProperties>(() => {
   if (!highlighted.value) return {}
@@ -43,7 +85,10 @@ const band = computed<CSSProperties>(() => {
 </script>
 
 <template>
-  <div v-if="highlighted?.grip.outside" class="direct-outer" :style="band" aria-hidden="true" />
+  <div v-if="columns" class="direct-mask" aria-hidden="true">
+    <div v-for="(column, i) in columns" :key="i" class="direct-column" :style="column" />
+  </div>
+  <div v-else-if="highlighted?.grip.outside" class="direct-outer" :style="band" aria-hidden="true" />
   <div v-else-if="highlighted" class="direct-mask" aria-hidden="true">
     <div class="direct-band" :class="{
       'direct-arc': highlighted.grip.from === undefined,
@@ -64,15 +109,19 @@ const band = computed<CSSProperties>(() => {
       'direct-vertical': !grip.dx,
       'direct-gap': grip.field === 'columnGap' || grip.field === 'rowGap',
       'direct-margin': grip.outside,
+      'direct-track': grip.track,
     }"
-    :style="{ left: px(grip.x), top: px(grip.y) }"
-    :title="grip.label + ' · ' + valueOf(grip) + ' px'"
+    :style="{
+      left: grip.track ? 'clamp(11 * var(--unit), ' + px(gripX(grip)) + ', 100% - 11 * var(--unit))' : px(grip.x),
+      top: px(grip.y),
+    }"
+    :title="labelOf(grip) + ' · ' + textOf(grip)"
     role="slider"
-    :aria-label="'调整' + grip.label"
+    :aria-label="'调整' + labelOf(grip)"
     :aria-valuemin="0"
-    :aria-valuemax="Math.max(grip.initial, directRanges[grip.field].max)"
+    :aria-valuemax="grip.track ? Math.round(grip.track.span) : Math.max(grip.initial, directRanges[grip.field].max)"
     :aria-valuenow="valueOf(grip)"
-    :aria-valuetext="valueOf(grip) + ' px'"
+    :aria-valuetext="textOf(grip)"
     :aria-orientation="grip.dx ? 'horizontal' : 'vertical'"
     @pointerenter="hovered = grip.field"
     @pointerleave="hovered = undefined"
@@ -85,11 +134,17 @@ const band = computed<CSSProperties>(() => {
   >
     <span class="direct-mark" aria-hidden="true" />
   </NButton>
+  <div v-if="feedback" class="direct-mask direct-feedback" aria-hidden="true">
+    <span class="direct-reading" :style="feedback.style">
+      {{ feedback.text }}<span v-if="feedback.delta" class="direct-delta">{{ feedback.delta }}</span>
+    </span>
+  </div>
 </template>
 
 <style scoped>
 .direct-outer,
 .direct-mask,
+.direct-column,
 .direct-band {
   position: absolute;
   inset: 0;
@@ -98,6 +153,43 @@ const band = computed<CSSProperties>(() => {
 }
 .direct-mask {
   overflow: clip;
+}
+.direct-feedback {
+  zoom: var(--inverse);
+  container-type: inline-size;
+}
+.direct-reading {
+  position: absolute;
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  width: 96px;
+  max-width: calc(100% - 4px);
+  border-radius: 4px;
+  background: var(--ink);
+  color: var(--surface);
+  font: 600 12px/22px var(--font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.direct-delta {
+  opacity: 0.8;
+}
+@container (width < 96px) {
+  .direct-delta {
+    display: none;
+  }
+  .direct-reading {
+    font-size: 10px;
+  }
+}
+.direct-column {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 var(--unit) var(--accent);
+}
+.direct-column + .direct-column {
+  background: #00a4811f;
+  box-shadow: inset 0 0 0 var(--unit) #00836e;
 }
 .direct-band {
   background: repeating-linear-gradient(135deg, #00a48142 0 3px, #00a48122 3px 6px);
@@ -138,6 +230,12 @@ const band = computed<CSSProperties>(() => {
 }
 .direct-gap .direct-mark {
   background: #bc3671;
+}
+.direct-track .direct-mark {
+  width: 8px;
+  height: 16px;
+  background: linear-gradient(90deg, var(--accent) 3px, white 3px 5px, var(--accent) 5px);
+  border-radius: 2px;
 }
 .direct-margin .direct-mark {
   box-sizing: border-box;

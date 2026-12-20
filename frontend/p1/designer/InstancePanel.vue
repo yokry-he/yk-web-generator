@@ -6,6 +6,7 @@ import type { DesignDoc, DesignNode, InstanceText } from './model'
 import { canOverrideText } from './instances'
 import ComponentProperties from './ComponentProperties.vue'
 import InstanceOverrides from './InstanceOverrides.vue'
+import InstancePanelSlots from './InstancePanelSlots.vue'
 import { overrideCount } from './instanceOverrides'
 import { instanceOwner } from './instanceState'
 import { systemEditorKey } from './systemEditor'
@@ -22,6 +23,10 @@ const emit = defineEmits<{
 const isInstance = computed(() => props.node.kind === 'instance')
 const catalog = computed(() => reusableCatalog(props.doc))
 const source = computed(() => catalog.value.sources.get(props.node.sourceId ?? ''))
+function locateProperty(id: string) {
+  const origin = source.value ?? catalog.value.sources.get(props.node.id)
+  if (origin?.node.componentProps?.some(field => field.targetId === id)) emit('locate', origin.page.id, id)
+}
 const sourceLabel = computed(() => {
   const entry = source.value
   return entry ? entry.page.name + ' / ' + componentTitle(entry.node) : '未找到源组件'
@@ -296,6 +301,11 @@ watch(
         </template>
       </NPagination>
     </template>
+    <InstancePanelSlots
+      v-if="(source?.node ?? node).allowNested"
+      :key="'slots:' + node.id" :doc="doc" :source="source?.node ?? node" :sources="catalog.sources"
+      @locate="(pageId, id) => emit('locate', pageId, id)"
+    />
     <ComponentProperties
       v-if="!isInstance || source"
       :key="node.id"
@@ -303,6 +313,8 @@ watch(
       :node="node"
       :instances="instances"
       :locked="locked || !!node.locked"
+      :owner="owner"
+      @locate="locateProperty"
     />
   </section>
 </template>

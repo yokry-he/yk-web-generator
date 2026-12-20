@@ -401,3 +401,7 @@
     max-width: 48px;
   }
 }
+/* 提示使用工作台公开的通知容器，避免新建成功提示拦住底部操作。 */
+body:has(.canvas-quick-tools:not(.quick-anchored)):not(:has([role='dialog'])) .studio-messages {
+  bottom: calc(106px + env(safe-area-inset-bottom, 0px));
+}

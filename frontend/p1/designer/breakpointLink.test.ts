@@ -115,12 +115,123 @@ describe('三端联动样式', () => {
     expect(linkCommand(link(), 'inherit', ['mobile'], ['fontSize'])).toBeUndefined()
   })
 
-  it('拒绝只读、换页、快照失效、空选区和多选，不隐式扩大操作范围', () => {
+  it('拒绝只读、换页、快照失效、空选区和重复选中，不隐式扩大操作范围', () => {
     const { doc, node } = fixture()
     for (const link of [
       breakpointLink(doc, 'p', [node], true), breakpointLink(doc, 'other', [node], false),
       breakpointLink(doc, 'p', [{ ...node }], false), breakpointLink(doc, 'p', [], false),
       breakpointLink(doc, 'p', [node, node], false),
     ]) expect(linkCommand(link, 'desktop', ['mobile'], ['fontSize'])).toBeUndefined()
+  })
+})
+
+function pair() {
+  const { doc, node: title } = fixture()
+  const body: DesignNode = {
+    id: 'body', kind: 'text', text: '第二层', children: [],
+    style: { fontSize: 18, color: '#ffffff', padding: 8 },
+    mobile: { fontSize: 14, color: '#222222', padding: 0, opacity: 50 },
+  }
+  doc.pages[0].nodes.push(body)
+  const link = () => breakpointLink(doc, 'p', [title, body], false)
+  return { doc, title, body, link }
+}
+
+describe('三端联动 · 多选', () => {
+  it('取共享字段交集，分别识别混合值、同值覆盖、默认与继承', () => {
+    const { link } = pair()
+    const { rows } = link()
+    expect(rows.map((row) => row.field).sort()).toEqual(['color', 'fontSize', 'padding'])
+    const size = rows.find((row) => row.field === 'fontSize')!
+    expect(size.cells.desktop).toMatchObject({ mixed: true, value: undefined, from: '桌面基础' })
+    expect(size.cells.tablet).toMatchObject({ mixed: true, from: '1/2 覆盖' })
+    expect(size.members.map((item) => item.cells.tablet.value)).toEqual([36, 18])
+    const color = rows.find((row) => row.field === 'color')!
+    expect(color.cells.tablet).toMatchObject({ mixed: false, different: false, override: true })
+    expect(rows.find((row) => row.field === 'padding')!.cells.mobile).toMatchObject({ value: 0, mixed: false })
+    expect(linkCommand(link(), 'mobile', ['tablet'], ['opacity', 'wrap'])).toBeUndefined()
+  })
+
+  it('多字段取各自手机值，桌面与平板一次提交，未覆盖平板继续继承，单步撤销重做', () => {
+    const { doc, title, body, link } = pair()
+    const before = structuredClone(doc)
+    const history = createHistory(doc)
+    const command = linkCommand(link(), 'mobile', ['tablet', 'desktop'], ['fontSize', 'padding', 'padding'])!
+    expect(command.commands).toHaveLength(2)
+    history.dispatch('p', command)
+    const [a, b] = history.doc.pages[0].nodes
+    expect(a.style).toEqual({ ...title.style, fontSize: 28, padding: 0 })
+    expect(b.style).toEqual({ ...body.style, fontSize: 14, padding: 0 })
+    expect(a.tablet).toEqual({ ...title.tablet, fontSize: 28 })
+    expect(b.tablet).toBeUndefined()
+    expect(a.mobile).toEqual(title.mobile)
+    expect(b.mobile).toEqual(body.mobile)
+    expect(doc).toEqual(before)
+    history.undo()
+    expect(history.canUndo).toBe(false)
+    expect(history.doc).toBe(doc)
+    history.redo()
+    expect(history.doc.pages[0].nodes).toEqual([a, b])
+  })
+
+  it('同一字段分层保护令牌，恢复时删除显式覆盖，底值和其他字段不变', () => {
+    const { doc, title, body, link } = pair()
+    doc.styleTokens = [{ id: 'size', name: '标题字号', kind: 'fontSize', value: 52 }]
+    title.tokenRefs = [{ field: 'fontSize', tokenId: 'size' }]
+    const size = link().rows.find((row) => row.field === 'fontSize')!
+    expect(size.members[0].cells.desktop).toMatchObject({ value: 52, from: '令牌 · 标题字号' })
+    const history = createHistory(doc)
+    const command = linkCommand(link(), 'desktop', ['mobile'], ['fontSize'])!
+    expect(command.commands).toHaveLength(1)
+    history.dispatch('p', command)
+    expect(history.doc.pages[0].nodes[0]).toBe(title)
+    expect(history.doc.pages[0].nodes[1].mobile).toEqual({ ...body.mobile, fontSize: 18 })
+    history.undo()
+    history.dispatch('p', linkCommand(link(), 'inherit', ['mobile', 'tablet'], ['fontSize', 'color'])!)
+    const [a, b] = history.doc.pages[0].nodes
+    expect(a.tablet).toEqual({ marginTop: 8 })
+    expect(a.mobile).toEqual({ padding: 0, gradientEnd: '', wrap: false, shadows: [] })
+    expect(a.tokenRefs).toEqual(title.tokenRefs)
+    expect(a.style.fontSize).toBe(48)
+    expect(b.mobile).toEqual({ padding: 0, opacity: 50 })
+    history.undo()
+    expect(history.doc).toBe(doc)
+  })
+
+  it('嵌套自由布局、尺寸和分项间距受保护，不妨碍独立外观字段', () => {
+    const { doc, title, body, link } = pair()
+    const parent: DesignNode = {
+      id: 'container', kind: 'section', text: '容器', style: {}, mobile: { freeLayout: true }, children: [title],
+    }
+    doc.pages[0].nodes = [parent, body]
+    body.style.paddingLeft = 10
+    for (const item of [title, body]) {
+      item.style.widthMode = 'percent'
+      item.mobile!.widthMode = 'fixed'
+    }
+    for (const source of ['inherit', 'desktop'] as const)
+      expect(linkCommand(link(), source, ['mobile'], ['padding', 'widthMode'])).toBeUndefined()
+    expect(linkCommand(link(), 'desktop', ['mobile'], ['color'])?.commands).toHaveLength(1)
+    expect(breakpointLink(doc, 'p', [parent, title], false).issue).toBeTruthy()
+    parent.locked = true
+    expect(link().issue).toMatch(/锁定/)
+    expect(linkCommand(link(), 'desktop', ['mobile'], ['color'])).toBeUndefined()
+  })
+
+  it('任一无效、过期、受保护或只读成员均阻止整批提交', () => {
+    const { doc, title, body } = pair()
+    for (const invalid of [
+      breakpointLink(doc, 'p', [title, body], true),
+      breakpointLink(doc, 'p', [title, { ...body }], false),
+      breakpointLink(doc, 'p', [title, body, title], false),
+      ...[{ locked: true }, { hidden: true }, { reusable: true }].map((extra) => {
+        const protectedNode = { ...body, ...extra }
+        const page = { ...doc.pages[0], nodes: [title, protectedNode] }
+        return breakpointLink({ ...doc, pages: [page] }, 'p', page.nodes, false)
+      }),
+    ]) {
+      expect(invalid.issue).toBeTruthy()
+      expect(linkCommand(invalid, 'inherit', ['mobile'], ['fontSize'])).toBeUndefined()
+    }
   })
 })

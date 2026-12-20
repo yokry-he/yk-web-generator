@@ -32,6 +32,7 @@ import {
   clampNumber,
   columnOptions,
   fontOptions,
+  weights,
   hoverOptions,
   isNumericField,
   positionOptions,
@@ -78,6 +79,9 @@ const id = useId()
 const panelRoot = ref<HTMLElement>()
 // 连续浏览图层时复用控件；交互后换层则丢弃未提交的输入、焦点和文字选区。
 const controlsRevision = ref(0)
+const TypeShelf = defineAsyncComponent(() => import('./TypeShelf.vue'))
+const typeShelfOpen = ref(false)
+watch(() => props.node.id, () => { typeShelfOpen.value = false })
 let interacted = false
 function rememberInteraction() {
   interacted = true
@@ -355,10 +359,6 @@ async function locateProperty(item: InspectorItem) {
   // 首次打开异步的形状或变换组件时，由其挂载事件补齐聚焦。
   focusResult()
 }
-const weights = [400, 500, 600, 700].map((value, index) => ({
-  value,
-  label: ['常规', '中等', '半粗', '粗体'][index] + ' · ' + value,
-}))
 const directions = [
   { value: 'row', label: '横向', icon: IconArrowRight },
   { value: 'column', label: '纵向', icon: IconArrowDown },
@@ -511,6 +511,13 @@ function resetInstance() {
         </NButton>
       </h3>
       <div v-show="!collapsed.has(group.title)" :id="id + '-group-' + index" class="inspector-fields">
+        <template v-if="group.title === '文字' && !instance">
+          <NButton class="inspector-row" size="small" secondary @click="typeShelfOpen = true">
+            <template #icon><IconFontColors /></template>文字样式库
+          </NButton>
+          <TypeShelf v-if="typeShelfOpen" :current="style" :local="local" :node="node"
+            @apply="applyStyle" @close="typeShelfOpen = false" />
+        </template>
         <template v-if="group.shared === 'content' && contentLabel">
           <InspectorAsset
             v-if="node.kind === 'image'"

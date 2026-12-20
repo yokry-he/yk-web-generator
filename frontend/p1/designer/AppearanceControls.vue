@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, useId, type ObjectDirective } from 'vue'
+import { computed, defineAsyncComponent, ref, shallowRef, useId, type ObjectDirective } from 'vue'
 import { borderFields } from './borders'
 import { NButton, NSelect, NTooltip, type SelectProps } from 'naive-ui'
 import { IconClose, IconDown, IconRight, IconUndo } from '@arco-design/web-vue/es/icon'
@@ -51,7 +51,9 @@ const fields = computed(() => {
 })
 const start = computed(() => props.values.gradientStart || props.values.background ||
   (props.button || props.values.backgroundImage ? '#1d293d' : '#ffffff'))
-const sample = computed(() => gradientImage(props.values, start.value))
+const stopDraft = shallowRef<NodeStyle>()
+const previewValues = computed(() => stopDraft.value ? { ...props.values, ...stopDraft.value } : props.values)
+const sample = computed(() => gradientImage(previewValues.value, start.value))
 
 type Direction = Pick<NodeStyle, 'gradientAngle' | 'gradientX' | 'gradientY'>
 function direction(patch: Direction, continuous?: keyof Direction) {
@@ -176,7 +178,7 @@ function disableMiddle() {
         />
         <GradientPreview
           v-if="panel === 'gradient' && sample"
-          :values="values"
+          :values="previewValues"
           :start="start"
           @change="direction"
           @swap="swap"
@@ -184,6 +186,7 @@ function disableMiddle() {
         <GradientLayers
           v-if="panel === 'gradient' && sample"
           :values="values" :start="start" :local="local" :inherited="!!inherited"
+          @preview="stopDraft = $event"
           @change="(next, key) => emit('change', next, key)"
         />
         <div

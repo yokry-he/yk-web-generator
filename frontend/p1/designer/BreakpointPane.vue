@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch, type Component } from 'vue'
+import type { Device } from './model'
 import { useElementSize } from '@vueuse/core'
 import { NAlert, NButton, NDropdown, NEmpty } from 'naive-ui'
 import { IconDown } from '@arco-design/web-vue/es/icon'
@@ -8,7 +9,11 @@ import { previewPresets, previewPercent, type PreviewInput, type PreviewZoom } f
 import { flowHostKey } from './interaction'
 import { liveSite } from './visitor'
 
-const props = defineProps<PreviewInput & { zoom: PreviewZoom; frameOffset: number; highlight?: string; different?: boolean }>()
+const props = defineProps<PreviewInput & {
+  zoom: PreviewZoom
+  frameOffset: number
+  highlights: ReadonlyMap<string, ReadonlySet<Device>>
+}>()
 const emit = defineEmits<{ menu: [key: string, open: boolean]; away: [different: boolean] }>()
 // 父级按设备设 key，栏内的试填、交互、宽度和页码均随该栏销毁。
 const preset = previewPresets(props.doc.breakpoints)[props.device]
@@ -46,14 +51,17 @@ onBeforeUnmount(() => {
 })
 
 // 预览画布保留访客交互，不注入编辑选区。实例内的源节点可能重用同一个 ID。
-watch([paper, page, () => props.highlight], ([sheet, current, id], _, cleanup) => {
-  if (!sheet || !id || current?.id !== props.pageId) return
+watch([paper, page, () => props.highlights], ([sheet, current, marks], _, cleanup) => {
+  if (!sheet || !marks.size || current?.id !== props.pageId) return
   const surface = sheet.querySelector('.yk-canvas-surface')
-  const layer = Array.from(sheet.querySelectorAll<HTMLElement>('.yk-canvas-node[data-node-id]'))
-    .find((item) => item.dataset.nodeId === id && item.closest('.yk-canvas-surface') === surface)
-  if (!layer) return
-  layer.dataset.linkHighlight = ''
-  cleanup(() => { delete layer.dataset.linkHighlight })
+  const marked: HTMLElement[] = []
+  for (const layer of sheet.querySelectorAll<HTMLElement>('.yk-canvas-node[data-node-id]')) {
+    const different = marks.get(layer.dataset.nodeId!)
+    if (!different || layer.closest('.yk-canvas-surface') !== surface) continue
+    layer.dataset.linkHighlight = different.has(props.device) ? 'different' : 'selected'
+    marked.push(layer)
+  }
+  cleanup(() => { for (const layer of marked) delete layer.dataset.linkHighlight })
 }, { flush: 'post' })
 
 function focus() {
@@ -140,7 +148,7 @@ watch(percent, (next, previous) => {
     >
       <div
         v-if="ready && available && page?.nodes.length" ref="paper" class="pane-paper"
-        :class="{ 'pane-different': different }" :style="{ width: width + 'px', zoom: percent / 100 }"
+        :style="{ width: width + 'px', zoom: percent / 100 }"
       >
         <CanvasSurface
           :page="page"
@@ -237,7 +245,7 @@ watch(percent, (next, previous) => {
   outline: 3px dashed var(--accent);
   outline-offset: -3px;
 }
-.pane-different :deep(.yk-canvas-node[data-link-highlight]) {
+.pane-paper :deep(.yk-canvas-node[data-link-highlight='different']) {
   outline-style: solid;
 }
 .pane-empty {

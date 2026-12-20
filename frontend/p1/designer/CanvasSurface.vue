@@ -1,25 +1,21 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, provide, reactive, shallowRef, useId, watch } from 'vue'
-import type { Command, DesignNode, Destination, FlowStep, NodeKind } from './model'
-import { labels, type CanvasProps } from './canvasStyle'
-import { closestLayer, dropHint, kindType, type DropHint } from './canvasDrop'
+import type { Command, DesignDoc, DesignNode, Destination, FlowStep, NodeKind } from './model'
+import { deviceStyle, instancePlacement, labels, type CanvasProps } from './canvasStyle'
+import { closestLayer, dropHint, kindType, type CanvasDrag, type DropHint } from './canvasDrop'
+import { applyCommand, cloneManyForPaste, findNode } from './engine'
+import { instanceLayout } from './instances'
 import CanvasNode, { CanvasLayerList } from './CanvasNode.vue'
 import FlowNotice from './FlowNotice.vue'
 import { runFlow } from './flowRuntime'
-import { DesignSources, expansionError, projectStyles } from './designSystem'
+import { expansionError } from './designSystem'
 import { flowHostKey } from './interaction'
 import './canvas.css'
 
-const props = defineProps<CanvasProps>()
+const props = defineProps<CanvasProps & { dropDocument?: DesignDoc }>()
 const pageId = computed(() => props.page.id)
 // 独立工程也可能接收到未经过编辑器的快照，展开前统一检查整页预算。
 const expansionIssue = computed(() => expansionError([props.page.nodes], props.sources, 'canvas'))
-const layers = computed(() => {
-  if (expansionIssue.value) return []
-  return props.sources instanceof DesignSources
-    ? projectStyles(props.page.nodes, props.sources.tokens)
-    : props.page.nodes
-})
 const emit = defineEmits<{
   select: [id: string | null, extend?: boolean]
   context: [id: string, event: MouseEvent]
@@ -194,8 +190,7 @@ const canvas = reactive({
   navigate,
 })
 
-const source = shallowRef<HTMLElement | null>(null)
-let copying = false
+const source = shallowRef<CanvasDrag | null>(null)
 let blockedOrigin = false
 const hint = shallowRef<DropHint | null>(null)
 const moveType = 'application/x-yk-canvas-move'
@@ -207,10 +202,26 @@ function rememberOrigin(event: PointerEvent) {
 
 function resetDrag() {
   blockedOrigin = false
-  copying = false
   source.value = null
   hint.value = null
 }
+
+// 文档换版、切端或进入行内编辑后，当前拖动基于的源和槽位都可能已经失效。
+watch([() => props.page, () => props.dropDocument, () => props.device, () => canvas.editing], resetDrag)
+watch(() => !!(source.value || hint.value), (active, _, cleanup) => {
+  if (!active) return
+  const controller = new AbortController()
+  const options = { signal: controller.signal }
+  window.addEventListener('blur', resetDrag, options)
+  window.addEventListener('dragend', resetDrag, options)
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.stopPropagation()
+      resetDrag()
+    }
+  }, { ...options, capture: true })
+  cleanup(() => controller.abort())
+})
 
 watch([pageId, () => props.preview], async () => {
   const within = root.value?.contains(document.activeElement) || notice.value?.hasFocus()
@@ -225,29 +236,61 @@ watch([pageId, () => props.preview], async () => {
 
 function startDrag(event: DragEvent) {
   const layer = closestLayer(event.target)
-  if (blockedOrigin || props.preview || canvas.editing !== null || !event.dataTransfer || !layer || layer.dataset.locked) {
+  const node = layer && findNode(props.page.nodes, layer.dataset.nodeId ?? '')
+  const copy = event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey
+  if (event.defaultPrevented || blockedOrigin || props.preview || canvas.editing !== null || !event.dataTransfer ||
+      !layer || !node || layer.dataset.locked || layer.closest('.yk-canvas-surface') !== root.value) {
     event.preventDefault()
+    resetDrag()
     return
   }
-  source.value = layer
-  copying = event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey
-  event.dataTransfer.effectAllowed = copying ? 'copy' : 'move'
-  event.dataTransfer.setData(moveType, layer.dataset.nodeId!)
+  const original = node.sourceId ? props.sources?.get(node.sourceId) : undefined
+  const style = node.kind === 'instance'
+    ? instancePlacement(instanceLayout(node, original, props.device), node, original, props.device)
+    : deviceStyle(node, props.device)
+  const doc = props.dropDocument
+  const page = props.page
+  let previous: Destination | undefined
+  let accepted = false
+  let duplicate: DesignNode | undefined
+  source.value = {
+    element: layer, style, copy,
+    accepts(to) {
+      if (!doc) return true
+      if (doc !== props.dropDocument || page !== props.page) return false
+      // 只在换槽时试算不可变命令，不写文档、历史或选区。跨页引用和深度沿用引擎校验。
+      if (previous?.parentId === to.parentId && previous.index === to.index) return accepted
+      previous = to
+      try {
+        if (copy) duplicate ??= cloneManyForPaste([node], page, doc.pages)[0]
+        accepted = applyCommand(doc, page.id, duplicate
+          ? { type: 'insert', node: duplicate, to }
+          : { type: 'move', id: node.id, to }) !== doc
+      } catch (error) {
+        // 引擎以异常拒绝越深、循环和受保护引用。无效落点与原位一致，均为禁止光标。
+        if (!(error instanceof Error) || error.constructor !== Error) throw error
+        accepted = false
+      }
+      return accepted
+    },
+  }
+  event.dataTransfer.effectAllowed = copy ? 'copy' : 'move'
+  event.dataTransfer.setData(moveType, node.id)
 }
 
 function resolveDrop(event: DragEvent) {
   const transfer = event.dataTransfer
   if (!root.value || !transfer || props.preview || canvas.editing !== null) return null
   if (source.value) {
-    if (!root.value.contains(source.value)) return null
+    if (!root.value.contains(source.value.element) || !transfer.types.includes(moveType)) return null
   } else if (!transfer.types.includes(kindType)) return null
-  return dropHint(root.value, event, copying ? null : source.value)
+  return dropHint(root.value, event, source.value?.copy ? null : source.value?.element ?? null, source.value ?? undefined)
 }
 
 function dragOver(event: DragEvent) {
   hint.value = resolveDrop(event)
   if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = hint.value ? (source.value && !copying ? 'move' : 'copy') : 'none'
+    event.dataTransfer.dropEffect = hint.value ? (source.value && !source.value.copy ? 'move' : 'copy') : 'none'
   }
 }
 
@@ -259,8 +302,8 @@ function dragLeave(event: DragEvent) {
 
 function drop(event: DragEvent) {
   const target = resolveDrop(event)
-  const id = source.value?.dataset.nodeId
-  const copy = copying
+  const id = source.value?.element.dataset.nodeId
+  const copy = source.value?.copy
   resetDrag()
   if (!target || !event.dataTransfer) return
   if (id !== undefined) {
@@ -292,15 +335,73 @@ function drop(event: DragEvent) {
   >
     <!-- 切页只重建作品节点，保留提示播报区和实例传入 class 所在的单根。 -->
     <span v-if="expansionIssue" class="yk-canvas-missing" role="alert">{{ expansionIssue }}</span>
-    <CanvasLayerList v-else-if="layers.length" :key="pageId">
-      <!-- 节点用不可变快照；选区、设备和变量由节点直接订阅稳定的 canvas 上下文。 -->
-      <CanvasNode v-for="node of layers" :key="node.id" v-memo="[node, pageId]" :node="node" :canvas="canvas" />
+    <CanvasLayerList v-else-if="page.nodes.length" :key="pageId">
+      <!-- 保留原始节点身份，令牌与断点由对应节点解析，改字不会连带重建其他绑定图层。 -->
+      <CanvasNode v-for="node of page.nodes" :key="node.id" v-memo="[node, pageId]" :node="node" :canvas="canvas" />
     </CanvasLayerList>
     <FlowNotice v-if="preview && !parentHost" ref="notice" :page-id="pageId" @restore="focusCanvas()" />
     <slot v-if="!page.nodes.length && !preview" />
     <template v-if="hint">
       <div class="yk-canvas-target" :style="hint.container" aria-hidden="true" />
       <div class="yk-canvas-slot" :style="hint.line" aria-hidden="true" />
+      <div v-if="hint.preview" class="yk-drop-overlay" aria-hidden="true">
+        <div class="yk-drop-placeholder" :style="hint.preview.box" />
+      </div>
+      <!-- 提示不随画布缩放，也不参与落点命中。 -->
+      <Teleport v-if="hint.preview" to="body">
+        <div class="yk-drop-caption" :style="hint.preview.caption" role="status" aria-atomic="true">
+          <span class="yk-drop-name">{{ source?.copy ? '复制到' : '移至' }} {{ hint.preview.name }}</span>
+          <span class="yk-drop-position">第 {{ hint.to.index + 1 }} 位</span>
+          <span class="yk-drop-size">约 {{ hint.preview.size }}</span>
+        </div>
+      </Teleport>
     </template>
   </div>
 </template>
+
+<style scoped>
+.yk-drop-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+  z-index: 5;
+}
+.yk-drop-placeholder {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px dashed var(--yk-guide);
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--yk-guide) 22%, transparent) 0 5px,
+    color-mix(in srgb, var(--yk-guide) 9%, transparent) 5px 10px);
+  box-shadow: inset 0 0 0 1px #ffffffbf;
+  border-radius: 4px;
+}
+.yk-drop-caption {
+  position: fixed;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: min(252px, 100% - 16px);
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--ink, #171e2d);
+  color: var(--surface, white);
+  box-shadow: 0 3px 10px #12192926;
+  font: 500 12px/18px var(--font, sans-serif);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.yk-drop-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.yk-drop-size {
+  border-left: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  padding-left: 8px;
+}
+</style>

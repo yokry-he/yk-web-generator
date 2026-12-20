@@ -5,17 +5,22 @@ import { replaceField } from './inspector'
 import type { DesignDoc, DesignNode, NodePatch } from './model'
 
 // 只沿真实父链查找。投影中的内层实例没有独立可写的副本。
-export function instanceOwner(doc: DesignDoc, id: string) {
+export function instanceParent(doc: DesignDoc, id: string) {
   for (const page of doc.pages) {
     const position = locate(page.nodes, id)
     if (!position) continue
     for (let parent = position.parent; parent; parent = parent.parent) {
-      if (!parent.node.reusable) continue
-      const impact = componentImpact(doc, parent.node.id)
-      return '位于源「' + componentTitle(parent.node) + '」内，关联 ' + impact.rows.length + ' 个外层实例'
+      if (parent.node.reusable) return parent.node
     }
     break
   }
+}
+
+export function instanceOwner(doc: DesignDoc, id: string) {
+  const parent = instanceParent(doc, id)
+  if (!parent) return
+  const impact = componentImpact(doc, parent.id)
+  return '位于源「' + componentTitle(parent) + '」内，关联 ' + impact.rows.length + ' 个外层实例'
 }
 
 // 生成最小补丁。草稿中重置后再填回同值不应因数组顺序不同写入历史。

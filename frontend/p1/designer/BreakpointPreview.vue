@@ -4,11 +4,11 @@ import { useEventListener, useMediaQuery } from '@vueuse/core'
 import { NButton, NDropdown, NModal } from 'naive-ui'
 import { IconDesktop, IconDown, IconMobile, IconRefresh, IconClose } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
-import type { Device } from './model'
+import type { Command, Device } from './model'
 import { breakpoints, devices, toggleDevice, type PreviewInput, type PreviewZoom } from './breakpointPreview'
 import BreakpointPane from './BreakpointPane.vue'
 import BreakpointLinkPanel from './BreakpointLinkPanel.vue'
-import { breakpointLink } from './breakpointLink'
+import { breakpointLink, type BreakpointLink } from './breakpointLink'
 import { systemEditorKey } from './systemEditor'
 
 const props = withDefaults(defineProps<PreviewInput & { readOnly?: boolean }>(), { readOnly: true })
@@ -26,6 +26,24 @@ const link = computed(() => {
   if (!result.issue && away.value.size) return { ...result, issue: '对照栏已切页，返回选区页面后可编辑' }
   return result
 })
+const highlights = computed(() => {
+  const marks = new Map<string, Set<Device>>()
+  if (!expanded.value) return marks
+  for (const node of link.value.nodes) marks.set(node.id, new Set())
+  for (const row of link.value.rows) {
+    for (const { node, cells } of row.members) {
+      if (cells.mobile.different) marks.get(node.id)?.add('mobile')
+      if (cells.tablet.different) marks.get(node.id)?.add('tablet')
+    }
+  }
+  return marks
+})
+function applyLink(command: Command, snapshot: BreakpointLink) {
+  // 选区由注入的编辑器提供，更新可能早于弹层的下一次渲染。
+  if (!editor || !show.value || props.readOnly || editor.locked.value || away.value.size || link.value.issue ||
+      snapshot !== link.value) return false
+  return editor.execute(command)
+}
 const show = ref(true)
 const dialog = ref<HTMLElement>()
 const narrow = useMediaQuery('(max-width: 1024px)')
@@ -125,7 +143,7 @@ useEventListener(window, 'keydown', (event) => {
       </header>
       <BreakpointLinkPanel
         v-if="editor" :key="revision" v-model:expanded="expanded"
-        :link="link" :device="device" :media="doc.media" :execute="editor.execute"
+        :link="link" :device="device" :media="doc.media" :execute="applyLink"
       />
       <div class="compare-stage">
         <BreakpointPane
@@ -138,8 +156,7 @@ useEventListener(window, 'keydown', (event) => {
           :assets="assets"
           :sources="sources"
           :zoom="zoom"
-          :highlight="expanded ? link.node?.id : undefined"
-          :different="link.rows.some((row) => row.cells[item].different)"
+          :highlights="highlights"
           @away="changePage(item, $event)"
           @menu="menuChange"
         />

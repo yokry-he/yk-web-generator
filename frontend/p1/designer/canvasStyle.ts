@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'vue'
 import { applyAppearance, gradientImage } from './appearanceStyle'
+import { DesignSources, projectStyles } from './designSystem'
 import { validUpload } from './media'
 import { shapeClip } from './shape'
 import { gridTrackKeys } from './model'
@@ -47,6 +48,18 @@ export const labels: Record<NodeKind, string> = {
 
 export function deviceStyle(node: DesignNode, device: Device): NodeStyle {
   return device === 'desktop' || !node[device] ? node.style : { ...node.style, ...node[device] }
+}
+
+// 子层在自己的渲染作用域解析。令牌先覆盖基础值，设备覆盖再生效，校验规则与交付一致。
+export function boundStyle(node: DesignNode, device: Device, sources: CanvasProps['sources'], previous?: NodeStyle) {
+  if (!(sources instanceof DesignSources)) return deviceStyle(node, device)
+  const local = node.children.length ? { ...node, children: [] } : node
+  const next = deviceStyle(projectStyles([local], sources.tokens)[0], device)
+  // 资源表换版并不意味着当前图层的有效样式改变。嵌套样式数组仍按不可变引用比较。
+  if (!previous || previous === next) return next
+  const keys = Object.keys(next) as (keyof NodeStyle)[]
+  return keys.length === Object.keys(previous).length && keys.every((key) => next[key] === previous[key])
+    ? previous : next
 }
 
 // 同一素材可同时用于上百个图层；仅缓存通过校验的上传资源，表或内容变更时重新检查。

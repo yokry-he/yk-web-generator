@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'vue'
-import type { Destination } from './model'
+import { fixedSize, freeOffset } from './canvasStyle'
+import type { Destination, NodeStyle } from './model'
 
 export const kindType = 'application/x-yk-node-kind'
 
@@ -7,6 +8,19 @@ export interface DropHint {
   to: Destination
   line: CSSProperties
   container: CSSProperties
+  preview?: {
+    box: CSSProperties
+    caption: CSSProperties
+    name: string
+    size: string
+  }
+}
+
+export interface CanvasDrag {
+  element: HTMLElement
+  style: NodeStyle
+  copy: boolean
+  accepts(to: Destination): boolean
 }
 
 export function closestLayer(target: EventTarget | null) {
@@ -88,13 +102,85 @@ function flexBand(children: HTMLElement[], row: boolean, cross: number) {
   return previous && cross < (previous.high + band.low) / 2 ? previous : band
 }
 
+// 占位只投影到当前容器，不在真实布局中插入元素。换行、拉伸与容器增高在提交后由浏览器重排。
+function previewBox(
+  root: HTMLElement, frame: DOMRect, parent: HTMLElement, bounds: DOMRect, drag: CanvasDrag,
+  to: Destination, before?: DOMRect, after?: DOMRect,
+) {
+  const { style, element } = drag
+  const source = element.getBoundingClientRect()
+  const scale = root.offsetWidth ? frame.width / root.offsetWidth : 1
+  const css = getComputedStyle(parent)
+  const px = (value: string) => (parseFloat(value) || 0) * scale
+  const free = parent.dataset.flow === 'free'
+  const absolute = free || style.position === 'absolute'
+  const row = parent.dataset.flow === 'row'
+  const columns = Number(parent.dataset.columns) || 1
+  const gap = px(css.columnGap)
+  const left = bounds.left + px(css.borderLeftWidth) + (absolute ? 0 : px(css.paddingLeft))
+  const top = bounds.top + px(css.borderTopWidth) + (absolute ? 0 : px(css.paddingTop))
+  const right = bounds.right - px(css.borderRightWidth) - (absolute ? 0 : px(css.paddingRight))
+  const bottom = bounds.bottom - px(css.borderBottomWidth) - (absolute ? 0 : px(css.paddingBottom))
+  let x = left
+  let y = top
+  let room = right - left
+  if (absolute) {
+    x += free ? (style.freeX ?? 0) * scale : room * (style.x ?? 0) / 100
+    y += (free ? style.freeY ?? freeOffset(to.index) : style.y ?? 0) * scale
+    room = right - x
+  } else if (columns > 1) {
+    const span = Math.min(columns, style.columnSpan ?? 1)
+    const cell = (room + gap) / columns
+    room = cell * span - gap
+    x = after?.left ?? (before ? before.right + gap : left)
+    y = after?.top ?? before?.top ?? top
+    if (x + room > right + 1 && before) {
+      x = left
+      y = before.bottom + px(css.rowGap)
+    }
+  } else if (row) {
+    x = after?.left ?? (before ? before.right + gap : left)
+    y = after?.top ?? before?.top ?? top
+  } else {
+    x = after?.left ?? before?.left ?? left
+    y = after?.top ?? (before ? before.bottom + px(css.rowGap) : top)
+  }
+  const align = style.self && style.self !== 'auto' ? style.self : css.alignItems
+  const stretch = !row && !absolute && (!align || align === 'normal' || align === 'stretch')
+  const preferred = style.widthMode === 'fixed' ? (style.widthPx ?? fixedSize.widthPx) * scale
+    : style.widthMode === 'hug' ? source.width
+    : style.widthMode === 'fill' ? room
+    : style.width !== undefined ? room * style.width / 100 : stretch ? room : source.width
+  const width = Math.min(Math.max(1, preferred), Math.max(1, room), (style.maxWidth ?? Infinity) * scale)
+  const height = style.heightMode === 'fixed' ? (style.heightPx ?? fixedSize.heightPx) * scale : source.height
+  if (!absolute && !row && columns === 1 && css.flexWrap !== 'wrap') {
+    x = left + (align === 'center' ? (room - width) / 2 : align === 'end' ? room - width : 0)
+  }
+  // 尾部没有空白时贴内侧显示，插入线始终标记真实槽位。
+  x = Math.max(left, Math.min(right - width, x))
+  y = Math.max(top, Math.min(bottom - height, y))
+  return {
+    box: {
+      left: (x - frame.left) / frame.width * 100 + '%',
+      top: (y - frame.top) / frame.height * 100 + '%',
+      width: width / frame.width * 100 + '%',
+      height: height / frame.height * 100 + '%',
+    },
+    size: Math.round(width / scale) + ' × ' + Math.round(height / scale),
+  }
+}
+
 // 容器沿父级主轴的两端用于同级排序，中间用于嵌套。子节点铺满容器时也保留外侧落点。
 export function dropHint(
   root: HTMLElement,
   event: Pick<DragEvent, 'target' | 'clientX' | 'clientY'>,
   source: HTMLElement | null,
+  drag?: CanvasDrag,
 ): DropHint | null {
   const { clientX: x, clientY: y } = event
+  if (!(event.target instanceof Element) || !root.contains(event.target) || source?.contains(event.target)) return null
+  if (source && (!root.contains(source) || source.closest('[data-locked]') || source.querySelector('[data-locked]')))
+    return null
   const path: HTMLElement[] = []
   for (let el = closestLayer(event.target); el && el !== root; el = el.parentElement) {
     path.push(el)
@@ -110,6 +196,7 @@ export function dropHint(
     if (distance < edge || distance > size - edge) break
     parent = layer
   }
+  if (parent.closest('[data-locked]')) return null
 
   const row = isRow(parent)
   const all = childrenOf(parent)
@@ -176,5 +263,16 @@ export function dropHint(
   }
   const actual =
     children.length === all.length ? index : children[index] ? all.indexOf(children[index]) : all.length
-  return { to: { parentId: parent.dataset.nodeId ?? null, index: actual }, container, line }
+  const to = { parentId: parent.dataset.nodeId ?? null, index: actual }
+  if (source?.parentElement === parent && (all[actual] === source || all[actual - 1] === source)) return null
+  if (drag && !drag.accepts(to)) return null
+  const hint: DropHint = { to, container, line }
+  if (drag && drag.element.parentElement !== parent) {
+    hint.preview = {
+      ...previewBox(root, frame, parent, bounds, drag, to, before, after),
+      name: parent.dataset.label || parent.getAttribute('aria-label') || '页面画布',
+      caption: { left: 'clamp(8px, ' + (x - 126) + 'px, 100% - 260px)', top: (y < 64 ? y + 16 : y - 50) + 'px' },
+    }
+  }
+  return hint
 }

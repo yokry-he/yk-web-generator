@@ -4,12 +4,14 @@ import { NButton, NDropdown, NInput, NModal } from 'naive-ui'
 import { IconMore } from '@arco-design/web-vue/es/icon'
 import { useEventListener } from '@vueuse/core'
 import { labels } from './canvasStyle'
-import type { DesignNode } from './model'
+import type { DesignNode, Device } from './model'
 import { quickTasks, type QuickTask } from './selectionQuickAi'
 
 const CanvasQuickTools = defineAsyncComponent(() => import('./CanvasQuickTools.vue'))
 const props = defineProps<{
   viewport?: HTMLElement
+  toolsHidden?: boolean
+  device?: Device
   hasParent?: boolean
   node?: DesignNode
   count: number
@@ -133,8 +135,12 @@ defineExpose({ open })
 </script>
 <template>
   <Teleport v-if="viewport?.parentElement && node" :to="viewport.parentElement">
+    <!-- 编辑与平移时隐藏而不卸载，保留跟随偏好并避免每次退出编辑重建整排工具。 -->
     <CanvasQuickTools
+      v-show="!toolsHidden"
       :viewport="viewport"
+      :node="node"
+      :device="device"
       :count="count"
       :locked="locked"
       :mixed="mixed"

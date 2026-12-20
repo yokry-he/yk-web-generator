@@ -1,8 +1,24 @@
 import { labels } from './canvasStyle'
 import { resolveInstance } from './instances'
+import type { indexLayers } from './layerMove'
 import type { DesignNode, Variable } from './model'
 import { resolveText } from './variables'
 import { widgetLabels } from './widgets'
+
+// 保留全页编号，隔离与退出后仍能用同一个编号找回深层图层。
+export function layerSearchPath(
+  layers: ReturnType<typeof indexLayers>,
+  id: string,
+  label: (id: string) => string,
+) {
+  const layer = layers.get(id)
+  if (!layer) return ''
+  const path = []
+  for (let parent = layer.parent; parent && layers.has(parent.node.id); parent = parent.parent) {
+    path.unshift(label(parent.node.id))
+  }
+  return ['#' + layer.number, ...path].join(' / ')
+}
 
 export function layerSearchText(
   node: DesignNode,

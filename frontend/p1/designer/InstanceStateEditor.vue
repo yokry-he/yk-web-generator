@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { computed, inject, ref, shallowRef, useId } from 'vue'
-import { NButton, NModal, NRadio, NRadioButton, NRadioGroup, NSelect } from 'naive-ui'
+import { NButton, NCheckbox, NModal, NRadio, NRadioButton, NRadioGroup, NSelect } from 'naive-ui'
+import { IconUndo } from '@arco-design/web-vue/es/icon'
+import Tool from '../Tool.vue'
 import { mergeMedia, useAssets } from './assets'
 import { replaceField } from './inspector'
-import { instanceOwner, stateChanges } from './instanceState'
+import { instanceOwner, instanceParent, stateChanges } from './instanceState'
+import { previewInOwner } from './instanceSlots'
+import { instanceModes, stateDifferences } from './instanceStateDiff'
 import { resolveInstance } from './instances'
 import { systemEditorKey } from './systemEditor'
 import { variantMasks } from './variant'
@@ -22,7 +26,17 @@ const assets = computed(() => mergeMedia(builtin.value, props.doc.media))
 const owner = computed(() => instanceOwner(props.doc, props.node.id))
 const draft = shallowRef(props.node)
 const comparison = ref('draft')
-const sample = computed(() => resolveInstance(comparison.value === 'draft' ? draft.value : props.node, props.source))
+const parent = computed(() => instanceParent(props.doc, props.node.id))
+const inContext = ref(false)
+const sample = computed(() => {
+  const item = comparison.value === 'draft' ? draft.value : props.node
+  if (inContext.value && parent.value) {
+    const outer = previewInOwner(parent.value, item)
+    if (outer) return outer
+  }
+  return resolveInstance(item, props.source)
+})
+const differences = computed(() => stateDifferences(props.source, props.node, draft.value))
 const patch = computed(() => stateChanges(props.node, draft.value))
 const changed = computed(() => !!Object.keys(patch.value).length)
 const readOnly = computed(() => !editor || editor.locked.value || props.locked || !!props.node.locked)
@@ -30,13 +44,11 @@ const masks = computed(() => {
   const item = props.source.variants?.find((v) => v.id === draft.value.variantId)
   return item ? variantMasks(draft.value, item.style) : []
 })
-const modes = [
-  { value: '', label: '跟随源组件' },
-  { value: 'normal', label: '普通' },
-  { value: 'toggle', label: '点按切换' },
-  { value: 'selected', label: '初始选中' },
-  { value: 'disabled', label: '禁用' },
-] satisfies { value: ButtonMode | ''; label: string }[]
+function resetDraft() {
+  if (readOnly.value) return
+  draft.value = props.node
+  comparison.value = 'draft'
+}
 
 function stage(changes: NodePatch) {
   if (readOnly.value) return
@@ -64,6 +76,7 @@ function apply() {
           <NRadioButton value="original">当前实例</NRadioButton>
           <NRadioButton value="draft">组合预览</NRadioButton>
         </NRadioGroup>
+        <NCheckbox v-if="parent" v-model:checked="inContext">在外层组件中预览</NCheckbox>
         <LibraryPreview :doc="doc" :node="sample" :assets="assets" />
         <span v-if="owner" class="state-note">{{ owner }}</span>
       </div>
@@ -86,7 +99,7 @@ function apply() {
         <template v-if="source.kind === 'button'">
           <strong>通用按钮模式</strong>
           <NSelect
-            aria-label="组合按钮模式" :value="draft.style.buttonMode ?? ''" :options="modes"
+            aria-label="组合按钮模式" :value="draft.style.buttonMode ?? ''" :options="instanceModes"
             :menu-props="{ role: 'listbox', 'aria-label': '组合按钮模式' }"
             :node-props="option => ({ role: 'option', 'aria-selected': option.value === (draft.style.buttonMode ?? '') })"
             :disabled="readOnly" size="small" @update:value="changeMode"
@@ -96,6 +109,20 @@ function apply() {
           </span>
         </template>
         <ComponentProperties :source="source" :node="draft" :instances="[]" :locked="readOnly" :stage="stage" />
+        <section v-if="changed" class="state-changes" aria-label="组合差异">
+          <div class="state-diff-title">
+            <strong role="status">待应用 {{ differences.length }} 项</strong>
+            <NButton size="small" text type="primary" :disabled="readOnly" @click="resetDraft">撤回全部改动</NButton>
+          </div>
+          <div v-for="row in differences" :key="row.key" class="state-diff">
+            <div class="state-diff-title">
+              <strong>{{ row.label }}</strong>
+              <Tool :label="'撤回改动：' + row.label" :disabled="readOnly" @click="stage(row.restore())"><IconUndo /></Tool>
+            </div>
+            <span class="state-note">{{ row.before }}</span>
+            <span> → {{ row.after }}</span>
+          </div>
+        </section>
       </div>
     </div>
     <template #footer>
@@ -142,6 +169,23 @@ function apply() {
 }
 .state-note {
   color: var(--muted);
+}
+.state-changes,
+.state-diff {
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.state-diff {
+  margin-top: 8px;
+  white-space: pre-wrap;
+}
+.state-diff-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .state-actions {
   display: flex;

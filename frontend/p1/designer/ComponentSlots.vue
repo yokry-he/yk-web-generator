@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { NInput, NSwitch } from 'naive-ui'
+import { NButton, NInput, NPopconfirm, NSwitch } from 'naive-ui'
 import { IconUndo } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import { findNode } from './engine'
+import { slotDisplay } from './instanceSlots'
 import type { DesignNode, PropValue } from './model'
 
 const props = defineProps<{ source: DesignNode; values: PropValue[] }>()
@@ -23,6 +24,12 @@ function update(id: string, value?: string | boolean) {
 <template>
   <details class="slot-values">
     <summary class="slot-summary">内容插槽 · 已覆盖 {{ values.length }} / {{ rows?.length }}</summary>
+    <NPopconfirm v-if="values.length" positive-text="重置" negative-text="取消" @positive-click="emit('change', [])">
+      <template #trigger>
+        <NButton text type="primary" size="small" class="slot-clear">重置全部插槽</NButton>
+      </template>
+      重置预览中的 {{ values.length }} 个插槽？
+    </NPopconfirm>
     <div v-for="{ field, target, value } in rows" :key="field.id" class="slot-row">
       <strong class="slot-title">{{ field.name }}</strong>
       <NSwitch v-if="field.kind === 'visible'" :aria-label="'插槽显隐：' + field.name"
@@ -33,6 +40,9 @@ function update(id: string, value?: string | boolean) {
         :value="typeof value === 'string' ? value : ''" :placeholder="target?.text || '跟随源组件'"
         :input-props="{ 'aria-label': '插槽文本：' + field.name }" :maxlength="500"
         :autosize="{ minRows: 1, maxRows: 4 }" @update:value="update(field.id, $event)" />
+      <small v-if="value !== undefined && target" class="slot-change">
+        源值：{{ slotDisplay(field.kind === 'visible' ? !target.hidden : target.text) }} → {{ slotDisplay(value) }}
+      </small>
     </div>
   </details>
 </template>
@@ -44,6 +54,14 @@ function update(id: string, value?: string | boolean) {
 .slot-summary {
   color: var(--accent);
   cursor: pointer;
+}
+.slot-clear {
+  margin-top: 8px;
+}
+.slot-change {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 .slot-row {
   display: grid;

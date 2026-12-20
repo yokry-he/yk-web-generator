@@ -20,7 +20,7 @@ import { canvasKeysBlocked } from './canvasKeys'
 import { useContainerLayout } from './containerLayout'
 import { resolveText } from './variables'
 import { runStyle, supportsRichText, textParts, textSelectionKey } from './richText'
-import { assetUrl, labels, nodeStyle, deviceStyle, instancePlacement, type CanvasContext } from './canvasStyle'
+import { assetUrl, boundStyle, labels, nodeStyle, deviceStyle, instancePlacement, type CanvasContext } from './canvasStyle'
 import WidgetBlock from './WidgetBlock.vue'
 import { widgetLabels } from './widgets'
 import BookingPreview from './BookingPreview.vue'
@@ -41,14 +41,18 @@ const locked = computed(() => !!(parentLocked || node.locked))
 const preview = computed(() => canvas.props.preview)
 const selected = computed(() => !preview.value && canvas.primary.has(node.id))
 const editing = computed(() => !preview.value && canvas.editPath.has(node.id) && canvas.editing === node.id)
+// 在读取响应式变量表之前排除纯文本，避免变量换版时重建无绑定的富文本分段。
+function resolveCopy(value: string) {
+  return value.includes('{{') ? resolveText(value, canvas.props.variables) : value
+}
 const parts = computed(() => node.textRuns?.length
   ? textParts(node.text, node.textRuns).map((part) => ({
       start: part.start,
-      text: resolveText(part.text, canvas.props.variables),
+      text: resolveCopy(part.text),
       style: part.style && runStyle(part.style),
     }))
   : undefined)
-const text = computed(() => parts.value?.map((part) => part.text).join('') ?? resolveText(node.text, canvas.props.variables))
+const text = computed(() => parts.value?.map((part) => part.text).join('') ?? resolveCopy(node.text))
 const label = computed(() =>
   node.widget
     ? widgetLabels[node.widget.kind]
@@ -57,11 +61,12 @@ const label = computed(() =>
       : labels[node.kind],
 )
 const layer = ref<HTMLElement>()
-const baseStyle = computed<NodeStyle>((previous) =>
-  node.kind === 'instance'
-    ? instanceLayout(node, canvas.props.sources?.get(node.sourceId ?? ''), canvas.props.device, previous)
-    : deviceStyle(node, canvas.props.device),
-)
+const baseStyle = computed<NodeStyle>((previous) => {
+  if (node.kind === 'instance')
+    return instanceLayout(node, canvas.props.sources?.get(node.sourceId ?? ''), canvas.props.device, previous)
+  if (node.tokenRefs?.length) return boundStyle(node, canvas.props.device, canvas.props.sources, previous)
+  return deviceStyle(node, canvas.props.device)
+})
 const style = node.kind === 'section'
   ? useContainerLayout(layer, baseStyle, () => canvas.props.stackAt)
   : baseStyle

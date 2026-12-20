@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, ref, shallowRef, watch } from 'vue'
 import { NButton, NCheckbox, NInput, NModal, NSelect } from 'naive-ui'
 import { IconLocation, IconUndo } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
@@ -7,6 +7,8 @@ import type { DesignDoc, DesignNode } from './model'
 import { instanceOverrides, overrideCount, type OverrideRow } from './instanceOverrides'
 import { overrideGroup, overrideGroups, planInstanceReset } from './instanceStateReset'
 import { systemEditorKey } from './systemEditor'
+
+const InstanceOverridesPreview = defineAsyncComponent(() => import('./InstanceOverridesPreview.vue'))
 
 const props = defineProps<{ doc: DesignDoc; node: DesignNode; source: DesignNode; locked: boolean; owner?: string }>()
 const emit = defineEmits<{ locate: [id: string] }>()
@@ -130,11 +132,12 @@ async function reset(row: OverrideRow, index: number) {
       </div>
       <NModal
         :show="!!review" preset="card" size="small" title="确认还原覆盖" aria-label="确认还原覆盖"
-        style="width: min(420px, 94%)" :closable="false" @update:show="!$event && (review = undefined)"
+        style="width: min(540px, 94%)" :closable="false" @update:show="!$event && (review = undefined)"
       >
         <div v-if="review" class="diff-review">
           <div v-if="owner" class="diff-owner">{{ owner }}</div>
           <div class="diff-empty">还原 {{ review.rows.length }} 项，保留 {{ count - review.rows.length }} 项</div>
+          <InstanceOverridesPreview :doc="doc" :source="source" :node="node" :patch="review.patch" />
           <div v-for="row in review.rows" :key="row.key" class="diff-row">
             <strong class="diff-label">{{ row.label }}</strong>
             <div class="diff-value">当前：{{ row.current }}</div>
