@@ -113,6 +113,7 @@ func DefaultMigrations() []Migration {
 	business := generator.BusinessDataMigration()
 	management := generator.BusinessManagementMigration()
 	appearance := generator.LoginAppearanceMigration()
+	studio := StudioProjectsMigration()
 	return []Migration{
 		{Version: baseline.Version, Name: "private_asset_model", Checksum: checksum(baseline.SQL), UpSQL: baseline.SQL, DownSQL: "", schemaTables: assetSchemaTables()},
 		{Version: builder.Version, Name: builder.Name, Checksum: builder.UpChecksum, UpSQL: builder.UpSQL, DownSQL: builder.DownSQL, schemaTables: builder.Tables, schemaAdoptionSafe: true},
@@ -124,6 +125,7 @@ func DefaultMigrations() []Migration {
 		{Version: business.Version, Name: business.Name, Checksum: business.UpChecksum, UpSQL: business.UpSQL, DownSQL: business.DownSQL, schemaTables: business.Tables, schemaAdoptionSafe: true},
 		{Version: management.Version, Name: management.Name, Checksum: management.UpChecksum, UpSQL: management.UpSQL, DownSQL: management.DownSQL, schemaTables: management.Tables, schemaAdoptionSafe: true},
 		{Version: appearance.Version, Name: appearance.Name, Checksum: appearance.UpChecksum, UpSQL: appearance.UpSQL, DownSQL: appearance.DownSQL, schemaTables: appearance.Tables, schemaAdoptionSafe: true},
+		{Version: studio.Version, Name: studio.Name, Checksum: studio.UpChecksum, UpSQL: studio.UpSQL, DownSQL: studio.DownSQL, schemaTables: studio.Tables, schemaAdoptionSafe: true},
 	}
 }
 

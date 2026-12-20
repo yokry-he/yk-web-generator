@@ -1,0 +1,8 @@
+node_modules/
+server/dist/
+server/studioapp
+.env
+.env.*
+.runtime/
+server/.runtime/
+.DS_Store

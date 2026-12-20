@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <meta name="referrer" content="same-origin">
+    <title>店员工作台</title>
+    <link rel="stylesheet" href="/api/staff/staff.css">
+    <script type="module" src="/api/staff/staff.js"></script>
+  </head>
+  <body class="staff">
+    <main class="workspace">
+      <header class="masthead">
+        <h1 class="brand" id="heading" tabindex="-1">
+          <svg class="shop" viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M4 12l3-7h18l3 7a4 4 0 0 1-8 0 4 4 0 0 1-8 0 4 4 0 0 1-8 0ZM6 16v11h20V16M12 12l1-7m7 7-1-7M13 27v-7h6v7"/>
+          </svg>
+          店员工作台
+        </h1>
+        <div class="actions" id="session" hidden>
+          <button class="button" id="refresh" type="button">刷新</button>
+          <button class="button quiet" id="logout" type="button">退出登录</button>
+        </div>
+      </header>
+
+      <noscript>请启用 JavaScript 后重新加载页面。</noscript>
+      <div class="feedback">
+        <p class="notice" id="progress" role="status" aria-atomic="true">正在检查登录状态…</p>
+        <p class="notice error" id="error" role="alert" aria-atomic="true"></p>
+        <button class="button" id="retry" type="button" hidden>重新加载</button>
+      </div>
+
+      <form class="panel login" id="login" method="post" action="/api/staff/login" hidden>
+        <h2 class="title">店员登录</h2>
+        <label class="label" for="password">店员密码</label>
+        <input class="control" id="password" type="password" autocomplete="current-password"
+               required aria-describedby="error" disabled>
+        <button class="button primary" id="submit" type="submit" disabled>登录</button>
+      </form>
+
+      <div id="dashboard" hidden>
+        <section class="availability" id="availability" aria-labelledby="state">
+          <div>
+            <h2 class="state" id="state"></h2>
+            <p class="hint" id="policy"></p>
+          </div>
+          <button class="button" id="toggle" type="button"></button>
+        </section>
+
+        <div class="columns" id="columns">
+          <section class="panel" id="bookings-panel" aria-labelledby="bookings-heading">
+            <header class="section-head">
+              <h2 class="title" id="bookings-heading" tabindex="-1">预约管理</h2>
+              <select class="control" id="filter" aria-label="筛选预约状态">
+                <option value="">全部状态</option>
+                <option value="pending">待确认</option>
+                <option value="confirmed">已确认</option>
+                <option value="completed">已完成</option>
+                <option value="cancelled">已取消</option>
+              </select>
+            </header>
+            <div id="bookings"></div>
+            <nav class="pager" id="bookings-pager" aria-label="预约分页"></nav>
+          </section>
+
+          <section class="panel" id="forms-panel" aria-labelledby="forms-heading">
+            <header class="section-head">
+              <h2 class="title" id="forms-heading" tabindex="-1">表单提交</h2>
+            </header>
+            <div id="forms"></div>
+            <nav class="pager" id="forms-pager" aria-label="表单分页"></nav>
+          </section>
+        </div>
+      </div>
+      <button class="button top" id="top" type="button" aria-label="回到顶部" hidden>↑</button>
+    </main>
+
+    <dialog class="panel confirm" id="confirm" aria-labelledby="question" aria-describedby="subject">
+      <h2 class="title" id="question"></h2>
+      <p class="subject" id="subject"></p>
+      <form class="actions" method="dialog">
+        <button class="button" value="back" autofocus>返回</button>
+        <button class="button" value="proceed" id="proceed"></button>
+      </form>
+    </dialog>
+  </body>
+</html>

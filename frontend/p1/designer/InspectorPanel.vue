@@ -1,0 +1,774 @@
+<script setup lang="ts">
+import { computed, reactive, useId, type Component } from 'vue'
+import { NButton, NInputNumber, NRadioButton, NRadioGroup, NSelect, NSlider, NSwitch, NTooltip } from 'naive-ui'
+import {
+  IconAlignCenter,
+  IconAlignLeft,
+  IconAlignRight,
+  IconArrowDown,
+  IconArrowRight,
+  IconClose,
+  IconDown,
+  IconEdit,
+  IconExpand,
+  IconEyeInvisible,
+  IconFontColors,
+  IconInteraction,
+  IconLayers,
+  IconLayout,
+  IconMobile,
+  IconPalette,
+  IconRight,
+  IconThunderbolt,
+  IconUndo,
+} from '@arco-design/web-vue/es/icon'
+import type { DesignNode, DesignPage, Device, NodePatch, NodeStyle, Variable } from './model'
+import { deviceStyle } from './canvasStyle'
+import { resolveInstance } from './instances'
+import {
+  clampNumber,
+  columnOptions,
+  fontOptions,
+  hoverOptions,
+  isNumericField,
+  positionOptions,
+  ranges,
+  replaceField,
+  selfOptions,
+  shadowOptions,
+  vSliderLabel,
+  type NumericField,
+} from './inspector'
+import type { Spacing, SpacingPart } from './layout'
+import { activeAppearance, corners, type AppearanceField, type AppearancePanel, type LayerMergeKey } from './appearance'
+import AppearanceControls from './AppearanceControls.vue'
+import LayoutControls from './LayoutControls.vue'
+import FlowEditor from './FlowEditor.vue'
+import MotionPanel from './MotionPanel.vue'
+import ButtonStates from './ButtonStates.vue'
+import FormEditor from './FormEditor.vue'
+import WidgetEditor from './WidgetEditor.vue'
+import { radioTheme } from './controls'
+import InspectorAsset from './InspectorAsset.vue'
+import InspectorColor from './InspectorColor.vue'
+import InspectorLink from './InspectorLink.vue'
+import InspectorText from './InspectorText.vue'
+
+const props = defineProps<{
+  node: DesignNode
+  source?: DesignNode
+  device: Device
+  assets: Record<string, string>
+  pages: DesignPage[]
+  page: DesignPage
+  variables: Variable[]
+}>()
+const emit = defineEmits<{ patch: [patch: NodePatch, mergeKey?: string] }>()
+const id = useId()
+const target = computed(() => (props.device === 'desktop' ? 'style' : props.device))
+const responsive = computed(() => target.value !== 'style')
+const deviceLabel = computed(() => ({ desktop: '桌面端', tablet: '平板端', mobile: '移动端' })[props.device])
+const instance = computed(() => props.node.kind === 'instance')
+const local = computed(() => props.node[target.value])
+const overrides = computed(() => Object.keys(local.value ?? {}).length)
+const deviceStatus = computed(() => {
+  if (overrides.value) return deviceLabel.value + '覆盖 ' + overrides.value + ' 项'
+  if (!instance.value) return deviceLabel.value + ' · 继承桌面样式'
+  const variant = props.source?.variants?.find((entry) => entry.id === props.node.variantId)
+  if (variant) return deviceLabel.value + ' · 变体：' + variant.name
+  return deviceLabel.value + (responsive.value ? ' · 无本端覆盖' : ' · 跟随源样式')
+})
+const hasInstanceStyle = computed(() =>
+  [props.node.style, props.node.tablet, props.node.mobile].some((item) => item && Object.keys(item).length),
+)
+// 展开只用于读取根样式；写回必须以实例自身的稀疏覆盖为基准。
+function resolveRoot(node: DesignNode) {
+  return node.kind === 'instance' && props.source ? resolveInstance(node, props.source) : node
+}
+const root = computed(() => resolveRoot(props.node))
+const inherited = computed(() => {
+  if (!responsive.value && !instance.value) return undefined
+  const base = { ...props.node, [target.value]: {} }
+  return deviceStyle(resolveRoot(base), props.device)
+})
+// 默认值只供控件展示，不写入断点覆盖。
+const defaults: NodeStyle = {
+  columns: 0,
+  direction: 'column',
+  wrap: false,
+  self: 'auto',
+  grow: 0,
+  borderWidth: 0,
+  shadow: 'none',
+  position: 'flow',
+  x: 0,
+  y: 0,
+  gradientAngle: 135,
+  opacity: 100,
+  blur: 0,
+  hover: 'none',
+}
+const style = computed(() => ({
+  ...defaults,
+  ...deviceStyle(root.value, props.device),
+}))
+const contentLabels: Partial<Record<DesignNode['kind'], string>> = {
+  heading: '标题',
+  text: '正文',
+  button: '按钮文字',
+  image: '替代文本',
+  form: '表单标题',
+  widget: '组件标题',
+}
+const contentLabel = computed(() => contentLabels[props.node.kind])
+const supportsVariables = computed(() => ['heading', 'text', 'button'].includes(props.node.kind))
+type ButtonField = 'buttonMode' | `${'hover' | 'selected' | 'disabled'}${'Background' | 'Color'}`
+type Field = Exclude<keyof NodeStyle, Spacing | SpacingPart | ButtonField | AppearanceField>
+const labels = {
+  columns: '列数',
+  direction: '方向',
+  align: '对齐',
+  justify: '分布',
+  wrap: '自动换行',
+  width: '宽度',
+  maxWidth: '最大宽度',
+  grow: '伸展占比',
+  self: '自身对齐',
+  zIndex: '叠放层级',
+  minHeight: '最小高度',
+  radius: '圆角',
+  fontSize: '字号',
+  weight: '字重',
+  textAlign: '对齐',
+  color: '文字色',
+  background: '背景色',
+  backgroundImage: '背景图',
+  borderWidth: '边框宽度',
+  borderColor: '边框色',
+  shadow: '阴影',
+  position: '定位',
+  x: '水平位置',
+  y: '垂直位置',
+  fontFamily: '字体',
+  lineHeight: '行高',
+  gradientEnd: '渐变终色',
+  gradientAngle: '渐变角度',
+  opacity: '不透明度',
+  blur: '背景模糊',
+  hover: '悬停效果',
+} satisfies Record<Field, string>
+const compact = new Set<Field>(['maxWidth', 'zIndex', 'grow', 'self'])
+const hasCorners = computed(() => corners.some((field) => style.value[field] !== undefined))
+function fieldTitle(field: Field) {
+  if (field === 'radius' && hasCorners.value) return '基础圆角'
+  if (field === 'shadow' && style.value.shadows?.length) return '预设阴影'
+  return labels[field]
+}
+const collapsed = reactive(new Set<string>())
+function toggleGroup(title: string) {
+  if (!collapsed.delete(title)) collapsed.add(title)
+}
+interface FieldGroup {
+  title: string
+  icon: Component
+  fields: Field[]
+  spacing?: Spacing[]
+  panels?: AppearancePanel[]
+  shared?: 'content' | 'interaction'
+  buttonStates?: boolean
+}
+const groups = computed(() => {
+  const { kind } = props.node
+  const result: FieldGroup[] = []
+  if (contentLabel.value) {
+    result.push({ title: '内容', icon: IconEdit, fields: [], shared: 'content' })
+  }
+  if (kind === 'button' || kind === 'form') {
+    result.push({ title: '交互', icon: IconInteraction, fields: [], shared: 'interaction' })
+  }
+  // 内容和交互只属于原节点，实例按展开后的根类型开放样式。
+  const rootKind = root.value.kind
+  if (rootKind === 'button')
+    result.push({ title: '按钮状态', icon: IconInteraction, fields: [], buttonStates: true })
+  const container = rootKind === 'section'
+  if (container) {
+    result.push({
+      title: '布局',
+      icon: IconLayout,
+      fields: style.value.columns ? ['columns', 'align'] : ['columns', 'direction', 'align', 'justify', 'wrap'],
+      spacing: ['gap', 'padding'],
+    })
+  } else if (['heading', 'text', 'button', 'form', 'widget'].includes(rootKind)) {
+    result.push({
+      title: '文字',
+      icon: IconFontColors,
+      fields: ['fontFamily', 'fontSize', 'weight', 'lineHeight', 'textAlign', 'color'],
+      panels: ['type'],
+    })
+  }
+  const geometry: Field[] = ['position']
+  if (style.value.position === 'absolute') geometry.push('x', 'y')
+  geometry.push('width', 'minHeight', 'maxWidth', 'zIndex')
+  if (style.value.position !== 'absolute') geometry.push('grow', 'self')
+  const appearance: Field[] = ['radius', 'background', 'gradientEnd']
+  if (activeAppearance('gradientAngle', style.value)) appearance.push('gradientAngle')
+  if (container) appearance.push('backgroundImage')
+  result.push(
+    {
+      title: '定位与尺寸',
+      icon: IconExpand,
+      fields: geometry,
+      spacing: container ? [] : rootKind === 'form' ? ['gap', 'padding'] : ['padding'],
+    },
+    {
+      title: '外观',
+      icon: IconPalette,
+      fields: [...appearance, 'borderWidth', 'borderColor'],
+      panels: style.value.gradientEnd ? ['corners', 'gradient'] : ['corners'],
+    },
+    {
+      title: '效果', icon: IconThunderbolt, fields: ['opacity', 'blur', 'shadow', 'hover'],
+      panels: ['shadows', 'blend', 'filters'],
+    },
+  )
+  return result
+})
+const weights = [400, 500, 600, 700].map((value, index) => ({
+  value,
+  label: ['常规', '中等', '半粗', '粗体'][index] + ' · ' + value,
+}))
+const directions = [
+  { value: 'row', label: '横向', icon: IconArrowRight },
+  { value: 'column', label: '纵向', icon: IconArrowDown },
+] as const
+const alignments = [
+  { value: 'left', label: '左对齐', icon: IconAlignLeft },
+  { value: 'center', label: '居中对齐', icon: IconAlignCenter },
+  { value: 'right', label: '右对齐', icon: IconAlignRight },
+] as const
+function selectOptions(
+  field: 'align' | 'justify' | 'weight' | 'columns' | 'shadow' | 'fontFamily' | 'position' | 'hover' | 'self',
+) {
+  if (field === 'columns') return columnOptions
+  if (field === 'shadow') {
+    return style.value.shadows?.length ? [{ value: 'none', label: '无预设' }, ...shadowOptions.slice(1)] : shadowOptions
+  }
+  if (field === 'weight') return weights
+  if (field === 'fontFamily') return fontOptions
+  if (field === 'position') return positionOptions
+  if (field === 'self') return selfOptions
+  if (field === 'hover') return hoverOptions
+  // 等分网格的 align 固定沿纵轴，与保存的弹性方向无关。
+  const horizontal = !style.value.columns && (style.value.direction === 'row') === (field === 'justify')
+  return [
+    { value: 'start', label: horizontal ? '靠左' : '顶部' },
+    { value: 'center', label: '居中' },
+    { value: 'end', label: horizontal ? '靠右' : '底部' },
+    field === 'justify' ? { value: 'space-between', label: '两端分布' } : { value: 'stretch', label: '拉伸' },
+  ]
+}
+function shared(field: 'text' | 'href' | 'asset', value: string) {
+  if (value === props.node[field]) return
+  emit('patch', { [field]: value }, field === 'asset' ? undefined : props.node.id + ':' + field)
+}
+function applyStyle(next: NodeStyle, continuous?: keyof NodeStyle | LayerMergeKey) {
+  const mergeKey = continuous ? [props.node.id, target.value, continuous].join(':') : undefined
+  emit('patch', { [target.value]: next }, mergeKey)
+}
+function setStyle<K extends keyof NodeStyle>(field: K, value: NodeStyle[K], continuous = false) {
+  if (local.value?.[field] === value) return
+  applyStyle(replaceField(local.value, field, value), continuous ? field : undefined)
+}
+function setNumber(field: NumericField, value: number | null) {
+  if (value === null) return setStyle(field, undefined)
+  if (Number.isFinite(value)) setStyle(field, clampNumber(field, value), true)
+}
+function resetLabel(field: Field) {
+  if (local.value?.[field] === undefined) return ''
+  if (inherited.value) return '恢复继承：' + labels[field]
+  if (['backgroundImage', 'background', 'color', 'borderColor', 'gradientEnd', 'fontFamily'].includes(field)) {
+    return '清除' + labels[field]
+  }
+  return ''
+}
+// 恢复按钮随覆盖项消失，先将焦点交给不会卸载的属性行或设备状态。
+function resetField<K extends keyof NodeStyle>(field: K, value?: NodeStyle[K]) {
+  document.getElementById(id + '-row-' + field)?.focus()
+  setStyle(field, value)
+}
+function resetAll() {
+  if (props.device === 'desktop') return
+  document.getElementById(id + '-device')?.focus()
+  emit('patch', { [props.device]: {} })
+}
+function resetInstance() {
+  document.getElementById(id + '-device')?.focus()
+  emit('patch', { style: {}, tablet: {}, mobile: {} })
+}
+</script>
+
+<template>
+  <div class="inspector-panel" @keydown.delete.stop>
+    <div v-if="node.kind === 'section'" class="inspector-visibility">
+      <IconEyeInvisible class="inspector-icon" aria-hidden="true" />
+      初始隐藏
+      <span class="inspector-note">多端共享</span>
+      <NSwitch
+        size="small"
+        aria-label="初始隐藏"
+        :value="node.hidden ?? false"
+        @update:value="emit('patch', { hidden: $event })"
+      />
+    </div>
+
+    <div v-if="responsive || instance" class="inspector-device">
+      <IconLayers v-if="instance" class="inspector-icon" aria-hidden="true" />
+      <IconMobile v-else class="inspector-icon" aria-hidden="true" />
+      <span :id="id + '-device'" role="status" tabindex="-1">
+        {{ deviceStatus }}
+      </span>
+      <NButton
+        v-if="responsive && overrides"
+        size="tiny"
+        text
+        type="primary"
+        class="inspector-reset-all"
+        @click="resetAll"
+      >
+        <template #icon><IconUndo /></template>{{ instance ? '恢复本端' : '全部恢复' }}
+      </NButton>
+      <NTooltip v-if="instance && hasInstanceStyle" :delay="250">
+        <template #trigger>
+          <NButton size="tiny" text type="primary" class="inspector-reset-all" @click="resetInstance">
+            <template #icon><IconUndo /></template>清除局部覆盖
+          </NButton>
+        </template>
+        清除三端的局部样式，保留当前变体和文案
+      </NTooltip>
+    </div>
+
+    <MotionPanel
+      v-if="!instance"
+      :key="'motion:' + node.id"
+      :node="node"
+      :device="device"
+      @patch="(change, key) => emit('patch', change, key)"
+    />
+    <section v-for="(group, index) in groups" :key="group.title" class="inspector-group">
+      <h3 class="inspector-heading">
+        <NButton
+          text
+          native-focus-behavior
+          class="inspector-toggle"
+          :aria-label="group.title"
+          :aria-expanded="!collapsed.has(group.title)"
+          :aria-controls="id + '-group-' + index"
+          @click="toggleGroup(group.title)"
+        >
+          <component :is="group.icon" class="inspector-icon" aria-hidden="true" />
+          {{ group.title }}
+          <span v-if="group.shared" class="inspector-note">多端共享</span>
+          <component
+            :is="collapsed.has(group.title) ? IconRight : IconDown"
+            class="inspector-icon inspector-chevron"
+            aria-hidden="true"
+          />
+        </NButton>
+      </h3>
+      <div v-show="!collapsed.has(group.title)" :id="id + '-group-' + index" class="inspector-fields">
+        <template v-if="group.shared === 'content' && contentLabel">
+          <InspectorAsset
+            v-if="node.kind === 'image'"
+            :key="node.id"
+            label="图片"
+            :assets="assets"
+            :value="node.asset"
+            @change="shared('asset', $event)"
+          />
+          <InspectorText
+            :key="node.id"
+            :label="contentLabel"
+            :multiline="node.kind === 'text' || node.kind === 'heading'"
+            :variables="supportsVariables ? variables : undefined"
+            :value="node.text"
+            @change="shared('text', $event)"
+          />
+          <FormEditor
+            :key="node.id"
+            v-if="node.kind === 'form' && node.form"
+            :config="node.form"
+            @change="emit('patch', { form: $event })"
+          />
+          <WidgetEditor
+            :key="node.id"
+            v-if="node.kind === 'widget' && node.widget"
+            :config="node.widget"
+            :assets="assets"
+            @change="emit('patch', { widget: $event })"
+          />
+        </template>
+        <template v-if="group.shared === 'interaction'">
+          <InspectorLink
+            :key="node.id"
+            v-if="node.kind === 'button' && !node.steps?.length"
+            :href="node.href"
+            :toggle-target="node.toggleTarget"
+            :page="page"
+            :pages="pages"
+            @change="shared('href', $event)"
+            @toggle="emit('patch', { toggleTarget: $event })"
+          />
+          <FlowEditor
+            :key="'flow:' + node.id"
+            :node="node"
+            :page="page"
+            :pages="pages"
+            @patch="emit('patch', $event)"
+          />
+        </template>
+        <ButtonStates
+          v-if="group.buttonStates"
+          :key="'state:' + node.id"
+          :node="node"
+          :source="source"
+          :device="device"
+          @patch="(change, key) => emit('patch', change, key)"
+        />
+        <div
+          v-for="field in group.fields"
+          :id="id + '-row-' + field"
+          :key="field"
+          class="inspector-row inspector-field-row"
+          :class="{ 'inspector-compact': compact.has(field) }"
+          role="group"
+          tabindex="-1"
+          :aria-labelledby="id + '-label-' + field"
+        >
+          <div class="inspector-label" :class="{ 'inspector-override': inherited && resetLabel(field) }">
+            <span :id="id + '-label-' + field">{{ fieldTitle(field) }}</span>
+            <NTooltip v-if="resetLabel(field)" :delay="250">
+              <template #trigger>
+                <NButton size="tiny" circle quaternary :aria-label="resetLabel(field)" @click="resetField(field)">
+                  <template #icon>
+                    <IconUndo v-if="inherited" class="inspector-reset-icon" />
+                    <IconClose v-else class="inspector-reset-icon" />
+                  </template>
+                </NButton>
+              </template>
+              {{ resetLabel(field) }}
+            </NTooltip>
+          </div>
+          <div v-if="isNumericField(field)" :class="{ 'inspector-number': !compact.has(field) }">
+            <span v-if="field === 'maxWidth'" :id="id + '-width-hint'" hidden> 0 表示不限宽度 </span>
+            <NSlider
+              v-if="!compact.has(field)"
+              v-slider-label="id + '-label-' + field"
+              :step="ranges[field].step"
+              :min="ranges[field].min"
+              :max="ranges[field].max"
+              :value="style[field] ?? ranges[field].min"
+              @update:value="setNumber(field, $event)"
+            />
+            <NInputNumber
+              size="small"
+              :placeholder="field === 'maxWidth' ? '不限' : '自动'"
+              :input-props="{
+                'aria-label': labels[field],
+                'aria-describedby': field === 'maxWidth' ? id + '-width-hint' : undefined,
+                inputmode: ranges[field].step === 1 ? 'numeric' : 'decimal',
+              }"
+              :value="style[field] ?? null"
+              :min="ranges[field].min"
+              :max="ranges[field].max"
+              :show-button="false"
+              :step="ranges[field].step"
+              :precision="ranges[field].step === 1 ? 0 : undefined"
+              :update-value-on-input="false"
+              @update:value="setNumber(field, $event)"
+            >
+              <template #suffix>
+                <span
+                  v-if="ranges[field].unit && (field !== 'maxWidth' || style.maxWidth != null)"
+                  class="inspector-unit"
+                >
+                  {{ field === 'maxWidth' && style.maxWidth === 0 ? '不限' : ranges[field].unit }}
+                </span>
+              </template>
+            </NInputNumber>
+          </div>
+          <NSwitch
+            v-else-if="field === 'wrap'"
+            class="inspector-wrap"
+            size="small"
+            :aria-label="labels.wrap"
+            :value="style.wrap"
+            @update:value="setStyle('wrap', $event)"
+          />
+          <NRadioGroup
+            v-else-if="field === 'textAlign' || field === 'direction'"
+            :name="id + field"
+            class="inspector-segments"
+            size="small"
+            role="radiogroup"
+            :aria-label="labels[field]"
+            :value="style[field] ?? null"
+            :theme-overrides="radioTheme"
+            @update:value="setStyle(field, $event)"
+          >
+            <NRadioButton
+              v-for="item in field === 'direction' ? directions : alignments"
+              :key="item.value"
+              :value="item.value"
+              class="inspector-segment"
+              :title="item.label"
+            >
+              <component :is="item.icon" class="inspector-icon" aria-hidden="true" />
+              <span :class="field === 'textAlign' ? 'inspector-hidden' : 'inspector-caption'">{{
+                item.label
+              }}</span>
+            </NRadioButton>
+          </NRadioGroup>
+          <InspectorAsset
+            v-else-if="field === 'backgroundImage'"
+            :key="node.id"
+            label="背景图"
+            :value="style.backgroundImage"
+            :assets="assets"
+            @change="setStyle('backgroundImage', $event)"
+          />
+          <div v-else-if="field === 'gradientEnd'" class="inspector-gradient">
+            <InspectorColor
+              :key="node.id"
+              :label="labels.gradientEnd"
+              :value="style.gradientEnd"
+              placeholder="无渐变"
+              @change="setStyle('gradientEnd', $event, true)"
+            />
+            <NTooltip v-if="inherited?.gradientEnd && style.gradientEnd" :delay="250">
+              <template #trigger>
+                <NButton
+                  size="tiny"
+                  circle
+                  quaternary
+                  aria-label="关闭渐变"
+                  @click="resetField('gradientEnd', '')"
+                >
+                  <template #icon><IconClose class="inspector-reset-icon" /></template>
+                </NButton>
+              </template>
+              关闭{{ deviceLabel }}渐变
+            </NTooltip>
+          </div>
+          <InspectorColor
+            v-else-if="field === 'color' || field === 'background' || field === 'borderColor'"
+            :key="'color:' + node.id"
+            :label="labels[field]"
+            :value="style[field]"
+            :placeholder="field === 'background' ? '透明' : '默认'"
+            @change="setStyle(field, $event, true)"
+          />
+          <NSelect
+            v-else
+            size="small"
+            :aria-label="labels[field]"
+            :value="style[field] ?? null"
+            :options="selectOptions(field)"
+            placeholder="默认"
+            @update:value="setStyle(field, $event)"
+          />
+        </div>
+        <LayoutControls
+          v-for="field in group.spacing"
+          :key="node.id + ':' + device + ':' + field"
+          :field="field"
+          :values="style"
+          :local="local"
+          :inherited="inherited"
+          @change="applyStyle"
+        />
+        <AppearanceControls
+          v-for="panel in group.panels"
+          :key="panel"
+          :panel="panel"
+          :context="node.id + ':' + device"
+          :values="style"
+          :local="local"
+          :inherited="inherited"
+          :button="root.kind === 'button'"
+          @change="applyStyle"
+        />
+      </div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.inspector-panel {
+  container-type: inline-size;
+  min-width: 0;
+  color: var(--body);
+  font: 13px/1.5 var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.inspector-group {
+  padding: 5px 14px;
+}
+.inspector-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 5px 0 10px;
+}
+.inspector-group + .inspector-group,
+.inspector-visibility + .inspector-group {
+  border-top: 1px solid var(--line);
+}
+.inspector-visibility,
+.inspector-device,
+.inspector-label {
+  display: flex;
+  align-items: center;
+}
+.inspector-visibility {
+  gap: 8px;
+  padding: 12px 14px;
+  flex-wrap: wrap;
+}
+.inspector-visibility .inspector-icon {
+  color: var(--muted);
+}
+.inspector-heading {
+  margin: 0;
+}
+.inspector-toggle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  min-height: 34px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 20px;
+}
+.inspector-toggle:focus-visible,
+.inspector-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.inspector-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+}
+.inspector-toggle .inspector-icon {
+  margin-right: 7px;
+  color: var(--accent);
+}
+.inspector-toggle .inspector-chevron {
+  margin: 0 0 0 auto;
+  color: var(--muted);
+}
+.inspector-toggle:hover .inspector-chevron,
+.inspector-override {
+  color: var(--accent);
+}
+.inspector-note,
+.inspector-unit {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.inspector-heading .inspector-note {
+  margin-left: 8px;
+}
+.inspector-visibility .inspector-note,
+.inspector-reset-all {
+  margin-left: auto;
+}
+.inspector-device {
+  gap: 6px;
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  color: var(--accent);
+  background: var(--wash);
+  font-size: 12px;
+}
+.inspector-field-row {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+}
+.inspector-wrap {
+  justify-self: end;
+}
+.inspector-fields:has(.inspector-compact) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.inspector-fields > .inspector-row {
+  grid-column: 1 / -1;
+}
+.inspector-fields > .inspector-compact {
+  grid-column: auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.inspector-compact .inspector-label {
+  min-height: 22px;
+}
+.inspector-label {
+  gap: 2px;
+  white-space: nowrap;
+}
+.inspector-reset-icon {
+  width: 14px;
+  height: 14px;
+  color: currentColor;
+}
+.inspector-number {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px;
+  gap: 12px;
+  align-items: center;
+}
+.inspector-gradient {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+.inspector-segments {
+  display: flex;
+  min-width: 0;
+}
+.inspector-segments .inspector-segment {
+  flex: 1 1 0;
+  padding-inline: 0;
+  text-align: center;
+}
+.inspector-caption {
+  margin-left: 4px;
+  vertical-align: middle;
+}
+.inspector-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@container (max-width: 271px) {
+  .inspector-field-row:not(:has(.inspector-wrap)) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+@container (max-width: 255px) {
+  .inspector-fields > .inspector-compact {
+    grid-column: 1 / -1;
+  }
+}
+</style>

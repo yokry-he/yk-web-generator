@@ -1,0 +1,79 @@
+import type { CSSProperties } from 'vue'
+import {
+  appearanceNumbers, filterFields, inRange, isHexColor, maxShadows, validChoice, validLayer, type AppearanceNumber,
+} from './appearance'
+import type { NodeStyle } from './model'
+import './appearance.css'
+
+function number(style: NodeStyle, key: AppearanceNumber) {
+  const spec = appearanceNumbers[key]
+  const value = style[key]
+  return inRange(spec, value) ? value : spec.initial
+}
+
+// 所有渐变参数都在渲染边界再次检查，不把文档里的任意字符串拼进 background-image。
+export function gradientImage(style: NodeStyle, background?: string) {
+  if (!isHexColor(style.gradientEnd)) return
+  const start = isHexColor(background) ? background : '#ffffff'
+  const colors = [start]
+  if (isHexColor(style.gradientMiddle)) colors.push(style.gradientMiddle + ' ' + number(style, 'gradientStop') + '%')
+  colors.push(style.gradientEnd)
+  if (style.gradientType === 'radial') {
+    return `radial-gradient(ellipse at ${number(style, 'gradientX')}% ${number(style, 'gradientY')}%, ${colors.join(', ')})`
+  }
+  const angle = inRange({ min: 0, max: 360 }, style.gradientAngle) ? style.gradientAngle : 135
+  return `linear-gradient(${angle}deg, ${colors.join(', ')})`
+}
+
+function customShadow(style: NodeStyle, preset?: string) {
+  const layers = style.shadows
+  if (!Array.isArray(layers) || !layers.length || layers.length > maxShadows) return preset
+  const parts: string[] = []
+  for (const layer of layers) {
+    if (!validLayer(layer)) return preset
+    const { x, y, blur, spread, inset, color, opacity } = layer
+    const alpha = Math.round((opacity * 255) / 100).toString(16).padStart(2, '0')
+    parts.push(`${inset ? 'inset ' : ''}${x}px ${y}px ${blur}px ${spread}px ${color}${alpha}`)
+  }
+  if (preset && preset !== 'none') parts.push(preset)
+  return parts.join(', ')
+}
+
+const filterNames = {
+  filterBlur: 'blur', brightness: 'brightness', contrast: 'contrast', saturation: 'saturate', grayscale: 'grayscale',
+}
+
+export function applyAppearance(css: CSSProperties, style: NodeStyle, button: boolean, dim: boolean) {
+  // 四角共用一个简写，避免删除一个断点覆盖时浏览器清空其它三角。
+  const corners = [style.radiusTopLeft, style.radiusTopRight, style.radiusBottomRight, style.radiusBottomLeft]
+  if (corners.some(Number.isFinite)) {
+    const base = css.borderRadius ?? (button ? '6px' : '0px')
+    css.borderRadius = corners.map((radius) => Number.isFinite(radius) ? radius + 'px' : base).join(' ')
+  }
+  if (style.shadows) css.boxShadow = customShadow(style, css.boxShadow)
+  if (style.mask === 'linear' || style.mask === 'radial') {
+    const fade = `#000 ${number(style, 'maskStart')}%, transparent 100%`
+    const image = style.mask === 'linear'
+      ? `linear-gradient(${number(style, 'maskAngle')}deg, ${fade})`
+      : `radial-gradient(ellipse closest-side, ${fade})`
+    css.maskImage = image
+    css.WebkitMaskImage = image
+  }
+  const filters: string[] = []
+  for (const key of filterFields) {
+    if (style[key] == null) continue
+    const value = number(style, key)
+    const spec = appearanceNumbers[key]
+    if (value !== spec.initial) filters.push(`${filterNames[key]}(${value}${spec.unit})`)
+  }
+  if (filters.length) {
+    if (dim) filters.push('brightness(var(--yk-appearance-dim, 1))')
+    css.filter = filters.join(' ')
+  }
+  if (style.blendMode && validChoice('blendMode', style.blendMode)) css.mixBlendMode = style.blendMode
+  if (style.fontStyle && validChoice('fontStyle', style.fontStyle)) css.fontStyle = style.fontStyle
+  if (style.textDecoration && validChoice('textDecoration', style.textDecoration)) css.textDecoration = style.textDecoration
+  if (style.textTransform && validChoice('textTransform', style.textTransform)) css.textTransform = style.textTransform
+  if (style.letterSpacing != null) css.letterSpacing = number(style, 'letterSpacing') + 'px'
+  if (style.wordSpacing != null) css.wordSpacing = number(style, 'wordSpacing') + 'px'
+}

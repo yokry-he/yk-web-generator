@@ -1,6 +1,14 @@
 # YK Web Generator
 
-用于前端项目生成的全栈 Web 工作台。当前版本采用 Go 后端和 Vue 3 前端，面向“选择模板、配置预设、替换变量、预览并导出可运行项目”的工作流。
+**主平台开发版**：[登录工作台](http://localhost:5183/studio/) · [免登录演示](http://localhost:5182/p1/)。从项目概览进入多页设计器，可搜索与拖放图层、聚焦选区、多选排列和批量粘贴样式、在自定义画布宽度检查布局，编排按钮和表单交互、跨页复用组件与外观变体、上传裁剪图片并独立预览。蓝图和设计器共用一份项目，账号版要求 MySQL 迁移 011。原有数据库不会自动升级。见[隔离启动、验收和当前限制](docs/ia/STUDIO-DESIGNER.md)。
+
+**独立交付（P6–P8）**：在[资源库](http://localhost:5182/p1/#/resources)从五种多页案例创建项目，编辑保存后返回项目，选择「交付工程」。独立运行支持多页静态站、表单收件、顾客预约和店员处理，提供本机 Git 构建、发布与回退。详见[交付手册](docs/ia/STUDIO-DELIVERY.md)。
+
+**产品方向：YK Studio 融合型应用创作平台。** 面向个人与团队，在同一项目中完成需求规划、可视化设计、全栈业务实现和独立交付。AI 辅助（P9）暂缓。规划范围、阶段成果与验收场景见[主平台产品蓝图](docs/ia/STUDIO-PLATFORM.md)。
+
+**主平台 P1 原型**：[打开主工作台](http://localhost:5182/p1/)（前端开发服务 5182）。可以切换示例和个人工作区、切换导航与外观、创建项目并编辑蓝图。仅使用本机演示数据，不连接正式账号或项目。详见[体验规范与验收方法](docs/ia/STUDIO-P1-DESIGN.md)。
+
+**当前实现**采用 Go 后端和 Vue 3 前端，支持选择模板、配置预设、替换变量、预览并导出可运行项目。下文介绍已有功能，规划中的能力不视为已交付。
 
 **工作台外观**：登录后点击右上角的外观图标，可独立切换三种视觉风格、分组侧栏／顶栏分区／窄图标栏，以及舒适／紧凑密度。选择后立即预览，「应用」才保存到当前浏览器；取消或 Esc 会还原。手机统一使用收纳式导航。工作台偏好不影响生成网站的主题。
 
@@ -9,6 +17,20 @@
 登录、项目列表、模板选择和生成交付的改版前后对照、窄屏测量及复测方法见[工作台交互审查](docs/ia/WORKBENCH-UX-REVIEW.md)。
 
 「我的项目」支持搜索：个人站按名称、模板过滤已加载的站点，可继续加载下一页；源码项目也支持按前后端技术栈搜索。搜索不会关闭已打开的源码蓝图。
+
+## 技术验证 · 单页作品集
+
+登录后从「项目 → 作品集编辑器」或 `/studio-v2` 打开山野工作室示例。点画布或左侧区块编辑，点击顶栏网站名可查找本机项目或新建作品集。手机用底部的「页面结构」「编辑」打开面板。预览后选择「导出网页」，下载带样式、图片和页内导航的独立 HTML，断网也可查看。
+
+**草稿仅存当前浏览器、当前站点和当前账号。** 切换端口或设备不会同步，清除站点数据会移除草稿。下载的 HTML 是访客成品，不是可重新导入的编辑存档。该入口仅用于[验证单页编辑与导出](docs/ia/STUDIO-V2-PLAN.md)，旧项目仍走原流程。
+
+首次搭建按下文启动步骤准备开发库和账号。在已初始化开发库的工作树中运行 `npm --prefix frontend ci` 和 `npm run dev:studio`，访问 [Studio V2](http://localhost:5182/studio-v2)。专用命令同时启动本机 Vite（5182）和 Go API（127.0.0.1:8092），用 Ctrl+C 一起停止。它复用现有开发库，不跑迁移，不重设管理员。不要只启动 5182 前端并复用绑定其他来源的 API；此时读取配置可能正常，但登录会返回 `403 cors_rejected`。
+
+默认从本工作树的 `deployments/private.env` 读取应用数据库配置。若工作树位于主仓库的 `.worktrees/studio-v2`，而开发 MySQL 映射到 13306，可在工作树根目录运行（按实际端口调整）：
+
+```sh
+YK_DEV_ENV_FILE=../../deployments/private.env YK_DEV_MYSQL_PORT=13306 npm run dev:studio
+```
 
 ## Tech Stack
 
@@ -27,7 +49,7 @@ templates/     Template project sources and package manifests
 
 ## 从模板到独立站点
 
-在本机安装 Go 1.26、Node.js 24 和 Docker 后，从项目根目录运行 `npm run dev`。开发脚本准备 Docker MySQL，验证 010 迁移，同步六套官方个人站点设计并启动工作台。管理员配置见下方「管理员引导」。默认访问地址为 `http://localhost:5173`。
+在本机安装 Go 1.26、Node.js 24 和 Docker 后，从项目根目录运行 `npm run dev`。开发脚本准备 Docker MySQL，验证 011 迁移，同步六套官方个人站点设计并启动工作台。管理员配置见下方「管理员引导」。默认访问地址为 `http://localhost:5173`。
 
 | 入口 | 交付物 | 运行方式 |
 | --- | --- | --- |
@@ -67,7 +89,7 @@ Go 从 MySQL 读取当前发布的不可变快照，并用与独立 HTML 导出�
 
 ### 本机端到端验收
 
-单独验证个人站发布时，在项目根目录运行 `npm run test:publication`。脚本用匿名浏览器检查首次发布、草稿隔离、更新、回切以及 API 重启后的原地址。运行完整验收使用 `npm run test:acceptance`。需要 Docker、Go 1.26、Node.js 24、unzip 以及下载 npm 依赖和 Chromium 的网络。脚本在临时 MySQL 8.0 容器内创建工作台库和独立的后台演示库，验证 010 迁移、浏览器登录、品牌和案例配置、预览、ZIP 构建、个人站版本恢复及导出，并比较管理后台所有者和只读账号的菜单。脚本退出时回收临时数据库与进程。常规开发继续使用已有的 Compose 配置。
+单独验证个人站发布时，在项目根目录运行 `npm run test:publication`。脚本用匿名浏览器检查首次发布、草稿隔离、更新、回切以及 API 重启后的原地址。运行完整验收使用 `npm run test:acceptance`。需要 Docker、Go 1.26、Node.js 24、unzip 以及下载 npm 依赖和 Chromium 的网络。脚本在临时 MySQL 8.0 容器内创建工作台库和独立的后台演示库，验证 011 迁移、浏览器登录、品牌和案例配置、预览、ZIP 构建、个人站版本恢复及导出，并比较管理后台所有者和只读账号的菜单。脚本退出时回收临时数据库与进程。常规开发继续使用已有的 Compose 配置。
 
 ## Commercial Workspace Capabilities
 
@@ -195,11 +217,11 @@ Phase 2 已在该核心之上交付 MySQL repository、应用用例、HTTP API�
 
 认证状态清理器在服务启动后立即执行一轮，此后每 10 分钟运行；限流状态按 `expires_at <= now` 清理，挑战按 `expires_at <= now-7d` 清理。每类每轮最多 4 批、每批 500 行，不足一批即停止；清理查询受服务根 context 管理，服务关闭时先取消并等待 worker，再关闭数据库连接。清理失败只记录脱敏的结构化错误码，不阻塞下一轮或服务关闭。
 
-Builder persistence 兼容默认值为 `BUILDER_PERSISTENCE_ENABLED=false`。所有业务 API（包括 Builder、生成、预览、部署和治理接口）现在默认要求持久化 Cookie 会话；未携带 Cookie 返回 401，持久化认证未启用但客户端携带 Cookie 时返回 503。个人站访客地址、健康检查与显式认证 bootstrap 路由公开。启用前必须显式执行迁移并通过只读验证；API 启动只验证最新 010 ledger/checksum/live schema，不会自动迁移。005 增加 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表及 23 个认证列：
+Builder persistence 兼容默认值为 `BUILDER_PERSISTENCE_ENABLED=false`。所有业务 API（包括 Builder、生成、预览、部署和治理接口）现在默认要求持久化 Cookie 会话；未携带 Cookie 返回 401，持久化认证未启用但客户端携带 Cookie 时返回 503。个人站访客地址、健康检查与显式认证 bootstrap 路由公开。启用前必须显式执行迁移并通过只读验证；API 启动只验证最新 011 ledger/checksum/live schema，不会自动迁移。005 增加 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表及 23 个认证列：
 
 ```bash
-go run ./backend/cmd/migrate up --to 010
-go run ./backend/cmd/migrate verify --to 010
+go run ./backend/cmd/migrate up --to 011
+go run ./backend/cmd/migrate verify --to 011
 go run ./backend/cmd/migrate status
 ```
 
@@ -222,7 +244,7 @@ Phase 2 尚不包含可视化编辑器 UI、实时协同、发布流水线、对
 
 Phase 3A 在模板库提供官方/个人 Builder 模板目录，并通过 `/templates -> 开始编辑 -> /builder/:documentId` 进入独立懒加载编辑器。编辑器包含页面、组件、图层、属性面板，响应式预览，命令历史与 autosave，以及显式的版本、冲突、恢复和“保存为个人模板”工作流。完整启用条件、权限、设备矩阵、键盘操作、回滚和排障见 [Builder 编辑器运行与验收手册](docs/builder-editor-runbook.md)。
 
-前端入口由 `VITE_BUILDER_EDITOR_ENABLED` 控制（仅显式设为 `false` 时关闭）；后端仍需 `BUILDER_PERSISTENCE_ENABLED=true`、最新 010 迁移、有效平台会话和 `builder.read`/`builder.edit` 权限。默认 provider 已注册正式 `personal-site@1.0.0`，并继续对未知包或不匹配版本 fail closed。仅本地验收时，可在 development build 中显式设置 `VITE_BUILDER_ACCEPTANCE_PACKAGE_ENABLED=true` 额外注册确定性的 `test-package`；production build 始终忽略该验收包。
+前端入口由 `VITE_BUILDER_EDITOR_ENABLED` 控制（仅显式设为 `false` 时关闭）；后端仍需 `BUILDER_PERSISTENCE_ENABLED=true`、最新 011 迁移、有效平台会话和 `builder.read`/`builder.edit` 权限。默认 provider 已注册正式 `personal-site@1.0.0`，并继续对未知包或不匹配版本 fail closed。仅本地验收时，可在 development build 中显式设置 `VITE_BUILDER_ACCEPTANCE_PACKAGE_ENABLED=true` 额外注册确定性的 `test-package`；production build 始终忽略该验收包。
 
 Phase 3A 自动化验证：
 
@@ -247,7 +269,7 @@ git diff --check
 
 Phase 3B 已接入完整 `personal-site` 包：3 个身份预设、6 个不可变官方模板、8 个真实页面、20 个业务组件、8 个可持久化切换主题、10 个具备静态 fallback 的效果，以及 8 个受控 SVG 资产。模板库仍从 Builder API 读取官方/个人记录；可信 package metadata 只增量丰富命中的官方模板，旧生成器、非 personal 模板和个人模板不被覆盖。
 
-官方模板不会随服务启动隐式写库。应用 010 后，显式运行 `go run ./backend/cmd/template-sync apply --package personal-site`；重复运行应报告 6 个 `unchanged` 且不产生新版本。启用、完整验证、浏览器 OPEN gate、回滚和排障见 [Personal Site Package 运行与验收手册](docs/personal-site-package-runbook.md)。
+官方模板不会随服务启动隐式写库。应用 011 后，显式运行 `go run ./backend/cmd/template-sync apply --package personal-site`；重复运行应报告 6 个 `unchanged` 且不产生新版本。启用、完整验证、浏览器 OPEN gate、回滚和排障见 [Personal Site Package 运行与验收手册](docs/personal-site-package-runbook.md)。
 
 ## Run
 

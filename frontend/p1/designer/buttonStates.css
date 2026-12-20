@@ -1,0 +1,83 @@
+.yk-button-states {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 10px;
+  color: var(--body);
+}
+.yk-states-row,
+.yk-states-proof {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+.yk-states-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.yk-states-label {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 22px;
+}
+.yk-states-local {
+  color: var(--accent);
+}
+.yk-states-mode {
+  grid-template-columns: minmax(0, 1fr);
+}
+.yk-states-mode .yk-states-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+}
+.yk-states-choice {
+  padding-block: 3px;
+}
+.yk-states-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.yk-states-sample {
+  display: block;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 0 10px;
+  line-height: 30px;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 12%, transparent);
+}
+.yk-states-sample[data-state='selected'] {
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+.yk-states-options {
+  display: flex;
+  min-width: 0;
+}
+.yk-states-options .yk-states-option {
+  flex: 1 1 0;
+  padding-inline: 0;
+  text-align: center;
+}
+@container (max-width: 249px) {
+  .yk-states-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+@container (max-width: 195px) {
+  .yk-states-mode .yk-states-modes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

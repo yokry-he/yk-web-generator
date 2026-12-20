@@ -34,6 +34,8 @@ go run ./cmd/server
 
 服务默认监听 `:8090`，可以通过环境变量 `PORT` 覆盖。
 
+本机并行开发时，`YK_DEV_LOOPBACK_ONLY=true` 将 API 监听限制为 `127.0.0.1:<PORT>`，默认监听行为不变。根目录的 `npm run dev:studio` 用它启动独立 API（8092），并把 `AUTH_PUBLIC_ORIGIN` 设为 `http://localhost:5182`。不要在代理中重写浏览器的 Origin，也不要为多个前端放宽同源校验。
+
 ## 本地开发数据库启动脚本
 
 后端开发时可以让脚本先启动 MySQL，再启动本机 Go API。
@@ -79,7 +81,7 @@ MYSQL_ROOT_PASSWORD=root-pass ./scripts/dev-backend-local-mysql.sh
 - `PLATFORM_ADMIN_NAME`：平台初始管理员显示名称。
 - `PLATFORM_ADMIN_PASSWORD`：平台初始管理员密码。生产或演示环境必须显式设置。
 - `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`：MySQL 连接配置。
-- `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有最新 010 已应用且 `verify --to 010` 成功后才可设为 `true`。
+- `BUILDER_PERSISTENCE_ENABLED`：兼容默认值为 `false`；只有最新 011 已应用且 `verify --to 011` 成功后才可设为 `true`。
 - `AUTH_ALLOW_INSECURE_LOOPBACK`：默认不启用，认证 Cookie 始终设置 `Secure`；仅本机 HTTP 开发且请求主机明确为 `localhost` 或 loopback IP 时可设为 `true`。生产环境禁止启用。
 - `AUTH_PUBLIC_ORIGIN`：反向代理或独立前端开发服务部署时显式配置浏览器可见的唯一绝对 `http/https` origin（不得含路径、查询、用户信息）。该值同时用于严格 CSRF 与 credentialed CORS；响应不会使用 `*`。直连同源部署可留空并使用实际 TLS 与 Host。
 - `AUTH_TRUSTED_PROXY_CIDRS`：以逗号分隔、允许提供 `X-Forwarded-For` 的反向代理网段（例如 `10.20.0.0/16,2001:db8:1234::/48`）。仅当直连对端位于受信网段时才解析转发链，并从右向左选择首个不受信地址；直连部署留空，生产环境不得配置全网段。
@@ -143,6 +145,8 @@ deployments/mysql/009_builder_business_management.up.sql
 deployments/mysql/009_builder_business_management.down.sql
 deployments/mysql/010_login_appearance.up.sql
 deployments/mysql/010_login_appearance.down.sql
+deployments/mysql/011_studio_projects.up.sql
+deployments/mysql/011_studio_projects.down.sql
 ```
 
 后端执行的 schema 由 `internal/generator/asset_schema.go`、`builder_schema.go`、`builder_creation_receipt_schema.go`、`builder_package_version_schema.go`、`auth_schema.go`、`theme_schema.go`、`builder_publication_schema.go`、`business_data_schema.go`、`business_management_schema.go` 和 `login_appearance_schema.go` 的静态契约生成；测试锁定生成 SQL 与 `deployments/mysql` 审计副本逐字一致，禁止只修改其中一份。
@@ -150,18 +154,22 @@ deployments/mysql/010_login_appearance.down.sql
 Builder API 启用前的标准命令是：
 
 ```bash
-go run ./backend/cmd/migrate up --to 010
-go run ./backend/cmd/migrate verify --to 010
+go run ./backend/cmd/migrate up --to 011
+go run ./backend/cmd/migrate verify --to 011
 go run ./backend/cmd/migrate status
 ```
 
-`verify` 不执行 DDL，也不创建 ledger；它只检查截至 010 的版本已记账、checksum 未漂移且各表的最终结构符合契约。009 新增管理动作与按文档授权的成员表，操作账户与回滚见运维手册第 2.5 节。008 新增项目业务连接与命名查询两张表，迁移和凭据配置见运维手册第 2.4 节。007 新增 `yk_builder_publications`，保存固定访客地址 `/s/{documentId}` 当前公开的不可变版本。已有草稿和已保存版本均需显式发布。006 新增 `themes`、`theme_versions` 两张 Theme Studio 表；005 新增 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表，并在账号、会话和媒体表增加 23 个认证列。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空数据库中运行：
+`verify` 不执行 DDL，也不创建 ledger；它只检查截至 011 的版本已记账、checksum 未漂移且各表的最终结构符合契约。009 新增管理动作与按文档授权的成员表，操作账户与回滚见运维手册第 2.5 节。008 新增项目业务连接与命名查询两张表，迁移和凭据配置见运维手册第 2.4 节。007 新增 `yk_builder_publications`，保存固定访客地址 `/s/{documentId}` 当前公开的不可变版本。已有草稿和已保存版本均需显式发布。006 新增 `themes`、`theme_versions` 两张 Theme Studio 表；005 新增 `yk_auth_identities`、`yk_auth_challenges`、`yk_auth_brand_configs`、`yk_auth_brand_asset_references` 四张认证表，并在账号、会话和媒体表增加 23 个认证列。完整发布/备份/回滚流程和精确诊断 SQL 见 [Builder persistence 运维手册](../docs/builder-persistence-runbook.md)。破坏性回滚合同只能在可丢弃的空数据库中运行：
 
 ```bash
 CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 ./scripts/verify-builder-migration.sh
 ```
 
-该 005 专项脚本会拒绝 006/007/008/009/010 结构、任何非 `phase2_verify_` Builder/媒体业务行及非空认证元数据，并在 down 后异常退出时恢复本演练的 005 结构。`--recover-002` 仅是 `--recover-latest` 的兼容别名。使用认识 007 的兼容构建可保留发布数据。回退到原版 006 的备份、降级命令和固定地址恢复步骤见运维手册第 2.2 节。
+该 005 专项脚本会拒绝 006/007/008/009/010/011 结构、任何非 `phase2_verify_` Builder/媒体业务行及非空认证元数据，并在 down 后异常退出时恢复本演练的 005 结构。`--recover-002` 仅是 `--recover-latest` 的兼容别名。使用认识 007 的兼容构建可保留发布数据。回退到原版 006 的备份、降级命令和固定地址恢复步骤见运维手册第 2.2 节。
+
+### 011 Studio 项目存储
+
+独立的 `/api/studio/projects` 由现有会话、来源、CSRF 和 `builder.read`、`builder.edit` 权限保护，不从请求中接受所有者。存储只保留最新设计快照和修订号，升级、备份和回退见 [011 迁移手册](../docs/studio-project-store.md)。
 
 ### 010 登录页主题发布
 
@@ -173,11 +181,11 @@ CONFIRM_BUILDER_MIGRATION_ROLLBACK=1 ./scripts/verify-builder-migration.sh
 
 迁移 010 创建 `yk_login_appearance`，与已有品牌配置及媒体引用独立。全部列均非空且没有数据库默认值。唯一主键 `id TINYINT UNSIGNED` 固定为 1，用于读取及首次竞争插入。`enabled_ids_json JSON` 保存有序字符串数组，`default_id VARCHAR(64)` 必须引用数组成员，两者由服务端针对内置目录验证。`revision INT UNSIGNED` 从 1 起递增，修改时与主键一起用于条件更新。表不引用其他业务表，无关联删除和额外索引。升级只创建空表，旧部署无需回填，升级后的首发由数据库主键防止重复提交。
 
-升级使用上面的 `up --to 010` 和 `verify --to 010`。必须降级到原版 009 时先停止工作台写入，备份工作台数据库并记录 `GET /api/auth/login-appearance` 的返回值。运行 `CONFIRM_DESTRUCTIVE_MIGRATION=010 go run ./backend/cmd/migrate down --to 009` 后执行 `go run ./backend/cmd/migrate verify --to 009`，再启动 009 服务。降级会删除登录主题发布记录。再次升级后，可通过管理员接口以版本 0 重新发布已备份的主题列表与默认值；恢复原修订号需恢复包含该行的数据库备份。
+如需降至 009，先按 [011 回滚步骤](../docs/studio-project-store.md) 备份并恢复到 010，再使用 010 版本的工具和原有登录外观备份执行 010 的回退。不可直接运行跨版本删除命令。
 
 ### 官方 personal-site 模板同步
 
-官方模板不会在 API 启动或 migration 中隐式写入。确认 010 已应用并通过 verify 后，由运维人员
+官方模板不会在 API 启动或 migration 中隐式写入。确认 011 已应用并通过 verify 后，由运维人员
 显式运行同步 CLI；它复用上面的 `MYSQL_*` 环境变量，并且不会输出 DSN、密码或模板快照：
 
 ```bash
@@ -194,7 +202,7 @@ go run ./backend/cmd/template-sync apply --package personal-site
 CLI 会先完整校验内嵌 manifest、六个模板、八个资产字节、SHA-256、JSON/SVG 安全边界和 Builder
 registry，之后才连接数据库。资产以固定 owner `system_personal_site` 登记到现有
 `yk_media_assets` 表；ID、owner、hash、storage provider/object key、尺寸和 metadata 均不可变，
-同步器没有 update/delete 端口。当前服务启动前必须通过 010 验收；002/003 已包含同步所需的
+同步器没有 update/delete 端口。当前服务启动前必须通过 011 验收；002/003 已包含同步所需的
 媒体、模板及创建回执结构，004 额外固定 document/template/version 的模板包版本。同步器自身不再
 创建额外 migration。
 

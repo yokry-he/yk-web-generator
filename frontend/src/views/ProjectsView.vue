@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { NButton, NPagination } from "naive-ui";
 import IconPlus from "@arco-design/web-vue/es/icon/icon-plus";
+import IconLayout from "@arco-design/web-vue/es/icon/icon-layout";
 import IconArrowLeft from "@arco-design/web-vue/es/icon/icon-arrow-left";
 import "./project-library.css";
 import { filterProjects } from "../components/ProjectSearchInput.vue";
@@ -138,6 +139,8 @@ function deploy(id: string) {
 <template>
   <div ref="pageRoot" class="management-view studio-projects">
     <header class="studio-page-head"><h1>{{ t('studio.projects') }}</h1>
+      <RouterLink v-if="route.query.type !== 'source'" class="library-portfolio" to="/studio-v2">
+        <IconLayout class="library-icon" aria-hidden="true" />{{ t('v2.open') }}</RouterLink>
       <RouterLink class="primary-action library-create" :to="route.query.type === 'source' ? '/generator' : '/templates'">
         <IconPlus class="library-icon" aria-hidden="true" />{{ t('studio.create') }}</RouterLink>
     </header>

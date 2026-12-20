@@ -1,0 +1,10 @@
+/* 内联滤镜会覆盖原有悬停 filter，额外亮度仅在当前图层生效。 */
+.yk-canvas-node {
+  --yk-appearance-dim: 1;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion='reduce']) .yk-canvas-node[data-hover='dim']:is(:hover, :focus-within) {
+    --yk-appearance-dim: 0.85;
+  }
+}

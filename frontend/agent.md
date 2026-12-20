@@ -40,6 +40,7 @@ src/
 
 ## 工作台框架约定
 
+- 新增工作台页面时，主体应随导航以外的实际可用空间伸缩，和项目列表对齐。不要用固定窄栏包住整个页面；仅限制需要控制行长的局部内容。宽屏优先分栏，窄屏自动堆叠。P1 使用共享的 `.page` 容器和 `@container workspace`，同时验证宽屏顶栏、桌面侧栏和手机布局。
 - 主工作台由 `layouts/AppShell.vue` 装配。顶栏、侧栏、分区导航、内容区分工；同一份 `appRouteMeta` 决定菜单项、分组和真实路由。侧栏、窄栏、顶栏三种布局只切换导航，不按布局或风格为路由视图设置 `key`，避免丢失表单、筛选、分页及滚动状态。
 - 主框架始终使用 flex。`AppContent` 为业务路由的共享滚动容器；顶部工具条固定占位，不在每个页面复制工具条或重复加外层内边距。向下滚动超过 400px 才显示回到顶部按钮，并遵守减少动画偏好。
 - 981px 起可用桌面布局。分组侧栏可手动收起；窄栏使用固定尺寸语义图标，支持悬浮及焦点提示；单行顶栏的分区按钮展开下拉导航，只有二级链接触发路由跳转。较窄视口统一为右上角菜单按钮加导航抽屉，桌面布局偏好保留至视口恢复。
@@ -50,6 +51,15 @@ src/
 - 业务页面应优先复用现有业务 class 形成统一视觉：`management-view` 承担页面节奏，`management-panel` 承担主要工作台 surface，`panel-heading` 承担标题和操作区，`records-table` / `PaginatedDataTable` 承担列表，`empty-state` 承担空状态，`stats-grid` 承担指标区。不要为每个页面复制一套互不相干的卡片、表格和空状态样式。
 - 生成器按基础信息、配置、交付三个步骤组织。阶段入口与「下一步」使用相同校验；仅挂载当前步骤，已填内容保存在表单状态。失败聚焦对应字段，切换成功聚焦新步骤标题。生成及交付反馈放在触发操作附近。
 - 个人站与源码项目使用 `ProjectLibrary` 和 `ProjectLibraryRow`；整行保留真实链接，名称、版本与更新时间在窄屏仍可读。源码项目打开详情时只滚动工作台内容区，返回列表恢复焦点。复测命令和夹具见[工作台交互审查](../docs/ia/WORKBENCH-UX-REVIEW.md)。
+
+## 单页编辑器技术验证
+
+主项目以[主平台产品蓝图](../docs/ia/STUDIO-PLATFORM.md)为规划依据。`studio/index.html`（账号版）和 `p1/index.html`（本机演示）共用 `p1/main.ts`，演示不得访问业务 API。页面层通过 `studio.ts` 保存，设计操作经 `p1/designer/engine.ts`，同步维护 Go 端文档校验。流程与命令见[主平台设计器](../docs/ia/STUDIO-DESIGNER.md)。下列约定只适用于单页实验，不将作品集模型作为主平台所有应用的模型。
+
+- 路由 `/studio-v2/:projectId?` 复用认证守卫，由 `App.vue` 直接渲染；不初始化旧工作台状态。所有业务模块位于 `src/features/studio-v2/`。保留旧项目与新文档的边界，不把本机示例写入旧接口。
+- `editor/useDocument.ts` 通过不可变替换更新 `model/` 的 schema 1 文档，历史按字段合并连续输入。选择、设备和面板不写入文档。新增区块时同步修改校验、编辑面板、真实访客组件和导出检查；不要复制一套仅用于预览的 HTML。
+- `drafts/` 按登录账号和项目 ID 读写 IndexedDB；异常和冲突不得静默覆盖。图片只保留压缩内容。编辑器主题与网站主题独立，预览与 `export/` 复用 `runtime/PortfolioSite.vue` 和 `runtime/site.css`，访客样式不得依赖工作台变量。
+- 启动、限制、数据结构、回滚与浏览器验收见[单页实验交付说明](../docs/ia/STUDIO-V2-PLAN.md)。修改前后运行 `npm test -- src/features/studio-v2`，另从仓库根目录运行 `node scripts/acceptance/studio-v2.mjs`。
 
 ## 列表规范
 

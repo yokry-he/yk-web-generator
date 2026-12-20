@@ -1,0 +1,349 @@
+/* 作品有自己的颜色、字形和行高，工作台主题只影响编辑标记。 */
+.yk-canvas-surface {
+  all: initial;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  color-scheme: light;
+  color: #171e2d;
+  font:
+    400 16px/1.6 Inter,
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+  direction: ltr;
+  --yk-guide: var(--accent, #335cec);
+  --yk-guide-ink: var(--surface, white);
+}
+
+.yk-canvas-design:not(:has(> .yk-canvas-node)) {
+  min-height: 160px;
+}
+
+.yk-canvas-surface:focus-visible {
+  outline: 2px solid var(--yk-guide);
+  outline-offset: -2px;
+}
+
+.yk-canvas-node {
+  all: unset;
+  /* 减少动态效果的全局时长非零；不能让默认的 all 使后续测量读到上一帧坐标。 */
+  transition-property: none;
+  display: block;
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.yk-canvas-section {
+  display: flex;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.yk-canvas-section:empty {
+  min-height: 72px;
+  min-width: min(72px, 100%);
+}
+
+.yk-instance-scope {
+  display: contents;
+}
+.yk-instance-scope .yk-instance-surface {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+}
+.yk-instance-scope[inert] {
+  pointer-events: none;
+}
+.yk-canvas-instance {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.yk-canvas-instance:has(> .yk-instance-scope > .yk-instance-surface > .yk-canvas-button) {
+  width: fit-content;
+}
+.yk-instance-surface > .yk-canvas-button {
+  width: 100%;
+}
+.yk-canvas-instance:has(
+    > .yk-instance-scope
+      > .yk-instance-surface
+      > :is(.yk-canvas-form, .yk-canvas-booking, .yk-canvas-image, .yk-canvas-divider)
+  ) {
+  width: 100%;
+}
+.yk-canvas-heading {
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+.yk-canvas-divider {
+  display: grid;
+  align-items: center;
+  width: 100%;
+  min-height: 24px;
+  color: #d1d8e3;
+}
+
+.yk-canvas-rule {
+  all: unset;
+  display: block;
+  border-top: 1px solid currentColor;
+}
+
+.yk-canvas-booking,
+.yk-canvas-form {
+  width: 100%;
+  min-width: 0;
+}
+
+.yk-canvas-widget,
+.yk-canvas-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.yk-canvas-embed {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* 极窄的分栏中，预约的两列时段保留可操作宽度，不侵入相邻单元格。 */
+.yk-canvas-booking > .yk-canvas-embed {
+  display: grid;
+  grid-template-columns: minmax(224px, 1fr);
+}
+
+.yk-canvas-design .yk-canvas-embed {
+  pointer-events: none;
+}
+
+.yk-canvas-button {
+  display: grid;
+  align-items: center;
+  width: fit-content;
+  padding: 12px 22px;
+  border-radius: 6px;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 600;
+  text-align: center;
+}
+
+.yk-canvas-button > .yk-canvas-link {
+  position: absolute;
+  inset: 0;
+  /* 100% 只到父级内边距边缘。居中外扩同宽的透明边框，缩放取整后仍与外框重合。 */
+  place-self: unsafe center;
+  box-sizing: content-box;
+  width: 100%;
+  height: 100%;
+  border-width: inherit;
+  border-style: inherit;
+  border-color: transparent;
+  border-radius: inherit;
+  padding: 0;
+}
+
+.yk-canvas-button .yk-canvas-link:hover {
+  background-color: #ffffff1a;
+}
+
+.yk-canvas-button .yk-canvas-link:focus-visible {
+  outline: 2px solid #2757da;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px #fff;
+}
+
+.yk-canvas-copy {
+  /* 保留浏览器对 plaintext-only 的原生编辑行为。 */
+  all: revert;
+  display: block;
+  min-width: 0;
+  min-height: 1lh;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.yk-canvas-copy:empty {
+  min-width: 1ch;
+}
+
+.yk-canvas-text > .yk-canvas-copy:not(.yk-canvas-input),
+.yk-canvas-heading > .yk-canvas-copy:not(.yk-canvas-input) {
+  text-wrap-style: balance;
+}
+
+.yk-canvas-image {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  min-height: 200px;
+}
+
+.yk-canvas-photo,
+.yk-canvas-missing {
+  all: unset;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  contain: size;
+  object-fit: cover;
+  /* all: unset 会取消浏览器对替换元素的默认裁剪，不能让 cover 的绘制压住相邻图层。 */
+  overflow: clip;
+  place-items: center;
+  background-color: #eef1f6;
+  color: #677489;
+}
+
+.yk-canvas-missing .yk-canvas-symbol {
+  width: 30px;
+  height: 30px;
+  flex: none;
+}
+
+.yk-canvas-design .yk-canvas-node {
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.yk-canvas-design .yk-canvas-input {
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+  outline: none;
+  caret-color: currentColor;
+}
+
+.yk-canvas-image .yk-canvas-input {
+  align-self: center;
+  padding: 8px;
+  background: var(--surface, #fff);
+  color: var(--ink, #171e2d);
+  font: 400 14px/1.6 var(--font, sans-serif);
+}
+
+.yk-canvas-design .yk-canvas-section:empty {
+  outline: 1px dashed var(--line, #d1d8e3);
+  outline-offset: -1px;
+}
+
+/* 只命中最深层；覆盖层绝对定位，圆角、内边距与 Flex 尺寸始终不变。 */
+.yk-canvas-design .yk-canvas-node::before,
+.yk-canvas-design .yk-canvas-node::after {
+  position: absolute;
+  left: 0;
+  z-index: 2;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.yk-canvas-design:not(.yk-canvas-dropping)
+  .yk-canvas-node:is(:hover:not(:has(> .yk-canvas-node:hover)), :focus-visible, .yk-canvas-selected)::after {
+  content: '';
+  inset: 0;
+  border: 1px solid var(--yk-guide);
+}
+
+.yk-canvas-design:not(.yk-canvas-dropping)
+  .yk-canvas-node:is(:hover:not(:has(> .yk-canvas-node:hover)), :focus-visible, .yk-canvas-selected)::before {
+  content: attr(data-label);
+  z-index: 3;
+  bottom: 100%;
+  width: max-content;
+  max-width: 100%;
+  padding: 0 6px;
+  border-radius: 4px 4px 0 0;
+  font: 500 12px/20px var(--font, sans-serif);
+  color: var(--yk-guide-ink);
+  background-color: var(--yk-guide);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.yk-canvas-design .yk-canvas-selected:has(> .yk-canvas-node:hover)::before {
+  left: auto;
+  right: 0;
+}
+
+.yk-canvas-design .yk-canvas-node:is(.yk-canvas-selected, :focus-visible)::after {
+  box-shadow:
+    inset 0 0 0 2px var(--yk-guide),
+    0 0 0 1px #ffffffad;
+}
+
+.yk-canvas-design .yk-canvas-editing::after {
+  outline: 1px dashed var(--yk-guide);
+  outline-offset: 2px;
+}
+
+.yk-canvas-design .yk-canvas-additional {
+  outline: 2px solid var(--yk-guide);
+  outline-offset: -2px;
+}
+.yk-canvas-design .yk-canvas-node[data-locked] {
+  cursor: not-allowed;
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .yk-canvas-node[data-hover] {
+    transition:
+      transform 160ms ease-out,
+      filter 160ms ease-out;
+  }
+  .yk-canvas-node[data-hover='lift']:is(:hover, :focus-within) {
+    transform: translateY(-4px);
+  }
+  .yk-canvas-node[data-hover='grow']:is(:hover, :focus-within) {
+    transform: scale(1.025);
+  }
+  .yk-canvas-node[data-hover='dim']:is(:hover, :focus-within) {
+    filter: brightness(0.85);
+  }
+}
+
+.yk-canvas-target,
+.yk-canvas-slot {
+  position: absolute;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.yk-canvas-target {
+  outline: 1px dashed var(--yk-guide);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--yk-guide) 6%, transparent);
+}
+
+.yk-canvas-slot {
+  border-radius: 2px;
+  background: var(--yk-guide);
+  box-shadow: 0 0 0 1px #ffffffbf;
+}

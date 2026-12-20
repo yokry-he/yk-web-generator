@@ -1,4 +1,9 @@
 .studio-projects .library-create { gap:8px; }
+.library-portfolio { display:inline-flex; align-items:center; gap:6px; min-height:44px; margin-inline-start:auto; color:var(--accent); font-size:14px; text-decoration:none; }
+.library-portfolio:hover { text-decoration:underline; text-underline-offset:4px; }
+@media (max-width:480px) {
+  .studio-projects .library-portfolio { order:1; margin-inline-start:0; }
+}
 .library-icon { display:block; width:18px; height:18px; flex:0 0 18px; }
 .studio-projects .studio-type-switch {
   width:100%; padding:0; gap:16px; border-radius:0;

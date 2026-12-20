@@ -6,7 +6,6 @@ import {
   type RouteRecordRaw,
 } from 'vue-router'
 import RoutedWorkspaceView from '../views/RoutedWorkspaceView.vue'
-import LoginView from '../features/auth/views/LoginView.vue'
 import { appRouteMeta, routePathForView } from './routes'
 import { authSession } from '../features/auth/session'
 import {
@@ -18,9 +17,25 @@ import {
 const routes = [
   { path: '/', redirect: { name: 'projects' } },
   {
+    // 登录完成后必须切换到独立 HTML，避免旧工作台全局样式进入设计器。
+    path: '/studio/',
+    name: 'studio-entry',
+    beforeEnter: (to: RouteLocationNormalized) => {
+      window.location.replace('/studio/' + to.hash)
+      return false
+    },
+    component: RoutedWorkspaceView,
+  },
+  {
+    path: '/studio-v2/:projectId([a-zA-Z0-9_-]{1,80})?',
+    name: 'studio-v2',
+    component: () => import('../features/studio-v2/StudioView.vue'),
+    meta: { standalone: true, studioWorkspace: true },
+  },
+  {
     path: '/login',
     name: 'login',
-    component: LoginView,
+    component: () => import('../features/auth/views/LoginView.vue'),
     meta: { standalone: true },
   },
   {

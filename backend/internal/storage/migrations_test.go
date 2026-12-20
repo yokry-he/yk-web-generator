@@ -422,7 +422,7 @@ func TestMigrationRunnerStatusSortedAndExecutionMSClamped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantVersions := []string{"001", "002", "003", "004", "005", "006", "007", "008", "009", "010"}
+	wantVersions := []string{"001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011"}
 	if len(statuses) != len(wantVersions) {
 		t.Fatalf("unexpected statuses: %+v", statuses)
 	}
@@ -461,9 +461,9 @@ func TestMigrationRunnerStatusSortedAndExecutionMSClamped(t *testing.T) {
 	}
 }
 
-func TestDefaultMigrationsIncludesLoginAppearanceAsLatest(t *testing.T) {
+func TestDefaultMigrationsIncludesStudioProjectsAsLatest(t *testing.T) {
 	migrations := DefaultMigrations()
-	wantVersions := []string{"001", "002", "003", "004", "005", "006", "007", "008", "009", "010"}
+	wantVersions := []string{"001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011"}
 	gotVersions := make([]string, 0, len(migrations))
 	for _, migration := range migrations {
 		gotVersions = append(gotVersions, migration.Version)
@@ -475,7 +475,7 @@ func TestDefaultMigrationsIncludesLoginAppearanceAsLatest(t *testing.T) {
 		t.Fatalf("migration versions=%v want=%v", gotVersions, wantVersions)
 	}
 	latest := migrations[len(migrations)-1]
-	if latest.Name != "login_appearance" || len(latest.schemaTables) != 1 {
+	if latest.Name != "studio_projects" || len(latest.schemaTables) != 1 {
 		t.Fatalf("unexpected latest migration: version=%s name=%s tables=%d", latest.Version, latest.Name, len(latest.schemaTables))
 	}
 }

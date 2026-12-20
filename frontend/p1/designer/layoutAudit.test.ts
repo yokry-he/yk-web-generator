@@ -1,0 +1,198 @@
+// @vitest-environment happy-dom
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import CanvasSurface from './CanvasSurface.vue'
+import { auditLayout } from './layoutAudit'
+import type { DesignNode, DesignPage, Device } from './model'
+
+enableAutoUnmount(afterEach)
+afterEach(() => document.body.replaceChildren())
+
+function layer(id: string, kind: DesignNode['kind'], patch: Partial<DesignNode> = {}): DesignNode {
+  return { id, kind, text: id, style: {}, children: [], ...patch }
+}
+
+function render(nodes: DesignNode[], zoom = 100, device: Device = 'desktop', source?: DesignNode) {
+  const page: DesignPage = { id: 'home', name: '首页', nodes }
+  const viewport = document.createElement('div')
+  document.body.append(viewport)
+  const surface = mount(CanvasSurface, {
+    attachTo: viewport,
+    props: {
+      page,
+      device,
+      preview: false,
+      selectedId: null,
+      assets: { photo: 'data:image/png;base64,AAAA' },
+      sources: source ? new Map([[source.id, source]]) : undefined,
+    },
+  })
+  const elements = surface.findAll<HTMLElement>('.yk-canvas-node').map((w) => w.element)
+  const s = zoom / 100
+  // 模拟已横向、纵向滚动的编辑器，视口与作品边界完全不同。
+  function box(index: number, x: number, y: number, width: number, height: number) {
+    const el = index === -1 ? surface.element : elements[index]
+    el.getBoundingClientRect = vi.fn(() => new DOMRect(x * s - 175, y * s - 360, width * s, height * s))
+  }
+  box(-1, 0, 0, 400, 1200)
+  const props = { page, viewport, device, zoom }
+  return { elements, box, props, check: () => auditLayout(props)!.issues.map(({ id, kind }) => [id, kind]) }
+}
+
+describe('当前画布布局检查', () => {
+  it.each([50, 100, 150])('%i%% 下以画布和父容器为界，忽略亚像素误差，按逻辑尺寸检查按钮', (zoom) => {
+    const { box, check, props } = render(
+      [
+        layer('容器', 'section', { children: [layer('嵌套', 'text')] }),
+        layer('出界', 'text'),
+        layer('微小', 'button', { href: '#about' }),
+        layer('正常', 'button'),
+        layer('锁定', 'button', { locked: true }),
+        layer('禁用', 'button', { mobile: { buttonMode: 'disabled' } }),
+      ],
+      zoom,
+      'mobile',
+    )
+    box(0, 0, 0, 200, 100)
+    box(1, 180, 30, 40, 20)
+    box(2, 0, 1190, 400, 40)
+    box(3, 320, 800, 80, 18)
+    box(4, 376.5, 900, 24, 24)
+    box(5, 0, 950, 16, 50)
+    box(6, 0, 1050, 18, 18)
+    expect(check()).toEqual([
+      ['嵌套', 'bounds'],
+      ['出界', 'bounds'],
+      ['微小', 'small-target'],
+      ['锁定', 'small-target'],
+    ])
+    expect(auditLayout(props)!.issues[2].detail).toContain('80 × 18')
+  })
+
+  it('跳过预览初始隐藏、透明子树和行内编辑；图片未加载完成不报错', () => {
+    const { box, elements, check } = render([
+      layer('折叠', 'section', { hidden: true, children: [layer('忽略', 'image')] }),
+      layer('透明', 'section', { style: { opacity: 0 }, children: [layer('透明图片', 'image')] }),
+      layer('编辑', 'image'),
+      layer('空图', 'image'),
+      layer('加载中', 'image', { asset: 'photo' }),
+      layer('轮播', 'widget', { widget: { kind: 'carousel', items: [{ label: '缺图', value: '' }] } }),
+      layer('失联', 'instance', { sourceId: '不存在' }),
+    ])
+    elements.forEach((_, i) => box(i, 10, 100 * i, 80, 80))
+    elements[4].classList.add('yk-canvas-editing')
+    const img = elements[6].querySelector('img')!
+    Object.defineProperty(img, 'complete', { value: false, configurable: true })
+    expect(check()).toEqual([
+      ['空图', 'missing-image'],
+      ['轮播', 'missing-image'],
+      ['失联', 'missing-source'],
+    ])
+    Object.defineProperty(img, 'complete', { value: true })
+    expect(check()).toContainEqual(['加载中', 'missing-image'])
+  })
+
+  it('实例内部即使复用源 ID 也按外层定位，隐藏子树不参与，源本身初始隐藏不影响可见实例', () => {
+    const source = layer('源', 'section', {
+      reusable: true,
+      hidden: true,
+      children: [
+        layer('图片', 'image'),
+        layer('二级', 'section', { hidden: true, children: [layer('深层', 'button')] }),
+      ],
+    })
+    const ids = ['实例 "A" ]', '实例 B']
+    const { box, check } = render(
+      [source, ...ids.map((id) => layer(id, 'instance', { sourceId: source.id }))],
+      100,
+      'tablet',
+      source,
+    )
+    for (const index of [4, 9]) {
+      const y = index * 100
+      box(index, 0, y, 300, 100)
+      box(index + 1, 0, y, 300, 100)
+      box(index + 2, 0, y, 120, 90)
+      box(index + 3, 0, y, 300, 100)
+      box(index + 4, 0, y, 10, 10)
+    }
+    expect(check()).toEqual(ids.map((id) => [id, 'missing-image']))
+  })
+
+  it('区分文字被裁剪、正常换行与可滚动的嵌入内容', () => {
+    const { elements, box, check } = render([
+      layer('裁剪', 'text'),
+      layer('正常', 'heading'),
+      layer('可滚动', 'form'),
+    ])
+    elements.forEach((el, i) => {
+      box(i, 0, i * 100, 200, 80)
+      const content = el.querySelector<HTMLElement>(i === 2 ? '.yk-canvas-embed' : '.yk-canvas-copy')!
+      content.style.overflow = i === 2 ? 'auto' : 'hidden'
+      Object.defineProperties(content, {
+        clientHeight: { value: 80 },
+        scrollHeight: { value: i === 1 ? 81 : 120 },
+      })
+    })
+    expect(check()).toEqual([['裁剪', 'clipped']])
+  })
+
+  it('只比较同级明显重叠，使用实际断点定位，不把父子、背景、普通流或擦边列为冲突', () => {
+    const absolute = { mobile: { position: 'absolute' as const } }
+    const { box, check } = render(
+      [
+        layer('背景', 'image', { asset: 'photo' }),
+        layer('文字', 'text'),
+        layer('正常流', 'text'),
+        layer('移动', 'button', absolute),
+        layer('边缘', 'button', absolute),
+        layer('容器', 'section', { children: [layer('内层', 'text', absolute)] }),
+      ],
+      75,
+      'mobile',
+    )
+    box(0, 0, 0, 400, 600)
+    box(1, 0, 0, 100, 40)
+    box(2, 0, 0, 100, 40)
+    box(3, 10, 0, 100, 40)
+    box(4, 108, 0, 100, 40)
+    box(5, 0, 0, 300, 500)
+    box(6, 10, 0, 100, 40)
+    expect(check()).toEqual([['移动', 'overlap']])
+  })
+
+  it('无法测量、空画布和正常无问题是不同状态', () => {
+    const { props, box } = render([])
+    expect(auditLayout({ ...props, viewport: undefined })).toBeNull()
+    expect(auditLayout({ ...props, zoom: 0 })).toBeNull()
+    expect(auditLayout(props)).toMatchObject({ checked: 0, issues: [] })
+    box(-1, 0, 0, 0, 0)
+    expect(auditLayout(props)).toBeNull()
+  })
+
+  it('全绝对定位的容器即使高度塌陷，也检查内部图层，每层几何只读一次', () => {
+    const { elements, box, check } = render([
+      layer('父级', 'section', {
+        children: [layer('绝对定位', 'heading', { style: { position: 'absolute' } })],
+      }),
+    ])
+    box(0, 10, 10, 300, 0)
+    box(1, 10, 30, 200, 40)
+    expect(check()).toEqual([['绝对定位', 'bounds']])
+    for (const el of elements) expect(el.getBoundingClientRect).toHaveBeenCalledOnce()
+  })
+
+  it('不把实例内禁用按钮和接近 24 px 的取整误差当成小目标', () => {
+    const source = layer('禁用', 'button', { style: { buttonMode: 'disabled' }, reusable: true })
+    const { box, check } = render(
+      [layer('复制', 'instance', { sourceId: source.id }), layer('临界', 'button')],
+      75,
+      'desktop',
+      source,
+    )
+    box(0, 0, 0, 12, 12)
+    box(1, 0, 0, 12, 12)
+    box(2, 0, 30, 23.98, 24)
+    expect(check()).toEqual([])
+  })
+})

@@ -1,0 +1,196 @@
+<script setup lang="ts">
+import { computed, inject, nextTick, ref, watch } from 'vue'
+import { NButton, NInput, NPopconfirm, NSelect, NSwitch, type InputInst } from 'naive-ui'
+import { IconDelete, IconEdit, IconPlus, IconUndo } from '@arco-design/web-vue/es/icon'
+import Tool from '../Tool.vue'
+import type { ComponentProp, DesignNode, NodePatch, PropValue } from './model'
+import { canOverrideText } from './instances'
+import { componentTitle } from './reusableCatalog'
+import { systemEditorKey } from './systemEditor'
+
+const props = defineProps<{
+  source: DesignNode
+  node: DesignNode
+  instances: { node: DesignNode }[]
+  locked: boolean
+}>()
+const editor = inject(systemEditorKey, null)
+const instance = computed(() => props.node.kind === 'instance')
+const fields = computed(() => props.source.componentProps ?? [])
+const targets = computed(() => {
+  const layers = new Map<string, DesignNode>()
+  function visit(node: DesignNode) {
+    if (canOverrideText(node) || (node.kind === 'section' && node !== props.source)) layers.set(node.id, node)
+    node.children.forEach(visit)
+  }
+  visit(props.source)
+  return layers
+})
+const options = computed(() => {
+  const used = new Set(fields.value.map((prop) => prop.targetId))
+  return Array.from(targets.value.values())
+    .filter((node) => !used.has(node.id))
+    .map((node, i) => ({
+      value: node.id,
+      label: (i + 1) + ' · ' + (node.kind === 'section' ? '显隐' : '文本') + ' · ' + componentTitle(node),
+    }))
+})
+const rows = computed(() => fields.value.map((field) => {
+  const target = targets.value.get(field.targetId)
+  const uses = props.instances.filter(({ node }) => node.propValues?.some((v) => v.id === field.id)).length
+  // 新增命名属性不改变原有实例；第一次修改时才把该图层的旧覆盖迁到属性值。
+  const legacy = field.targetId === props.source.id
+    ? props.node.customText || undefined
+    : props.node.textOverrides?.find((entry) => entry.id === field.targetId)?.text
+  const value = props.node.propValues?.find((entry) => entry.id === field.id)?.value ?? legacy
+  return { field, target, uses, value }
+}))
+const draft = ref<{ id?: string; targetId: string; name: string }>()
+const input = ref<InputInst>()
+const count = (text: string) => Array.from(text).length
+const error = computed(() => {
+  const text = draft.value?.name.trim()
+  if (!text || count(text) > 32) return '属性名需为 1 至 32 个字符'
+  if (fields.value.some((p) => p.id !== draft.value?.id && p.name.trim() === text)) return '属性名已存在'
+  return ''
+})
+watch(() => props.source.componentProps, () => { draft.value = undefined })
+function edit(field?: ComponentProp) {
+  draft.value = field ? { ...field } : { targetId: options.value[0]?.value, name: '' }
+  nextTick(() => input.value?.focus())
+}
+function patch(changes: NodePatch, key?: string) {
+  if (!editor || props.locked) return false
+  return editor.execute({ type: 'patch', id: props.node.id, patch: changes }, key)
+}
+function save() {
+  if (!draft.value || instance.value || error.value) return
+  const { id, targetId, name } = draft.value
+  const target = targets.value.get(targetId)
+  if (!target) return
+  const field: ComponentProp = {
+    id: id ?? crypto.randomUUID(),
+    name: name.trim(),
+    kind: target.kind === 'section' ? 'visible' : 'text',
+    targetId,
+  }
+  const componentProps = id
+    ? fields.value.map((item) => item.id === id ? field : item)
+    : [...fields.value, field]
+  if (patch({ componentProps })) draft.value = undefined
+}
+function update(field: ComponentProp, value?: PropValue['value']) {
+  if (!instance.value) return
+  const propValues = props.node.propValues?.filter((item) => item.id !== field.id) ?? []
+  if (typeof value === 'boolean' || value?.trim()) propValues.push({ id: field.id, value })
+  const changes: NodePatch = { propValues }
+  if (field.targetId === props.source.id && props.node.customText) changes.customText = ''
+  if (props.node.textOverrides?.some((item) => item.id === field.targetId))
+    changes.textOverrides = props.node.textOverrides.filter((item) => item.id !== field.targetId)
+  patch(changes, typeof value === 'string' ? props.node.id + ':prop:' + field.id : undefined)
+}
+</script>
+
+<template>
+  <section v-if="editor && (fields.length || (!instance && targets.size))" class="prop-list" aria-label="组件属性">
+    <div class="prop-row">
+      <strong class="prop-name">组件属性</strong>
+      <template v-if="!instance">
+        <small>{{ fields.length }} / 16</small>
+        <Tool label="添加组件属性" :disabled="locked || !!draft || !options.length || fields.length >= 16" @click="edit()">
+          <IconPlus />
+        </Tool>
+      </template>
+    </div>
+    <div v-if="draft" class="prop-fields" @keydown.esc.stop="draft = undefined">
+      <NSelect
+        v-if="!draft.id"
+        v-model:value="draft.targetId"
+        aria-label="属性目标"
+        :input-props="{ 'aria-label': '搜索属性目标' }"
+        :options="options"
+        size="small"
+        filterable
+      />
+      <NInput
+        ref="input" v-model:value="draft.name" size="small" placeholder="属性名"
+        :input-props="{ 'aria-label': '组件属性名' }" :maxlength="32" :count-graphemes="count"
+        @keydown.enter="!$event.isComposing && save()"
+      />
+      <small v-if="error" role="status">{{ error }}</small>
+      <div class="prop-row">
+        <NButton size="small" @click="draft = undefined">取消</NButton>
+        <NButton size="small" type="primary" :disabled="locked || !!error" @click="save">应用属性</NButton>
+      </div>
+    </div>
+    <div v-for="{ field, target, uses, value } in rows" :key="field.id" class="prop-fields">
+      <div class="prop-row">
+        <span class="prop-name">{{ field.name }}</span>
+        <template v-if="instance">
+          <NSwitch
+            v-if="field.kind === 'visible'"
+            :aria-label="'显示：' + field.name"
+            :value="typeof value === 'boolean' ? value : !target?.hidden"
+            :disabled="locked"
+            @update:value="update(field, $event)"
+          />
+          <Tool :label="'重置属性：' + field.name" :disabled="locked || value === undefined" @click="update(field)">
+            <IconUndo />
+          </Tool>
+        </template>
+        <template v-else>
+          <Tool :label="'重命名属性：' + field.name" :disabled="locked || !!draft" @click="edit(field)">
+            <IconEdit />
+          </Tool>
+          <NPopconfirm
+            positive-text="删除" negative-text="取消"
+            @positive-click="patch({ componentProps: fields.filter((item) => item.id !== field.id) })"
+          >
+            <template #trigger>
+              <Tool :label="'删除属性：' + field.name" :disabled="locked || !!draft || !!uses"><IconDelete /></Tool>
+            </template>
+            删除该组件属性？
+          </NPopconfirm>
+        </template>
+      </div>
+      <small v-if="!instance && target" class="prop-description">
+        {{ field.kind === 'text' ? '文本' : '显隐' }} · {{ componentTitle(target) }} · {{ uses }} 个实例覆盖
+      </small>
+      <NInput
+        v-if="instance && field.kind === 'text'"
+        type="textarea" size="small" :autosize="{ minRows: 1, maxRows: 4 }"
+        :input-props="{ 'aria-label': '属性：' + field.name }"
+        :value="typeof value === 'string' ? value : ''" :placeholder="target?.text || '跟随源组件'"
+        :maxlength="500" :count-graphemes="count" :disabled="locked"
+        @update:value="update(field, $event)"
+      />
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.prop-list,
+.prop-fields {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.prop-list {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.prop-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.prop-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.prop-description {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+</style>

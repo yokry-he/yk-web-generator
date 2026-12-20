@@ -62,6 +62,25 @@ func requestWithApplicationActor(request *http.Request, userID string, permissio
 	return request.WithContext(authn.ContextWithApplicationActor(request.Context(), actor))
 }
 
+func TestStudioLocalAPIAddress(t *testing.T) {
+	for _, test := range []struct{ local, want string }{
+		{"true", "127.0.0.1:8092"},
+		{"", ":8092"},
+	} {
+		env := map[string]string{"PORT": "8092", "YK_DEV_LOOPBACK_ONLY": test.local}
+		var addr string
+		err := runServer(t.Context(), testLogger(), func(key string) string { return env[key] }, serverDependencies{
+			listen: func(server *http.Server) error {
+				addr = server.Addr
+				return http.ErrServerClosed
+			},
+		})
+		if err != nil || addr != test.want {
+			t.Fatalf("addr=%q want=%q err=%v", addr, test.want, err)
+		}
+	}
+}
+
 func TestBuilderPersistenceDisabledKeepsPublicAuthReachableAndProtectsBusinessRoutes(t *testing.T) {
 	opened := false
 	var listenerErr error
@@ -145,7 +164,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("outdated deployment detail: %w", storage.ErrMigrationTargetNotApplied)
 			},
-			wantError: "Builder persistence requires applied migration 010",
+			wantError: "Builder persistence requires applied migration 011",
 		},
 		{
 			name: "schema outdated",
@@ -158,7 +177,7 @@ func TestBuilderPersistenceInvalidConfigAndDatabaseFailBeforeListenWithoutSecret
 			open: func(context.Context, storage.MySQLConfig) (builderRuntime, error) {
 				return builderRuntime{}, fmt.Errorf("unsafe table detail: %w", storage.ErrMigrationSchemaMismatch)
 			},
-			wantError: "Builder persistence migration 010 verification failed",
+			wantError: "Builder persistence migration 011 verification failed",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -658,10 +677,10 @@ func TestPrivateDeploymentMigrationUsesVersionedRunner(t *testing.T) {
 	if response.Code != http.StatusOK || !called {
 		t.Fatalf("expected runner success, code=%d called=%v body=%s", response.Code, called, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"version":"010"`) {
-		t.Fatalf("expected 010 response, got %s", response.Body.String())
+	if !strings.Contains(response.Body.String(), `"version":"011"`) {
+		t.Fatalf("expected 011 response, got %s", response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/010_login_appearance.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":1`) {
+	if !strings.Contains(response.Body.String(), `"migrationPath":"deployments/mysql/011_studio_projects.up.sql"`) || !strings.Contains(response.Body.String(), `"tables":1`) {
 		t.Fatalf("expected latest migration response metadata, got %s", response.Body.String())
 	}
 	wantSeedCount := fmt.Sprintf(`"seedStatements":%d`, len(storage.PrivateAssetSeedPlan().Statements))
@@ -682,7 +701,7 @@ func TestServerUsesLatestBuilderMigrationForApplyAndStartupVerify(t *testing.T) 
 	if err := verifyBuilderMigrations(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if upTarget != "010" || verifyTarget != "010" || builderMigrationTarget != "010" {
+	if upTarget != "011" || verifyTarget != "011" || builderMigrationTarget != "011" {
 		t.Fatalf("migration targets apply=%q verify=%q server=%q", upTarget, verifyTarget, builderMigrationTarget)
 	}
 }

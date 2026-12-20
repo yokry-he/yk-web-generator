@@ -71,10 +71,12 @@ func runCLIWithRunner(ctx context.Context, args []string, getenv func(string) st
 		return 2
 	}
 
-	confirmVersion := storage.DefaultMigrations()[len(storage.DefaultMigrations())-1].Version
-	if command == "down" && getenv("CONFIRM_DESTRUCTIVE_MIGRATION") != confirmVersion {
-		fmt.Fprintf(stderr, "down requires CONFIRM_DESTRUCTIVE_MIGRATION=%s\n", confirmVersion)
-		return 2
+	if command == "down" {
+		confirmVersion := latestMigrationVersion()
+		if getenv("CONFIRM_DESTRUCTIVE_MIGRATION") != confirmVersion {
+			fmt.Fprintf(stderr, "down requires CONFIRM_DESTRUCTIVE_MIGRATION=%s\n", confirmVersion)
+			return 2
+		}
 	}
 	if open == nil {
 		fmt.Fprintln(stderr, "database opener is not configured")
@@ -173,11 +175,19 @@ func printMigrationError(stderr io.Writer, err error) int {
 	return 1
 }
 
+// 帮助和破坏性确认共用当前二进制的迁移目录，旧版确认值不能授权新增的降级操作。
+func latestMigrationVersion() string {
+	catalog := storage.DefaultMigrations()
+	return catalog[len(catalog)-1].Version
+}
+
 func writeUsage(w io.Writer) {
+	latest := latestMigrationVersion()
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  migrate status")
 	fmt.Fprintln(w, "  migrate recovery-plan")
-	fmt.Fprintln(w, "  migrate verify --to 010")
-	fmt.Fprintln(w, "  migrate up --to 010")
-	fmt.Fprintln(w, "  CONFIRM_DESTRUCTIVE_MIGRATION=010 migrate down --to 001")
+	fmt.Fprintf(w, "  migrate up --to %s\n", latest)
+	fmt.Fprintf(w, "  migrate verify --to %s\n", latest)
+	fmt.Fprintln(w, "  警告：以下示例会回退 001 之后的所有已应用迁移，包括删除 Studio 项目表。仅限已备份的隔离演练库。")
+	fmt.Fprintf(w, "  CONFIRM_DESTRUCTIVE_MIGRATION=%s migrate down --to 001\n", latest)
 }

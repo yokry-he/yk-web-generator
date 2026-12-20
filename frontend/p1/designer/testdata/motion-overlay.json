@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "backend/internal/studioproject/validate_motion_overlay_test.go": "frontend/p1/designer/testdata/motion_test.go"
+  }
+}

@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode="${1:-all}"
-case "$mode" in all|publication|components|business|management|login-appearance) ;; *) echo "用法: $0 [all|publication|components|business|management|login-appearance]" >&2; exit 2 ;; esac
+case "$mode" in all|publication|components|business|management|login-appearance|studio-login) ;; *) echo "用法: $0 [all|publication|components|business|management|login-appearance|studio-login]" >&2; exit 2 ;; esac
 docker info >/dev/null
 export YK_ACCEPT_DIR="$(mktemp -d)"
 container_id=""
@@ -45,8 +45,8 @@ if [[ "$mode" == all ]]; then ports+=(15174 15175 15176); fi
 for port in "${ports[@]}"; do
   node -e 'const server=require("net").createServer();server.listen(Number(process.argv[1]),"127.0.0.1",()=>server.close())' "$port"
 done
-go run ./backend/cmd/migrate up --to 010
-go run ./backend/cmd/migrate verify --to 010
+go run ./backend/cmd/migrate up --to 011
+go run ./backend/cmd/migrate verify --to 011
 go run ./backend/cmd/seed-admin
 go run ./backend/cmd/template-sync apply --package personal-site
 export BUILDER_PERSISTENCE_ENABLED=true
@@ -75,6 +75,10 @@ wait_http "$AUTH_PUBLIC_ORIGIN"
 admin_tools=templates/admin-system-vue-nest/source/node_modules
 [[ -f "$admin_tools/playwright/cli.js" ]] || npm --prefix templates/admin-system-vue-nest/source ci
 node "$admin_tools/playwright/cli.js" install chromium
+if [[ "$mode" == studio-login || "$mode" == all ]]; then
+  node scripts/acceptance/studio-login.mjs
+fi
+if [[ "$mode" == studio-login ]]; then exit 0; fi
 if [[ "$mode" == login-appearance || "$mode" == all ]]; then
   node scripts/acceptance/login-appearance.mjs
 fi

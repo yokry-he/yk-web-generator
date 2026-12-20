@@ -112,6 +112,23 @@ writer_connections() {
   mysql_root_query "/* phase=${phase} */ SELECT COUNT(*) FROM information_schema.processlist WHERE DB=DATABASE() AND ID <> CONNECTION_ID();"
 }
 
+# 仅允许在独占的 005 专项演练库回滚。MySQL 建表可能先于台账提交，
+# 所以同时检查 006 至 011 的表和所有较新台账，任何查询失败或异常结果都停止。
+check_005_rehearsal_boundary() {
+  local post_005_tables ledger_exists post_005_ledger
+  post_005_tables="$(mysql_query "/* phase=post_005_tables */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('themes','theme_versions','yk_builder_publications','yk_business_connections','yk_business_queries','yk_business_actions','yk_business_members','yk_login_appearance','yk_studio_projects');")" || return 1
+  [[ "${post_005_tables}" == "0" ]] || { echo "检测到 006 至 011 的表或无法确认表状态，拒绝 005 回滚演练。" >&2; return 1; }
+  ledger_exists="$(mysql_query "/* phase=ledger_exists */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='yk_schema_migrations';")" || return 1
+  case "${ledger_exists}" in
+    0) return 0 ;;
+    1)
+      post_005_ledger="$(mysql_query "/* phase=post_005_ledger */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version > '005';")" || return 1
+      [[ "${post_005_ledger}" == "0" ]] || { echo "检测到 005 之后的迁移或无法确认其数量，拒绝回滚演练。" >&2; return 1; }
+      ;;
+    *) echo "无法确认迁移台账是否存在，拒绝回滚演练。" >&2; return 1 ;;
+  esac
+}
+
 # A failed multi-statement DownSQL may have committed some DROP/ALTER statements
 # while leaving a 005, 004, 003, or 002 ledger row in place. Recovery therefore
 # inspects each still-present authentication and Builder table independently;
@@ -450,8 +467,10 @@ complete_latest_recovery() {
   [[ "${auth_metadata_rows}" =~ ^[0-9]+$ && "${auth_metadata_rows}" == "0" ]] || { echo "recovery found authentication metadata in remaining 005-owned columns" >&2; return 1; }
 
   validate_recovery_phase_a || return 1
+  # 异常退出后的自动恢复也会直接进入此处，不能只依赖脚本入口的检查。
+  check_005_rehearsal_boundary || return 1
   if [[ "${RECOVERY_SOURCE_BOUNDARY}" == "001" ]]; then
-    echo "Migration 001 boundary verified; restoring latest migration 005 directly..." >&2
+    echo "已确认 001 结构，正在直接恢复到演练目标 005..." >&2
     migrate up --to 005 || return 1
     migrate verify --to 005 || return 1
     migrate status || return 1
@@ -460,7 +479,8 @@ complete_latest_recovery() {
   complete_interrupted_005_down || return 1
   complete_interrupted_004_down || return 1
   echo "Completing migrations 003 and 002 down in version order before recovery..." >&2
-  CONFIRM_DESTRUCTIVE_MIGRATION=010 migrate down --to 001 || return 1
+  check_005_rehearsal_boundary || return 1
+  CONFIRM_DESTRUCTIVE_MIGRATION=011 migrate down --to 001 || return 1
   ledger_rows="$(mysql_query "/* phase=recovery_ledger */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version IN ('002','003','004','005');")" || return 1
   [[ "${ledger_rows}" == "0" ]] || { echo "recovery could not confirm deletion of migration 002/003/004/005 ledger rows" >&2; return 1; }
   migrate up --to 005 || return 1
@@ -509,24 +529,12 @@ if [[ "${CONFIRM_BUILDER_MIGRATION_ROLLBACK:-}" != "1" ]]; then
   fail "destructive rollback verification requires CONFIRM_BUILDER_MIGRATION_ROLLBACK=1"
 fi
 
-# 本脚本演练 005 的认证与 Builder 回滚。新版 CLI 会将所有较高版本一并
-# 降级，先排除 006/007/008/009/010 的台账和可能尚未记账的表，避免删除主题与发布记录。
-post_005_tables="$(mysql_query "/* phase=post_005_tables */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('themes','theme_versions','yk_builder_publications','yk_business_connections','yk_business_queries','yk_business_actions','yk_business_members','yk_login_appearance');")"
-[[ "${post_005_tables}" == "0" ]] || fail "005 rollback rehearsal requires a database without 006/007/008/009/010-owned tables"
-ledger_exists="$(mysql_query "/* phase=ledger_exists */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='yk_schema_migrations';")"
-case "${ledger_exists}" in
-  0) ;;
-  1)
-    post_005_ledger="$(mysql_query "/* phase=post_005_ledger */ SELECT COUNT(*) FROM yk_schema_migrations WHERE version > '005';")"
-    [[ "${post_005_ledger}" == "0" ]] || fail "005 rollback rehearsal requires a database without newer migrations"
-    ;;
-  *) fail "cannot establish migration ledger presence" ;;
-esac
+check_005_rehearsal_boundary || fail "目标库未通过 005 演练边界检查"
 
 if [[ "${MODE}" == "recover" ]]; then
-  echo "Completing interrupted rollback and restoring latest migration 005..."
-  complete_latest_recovery || fail "latest migration recovery did not complete"
-  echo "Latest migration 005 recovery completed successfully."
+  echo "正在完成中断的回滚并恢复到演练目标 005..."
+  complete_latest_recovery || fail "未能恢复到演练目标 005"
+  echo "已恢复到演练目标 005。"
   exit 0
 fi
 
@@ -534,7 +542,7 @@ initial_writer_connections="$(writer_connections writer_connections)"
 [[ "${initial_writer_connections}" =~ ^[0-9]+$ ]] || fail "root processlist gate returned an invalid count"
 [[ "${initial_writer_connections}" == "0" ]] || fail "target database has other active connections; stop all external writers"
 
-echo "Applying and verifying latest migration 005 before inspection..."
+echo "正在应用并验证演练目标 005..."
 migrate up --to 005
 migrate verify --to 005
 migrate status
@@ -724,9 +732,10 @@ final_auth_metadata_rows="$(auth_metadata_row_count auth_metadata_rows_final)"
 [[ "${final_auth_metadata_rows}" =~ ^[0-9]+$ ]] || fail "final authentication metadata preflight returned an invalid count"
 [[ "${final_auth_metadata_rows}" == "0" ]] || fail "authentication metadata appeared before rollback"
 
+check_005_rehearsal_boundary || fail "回滚前无法确认目标库仍满足 005 演练条件"
 echo "Rolling migrations 005, 004, 003, and 002 down to 001..."
 MIGRATION_DOWN=1
-CONFIRM_DESTRUCTIVE_MIGRATION=010 migrate down --to 001
+CONFIRM_DESTRUCTIVE_MIGRATION=011 migrate down --to 001
 
 after_schema_count="$(mysql_query "/* phase=after_down_schema */ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (${builder_tables});")"
 [[ "${after_schema_count}" == "0" ]] || fail "Builder tables remain after rollback: ${after_schema_count}"
@@ -742,7 +751,7 @@ baseline_after="$(baseline_query 001_after)"
 printf '%s\n' "${baseline_after}"
 [[ "${baseline_after}" == "${baseline_before}" ]] || fail "selected 001 row counts changed across migration 005/004/003/002 rollback"
 
-echo "Restoring and verifying latest migration 005..."
+echo "正在恢复并验证演练目标 005..."
 migrate up --to 005
 migrate verify --to 005
 migrate status

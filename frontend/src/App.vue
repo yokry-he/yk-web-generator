@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 
 import { isPublicRouteName } from './features/auth/routes'
-import AuthenticatedWorkspace from './layouts/AuthenticatedWorkspace.vue'
 
+const AuthenticatedWorkspace = defineAsyncComponent(() => import('./layouts/AuthenticatedWorkspace.vue'))
 const route = useRoute()
 const useDirectView = computed(() =>
-  isPublicRouteName(route.name) || route.meta.operatorWorkspace === true
+  isPublicRouteName(route.name) || route.meta.operatorWorkspace === true || route.meta.studioWorkspace === true
 )
 </script>
 

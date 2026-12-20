@@ -131,7 +131,8 @@ func requireAuthSchema(ctx context.Context, db *sql.DB) error {
 	err := db.QueryRowContext(ctx, "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'yk_users'").Scan(&table)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return errors.New("未找到 yk_users 表：请先执行 `go run ./backend/cmd/migrate up --to 010` 应用工作台迁移")
+			catalog := storage.DefaultMigrations()
+			return fmt.Errorf("未找到 yk_users 表：请先执行 `go run ./backend/cmd/migrate up --to %s` 应用工作台迁移", catalog[len(catalog)-1].Version)
 		}
 		return fmt.Errorf("检查认证表: %w", err)
 	}

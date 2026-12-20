@@ -104,7 +104,7 @@ type deploymentRunRequest struct {
 
 // builderMigrationTarget is the single server-side compatibility target for
 // explicit migration, startup verification, audit metadata, and responses.
-const builderMigrationTarget = "010"
+const builderMigrationTarget = "011"
 
 var (
 	// Source project snapshots are restored at startup. Personal-site documents use MySQL.
@@ -267,7 +267,11 @@ func runServer(ctx context.Context, logger *slog.Logger, getenv func(string) str
 	// 并在进程退出前停掉所有活跃会话，避免留下孤儿进程和端口占用。
 	lifecycle := startWorkerLifecycle(logger)
 	defer lifecycle.stop()
-	server := &http.Server{Addr: ":" + config.port, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	addr := ":" + config.port
+	if strings.EqualFold(strings.TrimSpace(getenv("YK_DEV_LOOPBACK_ONLY")), "true") {
+		addr = "127.0.0.1" + addr
+	}
+	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	logger.Info("api server listening", "addr", server.Addr)
 	listenResult := make(chan error, 1)
 	go func() {
@@ -409,6 +413,7 @@ func openBuilderPersistence(ctx context.Context, mysqlConfig storage.MySQLConfig
 	handler = withBusinessRoutes(handler, business, transactions.ReadStore().GetDocumentProject, func(ctx context.Context, id string) (string, []string, builder.ManagementColumns, error) {
 		return publishedProductLayout(ctx, service.GetPublishedDocument, id)
 	})
+	handler = withStudioRoutes(handler, storage.NewStudioStore(db))
 	authRepository, err := storage.NewMySQLAuthRepository(db)
 	if err != nil {
 		return closeOnError(err)
@@ -519,6 +524,7 @@ func disabledBuilderHandler() http.Handler {
 func newServerHTTPHandler(logger *slog.Logger, runtime builderRuntime) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/api/builder/", runtime.handler)
+	mux.Handle("/api/studio/", runtime.handler)
 	mux.Handle("/api/manage/", runtime.handler)
 	site := runtime.publishedSite
 	if site == nil {
@@ -699,7 +705,7 @@ func handlePrivateDeploymentMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	migration := generator.LoginAppearanceMigration()
+	migration := storage.StudioProjectsMigration()
 	tableCount := len(migration.Tables)
 	recordRequestAudit(r, "private_deployment.migrate", "migration", builderMigrationTarget, "success", map[string]string{
 		"tables":         strconv.Itoa(tableCount),
