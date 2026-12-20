@@ -4,7 +4,7 @@ import { nextTick } from 'vue'
 import { NDrawer } from 'naive-ui'
 import { afterEach, expect, it, vi } from 'vitest'
 import LayoutAudit from './LayoutAudit.vue'
-import type { DesignPage } from './model'
+import type { DesignDoc, DesignPage } from './model'
 
 enableAutoUnmount(afterEach)
 afterEach(() => {
@@ -12,7 +12,7 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-async function open(count: number, ready = true) {
+async function open(count: number, ready = true, writable = false) {
   vi.useFakeTimers()
   const viewport = document.createElement('div')
   document.body.append(viewport)
@@ -24,20 +24,25 @@ async function open(count: number, ready = true) {
   const page: DesignPage = { id: 'home', name: '首页', nodes: [] }
   for (let i = 0; i < count; i++) {
     const id = '按钮' + i
-    page.nodes.push({ id, kind: 'button', text: id, style: {}, children: [] })
+    page.nodes.push({
+      id, kind: 'button', text: id, children: [],
+      style: { widthMode: 'fixed', widthPx: 16, heightMode: 'fixed', heightPx: 16 },
+    })
     const layer = document.createElement('div')
     layer.dataset.nodeId = id
     layer.className = 'yk-canvas-node yk-canvas-button'
     layer.getBoundingClientRect = () => new DOMRect(0, i * 50, 16, 16)
     surface.append(layer)
   }
+  const doc: DesignDoc = { schemaVersion: 2, pages: [page] }
+  const execute = vi.fn(() => true)
   const panel = mount(LayoutAudit, {
     attachTo: document.body,
-    global: { stubs: { transition: false } },
-    props: { page, viewport, zoom: 100, device: 'mobile' },
+    global: { stubs: { transition: false, ProposalPreview: true } },
+    props: { page, viewport, zoom: 100, device: 'mobile', ...(writable && { doc, execute, readOnly: false }) },
   })
   await frame()
-  return { panel, measure, surface, viewport }
+  return { panel, measure, surface, viewport, execute, doc }
 }
 
 async function frame() {
@@ -142,4 +147,77 @@ it('复检中卸载取消待执行的测量', async () => {
   panel.unmount()
   await frame()
   expect(measure).toHaveBeenCalledOnce()
+})
+
+it('旧调用和只读状态只有建议与定位，没有写入口', async () => {
+  const { panel, doc, execute } = await open(1)
+  expect(document.querySelector('.audit-advice')?.textContent).toContain('按钮内边距')
+  expect(document.querySelector('.audit-actions')).toBeNull()
+  await panel.setProps({ doc, execute, readOnly: true })
+  button('复检').click()
+  await frame()
+  expect(document.querySelector('.audit-actions')).toBeNull()
+})
+
+it('预览和取消不写入，重复确认仅提交一次当前断点补丁', async () => {
+  const { execute, panel } = await open(1, true, true)
+  button('预览修复').click()
+  await nextTick()
+  expect(document.body.textContent).toContain('宽度：16 → 24 px')
+  button('取消').click()
+  await nextTick()
+  button('预览修复').click()
+  await nextTick()
+  expect(execute).not.toHaveBeenCalled()
+  const confirm = button('确认修复')
+  confirm.click()
+  confirm.click()
+  expect(execute).toHaveBeenCalledExactlyOnceWith({
+    type: 'patch', id: '按钮0', patch: { mobile: { widthPx: 24, heightPx: 24 } },
+  })
+  expect(panel.emitted('locate')).toEqual([['按钮0']])
+})
+
+it.each(['文档', '断点', '权限', '图层', '实测宽度'])('%s变化使待确认的修复失效', async (change) => {
+  const { panel, execute, doc, measure } = await open(1, true, true)
+  button('预览修复').click()
+  await nextTick()
+  const confirm = button('确认修复')
+  if (change === '文档') await panel.setProps({ doc: { ...doc } })
+  if (change === '断点') await panel.setProps({ device: 'tablet' })
+  if (change === '权限') await panel.setProps({ readOnly: true })
+  if (change === '图层') doc.pages[0].nodes[0].locked = true
+  if (change === '实测宽度') measure.mockReturnValue(new DOMRect(0, 0, 390, 1600))
+  confirm.click()
+  await nextTick()
+  expect(document.body.textContent).toContain('请复检')
+  expect(execute).not.toHaveBeenCalled()
+})
+
+it('执行被拒时保留抽屉，不回报定位或复用预览', async () => {
+  const { panel, execute } = await open(1, true, true)
+  execute.mockReturnValue(false)
+  button('预览修复').click()
+  await nextTick()
+  button('确认修复').click()
+  await nextTick()
+  expect(document.body.textContent).toContain('修复未应用')
+  expect(panel.emitted('locate')).toBeUndefined()
+  expect(panel.getComponent(NDrawer).props('show')).toBe(true)
+})
+
+it.each([true, false])('离场完成后只交接仍有效的 AI 调整请求，有效：%s', async (valid) => {
+  const { panel, execute } = await open(1, true, true)
+  button('AI 调整').click()
+  await nextTick()
+  expect(panel.getComponent(NDrawer).props('show')).toBe(false)
+  expect(panel.emitted('repair')).toBeUndefined()
+  if (!valid) await panel.setProps({ readOnly: true })
+  await vi.advanceTimersByTimeAsync(500)
+  expect(panel.emitted('close')).toHaveLength(1)
+  if (valid) expect(panel.emitted('repair')).toMatchObject([[
+    { id: '按钮0', kind: 'small-target', device: 'mobile', suggestion: expect.stringContaining('按钮') },
+  ]])
+  else expect(panel.emitted('repair')).toBeUndefined()
+  expect(execute).not.toHaveBeenCalled()
 })

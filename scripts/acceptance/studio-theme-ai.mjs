@@ -1,0 +1,126 @@
+// 只创建隔离演示项目。拒绝所有账号 API、远端资源和模型请求。
+import assert from 'node:assert/strict'
+import { chromium } from '../../templates/admin-system-vue-nest/source/node_modules/playwright/index.mjs'
+
+const browser = await chromium.launch()
+try {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 }, serviceWorkers: 'block', reducedMotion: 'reduce',
+  })
+  context.setDefaultTimeout(8000)
+  const errors = []
+  await context.route('**/*', (route) => {
+    const url = new URL(route.request().url())
+    if (url.origin === 'http://localhost:5182' && !url.pathname.startsWith('/api/') &&
+        route.request().method() === 'GET') return route.continue()
+    errors.push('出现非演示请求')
+    return route.abort()
+  })
+  const page = await context.newPage()
+  page.on('pageerror', (error) => errors.push(error.message))
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  const click = (name) => button(name).click()
+  const field = (name) => page.getByLabel(name, { exact: true })
+  const text = (name) => page.getByText(name, { exact: true })
+  const assistant = page.locator('.theme-ai')
+  const preview = assistant.locator('.proposal-preview')
+  const sheet = page.locator('.design-sheet')
+  const style = (root) => root.locator('.yk-canvas-text').first().evaluate((node) => {
+    const s = getComputedStyle(node)
+    return { color: s.color, size: s.fontSize, font: s.fontFamily }
+  })
+  async function open() {
+    await click('项目数据')
+    await text('样式令牌').click()
+    await button('AI 全站换肤').focus()
+    await page.keyboard.press('Enter')
+    await assistant.waitFor()
+  }
+  async function leave() {
+    await button('AI 全站换肤').waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.token-panel').waitFor({ state: 'hidden' })
+  }
+  async function checkWidth(width) {
+    await page.setViewportSize({ width, height: 800 })
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+    for (const panel of [assistant, preview, assistant.locator('.creation-source')]) {
+      if (!(await panel.isVisible())) continue
+      const bounds = await panel.boundingBox()
+      assert.ok(bounds.x >= -1 && bounds.x + bounds.width <= width + 1, '超出视口：' + width)
+      assert.ok(await panel.evaluate((e) => e.scrollWidth <= e.clientWidth + 1), '横向溢出：' + width)
+    }
+  }
+  await page.goto('http://localhost:5182/p1/')
+  await button('新建项目').first().click()
+  await text('空白项目').first().click()
+  await field('项目名称').fill('全站换肤隔离验收')
+  await page.locator('button[type="submit"]').click()
+  await button('新建项目').last().click()
+  await click('进入设计器')
+  await open()
+  await text('暂无可换肤的图层或令牌引用。').waitFor()
+  await click('返回')
+  await leave()
+  await click('三栏优势')
+  const before = await style(sheet)
+  await open()
+  await click('书卷')
+  await click('预览草案')
+  await preview.waitFor()
+  assert.ok(await button('应用所选 · 0').isDisabled())
+  assert.equal((await style(preview)).size, '18px')
+  await preview.getByText('原稿', { exact: true }).click()
+  assert.deepEqual(await style(preview), before)
+  await preview.getByText('提案', { exact: true }).click()
+  await text('新增并绑定 · 正文字号').click()
+  await text('新增并绑定 · 标题与正文色').click()
+  const proposed = await style(preview)
+  assert.equal(proposed.size, '18px')
+  assert.notEqual(proposed.color, before.color)
+  assert.equal(proposed.font, before.font)
+  assert.deepEqual(await style(sheet), before)
+  for (const width of [1440, 768, 390, 320]) await checkWidth(width)
+  await click('手机预览')
+  await preview.locator('.proposal-frame[aria-label*="手机"]').waitFor()
+  await click('应用所选 · 2')
+  await leave()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  assert.deepEqual(await style(sheet), proposed)
+  await click('撤销')
+  assert.deepEqual(await style(sheet), before)
+  await click('重做')
+  assert.deepEqual(await style(sheet), proposed)
+
+  await open()
+  await click('手动导入')
+  await field('提案 JSON').fill('{"tokens":[{"key":"T1","value":"url(x)"}]}')
+  await click('审阅提案')
+  await assistant.getByRole('alert').filter({ hasText: '类型或范围不符' }).waitFor()
+  await field('提案 JSON').fill('{"tokens":[{"key":"T1","value":"#135734"}]}')
+  await click('审阅提案')
+  await text('同步 · 标题与正文色').click()
+  assert.equal((await style(preview)).color, 'rgb(19, 87, 52)')
+  await click('DSH 交接')
+  await preview.waitFor({ state: 'hidden' })
+  await field('换肤要求').fill('青色正文')
+  const request = await assistant.locator('.creation-request').innerText()
+  const { requestId } = JSON.parse(request.split('\n').find((line) => line.startsWith('{"requestId"')))
+  assert.ok(requestId && !request.includes('全站换肤隔离验收'))
+  const reply = (id) => JSON.stringify({ requestId: id, proposal: { tokens: [{ key: 'T1', value: '#135734' }] } })
+  await field('DSH 回复 JSON').fill(reply('expired'))
+  await click('审阅提案')
+  await assistant.getByRole('alert').filter({ hasText: '编号不匹配' }).waitFor()
+  await field('DSH 回复 JSON').fill(reply(requestId))
+  await click('审阅提案')
+  await preview.waitFor()
+  await checkWidth(320)
+  await click('全选')
+  await click('应用所选 · 1')
+  await leave()
+  assert.equal((await style(sheet)).color, 'rgb(19, 87, 52)')
+  assert.deepEqual(errors, [])
+  console.log('全站换肤通过：空状态、预设对照、按项绑定、撤销重做、已有令牌、手动校验、DSH 编号、窄屏。')
+} finally {
+  await browser.close()
+}

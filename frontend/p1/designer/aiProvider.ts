@@ -20,7 +20,7 @@ function requireAccount(owner: string) {
     throw new ProposalError('登录状态已变更，请重新打开创作面板')
 }
 
-// 五种创作都只需要结构化文本。仅展示服务端实际开放的现行型号，过滤历史别名。
+// 创作任务都只需要结构化文本。仅展示服务端实际开放的现行型号，过滤历史别名。
 const jsonModels = ['deepseek-flash', 'deepseek-v4-pro'] as const
 export type StudioModel = (typeof jsonModels)[number]
 export function modelChoices(data: { enabled?: unknown; model?: unknown; models?: unknown } | null) {
@@ -36,7 +36,8 @@ export function modelChoices(data: { enabled?: unknown; model?: unknown; models?
 
 // 仅记住当前页面、当前账号各任务的选择，不保存请求、授权或提案。
 let activeOwner = ''
-let choices: Partial<Record<CreationTask, StudioModel>> = {}
+export type ProposalTask = CreationTask | 'blueprint' | 'blueprintPages' | 'theme'
+let choices: Partial<Record<ProposalTask, StudioModel>> = {}
 export function taskModels(owner: string) {
   if (owner !== activeOwner) {
     activeOwner = owner

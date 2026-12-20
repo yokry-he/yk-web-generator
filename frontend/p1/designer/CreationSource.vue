@@ -11,19 +11,20 @@ import {
   remoteModels,
   taskModels,
   ProposalError,
+  type ProposalTask,
   type StudioModel,
   type Usage,
 } from './aiProvider'
-import type { CreationTask } from './creationPlan'
 import { createHandoff, handoffLimit, handoffTooLong, readHandoff } from './handoff'
 
 const props = defineProps<{
-  taskType: CreationTask
+  taskType: ProposalTask
   request: string
   ready: boolean
   constraint?: object
   offline?: () => string
   offlineDisabled?: boolean
+  initialMode?: string
 }>()
 const emit = defineEmits<{ reset: []; result: [value: string]; busy: [value: boolean] }>()
 const owner = authSession.state.value.session?.user.id ?? ''
@@ -34,7 +35,8 @@ const sources = computed(() => [
   ...(accountMode ? [{ name: 'remote', label: 'DeepSeek' }] : []),
   { name: 'manual', label: '手动导入' },
 ])
-const mode = ref(props.offline ? 'rules' : 'local')
+const mode = ref(props.initialMode && (props.initialMode === 'dsh' || sources.value.some((s) => s.name === props.initialMode))
+  ? props.initialMode : props.offline ? 'rules' : 'local')
 const dsh = computed(() => mode.value === 'dsh')
 const handoff = shallowRef<ReturnType<typeof createHandoff>>()
 const requestText = computed(() => (dsh.value ? handoff.value?.prompt ?? '' : props.request))
@@ -130,8 +132,8 @@ watch(
     if (previous !== undefined) {
       probe?.abort()
       probe = undefined
-      resetSource()
     }
+    if (previous !== undefined || source === 'dsh') resetSource()
     if (source === 'remote') void checkModel()
     if (source === 'local' && local.value === undefined) local.value = await canWriteLocally()
   },
@@ -145,7 +147,7 @@ function close() {
   cancel()
 }
 onBeforeUnmount(close)
-defineExpose({ cancel: close })
+defineExpose({ cancel: close, mode })
 function propose() {
   if (!props.offline || pending.value || props.offlineDisabled) return
   reset()

@@ -5,6 +5,7 @@ import { IconMore } from '@arco-design/web-vue/es/icon'
 import { useEventListener } from '@vueuse/core'
 import { labels } from './canvasStyle'
 import type { DesignNode } from './model'
+import { quickTasks, type QuickTask } from './selectionQuickAi'
 
 const CanvasQuickTools = defineAsyncComponent(() => import('./CanvasQuickTools.vue'))
 const props = defineProps<{
@@ -22,10 +23,15 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   action: [key: string]
+  quick: [task: QuickTask]
   rename: [name: string]
 }>()
 const menu = ref<{ x: number; y: number }>()
-const menuProps = () => ({ 'data-canvas-key-scope': '' })
+const menuProps = () => ({
+  'data-canvas-key-scope': '',
+  class: 'design-layer-menu',
+  style: menu.value ? '--layer-anchor-y:' + menu.value.y + 'px' : undefined,
+})
 const rename = ref('')
 const naming = ref(false)
 // 图层文案或样式变化时复用菜单；重命名仍在打开时读取当前快照。
@@ -33,11 +39,19 @@ const kind = computed(() => props.node?.kind)
 const reusable = computed(() => !!props.node?.reusable)
 const selfLocked = computed(() => !!props.node?.locked)
 const hasChildren = computed(() => !!props.node?.children.length)
+const quickGroup = {
+  type: 'group' as const,
+  key: 'quick',
+  label: 'AI 修改选区',
+  children: quickTasks.map(({ key, label }) => ({ key: 'quick-' + key, label })),
+}
 const options = computed(() => {
   const single = props.count === 1
   const editable = single && !props.locked
   if (!kind.value) return [{ key: 'paste', label: '粘贴', disabled: !props.canPaste }]
   return [
+    quickGroup,
+    { type: 'divider', key: 'quick-end' },
     { key: 'copy', label: '复制' },
     { key: 'paste', label: '粘贴', disabled: !props.canPaste },
     { key: 'duplicate', label: '创建副本', disabled: props.locked || props.mixed },
@@ -80,6 +94,8 @@ const options = computed(() => {
 })
 function run(key: string) {
   menu.value = undefined
+  const task = quickTasks.find((item) => 'quick-' + item.key === key)
+  if (task) return emit('quick', task.key)
   if (key === 'rename' && props.node) {
     rename.value = props.node.name ?? ''
     naming.value = true
@@ -168,3 +184,10 @@ defineExpose({ open })
     </template>
   </NModal>
 </template>
+<style>
+/* 菜单由 Naive UI 挂到页面外层。右键按上下较大空间翻转，工具栏入口预留两行顶栏。 */
+.design-layer-menu {
+  --layer-anchor-y: 144px;
+  max-height: calc(max(var(--layer-anchor-y), 100dvh - var(--layer-anchor-y)) - 16px);
+}
+</style>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { NButton, NInput, NRadio, NRadioGroup, NText, type InputInst } from 'naive-ui'
-import { IconDelete, IconRefresh, IconSave } from '@arco-design/web-vue/es/icon'
+import { IconDelete, IconRefresh, IconSave, IconThunderbolt } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import { themeLimit } from './designSystem'
 import { captureTheme, displayValue, previewTheme, type tokenUsage } from './tokenThemes'
@@ -12,6 +12,7 @@ const props = defineProps<{
   usage: ReturnType<typeof tokenUsage>
   execute: (command: Command) => boolean
 }>()
+const emit = defineEmits<{ assist: [] }>()
 const group = useId()
 const themes = computed(() => props.doc.styleThemes ?? [])
 const tokens = computed(() => props.doc.styleTokens ?? [])
@@ -116,6 +117,9 @@ watch([themes, tokens], () => {
       </div>
     </div>
     <template v-else>
+      <NButton class="theme-assist" type="primary" secondary block @click="emit('assist')">
+        <template #icon><IconThunderbolt aria-hidden="true" /></template>AI 全站换肤
+      </NButton>
       <NRadioGroup v-model:value="selected" :name="group" class="theme-options" aria-label="预览主题" @update:value="failure = ''">
         <NRadio value="light">浅色</NRadio>
         <NRadio value="dark">深色</NRadio>

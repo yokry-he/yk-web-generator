@@ -10,6 +10,8 @@ import Cover from './Cover.vue'
 import Mark from './Mark.vue'
 import PlanFields from './PlanFields.vue'
 import BlueprintReview from './BlueprintReview.vue'
+import BlueprintActions from './BlueprintActions.vue'
+import type { Blueprint } from './blueprintProposal'
 const { t } = useI18n()
 const message = useMessage()
 const route = useRoute()
@@ -57,6 +59,11 @@ watch(
   },
   { immediate: true },
 )
+function adopt(next: Blueprint) {
+  if (!project.value || !editable.value || saving.value) return
+  editing.value = Object.assign(editing.value ?? snapshot(project.value), next)
+  message.success('已填入蓝图草稿，请核对后保存')
+}
 function save() {
   if (!project.value || project.value.archived || !editing.value?.pages.length) return
   if (editing.value.pages.length > 40) return message.error('最多可创建 40 个页面')
@@ -127,9 +134,12 @@ function save() {
     </div>
     <div class="section-line plan-header">
       <h2>{{ $t('summary') }}</h2>
-      <NButton v-if="editable && !editing" @click="editing = snapshot(project)">
-        <template #icon><IconEdit /></template>{{ $t('edit') }}
-      </NButton>
+      <div v-if="editable" class="blueprint-actions">
+        <BlueprintActions :plan="editing ?? project" @adopt="adopt" />
+        <NButton v-if="!editing" @click="editing = snapshot(project)">
+          <template #icon><IconEdit /></template>{{ $t('edit') }}
+        </NButton>
+      </div>
     </div>
     <div class="project-body" :class="{ 'with-cover': sourceTemplate }">
       <div v-if="editing" class="form-stack" :inert="saving" :class="{ 'blueprint-form': !sourceTemplate }">

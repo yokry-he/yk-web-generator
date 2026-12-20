@@ -1,28 +1,48 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NAlert, NButton, NDrawer, NDrawerContent, NEmpty, NPagination } from 'naive-ui'
-import { IconClose, IconLeft, IconLocation, IconRefresh, IconRight } from '@arco-design/web-vue/es/icon'
+import { IconClose, IconEye, IconLeft, IconLocation, IconRefresh, IconRight, IconThunderbolt } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
-import { auditLayout, issueTitles, type LayoutAuditInput } from './layoutAudit'
+import ProposalPreview from './ProposalPreview.vue'
+import { mergeMedia } from './assets'
+import { indexLayers } from './layerMove'
+import { auditLayout, issueTitles, type LayoutAuditInput, type LayoutIssue } from './layoutAudit'
+import { layoutActions, previewRepair } from './layoutRepair'
+import type { Command, DesignDoc } from './model'
 
-const props = defineProps<LayoutAuditInput>()
-const emit = defineEmits<{ locate: [id: string]; close: [] }>()
+const props = withDefaults(defineProps<LayoutAuditInput & {
+  doc?: DesignDoc
+  assets?: Record<string, string>
+  execute?: (command: Command) => boolean
+  readOnly?: boolean
+}>(), { readOnly: true })
+const emit = defineEmits<{ locate: [id: string]; repair: [issue: LayoutIssue]; close: [] }>()
 const devices = { desktop: '桌面端', tablet: '平板端', mobile: '移动端' }
 const show = ref(false)
 const checking = ref(false)
 const message = ref('')
 const result = shallowRef<ReturnType<typeof auditLayout>>()
+const review = shallowRef<ReturnType<typeof previewRepair>>()
+const previewAssets = computed(() => props.assets ?? mergeMedia({}, props.doc?.media))
+const editable = computed(() => !props.readOnly && !!props.execute && props.doc?.pages.includes(props.page))
+const layers = computed(() => indexLayers(props.page.nodes))
+let snapshot = ''
+let pending: LayoutIssue | undefined
 const pageSize = 8
 const current = ref(1)
 const list = ref<HTMLElement>()
+const reviewPanel = ref<HTMLElement>()
 const entries = computed(() =>
-  result.value?.issues.slice((current.value - 1) * pageSize, current.value * pageSize),
+  result.value?.issues.slice((current.value - 1) * pageSize, current.value * pageSize).map((issue) => ({
+    issue, actions: editable.value ? layoutActions(layers.value, issue) : undefined,
+  })),
 )
 let frame: number
 
 function check() {
   if (!show.value || checking.value) return
   checking.value = true
+  review.value = undefined
   result.value = null
   message.value = ''
   current.value = 1
@@ -31,6 +51,7 @@ function check() {
     if (!show.value) return
     try {
       result.value = auditLayout(props)
+      snapshot = editable.value ? JSON.stringify(props.page) : ''
       if (!result.value) message.value = '画布尚未就绪，请稍后复检。'
     } catch {
       message.value = '布局检查失败，请重新打开画布后复检。'
@@ -45,12 +66,77 @@ onMounted(() => {
   check()
 })
 onBeforeUnmount(() => cancelAnimationFrame(frame))
-// 页面使用不可变更新；仅让旧快照失效，不跟随编辑或切换断点反复测量。
-watch([() => props.page, () => props.device, () => props.zoom, () => props.viewport], () => {
-  if (!show.value || checking.value) return
+function invalidate(reason = '画布已变化，请复检。') {
+  pending = undefined
+  review.value = undefined
   result.value = null
-  message.value = '画布已变化，请复检。'
+  message.value = reason
+}
+
+// 离场动画期间仍可能切页或失去编辑权，不能把旧目标交给下一个抽屉。
+watch([
+  () => props.doc, () => props.page, () => props.device, () => props.zoom, () => props.viewport,
+  () => props.readOnly, () => props.execute,
+], () => {
+  if (!checking.value) invalidate()
 })
+
+function currentIssue(issue: LayoutIssue) {
+  const saved = result.value
+  if (!editable.value || !saved || props.device !== issue.device) return false
+  // 同一设备内也可能变宽，或因字体、图片加载发生重排。提交前重新核对实测证据。
+  const fresh = auditLayout(props)
+  return fresh && fresh.width === saved.width && snapshot === JSON.stringify(props.page) &&
+    JSON.stringify(fresh.issues[saved.issues.indexOf(issue)]) === JSON.stringify(issue)
+}
+
+function preview(issue: LayoutIssue) {
+  if (!show.value || !props.doc || review.value) return
+  try {
+    if (!currentIssue(issue)) return invalidate()
+    review.value = previewRepair(props.doc, props.page, issue)
+    if (!review.value) return invalidate('无法修复此图层，请复检。')
+    nextTick(() => reviewPanel.value?.focus())
+  } catch {
+    invalidate('无法预览修复，请复检。')
+  }
+}
+
+function confirm() {
+  const proposal = review.value
+  if (!show.value || !proposal) return
+  try {
+    if (proposal.doc !== props.doc || proposal.page !== props.page || !currentIssue(proposal.issue))
+      return invalidate()
+    if (!props.execute?.(proposal.command)) return invalidate('修复未应用，请复检。')
+    locate(proposal.issue.id)
+  } catch {
+    invalidate('修复未应用，请复检。')
+  }
+}
+
+function adjust(issue: LayoutIssue) {
+  if (!show.value || !editable.value) return
+  try {
+    if (!currentIssue(issue)) return invalidate()
+  } catch {
+    return invalidate('无法核对当前布局，请复检。')
+  }
+  pending = issue
+  show.value = false
+}
+
+function closed() {
+  const issue = pending
+  pending = undefined
+  emit('close')
+  if (issue && editable.value && snapshot === JSON.stringify(props.page)) emit('repair', issue)
+}
+
+function cancelPreview() {
+  review.value = undefined
+  turnPage(current.value)
+}
 
 async function turnPage(page: number) {
   current.value = page
@@ -72,7 +158,7 @@ function locate(id: string) {
     placement="right"
     width="min(400px, 96vw)"
     aria-label="布局检查"
-    @after-leave="emit('close')"
+    @after-leave="closed"
   >
     <NDrawerContent
       :header-style="{ padding: '12px 16px' }"
@@ -94,10 +180,23 @@ function locate(id: string) {
           {{ devices[device] }}
           <template v-if="checking"> · 正在检查…</template>
           <template v-else-if="result">
-            · 已检查 {{ result.checked }} 个图层 · {{ result.issues.length }} 项提示
+            · {{ Math.round(result.width) }} px · 已检查 {{ result.checked }} 个图层 · {{ result.issues.length }} 项提示
           </template>
         </div>
         <NAlert v-if="message" type="warning" :show-icon="false" role="alert">{{ message }}</NAlert>
+        <section v-else-if="review" ref="reviewPanel" class="audit-review" aria-label="修复预览" tabindex="-1">
+          <strong class="audit-kind">{{ issueTitles[review.issue.kind] }} · {{ review.issue.label }}</strong>
+          <span class="audit-name">{{ devices[device] }} · {{ review.summary }}</span>
+          <span v-if="device === 'desktop'" class="audit-detail">未单独设置此项的平板端和移动端将同步继承。</span>
+          <ProposalPreview
+            :original="review.doc" :draft="review.draft" :page-id="review.page.id"
+            :ids="[review.issue.id]" :device="device" :assets="previewAssets" mode="redesign"
+          />
+          <div class="audit-actions">
+            <NButton size="small" @click="cancelPreview">取消</NButton>
+            <NButton size="small" type="primary" :disabled="!editable" @click="confirm">确认修复</NButton>
+          </div>
+        </section>
         <ul
           v-else-if="entries?.length"
           ref="list"
@@ -105,21 +204,32 @@ function locate(id: string) {
           tabindex="-1"
           :aria-label="'布局问题第 ' + current + ' 页'"
         >
-          <li v-for="(issue, index) in entries" :key="index" class="audit-entry">
+          <li v-for="({ issue, actions }, index) in entries" :key="index" class="audit-entry">
             <NButton
               block
               text
               class="audit-locate"
-              :aria-label="'定位图层：' + issue.label + '，' + issueTitles[issue.kind] + '，' + issue.detail"
+              :aria-label="'定位图层：' + issue.label + '，' + issueTitles[issue.kind] + '，' + issue.detail + '。' + issue.suggestion"
               @click="locate(issue.id)"
             >
               <span class="audit-row">
                 <span class="audit-kind">{{ issueTitles[issue.kind] }}</span>
                 <span class="audit-name">{{ issue.label }}</span>
                 <span class="audit-detail">{{ issue.detail }}</span>
+                <span class="audit-advice">{{ issue.suggestion }}</span>
                 <IconLocation class="audit-icon" aria-hidden="true" />
               </span>
             </NButton>
+            <div v-if="actions" class="audit-actions">
+              <NButton v-if="actions.change" size="small" secondary type="primary" @click="preview(issue)">
+                <template #icon><IconEye aria-hidden="true" /></template>
+                预览修复
+              </NButton>
+              <NButton size="small" @click="adjust(issue)">
+                <template #icon><IconThunderbolt aria-hidden="true" /></template>
+                AI 调整
+              </NButton>
+            </div>
           </li>
         </ul>
         <NEmpty
@@ -128,7 +238,7 @@ function locate(id: string) {
           :description="result.checked ? '未发现布局问题' : '暂无可检查的图层'"
         />
       </div>
-      <template v-if="result && result.issues.length > pageSize" #footer>
+      <template v-if="!review && result && result.issues.length > pageSize" #footer>
         <NPagination
           :page="current"
           size="small"
@@ -195,6 +305,24 @@ function locate(id: string) {
 }
 .audit-entry {
   border-top: 1px solid var(--line);
+}
+.audit-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.audit-advice {
+  grid-column: 1;
+  font-size: 13px;
+  color: var(--body);
+}
+.audit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 8px 12px;
 }
 .audit-locate.n-button {
   display: grid;

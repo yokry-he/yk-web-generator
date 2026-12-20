@@ -1,0 +1,81 @@
+import { deviceStyle } from './canvasStyle'
+import { applyCommand } from './engine'
+import { indexLayers } from './layerMove'
+import type { LayoutIssue } from './layoutAudit'
+import type { Command, DesignDoc, DesignNode, DesignPage, NodeStyle } from './model'
+import { selectionIssue } from './selectionQuickAi'
+
+interface Change {
+  summary: string
+  style: NodeStyle
+}
+
+function changeFor(node: DesignNode, issue: LayoutIssue): Change | undefined {
+  const { device, kind, size } = issue
+  const style = deviceStyle(node, device)
+  if (style.freeLayout || style.position === 'absolute' || style.rotation || style.lockAspect) return
+  // 只调整联动值，不折叠分轴或分边设置，也不能用本端覆盖绕开令牌。
+  if (node.kind === 'section' && style.heightMode !== 'fixed') {
+    if (kind === 'gap' && style.gap && style.rowGap == null && style.columnGap == null &&
+      !node.tokenRefs?.some((ref) => ref.field === 'gap')) {
+      const gap = { mobile: 16, tablet: 24, desktop: 32 }[device]
+      if (style.gap > gap) return { summary: `间距：${style.gap} → ${gap} px`, style: { gap } }
+    }
+    if (kind === 'padding' && style.padding && style.paddingLeft == null && style.paddingRight == null &&
+      style.paddingTop == null && style.paddingBottom == null &&
+      !node.tokenRefs?.some((ref) => ref.field === 'padding')) {
+      const padding = { mobile: 16, tablet: 20, desktop: 24 }[device]
+      if (style.padding > padding)
+        return { summary: `四边内边距：${style.padding} → ${padding} px`, style: { padding } }
+    }
+  }
+  if ((kind === 'clipped' || kind === 'overflow') && issue.verticalOverflow &&
+    (node.kind === 'heading' || node.kind === 'text') && style.heightMode === 'fixed')
+    return { summary: '高度：固定 → 自适应内容', style: { heightMode: 'hug' } }
+  if (kind !== 'small-target' || node.kind !== 'button' || !size || style.buttonMode === 'disabled') return
+  const next: NodeStyle = {}
+  const changes: string[] = []
+  if (size.width < 24) {
+    if (style.widthMode !== 'fixed' || (style.widthPx ?? 24) >= 24 || (style.maxWidth && style.maxWidth < 24))
+      return
+    next.widthPx = 24
+    changes.push(`宽度：${style.widthPx} → 24 px`)
+  }
+  if (size.height < 24) {
+    if (style.heightMode === 'fixed') {
+      if ((style.heightPx ?? 24) >= 24) return
+      next.heightPx = 24
+      changes.push(`高度：${style.heightPx} → 24 px`)
+    } else {
+      if ((style.minHeight ?? 0) >= 24) return
+      next.minHeight = 24
+      changes.push(`最小高度：${style.minHeight ?? 0} → 24 px`)
+    }
+  }
+  if (changes.length) return { summary: changes.join('、'), style: next }
+}
+
+export function layoutActions(layers: ReturnType<typeof indexLayers>, issue: LayoutIssue) {
+  const layer = layers.get(issue.id)
+  if (!layer || selectionIssue([layer.node], layers) || layer.node.textRuns?.length ||
+    issue.kind === 'missing-image' || issue.kind === 'missing-source') return
+  for (let parent = layer.parent; parent; parent = parent.parent) {
+    if (deviceStyle(parent.node, issue.device).freeLayout) return { change: undefined }
+  }
+  return { change: changeFor(layer.node, issue) }
+}
+
+export function previewRepair(doc: DesignDoc, page: DesignPage, issue: LayoutIssue) {
+  if (!doc.pages.includes(page)) return
+  const layers = indexLayers(page.nodes)
+  const change = layoutActions(layers, issue)?.change
+  if (!change) return
+  const node = layers.get(issue.id)!.node
+  const field = issue.device === 'desktop' ? 'style' : issue.device
+  // 引擎按端替换整个样式对象。只合并本端覆盖，不把桌面继承值固化到小屏。
+  const command: Command = {
+    type: 'patch', id: node.id, patch: { [field]: { ...node[field], ...change.style } },
+  }
+  const draft = applyCommand(doc, page.id, command)
+  if (draft !== doc) return { doc, page, issue, command, draft, summary: change.summary }
+}

@@ -1,6 +1,7 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { accountMode, fetchProject, openAccount, ProjectError, unpack, writeProject } from './repository'
 import { cachePrevious } from './history/local'
+import { blueprintPatterns } from './blueprintProposal'
 import type { DesignDoc } from './designer/model'
 import type { PublicSession } from '../src/features/auth/types'
 import { authSession } from '../src/features/auth/session'
@@ -61,57 +62,7 @@ export type Project = {
   version: string
 }
 
-export const patterns = [
-  {
-    kind: kinds[0],
-    goal: '顾客在线预约时间，到店后由店员核销，支持取消预约。',
-    // 预约记录在日历内查看，店员后台由独立服务提供，不生成公开的空管理页。
-    pages: ['首页', '预约日历', '预约须知'],
-    roles: ['顾客', '店员'],
-    data: ['时段', '预约记录'],
-    rules: '同一时段的预约不能超出容量，取消后释放名额。',
-  },
-  {
-    kind: kinds[1],
-    goal: '按日期查看收入、访问趋势和渠道表现。',
-    pages: ['数据概览', '渠道分析', '报表'],
-    roles: ['分析师', '运营'],
-    data: ['指标', '渠道'],
-    rules: '报表只展示有权限的业务范围。',
-  },
-  {
-    kind: kinds[2],
-    goal: '展示品牌故事、产品系列和联系方式。',
-    pages: ['首页', '产品系列', '关于我们', '联系'],
-    roles: ['访客'],
-    data: [],
-    rules: '',
-  },
-  {
-    kind: kinds[3],
-    goal: '管理团队项目、任务分配和进度。',
-    pages: ['概览', '项目清单', '任务详情', '成员'],
-    roles: ['成员', '管理员'],
-    data: ['项目', '任务', '成员'],
-    rules: '只有管理员可以分配成员权限。',
-  },
-  {
-    kind: kinds[4],
-    goal: '发布文章，支持内容检索和分类浏览。',
-    pages: ['文章', '分类', '文章详情'],
-    roles: ['读者', '作者'],
-    data: ['文章', '分类'],
-    rules: '只有发布的文章对外可见。',
-  },
-  {
-    kind: kinds[5],
-    goal: '整理文档和常见问题，提供知识问答。',
-    pages: ['对话', '知识库', '历史记录'],
-    roles: ['使用者', '维护者'],
-    data: ['文档', '会话'],
-    rules: '回答须列出引用文档。',
-  },
-]
+export const patterns = blueprintPatterns.map((pattern, i) => ({ ...pattern, kind: kinds[i] }))
 
 export const templates = [
   { name: '咖啡店预约', cover: 'cafe', index: 0 },

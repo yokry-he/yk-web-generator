@@ -3,13 +3,13 @@ import { computed, useId } from 'vue'
 import { NButton, NTag } from 'naive-ui'
 import { IconBranch, IconBulb, IconUndo } from '@arco-design/web-vue/es/icon'
 import { blueprintDiff } from './blueprintDiff'
+import { blueprintLabels as labels } from './blueprintChoices'
 import type { Project } from './studio'
 
 const props = defineProps<{ before: Project; after: Project }>()
 const emit = defineEmits<{ reset: [] }>()
 const titleId = useId()
 const review = computed(() => blueprintDiff(props.before, props.after))
-const labels = { goal: '项目目标', pages: '页面', roles: '使用角色', data: '数据对象', rules: '业务规则' }
 </script>
 
 <template>

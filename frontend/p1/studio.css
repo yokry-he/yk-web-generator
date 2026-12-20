@@ -754,6 +754,17 @@ a {
   padding-top: 20px;
   justify-content: flex-end;
 }
+.blueprint-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.project-overview .plan-header {
+  gap: 12px;
+  flex-wrap: wrap;
+}
 .template-picker {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1015,6 +1026,8 @@ a {
 :root[data-motion='reduce'] *::before,
 :root[data-motion='reduce'] *::after {
   animation-duration: 0.01ms !important;
-  transition-duration: 0.01ms !important;
+  /* 非零时长会给原本没有过渡的元素开启 transition: all，缩屏时会保留一帧旧布局。 */
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
   scroll-behavior: auto !important;
 }

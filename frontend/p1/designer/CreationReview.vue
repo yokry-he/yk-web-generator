@@ -1,8 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
-import { useElementSize } from '@vueuse/core'
+import { computed, ref, shallowRef } from 'vue'
 import { NAlert, NButton, NCheckbox, NInput, NSelect, useMessage } from 'naive-ui'
-import { IconDesktop, IconMobile } from '@arco-design/web-vue/es/icon'
 import type { Project } from '../studio'
 import type { Command, DesignDoc, DesignPage } from './model'
 import {
@@ -17,10 +15,8 @@ import {
   type CreationMode,
 } from './creationPlan'
 import { buildCreation, type EntryMode } from './creationLayers'
-import { deviceWidth } from './responsive'
-import CanvasSurface from './CanvasSurface.vue'
-import CreationSource from './CreationSource.vue'
-import Tool from '../Tool.vue'
+import PlanPreview from './PlanPreview.vue'
+import ProposalThread from './ProposalThread.vue'
 
 const props = defineProps<{
   mode: CreationMode
@@ -42,18 +38,11 @@ function setBusy(active: boolean) {
   pending.value = active
   emit('busy', active)
 }
-const source = ref<InstanceType<typeof CreationSource>>()
+const source = ref<InstanceType<typeof ProposalThread>>()
 const plans = shallowRef<PageSpec[]>([])
 const excluded = ref(new Set<string>())
 const defaultEntry: EntryMode = original.doc.pages.length === 1 && !original.page.nodes.length ? 'home' : 'none'
 const entry = ref<EntryMode>(defaultEntry)
-const device = ref<'desktop' | 'mobile'>('desktop')
-const view = ref(0)
-const preview = ref<HTMLElement>()
-const { width } = useElementSize(preview)
-const paper = computed(() =>
-  deviceWidth(device.value, device.value === 'desktop' ? 1100 : 390, original.doc.breakpoints),
-)
 const context = computed(() =>
   referenceData(props.scope, props.project, original.doc.pages, original.page, original.selection),
 )
@@ -83,9 +72,7 @@ const draft = computed<{ pages?: DesignPage[]; command?: Command; error?: string
   }
 })
 const pages = computed(() => draft.value?.pages ?? [])
-const current = computed(() => pages.value[view.value] ?? pages.value[0])
 const count = computed(() => pages.value.reduce((n, p) => n + p.nodes.length, 0))
-watch(current, () => preview.value?.scrollTo(0, 0))
 const samples = computed(() =>
   props.mode === 'pages'
     ? [
@@ -102,7 +89,6 @@ const samples = computed(() =>
 function clear() {
   plans.value = []
   error.value = ''
-  view.value = 0
   excluded.value.clear()
   entry.value = defaultEntry
 }
@@ -110,6 +96,15 @@ function review(response: string) {
   clear()
   try {
     plans.value = readPlan(response, props.mode)
+    return {
+      json: JSON.stringify({ pages: plans.value }),
+      lines: plans.value.flatMap((page, i) => page.blocks.map((block, j) => ({
+        key: i + ':' + j,
+        label: page.name + ' · ' + blockNames[block.kind],
+        after: [block.title, block.description, ...(block.items ?? []).map((item) => item.label + '：' + item.value)]
+          .filter(Boolean).join('\n'),
+      }))),
+    }
   } catch (e) {
     error.value = (e as Error).message
   }
@@ -141,7 +136,7 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
       :maxlength="600"
       :autosize="{ minRows: 3, maxRows: 6 }"
       :disabled="pending"
-      :input-props="{ 'aria-label': '创作要求' }"
+      :input-props="{ 'aria-label': '创作要求', class: 'proposal-input' }"
       :placeholder="samples[0][1]"
       @update:value="clear"
     />
@@ -156,7 +151,11 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
         >{{ name }}</NButton
       >
     </div>
-    <CreationSource
+    <ProposalThread
+      :key="scope"
+      :reviewing="!!plans.length"
+      :range="scope"
+      v-model:instruction="instruction"
       ref="source"
       :task-type="mode"
       :request="request"
@@ -165,7 +164,7 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
       :offline-disabled="!instruction.trim()"
       :constraint="planSchema"
       @reset="clear"
-      @result="review"
+      :review="review"
       @busy="setBusy"
     />
     <NAlert v-if="error || draft?.error" role="alert" type="warning" :show-icon="false">{{
@@ -191,7 +190,7 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
           {{ blockNames[block.kind] }}{{ block.title === blockNames[block.kind] ? '' : ' · ' + block.title }}
         </NCheckbox>
       </section>
-      <template v-if="current">
+      <template v-if="pages.length">
         <NSelect
           v-if="mode === 'pages'"
           v-model:value="entry"
@@ -203,41 +202,7 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
             { label: '在当前页末尾添加入口：' + pages[0].name, value: 'link' },
           ]"
         />
-        <div class="plan-heading">
-          <NSelect
-            class="plan-select"
-            size="small"
-            :value="pages.indexOf(current)"
-            :options="pages.map((p, i) => ({ label: p.name, value: i }))"
-            aria-label="预览提案页面"
-            @update:value="view = $event"
-          />
-          <Tool label="桌面提案" :aria-pressed="device === 'desktop'" @click="device = 'desktop'"
-            ><IconDesktop
-          /></Tool>
-          <Tool label="手机提案" :aria-pressed="device === 'mobile'" @click="device = 'mobile'"
-            ><IconMobile
-          /></Tool>
-        </div>
-        <div ref="preview" class="plan-preview" role="region" aria-label="提案预览" tabindex="0">
-          <div
-            v-if="width"
-            class="plan-paper"
-            inert
-            :style="{ width: paper + 'px', zoom: Math.min(1, width / paper) }"
-          >
-            <CanvasSurface
-              :key="current.id"
-              :page="current"
-              :device="device"
-              :assets="assets"
-              :variables="doc.variables"
-              :stack-at="doc.breakpoints?.stackAt"
-              :selected-id="null"
-              :preview="true"
-            />
-          </div>
-        </div>
+        <PlanPreview :pages="pages" :assets="assets" :doc="doc" />
       </template>
     </template>
   </div>
@@ -271,22 +236,5 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
 .plan-name {
   width: 100%;
   font-size: 13px;
-}
-.plan-select {
-  flex: 1;
-  min-width: 0;
-}
-.plan-preview {
-  height: clamp(220px, 38dvh, 420px);
-  overflow: auto;
-  overscroll-behavior: contain;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
-}
-.plan-paper {
-  margin-inline: auto;
-  background: #fff;
-  color: #172033;
 }
 </style>

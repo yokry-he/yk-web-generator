@@ -10,7 +10,7 @@ export const fontFamilies = [
 ]
 
 export function displayValue(token: StyleToken) {
-  if (token.kind === 'fontFamily') return fontFamilies.find((item) => item.value === token.value)?.label
+  if (token.kind === 'fontFamily') return fontFamilies.find((item) => item.value === token.value)?.label ?? String(token.value)
   if (token.kind === 'color' || token.kind === 'weight') return String(token.value)
   return token.value + (token.kind === 'lineHeight' ? ' 倍' : ' px')
 }

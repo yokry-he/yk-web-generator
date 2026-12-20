@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { authSession } from '../../src/features/auth/session'
 import type { CreationTask } from './creationPlan'
 import CreationSource from './CreationSource.vue'
+import ProposalThread from './ProposalThread.vue'
 import { handoffLimit } from './handoff'
 
 vi.mock('../repository', () => ({ accountMode: true }))
@@ -172,5 +173,56 @@ describe('创作来源与 DSH 交接', () => {
     await click('手动导入')
     expect(manual().element.value).toBe('{"pages":[]}')
     expect(wrapper.emitted('result')).toEqual([['快速草案'], ['{"pages":[]}']])
+  })
+
+  it('换肤续改需逐轮授权，停止后即使收到完整终帧也不再采纳', async () => {
+    const json = '{"tokens":[{"key":"T1","value":"#114466"}]}'
+    const review = vi.fn(() => ({ json, lines: [{ key: 'T1', label: '内部标签', after: '#114466' }] }))
+    const posts: RequestInit[] = []
+    let complete!: () => void
+    const response = () => new Response(
+      JSON.stringify({ delta: json }) + '\n' + JSON.stringify({ done: true, usage: { input: 30, output: 10 } }) + '\n',
+      { headers: { 'Content-Type': 'application/x-ndjson' } },
+    )
+    vi.mocked(authSession.request).mockImplementation(async (_, init) => {
+      if (init?.method !== 'POST') return Response.json({ enabled: true, model: 'deepseek-flash' })
+      posts.push(init)
+      if (posts.length === 1) return response()
+      return new Promise<Response>((resolve) => { complete = () => resolve(response()) })
+    })
+    const wrapper = mount(ProposalThread, {
+      props: {
+        taskType: 'theme', range: 'theme', request: '先试蓝色', instruction: '先试蓝色',
+        initialMode: 'remote', ready: true, reviewing: true, review,
+      },
+    })
+    const button = (label: string) => wrapper.findAll('button').find((item) => item.text() === label)!
+    const authorize = async () => {
+      await wrapper.get('[role="checkbox"]').trigger('click')
+      await button('生成提案').trigger('click')
+      await flushPromises()
+    }
+    await flushPromises()
+    expect(button('生成提案').element.disabled).toBe(true)
+    await authorize()
+    expect(review).toHaveBeenCalledExactlyOnceWith(json)
+    await button('继续修改').trigger('click')
+    await wrapper.setProps({ request: '换成绿色', instruction: '换成绿色' })
+    await flushPromises()
+    expect(button('生成提案').element.disabled).toBe(true)
+    expect(posts).toHaveLength(1)
+    await authorize()
+    expect(posts).toHaveLength(2)
+    const { prompt } = JSON.parse(String(posts[1].body))
+    expect(prompt).toContain('换成绿色')
+    expect(prompt).toContain(json)
+    expect(prompt).not.toMatch(/内部标签|先试蓝色/)
+    await button('停止生成').trigger('click')
+    expect(posts[1].signal?.aborted).toBe(true)
+    complete()
+    await flushPromises()
+    expect(review).toHaveBeenCalledOnce()
+    expect(wrapper.text()).toContain('方案记录 · 1')
+    expect(wrapper.find('.thread-reply').exists()).toBe(false)
   })
 })

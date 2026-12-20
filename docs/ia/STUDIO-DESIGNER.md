@@ -21,7 +21,7 @@
 - [表格和条形图数据集](P8.13.md)、[性能与回归](P8.14.md)、[项目备份恢复](P8.14-recovery.md)。
 - P8.15–P8.16：[多选变换与吸附](Studio-A-notes.md)、[复制、穿透与下钻](Studio-D-notes.md)、[旋转与锚点](Studio-C-notes.md)、[布局手柄](Studio-B-notes.md)、[自定义断点](Studio-F-notes.md)。
 - P8.17–P8.18：[多层背景](Studio-A-notes.md)、[图片与形状](Studio-B-notes.md)、[局部文字样式](Studio-C-notes.md)、[边框与效果](Studio-F-notes.md)、[组件嵌套与更新](Studio-D-notes.md)、[项目主题与令牌](Studio-E-notes.md)。
-- [P9.1–P9.5 AI 创作](P9-writing.md)：按任务选择模型或手动交接给 DSH，预览原生页面与局部样式，逐步试演交互，审阅后批量应用。
+- [P9.1–P9.14 AI 创作](P9-writing.md)：按需规划蓝图，新项目可预览并生成 1 至 5 页。在画布选择图层直接改写、重设计或编排交互。按任务选择模型或手动交接给 DSH，审阅后应用。支持预览布局修复、对比与续改方案、全站换肤和交付预检。
 
 ## 使用与边界
 
@@ -75,7 +75,7 @@
 新增变体和按钮字段沿用可选文档字段，前后端分别校验，不新增数据库列。旧稿默认跟随源、按钮普通模式；部署与回滚顺序见下文。
 
 - `node scripts/acceptance/studio-designer-next.mjs --precision`：校验拖放、几何对齐、连续撤销、吸附、布局定位、宽度断点、变体保存和按钮独立预览。可加 `--sandbox` 验证登录版。
-- `node scripts/acceptance/studio-designer-next.mjs --performance`：仅在隔离演示上下文创建 600 个标题图层（加 `--large --budget` 切换为 1,000 层并执行[性能门槛](P8.14.md)），预热 5 次、采样 20 次，输出改选和连续改字的中位数及 P95。统计事件派发到 DOM 更新及同步读取布局，不含绘制或持久化；对比时保持浏览器、视口、开发构建和机器负载一致。
+- `node scripts/acceptance/studio-designer-next.mjs --performance`：仅在隔离演示上下文创建 600 个标题图层（加 `--large --budget` 切换为 1,000 层并执行[性能门槛](P8.14.md)），预热 5 次、采样 20 次，输出改选、连续改字、F2 行内编辑和 Escape 取消的中位数及 P95，并实测拖放和撤销。统计事件派发到 DOM 更新及同步读取布局，不含绘制或持久化；对比时保持浏览器、视口、开发构建和机器负载一致。
 
 ## P5.7 画布导航与高频编辑
 

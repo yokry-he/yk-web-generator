@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, ref, shallowRef } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, provide, ref, shallowRef, watchEffect } from 'vue'
 import {
   NAlert,
   NButton,
@@ -18,15 +18,20 @@ import { labels } from './canvasStyle'
 import { copyTargets, writingRequest, readSuggestions, reviewCommand, type Suggestion } from './writingReview'
 import CreationReview from './CreationReview.vue'
 import type { CreationTask, Reference } from './creationPlan'
-import CreationSource from './CreationSource.vue'
+import ProposalThread from './ProposalThread.vue'
+import { createJournal, journalKey, journalScopeKey } from './proposalJournal'
+import type { LayoutIssue } from './layoutAudit'
+import { sameSelection, type QuickSelection } from './selectionQuickAi'
 
 const SelectionReview = defineAsyncComponent(() => import('./SelectionReview.vue'))
+const ThemeAssistant = defineAsyncComponent(() => import('./ThemeAssistant.vue'))
 const tasks = [
   ['pages', '新建页面', '页面'],
   ['blocks', '追加区块', '区块'],
   ['writing', '改写文案', '文案'],
   ['redesign', '局部重设计', '改版'],
   ['flow', '交互编排', '交互'],
+  ['theme', '全站换肤', '换肤'],
 ] as const
 
 const props = defineProps<{
@@ -35,6 +40,9 @@ const props = defineProps<{
   doc: DesignDoc
   assets: Record<string, string>
   initial: CreationTask
+  quick?: QuickSelection
+  repair?: LayoutIssue['kind']
+  readOnly?: boolean
   device: Device
   selection: string[]
   execute: (command: Command) => boolean
@@ -42,21 +50,46 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [] }>()
 const message = useMessage()
 const pageId = props.page.id
-const mode = ref<CreationTask>(props.initial)
+const mode = ref<CreationTask | 'theme'>(props.initial)
+const theme = ref<{ cancel: () => void }>()
+const title = props.quick ? 'AI 修改 · ' + tasks.find(([key]) => key === props.initial)?.[1] : 'AI 创作'
 const plan = ref<{ count: number; cancel: () => void; apply: () => void }>()
-const scope = ref<Reference>(props.selection.length ? 'selection' : 'page')
-const selected = computed(() => (scope.value === 'selection' ? props.selection : []))
+const scope = ref<Reference>(props.quick || props.selection.length ? 'selection' : 'page')
 const initialDoc = props.doc
+const initialDevice = props.device
 const initialPage = props.page
-const initialSelection = [...props.selection]
-const targets = computed(() => copyTargets(initialPage, scope.value === 'selection' ? initialSelection : []))
+const initialSelection = props.quick?.selection ?? [...props.selection]
+const journal = inject(journalKey, createJournal, true)
+provide(journalKey, journal)
+provide(journalScopeKey, journal.scope(initialDoc, [props.project.id, pageId, props.device, initialSelection]))
+const targets = computed(() => {
+  // copyTargets 的空数组表示整页，快捷改写即使丢失选区也不得降级为整页。
+  if (scope.value === 'selection' && !initialSelection.length) return []
+  return copyTargets(initialPage, scope.value === 'selection' ? initialSelection : [])
+})
 const opened = ref(false)
 const instruction = ref('')
 const pending = ref(false)
 const error = ref('')
-const source = ref<InstanceType<typeof CreationSource>>()
+const source = ref<InstanceType<typeof ProposalThread>>()
 const suggestions = shallowRef<Suggestion[]>([])
 const accepted = ref<string[]>([])
+const unavailable = ref('')
+watchEffect(() => {
+  if (!opened.value || unavailable.value) return
+  if (props.readOnly) unavailable.value = '当前为只读状态，无法修改设计。'
+  else if (props.quick && !sameSelection(props.quick, props))
+    unavailable.value = '设计、断点或选区已更改，请重新打开选区任务。'
+  else if (props.doc !== initialDoc || props.page !== initialPage || props.device !== initialDevice ||
+    props.selection.length !== initialSelection.length || initialSelection.some((id, i) => props.selection[i] !== id))
+    unavailable.value = '设计、断点或选区已更改，请重新打开创作面板。'
+  if (unavailable.value) {
+    theme.value?.cancel()
+    plan.value?.cancel()
+    source.value?.cancel()
+    reset()
+  }
+})
 const proposed = computed(() => new Map(suggestions.value.map((row) => [row.key, row.text])))
 const chosen = computed(() => suggestions.value.filter((row) => accepted.value.includes(row.key)))
 const count = computed(() => (mode.value === 'writing' ? chosen.value.length : (plan.value?.count ?? 0)))
@@ -76,6 +109,7 @@ onMounted(() => {
   opened.value = true
 })
 function close() {
+  theme.value?.cancel()
   plan.value?.cancel()
   source.value?.cancel()
   opened.value = false
@@ -89,17 +123,26 @@ function review(response: string) {
   reset()
   try {
     suggestions.value = readSuggestions(response, targets.value)
-    if (!suggestions.value.length) message.info('提案未改变原文')
+    if (!suggestions.value.length) {
+      message.info('提案未改变原文')
+      return
+    }
+    return {
+      json: JSON.stringify({ changes: suggestions.value }),
+      lines: suggestions.value.map(({ key, text }) => ({ key, label: key, after: text })),
+    }
   } catch (e) {
     error.value = (e as Error).message
   }
 }
 function apply() {
-  if (!count.value || pending.value || !opened.value) return
+  if (!count.value || pending.value || !opened.value || unavailable.value || props.readOnly) return
   if (mode.value !== 'writing') return plan.value?.apply()
   try {
     if (pageId !== props.page.id || initialDoc !== props.doc) throw Error('设计已变化，请重新打开')
-    const command = reviewCommand(props.page, selected.value, targets.value, chosen.value)
+    if (scope.value === 'selection' && !props.selection.length) throw Error('选区已清空，请重新选择图层')
+    const ids = scope.value === 'selection' ? props.selection : []
+    const command = reviewCommand(props.page, ids, targets.value, chosen.value)
     if (props.execute(command)) {
       message.success('已更新 ' + chosen.value.length + ' 处文案')
       close()
@@ -117,9 +160,15 @@ function apply() {
     @update:show="close"
     @after-leave="emit('close')"
   >
-    <NDrawerContent title="AI 创作" closable>
-      <div class="writing-body">
+    <NDrawerContent :title="title" closable>
+      <NAlert v-if="unavailable" role="alert" type="warning" :show-icon="false">{{ unavailable }}</NAlert>
+      <div v-else class="writing-body">
+        <div v-if="quick" class="writing-selection">
+          <strong>仅当前选区</strong>
+          <span>{{ quick.label }}</span>
+        </div>
         <NRadioGroup
+          v-else
           class="writing-tasks"
           v-model:value="mode"
           size="small"
@@ -138,7 +187,7 @@ function apply() {
             <span class="writing-task-short">{{ short }}</span>
           </NRadioButton>
         </NRadioGroup>
-        <div v-if="mode !== 'redesign' && mode !== 'flow'" class="writing-range">
+        <div v-if="!quick && mode !== 'redesign' && mode !== 'flow' && mode !== 'theme'" class="writing-range">
           <strong>参考范围</strong>
           <NRadioGroup
             v-model:value="scope"
@@ -152,11 +201,23 @@ function apply() {
             <NRadioButton value="project">项目</NRadioButton>
           </NRadioGroup>
         </div>
+        <ThemeAssistant
+          v-if="mode === 'theme'"
+          ref="theme"
+          :doc="doc"
+          :page-id="page.id"
+          :execute="execute"
+          :disabled="readOnly"
+          @busy="pending = $event"
+          @close="close"
+        />
         <SelectionReview
-          v-if="mode === 'redesign' || mode === 'flow'"
+          v-else-if="mode === 'redesign' || mode === 'flow'"
           ref="plan"
           :key="mode"
           :mode="mode"
+          :fixed-selection="!!quick"
+          :repair="repair"
           :page="page"
           :doc="doc"
           :assets="assets"
@@ -186,7 +247,10 @@ function apply() {
             <strong>{{ scope === 'selection' ? '当前选区' : '当前页面' }} · {{ targets.length }} 处</strong
             ><span>最多 12 处</span>
           </div>
-          <NEmpty v-if="!targets.length" description="当前范围没有可单独编辑的标题、正文或按钮" />
+          <NEmpty
+            v-if="!targets.length"
+            :description="quick ? '选区内没有可改写的文案，请选择未设置局部格式的标题、正文或按钮' : '当前范围没有可单独编辑的标题、正文或按钮'"
+          />
           <template v-else>
             <NInput
               v-model:value="instruction"
@@ -195,21 +259,25 @@ function apply() {
               placeholder="例如：保留原意，让标题更简洁，按钮更明确"
               :maxlength="300"
               :autosize="{ minRows: 2, maxRows: 5 }"
-              :input-props="{ 'aria-label': '改写要求' }"
+              :input-props="{ 'aria-label': '改写要求', class: 'proposal-input' }"
               @update:value="reset"
             />
-            <CreationSource
+            <ProposalThread
+              :key="scope"
+              :range="scope"
+              v-model:instruction="instruction"
               ref="source"
               task-type="writing"
+              :reviewing="!!suggestions.length"
               :request="request"
               :ready="!!instruction.trim()"
               @reset="reset"
               @busy="pending = $event"
-              @result="review"
+              :review="review"
             />
           </template>
           <NAlert v-if="error" role="alert" type="warning" :show-icon="false">{{ error }}</NAlert>
-          <div class="writing-range" role="status">
+          <div v-if="targets.length" class="writing-range" role="status">
             <strong>{{ suggestions.length ? '改动对照' : '原文' }}</strong
             ><span v-if="suggestions.length">已选 {{ chosen.length }} / {{ suggestions.length }}</span>
           </div>
@@ -230,10 +298,10 @@ function apply() {
           </template>
         </template>
       </div>
-      <template #footer>
+      <template v-if="mode !== 'theme'" #footer>
         <div class="writing-line">
           <NButton @click="close">取消</NButton>
-          <NButton type="primary" :disabled="!count || pending" @click="apply"
+          <NButton type="primary" :disabled="!!unavailable || !count || pending" @click="apply"
             >应用所选{{ count ? ' · ' + count : '' }}</NButton
           >
         </div>
@@ -245,6 +313,16 @@ function apply() {
 .writing-body .writing-tasks {
   display: flex;
 }
+.writing-selection {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  color: var(--body);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+}
 .writing-tasks .writing-task {
   flex: 1 0 auto;
   padding-inline: 8px;
@@ -253,7 +331,7 @@ function apply() {
 .writing-task-short {
   display: none;
 }
-@media (max-width: 460px) {
+@media (max-width: 519px) {
   .writing-task-long {
     display: none;
   }

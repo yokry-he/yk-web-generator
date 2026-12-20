@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, nextTick, ref, useId, watch, type ObjectDirective } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, ref, useId, watch, type ObjectDirective } from 'vue'
 import { NButton, NInput, NSelect, NText, type InputInst, type SelectInst, type SelectProps } from 'naive-ui'
 import { IconPlus } from '@arco-design/web-vue/es/icon'
 import { labels } from './canvasStyle'
@@ -8,6 +8,7 @@ import { displayValue, fontFamilies, tokenUsage } from './tokenThemes'
 import TokenThemes from './TokenThemes.vue'
 import type { Command, DesignDoc, DesignNode, StyleToken, TokenField } from './model'
 
+const ThemeAssistant = defineAsyncComponent(() => import('./ThemeAssistant.vue'))
 const props = defineProps<{
   doc: DesignDoc
   node?: DesignNode
@@ -43,6 +44,11 @@ const options = computed(() => tokens.value.map((item) => ({
 })))
 
 const panel = ref<HTMLElement>()
+const assisting = ref(false)
+function closeAssistant() {
+  assisting.value = false
+  nextTick(() => panel.value?.querySelector<HTMLElement>('.theme-assist')?.focus())
+}
 const picker = ref<SelectInst>()
 const nameInput = ref<InputInst>()
 const hintId = useId()
@@ -196,8 +202,9 @@ function selectProps(label: string, current?: string): SelectProps {
 
 <template>
   <div ref="panel" class="token-panel">
-    <TokenThemes v-if="!mode" :doc="doc" :usage="usage" :execute="execute" />
-    <section class="token-section" aria-label="项目令牌">
+    <ThemeAssistant v-if="assisting" :doc="doc" :execute="execute" @close="closeAssistant" />
+    <TokenThemes v-else-if="!mode" :doc="doc" :usage="usage" :execute="execute" @assist="assisting = true" />
+    <section v-if="!assisting" class="token-section" aria-label="项目令牌">
       <div class="token-row">
         <strong>项目令牌</strong>
         <span class="token-note">{{ tokens.length }} / {{ limit }}</span>
@@ -264,7 +271,7 @@ function selectProps(label: string, current?: string): SelectProps {
       <span v-else class="token-note">暂无令牌</span>
     </section>
 
-    <section class="token-section token-layer" aria-label="图层绑定">
+    <section v-if="!assisting" class="token-section token-layer" aria-label="图层绑定">
       <div class="token-row">
         <strong>图层绑定</strong>
         <span v-if="node" class="token-note">{{ node.name || labels[node.kind] }}</span>

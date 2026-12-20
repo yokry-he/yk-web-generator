@@ -524,6 +524,66 @@ export function draftStyle(targets: StyleTargets, preset: Preset, instruction = 
   return JSON.stringify({ styles })
 }
 
+// 离线续改只调整能明确识别的属性，不能重新套用整套预设覆盖上一轮。
+export function refineStyle(targets: StyleTargets, json: string, instruction: string) {
+  if (!validStyleInstruction(targets, instruction)) throw Error('请检查修改要求')
+  const previous = new Map(readStyle(json, targets).map((row) => [row.key, row.style]))
+  const text = instruction.normalize('NFKC')
+  const keys = new Set(text.toUpperCase().match(/L\d+/g))
+  if ([...keys].some((key) => !targets.layers.some((layer) => layer.key === key)))
+    throw Error('图层编号不在当前选区内')
+  const wants = preferences(text)
+  const exact: Style = {}
+  const named = [
+    ['标题', 'heading'], ['正文', 'text'], ['按钮', 'button'], ['容器', 'section'], ['图片', 'image'],
+  ].filter(([label]) => text.includes(label)).map(([, kind]) => kind)
+  if (/不要|不改|不动|别动|除.+以外|保持.+不变/.test(text))
+    throw Error('快速草拟不处理排除条件，请直接指定需要调整的图层编号。')
+  const lengths = { fontSize: '字号', gap: '间距', padding: '内边距', radius: '圆角' } as const
+  for (const [name, label] of Object.entries(lengths)) {
+    const field = name as keyof typeof lengths
+    const pattern = new RegExp(label + '\\s*(?:设为|改为|改成|调整为|到|:)?\\s*(-?\\d+(?:\\.\\d+)?)\\s*([a-z%]*)', 'gi')
+    const match = pattern.exec(text)
+    if (match) {
+      if (match[2] && match[2].toLowerCase() !== 'px') throw Error(label + '仅支持 px 单位')
+      if (pattern.test(text)) throw Error('同一属性请分轮调整')
+      const value = Number(match[1])
+      if (!valid(field, value, targets.device)) throw Error(label + '超出当前断点范围')
+      exact[field] = value
+    }
+  }
+  if (wants.includes('居中')) exact.textAlign = 'center'
+  if (wants.includes('左对齐')) exact.textAlign = 'left'
+  if (/右对齐|居右/.test(text)) exact.textAlign = 'right'
+  if (wants.includes('粗体')) exact.weight = 700
+  if (wants.includes('无阴影')) exact.shadow = 'none'
+  else if (wants.includes('轻阴影')) exact.shadow = 'sm'
+  if (wants.includes('直角')) exact.radius = 0
+  else if (wants.includes('圆润')) exact.radius ??= 16
+  const spacing = wants.includes('紧凑') ? -4 : wants.includes('宽松') ? 4 : 0
+  const size = wants.includes('大字') ? 2 : /缩小|小一点/.test(text) ? -2 : 0
+  let changed = false
+  const styles = targets.layers.flatMap(({ key, kind, current, allowed }) => {
+    const style: Style = { ...previous.get(key) }
+    if ((!keys.size || keys.has(key)) && (!named.length || named.includes(kind))) {
+      for (const field of allowed) {
+        const before = style[field] ?? current[field]
+        let value = exact[field]
+        const delta = field === 'fontSize' ? size : field === 'gap' || field === 'padding' ? spacing : 0
+        if (value === undefined && delta && typeof before === 'number') {
+          value = Math.min(maximum(field, targets.device), Math.max(field === 'fontSize' ? 12 : 0, before + delta))
+        }
+        if (value === undefined || same(before, value)) continue
+        Object.assign(style, { [field]: value })
+        changed = true
+      }
+    }
+    return Object.keys(style).length ? [{ key, style }] : []
+  })
+  if (!changed) throw Error('未识别到可用的新改动，可尝试“标题居中”“字号 24”或“间距 12”。')
+  return JSON.stringify({ styles })
+}
+
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }

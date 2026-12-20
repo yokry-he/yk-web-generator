@@ -121,6 +121,19 @@ function build(spec: BlockSpec, pages: DesignPage[], page: DesignPage, doc: Desi
 export type EntryMode = 'none' | 'home' | 'link'
 
 // 先分配全部页面 ID，用户取消某一页后重新解析导航，不能留下指向未采纳页面的链接。
+export function buildCreationPages(specs: PageSpec[], doc: DesignDoc, brand: string): DesignPage[] {
+  const names = new Set(doc.pages.map((p) => p.name.trim()))
+  const pages = specs.map(({ name }) => {
+    let unique = name
+    for (let i = 2; names.has(unique); i++) unique = name + ' ' + i
+    names.add(unique)
+    return blankPage(unique)
+  })
+  for (const [i, page] of pages.entries())
+    page.nodes = specs[i].blocks.map((spec) => build(spec, pages, page, doc, brand))
+  return pages
+}
+
 export function buildCreation(
   specs: PageSpec[],
   mode: CreationMode,
@@ -131,19 +144,10 @@ export function buildCreation(
   entry: EntryMode = 'none',
 ) {
   if (!specs.length || specs.some((p) => !p.blocks.length)) throw Error('请至少选择一个区块')
-  const names = new Set(doc.pages.map((p) => p.name.trim()))
-  const pages = specs.map(({ name }) => {
-    let unique = name
-    for (let i = 2; names.has(unique); i++) unique = name + ' ' + i
-    names.add(unique)
-    return blankPage(unique)
-  })
+  const pages = mode === 'pages' ? buildCreationPages(specs, doc, brand) : [blankPage(current.name)]
   const commands: Command[] = []
   if (mode === 'pages') {
-    for (const [i, page] of pages.entries()) {
-      page.nodes = specs[i].blocks.map((spec) => build(spec, pages, page, doc, brand))
-      commands.push({ type: 'addPage', page })
-    }
+    for (const page of pages) commands.push({ type: 'addPage', page })
     if (entry === 'home') commands.push({ type: 'movePage', id: pages[0].id, index: 0 })
     if (entry === 'link')
       commands.push({
@@ -156,7 +160,6 @@ export function buildCreation(
     while (root?.parent) root = root.parent
     const at = root ? root.index + 1 : current.nodes.length
     const targets = [current, ...doc.pages.filter((p) => p.id !== current.id)].slice(0, 5)
-    pages[0].name = current.name
     pages[0].nodes = specs[0].blocks.map((spec) => build(spec, targets, current, doc, brand))
     pages[0].nodes.forEach((node, i) =>
       commands.push({ type: 'insert', node, to: { parentId: null, index: at + i } }),

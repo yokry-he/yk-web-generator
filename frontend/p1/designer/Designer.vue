@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, provide, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { createReusableTemplate, useMediaQuery, useElementSize, useEventListener } from '@vueuse/core'
 import { NAlert, NButton, NDrawer, NDrawerContent, NDropdown, NEmpty, useMessage } from 'naive-ui'
@@ -31,7 +31,7 @@ import {
   IconSettings,
   IconUndo,
 } from '@arco-design/web-vue/es/icon'
-import { account, projectLink, saveError, saving } from '../studio'
+import { account, canEdit, projectLink, saveError, saving } from '../studio'
 import { accountMode, uploadBudget } from '../repository'
 import Tool from '../Tool.vue'
 import { deviceStyle, labels } from './canvasStyle'
@@ -49,6 +49,9 @@ import { DesignSources } from './designSystem'
 import type { Guide } from './transformRulers'
 import type { DesignNode, Device, InstanceText, NodeKind, Variable, WidgetKind } from './model'
 import type { CreationTask } from './creationPlan'
+import type { LayoutIssue } from './layoutAudit'
+import { createJournal, journalKey } from './proposalJournal'
+import { quickTasks, selectionIssue, selectionLabel, type QuickSelection, type QuickTask } from './selectionQuickAi'
 import { cloneForPaste, makeNode } from './engine'
 import { makeWidget, widgetLabels } from './widgets'
 import LayerActions from './LayerActions.vue'
@@ -75,9 +78,12 @@ const route = useRoute()
 const DataPanel = defineAsyncComponent(() => import('./DataPanel.vue'))
 const DatasetEditor = defineAsyncComponent(() => import('./DatasetEditor.vue'))
 const WritingReview = defineAsyncComponent(() => import('./WritingReview.vue'))
-const creation = ref<CreationTask | null>(null)
+const journal = createJournal()
+provide(journalKey, journal)
+const creation = shallowRef<{ task: CreationTask; quick?: QuickSelection; repair?: LayoutIssue['kind'] } | null>(null)
 function openCreation() {
-  creation.value = !count.value ? 'pages' : node.value?.kind === 'button' || node.value?.kind === 'form' ? 'flow' : 'redesign'
+  const task = !count.value ? 'pages' : node.value?.kind === 'button' || node.value?.kind === 'form' ? 'flow' : 'redesign'
+  creation.value = { task }
 }
 const BlockPicker = defineAsyncComponent(() => import('./BlockPicker.vue'))
 const MediaPanel = defineAsyncComponent(() => import('./MediaPanel.vue'))
@@ -216,6 +222,9 @@ function toggleMeasure() {
 }
 function endMeasure() {
   measuring.value = false
+  focusSelection()
+}
+function focusSelection() {
   const target = sheet.value?.querySelector<HTMLElement>('.yk-canvas-selected')
     ?? sheet.value?.querySelector<HTMLElement>('.yk-canvas-design')
   target?.focus({ preventScroll: true })
@@ -284,6 +293,39 @@ function context(id: string, event: MouseEvent) {
   if (!multiple.value.includes(id)) select(id)
   actions.value?.open(event)
 }
+const readOnly = computed(() => preview.value || !canEdit.value || !!project.value?.archived)
+watch([() => account.value?.user.id, () => project.value?.id, canEdit], () => {
+  creation.value = null
+  journal.clear()
+})
+function repairLayout(issue: LayoutIssue) {
+  if (readOnly.value || !page.value || creation.value || !layerIndex.value.has(issue.id)) return
+  locate(page.value.id, issue.id)
+  openQuick('redesign', issue.kind)
+}
+function openQuick(task: QuickTask, repair?: LayoutIssue['kind']) {
+  if (creation.value || !doc.value || !page.value) return
+  if (readOnly.value) return message.info('当前为只读状态，无法修改选区')
+  const items = selected.value
+  const issue = selectionIssue(items, layerIndex.value)
+  if (issue) return message.info(issue)
+  creation.value = {
+    task,
+    repair,
+    quick: {
+      doc: doc.value,
+      page: page.value,
+      device: device.value,
+      selection: items.map((item) => item.id),
+      label: selectionLabel(items),
+    },
+  }
+}
+function closeCreation() {
+  const quick = creation.value?.quick
+  creation.value = null
+  if (quick && !preview.value) nextTick(focusSelection)
+}
 function mark(value: boolean) {
   if (node.value && editable.value && execute({ type: 'patch', id: node.value.id, patch: { reusable: value } }))
     message.success(value ? '已加入项目组件库' : '已取消复用')
@@ -299,7 +341,7 @@ function action(key: string) {
     case 'fitSelection':
       return changeZoom('selection')
     case 'writing':
-      creation.value = 'writing'
+      creation.value = { task: 'writing' }
       return
     case 'copy':
       return copy()
@@ -480,8 +522,11 @@ const commands = computed<DesignerCommand[]>(() => [
   { group: '面板', label: '项目组件库', keywords: '复用', run: () => (library.value = 'components') },
   { group: '面板', label: '项目数据', keywords: '变量', run: () => (editingData.value = true) },
   { group: '面板', label: 'AI 创作', keywords: '生成 页面 区块', run: openCreation },
-  { group: '面板', label: 'AI 局部重设计', keywords: '改版 风格 样式', run: () => (creation.value = 'redesign') },
-  { group: '面板', label: 'AI 交互编排', keywords: '动作 条件 按钮 表单', run: () => (creation.value = 'flow') },
+  { group: '面板', label: 'AI 局部重设计', keywords: '改版 风格 样式', run: () => (creation.value = { task: 'redesign' }) },
+  { group: '面板', label: 'AI 交互编排', keywords: '动作 条件 按钮 表单', run: () => (creation.value = { task: 'flow' }) },
+  ...quickTasks.map(({ key, label }): DesignerCommand => ({
+    group: '画布', label: 'AI 选区 · ' + label, keywords: '修改选区', run: () => openQuick(key),
+  })),
   { group: '画布', label: '适合宽度', keywords: '缩放 fit', shortcut: 'Shift+1', run: () => changeZoom('fit') },
   { group: '画布', label: '聚焦选区', shortcut: 'Shift+2', disabled: !node.value, run: () => changeZoom('selection') },
   { group: '画布', label: '缩放至 100%', keywords: '原始比例', run: () => changeZoom(100) },
@@ -745,6 +790,25 @@ const commands = computed<DesignerCommand[]>(() => [
             :multi="multiMode"
             @target="reveal"
           />
+          <NDropdown
+            v-if="node && !readOnly && !inline && !measuring && !panning"
+            trigger="click"
+            :options="quickTasks"
+            :menu-props="() => ({ 'data-canvas-key-scope': '' })"
+            @select="openQuick($event)"
+          >
+            <NButton
+              class="design-quick-ai"
+              size="small"
+              type="primary"
+              secondary
+              aria-label="AI 修改选区"
+              title="AI 修改选区"
+              aria-haspopup="menu"
+            >
+              AI<span class="design-quick-action">修改<IconDown aria-hidden="true" /></span>
+            </NButton>
+          </NDropdown>
           <Tool class="design-pan" label="平移画布" :aria-pressed="hand" @click="hand = !hand"
             ><IconDragArrow
           /></Tool>
@@ -780,6 +844,7 @@ const commands = computed<DesignerCommand[]>(() => [
             :first="position?.index === 0"
             :last="position?.index === siblings.length - 1"
             @action="action"
+            @quick="openQuick"
             @rename="patch({ name: $event })"
           />
           <Tool
@@ -920,7 +985,10 @@ const commands = computed<DesignerCommand[]>(() => [
     <DataPanel v-if="editingData" :doc="doc" @close="editingData = false" @apply="applyData" />
     <WritingReview
       v-if="creation"
-      :initial="creation"
+      :initial="creation.task"
+      :quick="creation.quick"
+      :repair="creation.repair"
+      :read-only="readOnly"
       :device="device"
       :doc="doc"
       :project="project"
@@ -928,7 +996,7 @@ const commands = computed<DesignerCommand[]>(() => [
       :page="page"
       :selection="selected.map(item => item.id)"
       :execute="execute"
-      @close="creation = null"
+      @close="closeCreation"
     />
     <DatasetEditor
       v-if="editingDataset && editable && node?.widget"
@@ -939,6 +1007,11 @@ const commands = computed<DesignerCommand[]>(() => [
     <LayoutAudit
       v-if="audit"
       :page="page"
+      :doc="doc"
+      :execute="execute"
+      :read-only="readOnly"
+      :assets="assets"
+      @repair="repairLayout"
       :device="device"
       :viewport="viewport"
       :zoom="zoom"
@@ -985,3 +1058,48 @@ const commands = computed<DesignerCommand[]>(() => [
     </NDrawer>
   </main>
 </template>
+<style scoped>
+.design-strip .design-quick-ai {
+  flex: none;
+  width: 76px;
+  height: 34px;
+  padding: 0;
+}
+@media (min-width: 741px) {
+  .design-strip:has(.design-quick-ai) {
+    gap: 4px;
+  }
+}
+.design-quick-action {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: 4px;
+  gap: 4px;
+}
+@media (max-width: 740px) {
+  .design-strip .design-quick-ai {
+    width: 36px;
+  }
+  .design-quick-action {
+    display: none;
+  }
+}
+@media (min-width: 361px) and (max-width: 389px) {
+  .design-strip:has(.design-quick-ai) {
+    gap: 0;
+  }
+  .design-strip .design-quick-ai {
+    width: 34px;
+  }
+  .design-strip:has(.design-quick-ai) .design-path {
+    transition-property: none;
+    padding-inline: 0;
+  }
+}
+/* 最窄的工具栏保留原有触控尺寸，三项任务仍在图层操作菜单顶部。 */
+@media (max-width: 359px) {
+  .design-strip .design-quick-ai {
+    display: none;
+  }
+}
+</style>

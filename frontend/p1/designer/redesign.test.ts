@@ -3,6 +3,7 @@ import { createHistory, makeNode } from './engine'
 import type { DesignDoc, DesignNode, DesignPage, Device } from './model'
 import {
   draftStyle,
+  refineStyle,
   readStyle,
   prepareStyle,
   stylePalettes,
@@ -27,6 +28,29 @@ const change = (key: string, style: unknown) => ({ key, style })
 const json = (...styles: unknown[]) => JSON.stringify({ styles })
 
 describe('局部改版边界', () => {
+  it('本机多轮续改沿用上个方案，按编号调整，拒绝未知或越界要求', () => {
+    const { group, title, collect } = fixture('mobile')
+    const scope = collect(group.id)
+    const initial = json(change('L2', { fontSize: 30, weight: 500 }))
+    const aligned = refineStyle(scope, initial, '标题居中')
+    const final = refineStyle(scope, aligned, 'L2 字号改为 26px')
+    expect(readStyle(final, scope).map((row) => row.key)).toEqual(['L2'])
+    expect(JSON.parse(final).styles[0].style).toEqual({ fontSize: 26, weight: 500, textAlign: 'center' })
+    expect(() => refineStyle(scope, initial, 'L50 加粗')).toThrow(/编号/)
+    expect(() => refineStyle(scope, initial, '字号 90')).toThrow(/范围/)
+    expect(() => refineStyle(scope, initial, '圆角 50%')).toThrow(/px/)
+    expect(() => refineStyle(scope, initial, '字号 2rem')).toThrow(/px/)
+    expect(() => refineStyle(scope, initial, '标题字号 24，正文字号 16')).toThrow(/分轮/)
+    expect(() => refineStyle(scope, initial, '不要改标题，其他加粗')).toThrow(/排除条件/)
+    const bodyOnly = refineStyle(scope, initial, '正文居中')
+    expect(JSON.parse(bodyOnly).styles).toEqual([
+      change('L2', { fontSize: 30, weight: 500 }),
+      change('L3', { textAlign: 'center' }),
+    ])
+    expect(() => refineStyle(scope, initial, '替换图片')).toThrow(/未识别/)
+    expect(() => refineStyle(collect(title.id), initial, '标题居中')).toThrow()
+  })
+
   it('拒绝空选区，按画布顺序展开多选及容器，不重复或越过受保护子树', () => {
     const { group, page, title, collect } = fixture()
     const blocked = ['locked', 'hidden', 'reusable'].map((field) => ({

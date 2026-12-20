@@ -1,4 +1,4 @@
-// 与四个提案校验器采用相同的字符预算，围栏、信封和空白也计入上限。
+// 与提案校验器采用相同的字符预算，围栏、信封和空白也计入上限。
 export const handoffLimit = 48000
 export const handoffTooLong = 'DSH 回复过长，最多 ' + handoffLimit + ' 个字符'
 

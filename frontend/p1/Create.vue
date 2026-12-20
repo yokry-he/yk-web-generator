@@ -9,6 +9,7 @@ import {
   draft,
   kinds,
   makeProject,
+  snapshot,
   patterns,
   projectLink,
   persist,
@@ -20,6 +21,9 @@ import {
 } from './studio'
 import Cover from './Cover.vue'
 import PlanFields from './PlanFields.vue'
+import BlueprintActions from './BlueprintActions.vue'
+import { suggestKind } from './blueprintProposal'
+import type { DesignDoc } from './designer/model'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -94,16 +98,6 @@ function method(key: Draft['method']) {
   if (key === 'useTemplate') choose(d.template)
   error.value = ''
 }
-function suggest(goal: string) {
-  return [
-    /预约|核销/,
-    /看板|报表|数据分析/,
-    /官网|品牌|作品集/,
-    /协作|任务管理/,
-    /博客|文章|社区/,
-    /助手|知识库|ai/i,
-  ].findIndex((match) => match.test(goal))
-}
 function confirmPlan() {
   const d = draft.value
   if (!d) return
@@ -116,7 +110,7 @@ function confirmPlan() {
     return
   }
   const index =
-    d.method === 'useTemplate' ? template.value.index : d.method === 'describe' ? suggest(d.goal) : d.kind
+    d.method === 'useTemplate' ? template.value.index : d.method === 'describe' ? suggestKind(d.goal) : d.kind
   const build = () => {
     const plan = makeProject(
       d.title.trim(),
@@ -155,9 +149,12 @@ function signature(d: Draft) {
     d.method === 'describe' ? d.goal : d.method === 'useTemplate' ? d.template : d.kind,
   ])
 }
-async function finish() {
-  const plan = draft.value?.plan
-  if (!plan?.pages.length) return
+async function finish(design?: DesignDoc) {
+  const original = draft.value?.plan
+  if (saving.value || !original?.pages.length) return
+  // 生成结果不进入自动保存的新建草稿；取消或保存失败后仍可按原蓝图创建。
+  const plan = snapshot(original)
+  if (design) plan.design = design
   plan.lastOpen = plan.updated = Date.now()
   if (!(await persist(plan))) return
   delete session.value.drafts[session.value.space]
@@ -256,6 +253,9 @@ async function finish() {
       </div>
     </form>
     <div v-else-if="draft.plan" class="form-stack blueprint-form">
+      <div class="blueprint-actions">
+        <BlueprintActions :plan="draft.plan" creating @adopt="Object.assign(draft.plan, $event)" @create="finish" />
+      </div>
       <div class="field">
         {{ $t('kind') }}
         <NSelect v-model:value="draft.plan.kind" :options="kinds.map((value) => ({ label: value, value }))" />
@@ -265,7 +265,7 @@ async function finish() {
       <div class="actions">
         <NButton @click="changeStep(1)">{{ $t('back') }}</NButton
         ><span class="spacer" />
-        <NButton type="primary" :loading="saving" :disabled="!draft.plan.pages.length" @click="finish">
+        <NButton type="primary" :loading="saving" :disabled="!draft.plan.pages.length" @click="finish()">
           <template #icon><IconCheck /></template>{{ $t('create') }}
         </NButton>
       </div>

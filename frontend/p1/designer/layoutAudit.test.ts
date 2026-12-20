@@ -40,6 +40,37 @@ function render(nodes: DesignNode[], zoom = 100, device: Device = 'desktop', sou
 }
 
 describe('当前画布布局检查', () => {
+  it('按当前断点检查生效的间距和内边距，排除隐藏或脱离普通流的子项', () => {
+    const section = layer('布局', 'section', {
+      style: { gap: 16, padding: 16 },
+      mobile: { gap: 80, padding: 72 },
+      children: [layer('甲', 'text'), layer('乙', 'text')],
+    })
+    const { box, check, props, elements } = render([section], 75, 'mobile')
+    box(0, 0, 0, 390, 400)
+    box(1, 72, 72, 240, 32)
+    box(2, 72, 184, 240, 32)
+    expect(check()).toEqual([['布局', 'padding'], ['布局', 'gap']])
+    const gap = auditLayout(props)!.issues[1]
+    expect(gap).toMatchObject({ detail: '同级内容间距 80 px', device: 'mobile' })
+    expect(gap.suggestion).toContain('间距')
+    expect(gap.suggestion).not.toContain('布局')
+    elements[2].style.position = 'absolute'
+    expect(check()).toEqual([['布局', 'padding']])
+    elements[2].style.position = 'relative'
+    elements[0].style.rowGap = '16px'
+    expect(check()).toEqual([['布局', 'padding']])
+    elements[0].style.padding = '16px'
+    expect(check()).toEqual([])
+  })
+
+  it('固定高度正文撑出外框时提供纵向溢出的证据', () => {
+    const { box, elements, props } = render([layer('段落', 'text', { mobile: { heightMode: 'fixed' } })], 100, 'mobile')
+    box(0, 0, 0, 300, 20)
+    Object.defineProperties(elements[0], { clientHeight: { value: 20 }, scrollHeight: { value: 50 } })
+    expect(auditLayout(props)?.issues).toMatchObject([{ kind: 'overflow', verticalOverflow: true }])
+  })
+
   it.each([50, 100, 150])('%i%% 下以画布和父容器为界，忽略亚像素误差，按逻辑尺寸检查按钮', (zoom) => {
     const { box, check, props } = render(
       [

@@ -14,12 +14,14 @@ import {
 } from 'naive-ui'
 import type { Command, DesignDoc, DesignNode, DesignPage, Device } from './model'
 import { labels } from './canvasStyle'
-import CreationSource from './CreationSource.vue'
+import ProposalThread from './ProposalThread.vue'
+import { issueTitles, type LayoutIssue } from './layoutAudit'
 import {
   stylePalettes,
   styleTargets,
   styleRequest,
   draftStyle,
+  refineStyle,
   readStyle,
   prepareStyle,
   styleSchema,
@@ -42,12 +44,14 @@ const props = defineProps<{
   doc: DesignDoc
   assets: Record<string, string>
   selection: string[]
+  fixedSelection?: boolean
+  repair?: LayoutIssue['kind']
   device: Device
   execute: (command: Command) => boolean
 }>()
 const emit = defineEmits<{ close: []; busy: [boolean] }>()
 const message = useMessage()
-const source = ref<InstanceType<typeof CreationSource>>()
+const source = ref<InstanceType<typeof ProposalThread>>()
 const original = { doc: props.doc, page: props.page, selection: [...props.selection], device: props.device }
 const design = props.mode === 'redesign'
 const committed = ref(false)
@@ -67,7 +71,9 @@ function setBusy(value: boolean) {
   busy.value = value
   emit('busy', value)
 }
-const instruction = ref('')
+const instruction = ref(props.repair
+  ? '修复当前断点的' + issueTitles[props.repair] + '。仅在允许范围内调整字号、行高和间距，保持内容与配色。'
+  : '')
 const palette = ref<Parameters<typeof draftStyle>[1]>('clean')
 const action = ref<Parameters<typeof draftFlow>[1]>('notice')
 const steps = [
@@ -92,8 +98,14 @@ const layerOptions = computed(() => {
   visit(original.page.nodes, '')
   return options
 })
-const available = new Set(layerOptions.value.filter((option) => !option.disabled).map((option) => option.value))
-const ids = ref(original.selection.filter((id) => available.has(id)))
+function initialIds() {
+  // 快捷入口固定选区，由任务本身筛选有效目标，不必构建全页的候选图层列表。
+  if (props.fixedSelection) return original.selection
+  const available = new Set(layerOptions.value.filter((option) => !option.disabled).map((option) => option.value))
+  return original.selection.filter((id) => available.has(id))
+}
+const ids = ref(initialIds())
+const range = computed(() => JSON.stringify([device.value, ids.value]))
 const styles = computed(() => styleTargets(original.page, ids.value, device.value))
 const flows = computed(() => flowTargets(original.doc, original.page, ids.value))
 const eligible = computed(() => (design ? styles.value.layers.length : flows.value.triggers.length))
@@ -181,6 +193,12 @@ function review(raw: string) {
     result.value = proposal
     // 原链接和原步骤只能逐项确认替换，不能由“全选新增”隐式覆盖。
     accepted.value = defaults.value
+    // 交互审阅行带有本机标签；续改只回传已校验的匿名步骤，绝不序列化原生命令。
+    const json = proposal.mode === 'redesign'
+      ? JSON.stringify({ styles: proposal.rows.map(({ key, style }) => ({ key, style })) })
+      : JSON.stringify({ flows: JSON.parse(raw).flows.filter((item: { key: string }) =>
+          proposal.rows.some((row) => row.key === item.key)) })
+    return { json, lines: proposal.rows.map(({ key, label, after }) => ({ key, label, after })) }
   } catch (e) {
     error.value = e instanceof Error ? e.message : '提案格式不正确'
   }
@@ -241,6 +259,7 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
           <span>{{ eligible }} 个{{ design ? '可编辑图层' : '按钮或表单' }}</span>
         </div>
         <NSelect
+          v-if="!fixedSelection"
           v-model:value="ids"
           multiple
           filterable
@@ -278,8 +297,14 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
         <span v-if="!design && flows.truncated" class="selection-info"
           >已包含前 {{ eligible }} 个触发图层，其余请分批编排。</span
         >
-        <CreationSource
-          :key="JSON.stringify([device, ids])"
+        <ProposalThread
+          :key="range"
+          :reviewing="!!result"
+          :preset-name="design ? stylePalettes.find((item) => item.key === palette)?.label : steps.find((step) => step.value === action)?.label"
+          :range="range"
+          v-model:instruction="instruction"
+          :initial-mode="repair ? 'manual' : undefined"
+          :refine="design ? (json, text) => refineStyle(styles, json, text) : undefined"
           ref="source"
           :task-type="mode"
           :request="request"
@@ -287,7 +312,7 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
           :offline="offline"
           :offline-disabled="offlineDisabled"
           :constraint="design ? styleSchema : flowSchema"
-          @result="review"
+          :review="review"
           @reset="clear"
           @busy="setBusy"
         >
@@ -356,7 +381,7 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
               :maxlength="600"
               :disabled="busy"
               :autosize="{ minRows: 2, maxRows: 6 }"
-              :input-props="{ 'aria-label': design ? '局部改版要求' : '交互要求' }"
+              :input-props="{ 'aria-label': design ? '局部改版要求' : '交互要求', class: 'proposal-input' }"
               :placeholder="
                 design
                   ? '例如：背景改成墨绿，增大标题，拉开内容间距'
@@ -367,7 +392,7 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
               要求中可能包含链接、私有内容或不支持的字符，请改用对象编号。
             </NAlert>
           </template>
-        </CreationSource>
+        </ProposalThread>
         <NAlert v-if="error || draft?.error" type="warning" :show-icon="false" role="alert">{{
           error || draft?.error
         }}</NAlert>
