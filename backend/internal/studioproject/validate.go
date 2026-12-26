@@ -19,7 +19,8 @@ import (
 
 const (
 	maxDesignDepth   = 10
-	maxDesignNodes   = 1000
+	maxPageNodes     = 1000
+	maxDesignNodes   = 5000
 	maxExpandedNodes = 3000
 	maxInstanceDepth = 5
 	maxStyleTokens   = 64
@@ -56,11 +57,12 @@ type projectDocument struct {
 }
 
 type designDoc struct {
-	Breakpoints   *breakpoints `json:"breakpoints"`
-	SchemaVersion float64      `json:"schemaVersion"`
-	Media         []mediaItem  `json:"media"`
-	StyleTokens   []styleToken `json:"styleTokens"`
-	StyleThemes   []styleTheme `json:"styleThemes"`
+	Presentation  *presentation `json:"presentation"`
+	Breakpoints   *breakpoints  `json:"breakpoints"`
+	SchemaVersion float64       `json:"schemaVersion"`
+	Media         []mediaItem   `json:"media"`
+	StyleTokens   []styleToken  `json:"styleTokens"`
+	StyleThemes   []styleTheme  `json:"styleThemes"`
 	Variables     []struct {
 		Key   string  `json:"key"`
 		Value *string `json:"value"`
@@ -143,10 +145,11 @@ type designNode struct {
 type nodeMotion struct {
 	Trigger string `json:"trigger"`
 	Clips   []struct {
-		Effect   string   `json:"effect"`
-		Duration float64  `json:"duration"`
-		Delay    *float64 `json:"delay"`
-		Easing   string   `json:"easing"`
+		Effect   string    `json:"effect"`
+		Duration float64   `json:"duration"`
+		Delay    *float64  `json:"delay"`
+		Easing   string    `json:"easing"`
+		Curve    []float64 `json:"curve,omitempty"`
 	} `json:"clips"`
 	Transition *struct {
 		Effect   string  `json:"effect"`
@@ -171,11 +174,12 @@ type flowStep struct {
 
 type widgetConfig struct {
 	Dataset *struct {
-		Label      string `json:"label"`
-		Value      string `json:"value"`
-		PageSize   int    `json:"pageSize"`
-		Searchable *bool  `json:"searchable"`
-		Sortable   *bool  `json:"sortable"`
+		Label      string  `json:"label"`
+		Value      string  `json:"value"`
+		PageSize   int     `json:"pageSize"`
+		Searchable *bool   `json:"searchable"`
+		Sortable   *bool   `json:"sortable"`
+		Feed       *string `json:"feed"`
 	} `json:"dataset"`
 	Kind  string `json:"kind"`
 	Items []struct {
@@ -251,7 +255,9 @@ func validProjectKey(name string) bool {
 		"style", "tablet", "mobile", "children", "locked", "reusable", "widget", "items", "dataset", "pageSize", "searchable", "sortable",
 		"styleTokens", "styleThemes", "values", "tokenRefs", "field", "tokenId", "allowNested", "componentProps", "targetId", "propValues",
 		"variants", "variantId", "breakpoints", "stackAt",
-		"motion", "trigger", "clips", "effect", "duration", "delay", "easing", "transition",
+		"presentation", "layout", "speed", "locale", "languageSwitch",
+		"brandText", "footerText", "groups", "translations", "source", "feed",
+		"motion", "trigger", "clips", "effect", "duration", "delay", "easing", "curve", "transition",
 		"textRuns", "start", "end",
 		"sourceId", "customText", "textOverrides", "steps", "action", "target", "condition", "sectionId", "state",
 		"hidden", "toggleTarget", "form", "fields", "label", "required", "submit", "success", "records", "access", "workflow":
@@ -313,7 +319,15 @@ func validJSONValue(d *json.Decoder, depth int, field string) bool {
 				}
 				child = field
 			case "nodes", "children":
-				if count > maxDesignNodes {
+				if count > maxPageNodes {
+					return false
+				}
+			case "groups":
+				if count > 40 {
+					return false
+				}
+			case "translations":
+				if count > 2*(maxPageNodes+40) {
 					return false
 				}
 			case "variables":
@@ -326,6 +340,10 @@ func validJSONValue(d *json.Decoder, depth int, field string) bool {
 				}
 			case "steps":
 				if count > maxFlowSteps {
+					return false
+				}
+			case "curve":
+				if count > 4 {
 					return false
 				}
 			case "clips":
@@ -405,6 +423,9 @@ func (c *designCheck) register(id string) bool {
 }
 
 func (doc *designDoc) validate(pages []string) error {
+	if p := doc.Presentation; p != nil && !p.valid() {
+		return errors.New("项目展示设置不完整或无效。")
+	}
 	if b := doc.Breakpoints; b != nil && !b.valid() {
 		return errors.New("移动端、平板端断点或容器单列阈值无效。")
 	}
@@ -426,7 +447,6 @@ func (doc *designDoc) validate(pages []string) error {
 		pages:     make(map[string]bool, len(doc.Pages)),
 		sources:   make(map[string]*designNode),
 		instances: make(map[string][]*designNode),
-		remaining: maxDesignNodes,
 	}
 	if err := check.validateMedia(doc.Media); err != nil {
 		return err
@@ -437,14 +457,22 @@ func (doc *designDoc) validate(pages []string) error {
 	if err := check.validateStyleThemes(doc.StyleThemes); err != nil {
 		return err
 	}
+	// v1 维持原文档上限。v2 仅扩展跨页总量，不放宽单页、深度、实例展开或请求字节上限。
+	budget := maxDesignNodes
+	if doc.SchemaVersion == 1 {
+		budget = maxPageNodes
+	}
 	for i, page := range doc.Pages {
 		if !check.register(page.ID) || page.Name != pages[i] || page.Nodes == nil {
 			return errors.New("设计页面标识或节点列表无效，页面名称和顺序须与项目一致。")
 		}
 		check.pages[page.ID] = true
+		check.remaining = min(budget, maxPageNodes)
+		before := check.remaining
 		if err := check.validateNodes(page.Nodes, 1, false); err != nil {
 			return err
 		}
+		budget -= before - check.remaining
 	}
 	// 跳转和实例都允许跨页前向引用，先登记完整文档，再解析引用。
 	for _, page := range doc.Pages {
@@ -538,7 +566,7 @@ func (c *designCheck) validTokenRefs(refs []tokenRef) bool {
 
 func (c *designCheck) validateNodes(nodes []designNode, depth int, nestingBlocked bool) error {
 	if depth > maxDesignDepth || len(nodes) > c.remaining {
-		return errors.New("设计文档最多包含 1000 个节点，深度不能超过 10 层。")
+		return errors.New("图层超过限制：每页最多 1000 层，项目最多 5000 层（旧版 1000 层），嵌套最多 10 层。")
 	}
 	c.remaining -= len(nodes)
 	for i := range nodes {
@@ -691,9 +719,9 @@ func (c *designCheck) validateStep(step flowStep, sections map[string]bool) erro
 		}
 	}
 	switch step.Action {
-	case "show", "hide", "toggle", "scroll":
+	case "show", "hide", "toggle", "scroll", "refresh":
 		if !sections[step.Target] {
-			return errors.New("显隐或滚动动作的目标须为本页容器。")
+			return errors.New("显隐、滚动或数据刷新动作的目标须为本页容器。")
 		}
 	case "navigate":
 		if !c.pages[step.Target] {
@@ -713,7 +741,7 @@ func (c *designCheck) validateStep(step flowStep, sections map[string]bool) erro
 // 实例投影使用源动效。时间为整数毫秒，零延迟合法，缺少延迟则拒绝。
 func (m *nodeMotion) valid(kind string) bool {
 	if kind == "instance" || m.Trigger == "click" && kind != "button" ||
-		!slices.Contains([]string{"enter", "scroll", "reenter", "hover", "click"}, m.Trigger) {
+		!slices.Contains([]string{"enter", "scroll", "reenter", "scroll-pair", "hover", "click"}, m.Trigger) {
 		return false
 	}
 	if m.Clips == nil || len(m.Clips) > maxMotionClips ||
@@ -725,6 +753,12 @@ func (m *nodeMotion) valid(kind string) bool {
 			slices.Contains([]string{"ease-out", "ease-in-out", "ease-in", "linear"}, easing)
 	}
 	for _, clip := range m.Clips {
+		// 控制点限定在单位正方形内，保证缩放与透明度不会因过冲超出设计范围。
+		if clip.Curve != nil && (len(clip.Curve) != 4 || slices.ContainsFunc(clip.Curve, func(v float64) bool {
+			return v < 0 || v > 1
+		})) {
+			return false
+		}
 		if !slices.Contains([]string{"fade", "rise", "slide", "zoom", "pulse", "float"}, clip.Effect) ||
 			!timing(clip.Duration, 3000, clip.Easing) || clip.Delay == nil ||
 			*clip.Delay < 0 || *clip.Delay > 2000 || math.Trunc(*clip.Delay) != *clip.Delay {
@@ -913,6 +947,9 @@ func (c *designCheck) validateWidget(widget *widgetConfig) error {
 	// 仅分页数据组件放宽存储行数；单页渲染量仍不超过普通组件的条目上限。
 	limit := maxWidgetItems
 	if data := widget.Dataset; data != nil {
+		if data.Feed != nil && !publicFeed.MatchString(*data.Feed) {
+			return errors.New("公开数据源标识无效。")
+		}
 		if (widget.Kind != "table" && widget.Kind != "chart") ||
 			!validRequiredText(data.Label, 32) || !validRequiredText(data.Value, 32) ||
 			strings.IndexFunc(data.Label+data.Value, unicode.IsControl) >= 0 || data.Label == data.Value ||
@@ -978,6 +1015,7 @@ var (
 	uploadPrefix = regexp.MustCompile(`(?i)^upload-`)
 	uploadID     = regexp.MustCompile(`^upload-[a-f0-9-]{36}$`)
 	chartValue   = regexp.MustCompile(`^[0-9]{1,7}$`)
+	publicFeed   = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 	variableKey  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,31}$`)
 	assetKey     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 	hexColor     = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
@@ -1159,10 +1197,12 @@ func validStyleValue(key string, value any) bool {
 		return hexColor.MatchString(s)
 	case "gradientStops":
 		return validGradientStops(value)
-	case "gradientOpacity":
+	case "gradientOpacity", "overlayOpacity", "overlayEndOpacity", "overlayX", "overlayY":
 		return number && n >= 0 && n <= 100
-	case "gradientEnd", "gradientMiddle", "gradientStart":
+	case "gradientEnd", "gradientMiddle", "gradientStart", "overlayColor", "overlayEnd":
 		return isString && (s == "" || hexColor.MatchString(s))
+	case "overlayType":
+		return s == "linear" || s == "radial" || s == "solid"
 	case "gradientType", "mask":
 		return s == "linear" || s == "radial" || (key == "mask" && s == "none")
 	case "blendMode", "backgroundBlendMode":
@@ -1217,7 +1257,7 @@ func validStyleValue(key string, value any) bool {
 		return number && n >= 0 && n <= 3200
 	case "lineHeight":
 		return number && n >= 1 && n <= 3
-	case "gradientAngle", "maskAngle":
+	case "gradientAngle", "maskAngle", "overlayAngle":
 		return number && n >= 0 && n <= 360
 	case "blur", "filterBlur":
 		return number && n >= 0 && n <= 32

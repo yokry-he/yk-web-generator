@@ -56,7 +56,7 @@ func TestStudioFlowSteps(t *testing.T) {
 
 func TestStudioFlowReferences(t *testing.T) {
 	button := func(step string) string { return flowButton(`"steps":[` + step + `]`) }
-	for _, action := range []string{"show", "hide", "toggle", "scroll"} {
+	for _, action := range []string{"show", "hide", "toggle", "scroll", "refresh"} {
 		step := fmt.Sprintf(`{"action":"%s","target":"box"}`, action)
 		checkDocument(t, withDesign(button(step)+","+flowBox), true)
 		checkDocument(t, twoPages(button(step), flowBox), false)

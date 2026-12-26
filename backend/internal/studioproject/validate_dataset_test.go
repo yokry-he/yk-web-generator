@@ -13,6 +13,13 @@ func TestWidgetDataset(t *testing.T) {
 		return withDesign(`{"id":"a","kind":"widget","text":"统计","children":[],"style":{},"widget":{"kind":"` + kind + `","items":[` + items + `]` + config + `}}`)
 	}
 	checkDocument(t, build("chart", data, 100), true)
+	withFeed := func(feed string) string {
+		return build("table", strings.TrimSuffix(data, "}")+`,"feed":"`+feed+`"}`, 2)
+	}
+	checkDocument(t, withFeed("events-2026"), true)
+	for _, feed := range []string{"", "ABC", "2a", "../info", "a/b", "a?x", strings.Repeat("a", 41)} {
+		checkDocument(t, withFeed(feed), false)
+	}
 	checkDocument(t, build("table", data, 1), true)
 	checkDocument(t, build("tabs", data, 2), false)
 	checkDocument(t, build("table", "", 13), false)

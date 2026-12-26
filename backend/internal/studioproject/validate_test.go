@@ -286,6 +286,26 @@ func TestStudioAssetKeys(t *testing.T) {
 	}
 }
 
+func TestMultiPageNodeBudget(t *testing.T) {
+	build := func(count int) string {
+		var names, pages []string
+		for i := 0; i < count; {
+			name := fmt.Sprintf(`"page-%d"`, i)
+			names = append(names, name)
+			var nodes []string
+			for len(nodes) < 1000 && i < count {
+				nodes = append(nodes, fmt.Sprintf(`{"id":"n%d","kind":"text","text":"x","style":{},"children":[]}`, i))
+				i++
+			}
+			pages = append(pages, fmt.Sprintf(`{"id":%s,"name":%s,"nodes":[%s]}`, name, name, strings.Join(nodes, ",")))
+		}
+		head := strings.Replace(testProject, `["首页"]`, "["+strings.Join(names, ",")+"]", 1)
+		return head[:len(head)-1] + `,"design":{"schemaVersion":2,"pages":[` + strings.Join(pages, ",") + `]}}`
+	}
+	checkDocument(t, build(5000), true)
+	checkDocument(t, build(5001), false)
+}
+
 func TestStudioNodeLimits(t *testing.T) {
 	nodes := make([]string, 1001)
 	for i := range nodes {
