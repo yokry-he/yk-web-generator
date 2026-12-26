@@ -13,6 +13,10 @@ const demo = 'http://localhost:5182'
 const brand = '山野建筑事务所'
 const headline = '山野建筑 · ' + crypto.randomUUID().slice(0, 6)
 const names = ['首页', '产品系列', '关于我们', '联系']
+const presented = process.argv.includes('--presentation')
+const labels = presented ? ['Home', 'Products', 'About us', 'Contact'] : names
+const themedBackground = 'rgb(16, 24, 39)'
+const background = region => region.evaluate(el => getComputedStyle(el).backgroundColor)
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const folder = await mkdtemp(join(tmpdir(), 'studio-static-'))
 const site = join(folder, 'studio-site')
@@ -50,9 +54,44 @@ async function isolatedPage(browser, origin, width) {
 async function download(browser) {
   const page = await isolatedPage(browser, demo, 1440)
   await page.goto(demo + '/p1/')
-  await page.getByRole('navigation').getByRole('link', { name: brand, exact: true }).click()
+  await page.getByText(brand, { exact: true }).filter({ visible: true }).first().click()
   await button(page, '进入设计器').click()
   const sheet = page.locator('.design-sheet')
+  const surface = sheet.locator('.yk-canvas-surface').first()
+  const original = await background(surface)
+  await button(page, '项目主题').click()
+  await page.getByText('夜色', { exact: true }).click()
+  await page.locator('.theme-choice').filter({ hasText: '深海蓝' }).click()
+  assert.equal(await background(page.locator('.theme-preview .yk-canvas-surface').first()), themedBackground)
+  assert.equal(await background(surface), original, '预览不得改动项目')
+  if (presented) {
+    const settings = page.locator('.theme-settings')
+    await settings.getByLabel('项目字体').click()
+    await page.getByText('衬线', { exact: true }).click()
+    for (const label of ['布局', '经典侧栏']) await settings.getByText(label, { exact: true }).click()
+    await settings.getByLabel('页眉品牌').fill('山野设计')
+    await settings.getByLabel('页脚文字').fill('© 山野设计')
+    for (const name of names.slice(2)) {
+      await settings.getByLabel(name + '的上级菜单').click()
+      await page.keyboard.type('Studio')
+      await page.keyboard.press('Enter')
+    }
+    for (const label of ['动效', '流畅', '语言', 'English']) {
+      await settings.getByText(label, { exact: true }).first().click()
+    }
+    await settings.getByRole('switch').click()
+    await settings.getByLabel('标题译文：精选作品').fill('Selected works')
+    // 后续修改原标题，交付包不得包含失效译文。
+    await settings.getByLabel('标题译文：' + brand).fill('Obsolete heading')
+    await page.locator('.theme-preview').getByText('Selected works', { exact: true }).waitFor()
+  }
+  await button(page, '应用到项目').click()
+  await page.locator('.theme-workbench').waitFor({ state: 'hidden' })
+  assert.equal(await background(surface), themedBackground)
+  await button(page, '撤销').click()
+  assert.equal(await background(surface), original)
+  await button(page, '重做').click()
+  assert.equal(await background(surface), themedBackground)
   await sheet.locator('.yk-canvas-heading').getByText(brand, { exact: true }).dblclick()
   const input = sheet.getByRole('textbox', { name: '标题', exact: true })
   await input.fill(headline)
@@ -108,6 +147,12 @@ async function unpack() {
   const { name, design, builtins } = await json('src/site.json')
   assert.equal(name, brand)
   assert.deepEqual(design.pages.map(page => page.name), names)
+  assert.deepEqual(design.presentation, presented ? {
+    layout: 'classic', motion: 'flow', speed: 100, easing: 'standard', locale: 'en', languageSwitch: true,
+    brandText: '山野设计', footerText: '© 山野设计',
+    groups: design.pages.slice(2).map(({ id }) => ({ id, label: 'Studio' })),
+    translations: [{ id: design.presentation.translations[0].id, source: '精选作品', locale: 'en', text: 'Selected works' }],
+  } : undefined)
   assert.deepEqual(builtins, ['cabin', 'hero', 'museum'])
   console.log('山野建筑事务所：已编辑、保存、刷新并下载，四页纯静态工程，无业务记录和密码配置')
   return design.pages
@@ -156,15 +201,30 @@ async function visit(browser, origin, pages, width) {
     const path = new URL(response.url()).pathname
     if (!response.ok()) errors.push(width + 'px 资源异常：' + response.status() + ' ' + path)
     if (path.startsWith('/assets/Booking-')) errors.push(width + 'px 纯静态页面加载了预约模块')
+    if (!presented && path.startsWith('/assets/PresentedPage-')) errors.push(width + 'px 原有布局加载了可选展示模块')
     if (response.headers()['content-type'] === 'image/webp') loaded.add(path)
   })
   page.on('requestfailed', request => errors.push(width + 'px 加载失败：' + request.resourceType()))
   async function check(current) {
-    const region = page.getByRole('region', { name: current.name, exact: true })
+    const region = page.getByRole('region', { name: labels[pages.indexOf(current)], exact: true })
     const name = current === pages[0] ? headline : current.name
     const heading = region.getByRole('heading', { name, exact: true })
     await heading.waitFor()
-    assert.equal(await page.title(), current.name + ' · ' + brand)
+    assert.equal(await page.title(), labels[pages.indexOf(current)] + ' · ' + brand)
+    assert.equal(await background(region), themedBackground, current.name + ' 未使用已保存的项目主题')
+    if (presented) {
+      assert.equal(await page.locator('html').getAttribute('lang'), 'en')
+      assert.equal(await page.locator('.site-frame').getAttribute('data-layout'), 'classic')
+      assert.equal(await page.locator('.site-brand').textContent(), '山野设计')
+      assert.equal(await page.locator('.site-footer').textContent(), '© 山野设计')
+      if (current === pages[0]) {
+        const translated = region.getByRole('heading', { name: 'Selected works' })
+        await translated.waitFor()
+        assert.match(await translated.evaluate(el => getComputedStyle(el).fontFamily), /Georgia/)
+      }
+      assert.equal(await page.locator('.site-content').evaluate(el => getComputedStyle(el).animationName), 'none')
+      await button(region, current === pages[0] ? 'Products' : 'Back home').waitFor()
+    } else assert.equal(await background(region.locator('.yk-canvas-section').first()), themedBackground, '导航未绑定项目主题')
     assert.equal(await page.locator('form, input, .yk-canvas-missing').count(), 0)
     const cover = await heading.evaluate(el => getComputedStyle(el.closest('.yk-canvas-section')).backgroundImage)
     assert(cover.includes(origin + '/media/hero.webp'), current.name + ' 未使用随包封面')
@@ -195,7 +255,15 @@ async function visit(browser, origin, pages, width) {
   for (const current of [...pages.slice(1), pages[0]]) {
     // 首页的首屏按钮与导航中的「产品系列」同名，导航在前。
     const target = button(page, current.name).first()
-    if (current === pages[1]) {
+    if (presented) {
+      if (width <= 700) await page.locator('.site-open').click()
+      const nav = page.locator(width <= 700 ? '.site-list' : '.site-links')
+      if (width > 700 && pages.indexOf(current) >= 2) {
+        await button(nav, 'Studio').click()
+        await page.getByText(labels[pages.indexOf(current)], { exact: true }).filter({ visible: true }).last().click()
+      } else await button(nav, labels[pages.indexOf(current)]).click()
+      if (width <= 700) await nav.waitFor({ state: 'hidden' })
+    } else if (current === pages[1]) {
       await page.keyboard.press('Tab')
       await page.keyboard.press('Tab')
       assert(await target.evaluate(el => document.activeElement === el), '键盘无法到达产品系列导航')
@@ -207,6 +275,14 @@ async function visit(browser, origin, pages, width) {
       await page.reload()
       await check(current)
     }
+  }
+  if (presented) {
+    await page.locator('.site-lang').click()
+    await page.getByText('繁體中文', { exact: true }).click()
+    await button(page.getByRole('region', { name: '首頁' }), '產品系列').waitFor()
+    await page.getByRole('heading', { name: '精选作品' }).waitFor()
+    assert.equal(await page.title(), '首頁 · ' + brand)
+    assert.equal(await page.locator('html').getAttribute('lang'), 'zh-TW')
   }
   assert.equal((await page.context().cookies()).length, 0)
   assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0)
@@ -223,7 +299,8 @@ try {
   const origin = await serve(server)
   await Promise.all([320, 1440].map(width => visit(browser, origin, pages, width)))
   assert.deepEqual(errors, [])
-  console.log('静态站验收通过：320px、1440px 四页导航、键盘切页、深链刷新、图片和布局，无 Studio 或业务请求')
+  console.log('静态站验收通过：320px、1440px 四页导航、深链刷新、图片和布局，无 Studio 或业务请求，' +
+    (presented ? '含侧栏、移动抽屉、减少动态效果与语言切换' : '含原有导航键盘切页'))
 } finally {
   try {
     await browser?.close()

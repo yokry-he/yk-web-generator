@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 
 // 使用验收浏览器本次新建的空白项目，不连接账号或修改用户浏览器数据。
 export async function benchmarkDesigner({ page, saved }) {
-  const count = process.argv.includes('--large') ? 1000 : 600
+  const pages = process.argv.includes('--multi-page') ? 5 : 1
+  const count = pages > 1 || process.argv.includes('--large') ? 1000 : 600
   await saved()
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await page.evaluate((count) => {
+  await page.evaluate(({ count, pages }) => {
     const key = 'yk-p1-design-v1'
     const storage = JSON.parse(localStorage.getItem(key))
     const id = decodeURIComponent(location.hash.split('/').at(-1))
@@ -28,8 +29,16 @@ export async function benchmarkDesigner({ page, saved }) {
         },
       ],
     }
+    for (let i = 1; i < pages; i++) {
+      const name = '页面' + (i + 1)
+      p.pages.push(name)
+      p.design.pages.push({
+        id: 'page' + i, name,
+        nodes: p.design.pages[0].nodes.map(n => ({ ...n, id: 'p' + i + '-' + n.id })),
+      })
+    }
     localStorage.setItem(key, JSON.stringify(storage))
-  }, count)
+  }, { count, pages })
   await page.reload()
   await page.locator('[data-node-id="n0"]').waitFor()
   await page.evaluate(() => document.fonts.ready.then(() => true))
@@ -103,15 +112,28 @@ export async function benchmarkDesigner({ page, saved }) {
   assert.equal(await page.evaluate(() => window.scrollY), 0)
   assert.ok(await search.evaluate((el) => document.activeElement === el))
   await saved()
+  if (pages > 1) {
+    await page.reload()
+    await page.locator('.design-sheet [data-node-id="n3"]').filter({ hasText: result.text }).waitFor()
+    await page.getByRole('button', { name: '多画板', exact: true }).click()
+    const last = page.locator('.board-frame').nth(pages - 1)
+    await last.click()
+    await page.getByRole('button', { name: '进入画布' }).click()
+    await page.locator('.design-sheet [data-node-id="p4-n999"]').waitFor({ state: 'attached' })
+    console.log('跨页共 ' + pages * count + ' 层，已验证保存重开及尾页定位')
+  }
   console.log(count + ' 个标题图层，预热 5 次，采样 20 次，单位 ms')
   console.table({ 单选: result.select, 改字: result.edit, 行内编辑: result.begin, 取消编辑: result.cancel })
+  if (process.argv.includes('--drag')) await measureDrag(page, count)
+  if (process.argv.includes('--p12-budget')) {
+    assert.ok(result.select.p95 <= 10, '单选 P95 超过 10ms')
+  }
   if (process.argv.includes('--budget')) {
     const selectBudget = count === 1000 ? 20 : 25
     const editBudget = count === 1000 ? 20 : 50
     assert.ok(result.select.p95 <= selectBudget, '单选 P95 超过 ' + selectBudget + 'ms')
     assert.ok(result.edit.p95 <= editBudget, '编辑 P95 超过 ' + editBudget + 'ms')
   }
-  if (process.argv.includes('--drag')) await measureDrag(page, count)
 }
 
 // 在同一个临时演示项目中再造自由布局。测量连续移动中实际变化的读数，不把空闲帧算作反馈。
@@ -152,6 +174,12 @@ async function measureDrag(page, count) {
   await info.waitFor()
   const stop = await info.evaluateHandle((node) => {
     const samples = []
+    const frames = []
+    const tick = time => {
+      frames.push(time)
+      raf = requestAnimationFrame(tick)
+    }
+    let raf = requestAnimationFrame(tick)
     let start = 0
     const onMove = () => { start = performance.now() }
     const observer = new MutationObserver(() => {
@@ -166,11 +194,12 @@ async function measureDrag(page, count) {
     return () => {
       observer.disconnect()
       window.removeEventListener('pointermove', onMove, true)
-      return samples.slice(5)
+      cancelAnimationFrame(raf)
+      return { samples: samples.slice(5), frames: frames.slice(5) }
     }
   })
   await page.mouse.move(x + 407, y + 183, { steps: 90 })
-  const samples = await stop.evaluate((finish) => finish())
+  const { samples, frames } = await stop.evaluate((finish) => finish())
   await stop.dispose()
   assert.ok(samples.length >= 40, '拖动期间未获得足够多的不同读数')
   await page.keyboard.press('Escape')
@@ -184,5 +213,10 @@ async function measureDrag(page, count) {
     return { median: value(0.5), p95: value(0.95) }
   }
   console.log(count + ' 层自由布局，连续拖动 90 步，采集 ' + samples.length + ' 个变化读数，单位 ms')
-  console.table({ 指针到尺寸反馈: stats(samples.map((s) => s.latency)), 变化读数间隔: stats(intervals) })
+  const latency = stats(samples.map((s) => s.latency))
+  assert.ok(frames.length > 1, '未采集到有效浏览器帧')
+  const cadence = stats(frames.slice(1).map((time, i) => time - frames[i]))
+  console.table({ 指针到尺寸反馈: latency, 变化读数间隔: stats(intervals), 浏览器帧回调间隔: cadence })
+  console.log('拖动期间帧回调均值（非 GPU 实测）', (1000*(frames.length-1)/(frames.at(-1)-frames[0])).toFixed(1), 'Hz')
+  if (process.argv.includes('--p12-budget')) assert.ok(latency.p95 <= 5, '拖动反馈 P95 超过 5ms')
 }

@@ -1,4 +1,4 @@
-// 免登录模式使用新的浏览器上下文；账号模式仅对专用沙箱创建五个项目。
+// 免登录模式使用新的浏览器上下文；账号模式仅对专用沙箱创建案例项目。
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { parseEnv } from 'node:util'
@@ -89,7 +89,25 @@ try {
     await page.waitForURL(/\/studio\//)
     signedIn = true
   }
-  const cases = ['品牌官网', '动效作品集', '数据看板', '商品展示', '移动预约']
+  const cases = ['品牌官网', '动效作品集', '数据看板', '商品展示', '移动预约', '后台管理', '内容博客']
+  const search = page.getByRole('textbox', { name: '搜索设计案例' })
+  await search.fill('无匹配案例')
+  await action('清空搜索').click()
+  await search.fill('博客 静态')
+  assert.equal(await page.locator('.showcase-card').count(), 1)
+  assert.equal(await page.locator('a.project-card').count(), 6)
+  const preview = action('预览内容博客案例')
+  await preview.press('Enter')
+  await action('手机预览').click()
+  await action('阅读全文：庭院里的钟').click()
+  const frame = page.getByRole('region', { name: '案例预览 · 庭院里的钟' })
+  await frame.waitFor()
+  await check(page, 320)
+  assert(await frame.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+  await page.keyboard.press('Escape')
+  await frame.waitFor({ state: 'hidden' })
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '预览内容博客案例')
+  await search.fill('')
   for (const [i, label] of cases.entries()) {
     await page.goto(url + '#/resources')
     const create = page.getByRole('button', { name: '创建' + label + '案例', exact: true })
@@ -114,7 +132,8 @@ try {
     const opened = context.waitForEvent('page')
     await page.getByRole('link', { name: '独立预览' }).click()
     const tab = await opened
-    const surface = tab.locator('.project-preview .yk-canvas-surface').first()
+    // 侧栏布局的画布不包含导航，整页宽度由外框决定。
+    const surface = tab.locator('.project-preview .site-frame, .project-preview .yk-canvas-surface').first()
     await surface.waitFor()
     // 商品、咖啡使用异步解码的内置图集，渲染首帧不代表素材已挂载。
     await tab.locator('.yk-canvas-missing').first().waitFor({ state: 'detached' })
@@ -139,6 +158,45 @@ try {
       await tab.getByRole('button', { name: '加入选购清单' }).click()
       await tab.getByRole('button', { name: '移除商品' }).click()
       await tab.getByRole('button', { name: '移除商品' }).waitFor({ state: 'hidden' })
+    }
+    if (label === '后台管理' || label === '内容博客') {
+      const button = (name) => tab.getByRole('button', { name, exact: true })
+      const field = (name) => tab.getByRole('textbox', { name })
+      for (const width of [320, 1280]) {
+        await check(tab, width)
+        if (label === '后台管理') {
+          await button('下一页').click()
+          await tab.getByText(/F02.*便携闪光灯/).waitFor()
+          await field('筛选数据').fill('A01')
+          assert.equal(await tab.locator('tbody tr').count(), 1)
+          await button('新建借用申请').click()
+          await field('申请人').fill('演示人员')
+          await field('联系邮箱').fill('demo@example.com')
+          await field('设备编号').fill('A01')
+          await field('借还日期与用途').fill('六月十日，棚拍一天')
+          await button('提交借用申请').click()
+          await button('我的记录').click()
+          await button('模拟通过').click()
+          await tab.getByText('已通过', { exact: true }).waitFor()
+          await check(tab, width)
+          await button('返回设备台账').click()
+          await button('查看领还指南').click()
+          await tab.getByRole('tab', { name: '归还' }).click()
+          await tab.getByText(/请在到期日/).waitFor()
+          await check(tab, width)
+          await button('填写借用申请').click()
+          await button('返回设备台账').click()
+        } else {
+          await button('阅读全文：庭院里的钟').click()
+          await button('观察练习').click()
+          await tab.getByText(/把纸放在同一个位置/).waitFor()
+          await check(tab, width)
+          await button('继续阅读：窗边一米').click()
+          await tab.getByText(/第三次只挪了一米/).waitFor()
+          await check(tab, width)
+          await button('本期目录').click()
+        }
+      }
     }
     console.log(label + '：成功重开并在五种宽度下独立预览')
     await tab.close()
