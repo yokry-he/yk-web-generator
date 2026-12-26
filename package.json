@@ -12,6 +12,7 @@
     "test:studio:p10": "node scripts/acceptance/studio-p10.mjs",
     "test:studio:p11": "node scripts/acceptance/studio-p11.mjs",
     "test:studio:p12": "node scripts/acceptance/studio-p12.mjs",
+    "test:studio:p13": "node scripts/acceptance/studio-p13.mjs",
     "test:studio:static": "node scripts/acceptance/studio-static.mjs",
     "test:studio:delivery": "node scripts/acceptance/studio-delivery.mjs",
     "test:studio:release": "node --test frontend/delivery/release.test.mjs",

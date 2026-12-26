@@ -83,7 +83,7 @@ async function visit(browser, origin, admin, headline) {
 }
 
 // 只启动当前临时目录中的新二进制，不沿用示例端口或任何工作台运行变量。
-async function serve(browser, folder, binary, env, admin, headline) {
+async function serve(browser, folder, binary, env, admin, headline, cms) {
   const probe = createServer().listen(0, '127.0.0.1')
   await once(probe, 'listening')
   const address = '127.0.0.1:' + probe.address().port
@@ -91,7 +91,8 @@ async function serve(browser, folder, binary, env, admin, headline) {
   const origin = 'http://' + address
   const child = spawn(binary, [], {
     cwd: folder, stdio: 'inherit',
-    env: { STUDIO_ADDR: address, STUDIO_DATA_DIR: join(folder, 'records'), STUDIO_PUBLIC_DATASETS: env.STUDIO_PUBLIC_DATASETS },
+    env: { STUDIO_ADDR: address, STUDIO_DATA_DIR: join(folder, 'records'), STUDIO_PUBLIC_DATASETS: env.STUDIO_PUBLIC_DATASETS,
+      STUDIO_CMS_USERS: cms ? JSON.stringify(cms.users) : '' },
   })
   const closed = once(child, 'close')
   const request = (path, method = 'GET') => fetch(origin + path, {
@@ -110,6 +111,7 @@ async function serve(browser, folder, binary, env, admin, headline) {
     }
     for (const path of ['/blueprint.json', '/runtime.example', '/public-datasets.json', '/api/public/datasets/unknown'])
       assert.equal((await request(path)).status, 404, path)
+    if (cms) return await cms.verify(browser, origin)
     const result = await request(feed)
     assert.equal(result.status, admin ? 200 : 404)
     if (admin) {
@@ -132,7 +134,7 @@ async function serve(browser, folder, binary, env, admin, headline) {
   }
 }
 
-export async function runSite(browser, archive, admin, headline) {
+export async function runSite(browser, archive, admin, headline, cms) {
   const folder = await mkdtemp(join(tmpdir(), 'studio-p12-delivery-'))
   const site = join(folder, 'studio-site')
   const env = {
@@ -150,7 +152,7 @@ export async function runSite(browser, archive, admin, headline) {
     const binary = join(folder, 'studioapp')
     run('go', ['test', './...'], server)
     run('go', ['build', '-o', binary, '.'], server)
-    await serve(browser, folder, binary, options, admin, headline)
+    await serve(browser, folder, binary, options, admin, headline, cms)
   } finally {
     await rm(folder, { recursive: true, force: true })
   }
