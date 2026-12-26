@@ -1,15 +1,20 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { NAlert, NButton, NInput, NPopconfirm, NSelect } from 'naive-ui'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { NAlert, NButton, NInput, NInputNumber, NPopconfirm, NSelect } from 'naive-ui'
 import type { ReferenceBand } from './referenceDesignLayout'
 import { detectReference, localDetector } from './referenceDesignOcr'
 import { mergeRegion, readVision, regionsFrom, resizeRegion, splitRegion, transcribe, visionExample, type Region } from './referenceDesignRegions'
 import ReferenceTypography from './ReferenceTypography.vue'
+import ReferencePictures from './ReferencePictures.vue'
 
 const props = defineProps<{ file: File; canvas: HTMLCanvasElement; original: ReferenceBand[]; regions: Region[]; restoring: boolean }>()
 const active = defineModel<number>('active', { required: true })
 const emit = defineEmits<{ change: [regions: Region[], restore: boolean]; busy: [active: boolean]; importing: [active: boolean] }>()
 const current = computed(() => props.regions[active.value])
+const cut = ref(1)
+watch([active, () => current.value?.height], () => {
+  cut.value = Math.max(1, Math.floor((current.value?.height ?? 0) / 2))
+}, { immediate: true })
 const options = computed(() => props.regions.map((region, i) => ({
   label: '分区 ' + (i + 1) + ' · ' + region.height + '%', value: i,
 })))
@@ -31,8 +36,9 @@ function replace(region: Region, restore = props.restoring) {
   update(next, restore)
 }
 function reset() {
+  const regions = regionsFrom(props.original)
+  update(regions, regions.some(region => region.columns.some(column => column.images?.length)))
   active.value = 0
-  update(regionsFrom(props.original), false)
 }
 function toggleImport(open: boolean) {
   json.value = ''
@@ -44,8 +50,8 @@ function toggleImport(open: boolean) {
 function review() {
   try {
     const next = readVision(json.value, props.original)
-    active.value = 0
     update(next, true)
+    active.value = 0
     toggleImport(false)
     notice.value = '已导入 ' + next.length + ' 个分区，可继续校对'
   } catch (e) {
@@ -120,6 +126,7 @@ async function recognize() {
     </template>
     <template v-else-if="current">
       <span class="region-note">{{ detector ? '本机 OCR 可用' : '本机不支持 OCR，可手动转录' }}。原图与转录内容不发送给模型。</span>
+      <span class="region-note">按留白和色块估算分栏，跨行、重叠或低对比区域可能误判。配图仅生成可替换的占位层，不提取原图。</span>
       <div class="region-selectors">
         <NSelect size="small" aria-label="校对分区" :options="options" :value="active" :disabled="!!task"
           @update:value="active = $event" />
@@ -127,8 +134,13 @@ async function recognize() {
           @update:value="replace(resizeRegion(current, $event))" />
       </div>
       <div class="region-tools">
-        <NButton size="tiny" :disabled="!!task || regions.length >= 8 || current.height < 2"
-          @click="update(splitRegion(regions, active))">拆分区域</NButton>
+        <template v-if="regions.length < 8 && current.height >= 2">
+          <span>上区占全图 %</span>
+          <NInputNumber class="region-cut" size="small" :min="1" :max="current.height - 1" :precision="0"
+            :input-props="{ 'aria-label': '拆分后上区高度百分比' }" :value="cut" :disabled="!!task"
+            :update-value-on-input="false" @update:value="cut = $event ?? cut" />
+          <NButton size="small" :disabled="!!task" @click="update(splitRegion(regions, active, cut))">拆分区域</NButton>
+        </template>
         <NButton size="tiny" :disabled="!!task || active === regions.length - 1"
           @click="update(mergeRegion(regions, active))">合并下区</NButton>
         <NPopconfirm positive-text="还原" negative-text="取消" @positive-click="reset">
@@ -136,8 +148,9 @@ async function recognize() {
           将清除转录文字和分区校正。
         </NPopconfirm>
       </div>
-      <span class="region-note">{{ restoring ? '每个非空行独立成层，空列仅保留布局。' : '当前使用示例文案。转录后只保留填写的文字。' }}</span>
+      <span class="region-note">{{ restoring ? '每个非空行独立成层。拆分按比例分配图文，合并按列拼接。' : '当前使用示例文案。转录或调整配图后只保留校对内容。' }}</span>
       <template v-for="(text, i) in current.texts" :key="active + ':' + i">
+        <ReferencePictures :region="current" :col="i" :disabled="!!task" @change="replace($event, true)" />
         <NInput type="textarea" :value="text"
           :disabled="!!task" :autosize="{ minRows: 2, maxRows: 5 }" :placeholder="'第 ' + (i + 1) + ' 列 · 转录文字'"
           :input-props="{ 'aria-label': '第 ' + (i + 1) + ' 列转录文字', spellcheck: false }"
@@ -159,6 +172,7 @@ async function recognize() {
   padding-block: 12px;
 }
 .region-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.region-cut { max-width: 110px; }
 .region-selectors { display: grid; grid-template-columns: minmax(0, 1fr) 88px; gap: 8px; }
 .region-note { color: var(--muted); line-height: 1.5; }
 .region-example { cursor: pointer; color: var(--accent); }

@@ -1,4 +1,4 @@
-import { normalizeHeights, type ReferenceBand, type Vertical } from './referenceDesignLayout'
+import { normalizeHeights, type ImageSlot, type ReferenceBand, type Vertical } from './referenceDesignLayout'
 import { defaultLine, transcriptLines, type ReferenceLine } from './referenceDesignType'
 
 export type Region = ReferenceBand & { texts: string[] }
@@ -71,14 +71,18 @@ export function transcribe(region: Region, col: number, text: string): Region {
   const columns = region.columns.slice()
   const previous = columns[col].lines
   // 新增、删除整行时，末尾未改动的行携带其样式一起移动。逐字修改保留本行样式。
-  if (previous && before.length && before.length !== after.length) {
-    const lines = previous.slice()
+  if (before.length && before.length !== after.length) {
+    const lines = previous?.slice()
     let tail = 0
     while (tail < Math.min(before.length, after.length) && before.at(-tail - 1) === after.at(-tail - 1)) tail++
-    if (before.length > after.length) lines.splice(after.length - tail, before.length - after.length)
-    else if (tail) lines.splice(before.length - tail, 0,
+    if (before.length > after.length) lines?.splice(after.length - tail, before.length - after.length)
+    else if (tail) lines?.splice(before.length - tail, 0,
       ...Array.from({ length: after.length - before.length }, () => defaultLine(false, columns.length === 1)))
-    columns[col] = { ...columns[col], lines }
+    const delta = after.length - before.length
+    const images = columns[col].images?.map(slot => ({
+      ...slot, after: slot.after > before.length - tail ? slot.after + delta : Math.min(slot.after, after.length - tail),
+    }))
+    columns[col] = { ...columns[col], lines, ...(images && { images }) }
   }
   return { ...region, texts, columns }
 }
@@ -86,22 +90,27 @@ export function transcribe(region: Region, col: number, text: string): Region {
 function combine(parts: { region: Region; col: number }[]) {
   const texts: string[] = []
   const lines: ReferenceLine[] = []
+  const images: ImageSlot[] = []
   for (const { region, col } of parts) {
-    const text = region.texts[col]
-    if (!text?.trim()) continue
+    const text = region.texts[col] ?? ''
+    const values = transcriptLines(text)
+    for (const slot of region.columns[col]?.images ?? [])
+      images.push({ ...slot, after: lines.length + Math.min(slot.after, values.length) })
+    if (!values.length) continue
     texts.push(text)
-    transcriptLines(text).forEach((_, i) => lines.push(lineAt(region, col, i)))
+    values.forEach((_, i) => lines.push(lineAt(region, col, i)))
   }
-  return { text: texts.join('\n'), lines }
+  return { text: texts.join('\n'), lines, ...(images.length && { images }) }
 }
 
 // 缩列时，原有文案按阅读顺序并入最后一列；不删除用户尚未应用的文字。
 export function resizeRegion(region: Region, count: number): Region {
   if (!Number.isInteger(count) || count < 1 || count > 6) throw Error('分栏数应为 1 至 6')
   if (count === region.columns.length) return region
+  const average = Math.round(region.columns.reduce((sum, column) => sum + column.width, 0) / region.columns.length)
   const columns = Array.from({ length: count }, (_, i) => ({
     ...region.columns[i],
-    width: Math.round(100 / count),
+    width: region.columns[i]?.width ?? average,
     background: region.columns[i]?.background ?? region.background,
   }))
   const texts = columns.map((_, i) => region.texts[i] ?? '')
@@ -110,19 +119,44 @@ export function resizeRegion(region: Region, count: number): Region {
     const joined = combine(region.columns.slice(last).map((_, i) => ({ region, col: last + i })))
     texts[last] = joined.text
     columns[last].lines = joined.lines
+    if (joined.images) columns[last].images = joined.images
   }
   const gap = Math.min(gapLimit(region.padding, count), region.columns.length === 1 ? 2 : region.gap)
   return { ...region, columns, texts, gap }
 }
 
-export function splitRegion(regions: Region[], index: number) {
+export function splitRegion(regions: Region[], index: number, upperHeight?: number) {
   const current = regions[index]
   if (!current || current.height < 2 || regions.length >= 8) throw Error('分区过小或已达 8 个分区')
-  const height = Math.floor(current.height / 2)
+  const height = upperHeight ?? Math.floor(current.height / 2)
+  if (!Number.isInteger(height) || height < 1 || height >= current.height) throw Error('拆分位置超出分区')
   const next = regions.slice()
-  next.splice(index, 1, { ...current, height },
-    { ...current, height: current.height - height, texts: current.texts.map(() => ''),
-      columns: current.columns.map(({ width, background }) => ({ width, background })) })
+  // 未指定切点时沿用旧的空白下区。指定时按各列图文顺序切分，行样式随原文移动。
+  function part(upper: boolean): Region {
+    const texts: string[] = []
+    const columns = current.columns.map((column, col) => {
+      const { lines, images, ...base } = column
+      const raw = current.texts[col].split('\n')
+      const indices = raw.flatMap((line, i) => line.trim() ? [i] : [])
+      const slots = images ?? []
+      const total = indices.length + slots.length
+      const cut = upperHeight === undefined ? total : Math.round(total * height / current.height)
+      const above = slots.filter((slot, i) => Math.min(slot.after, indices.length) + i < cut).length
+      const boundary = cut - above
+      const selected = upper ? slots.slice(0, above) : slots.slice(above).map(slot => ({
+        ...slot, after: slot.after - boundary,
+      }))
+      const split = indices[boundary] ?? raw.length
+      texts.push((upper ? raw.slice(0, split) : raw.slice(split)).join('\n'))
+      // 下区的首行可能原本是正文。没有显式样式时也沿用原行的默认层级。
+      const styles = upper
+        ? boundary === indices.length ? lines : lines?.slice(0, boundary)
+        : indices.slice(boundary).map((_, i) => lineAt(current, col, boundary + i))
+      return { ...base, ...(styles?.length && { lines: styles }), ...(selected.length && { images: selected }) }
+    })
+    return { ...current, height: upper ? height : current.height - height, columns, texts }
+  }
+  next.splice(index, 1, part(true), part(false))
   return next
 }
 
@@ -130,14 +164,16 @@ export function mergeRegion(regions: Region[], index: number) {
   const current = regions[index]
   const below = regions[index + 1]
   if (!current || !below) throw Error('没有可合并的下方分区')
-  const count = Math.max(current.columns.length, below.columns.length)
-  const base = resizeRegion(current, count)
-  const texts = base.texts.slice()
+  const base = current.columns.length >= below.columns.length ? current : below
+  const texts: string[] = []
   const columns = base.columns.map((column, col) => {
-    if (!below.texts[col]?.trim()) return column
+    if (!below.texts[col]?.trim() && !below.columns[col]?.images?.length) {
+      texts.push(current.texts[col] ?? '')
+      return { ...(current.columns[col] ?? column), width: column.width }
+    }
     const joined = combine([{ region: current, col }, { region: below, col }])
-    texts[col] = joined.text
-    return { ...column, lines: joined.lines }
+    texts.push(joined.text)
+    return { ...column, lines: joined.lines, ...(joined.images && { images: joined.images }) }
   })
   const next = regions.slice()
   next.splice(index, 2, { ...base, height: current.height + below.height, columns, texts })

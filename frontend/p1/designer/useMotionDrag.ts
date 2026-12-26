@@ -4,14 +4,14 @@ import { onBeforeUnmount } from 'vue'
 export function useMotionDrag() {
   let cancel: (() => void) | undefined
 
-  function start(event: PointerEvent, move: (x: number) => void, end: (commit: boolean) => void) {
+  function start(event: PointerEvent, move: (x: number, event: PointerEvent) => void, end: (commit: boolean) => void) {
     if (cancel || event.button !== 0 || event.isPrimary === false) return false
     const host = event.currentTarget as HTMLElement
     const id = event.pointerId
     event.preventDefault()
     host.setPointerCapture(id)
     function update(e: PointerEvent) {
-      if (e.pointerId === id) move(e.clientX)
+      if (e.pointerId === id) move(e.clientX, e)
     }
     function finish(e: PointerEvent) {
       if (e.pointerId !== id) return

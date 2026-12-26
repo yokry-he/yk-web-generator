@@ -5,7 +5,8 @@ import type { DesignNode, Device, NodeStyle } from './model'
 
 export const smallDevices = ['mobile', 'tablet'] as const
 type SmallDevice = typeof smallDevices[number]
-type Field = 'padding' | 'gap' | 'columns' | 'fontSize'
+type Field = 'padding' | 'gap' | 'columns' | 'fontSize' | 'paddingLeft' | 'paddingRight' | 'paddingTop'
+  | 'paddingBottom' | 'rowGap' | 'columnGap'
 
 export interface Adaptation {
   key: string
@@ -27,9 +28,15 @@ function propose(node: DesignNode, field: keyof NodeStyle, style: NodeStyle, dev
   if (node.kind !== 'section') return
   if (field === 'padding')
     return { field, after: even(0.05, 16, 32), reason: '缩小四边留白' } as const
+  // 总值与分项并存通常是有意的局部例外，避免改写这种组合。
+  if (style.padding === undefined && (field === 'paddingLeft' || field === 'paddingRight' ||
+    field === 'paddingTop' || field === 'paddingBottom'))
+    return { field, after: even(0.05, 16, 32), reason: '按预览宽度收紧单边留白' } as const
   if (node.children.length < 2) return
   if (field === 'gap')
     return { field, after: even(0.04, 12, 24), reason: '收紧同级间距' } as const
+  if (style.gap === undefined && (field === 'rowGap' || field === 'columnGap'))
+    return { field, after: even(0.04, 12, 24), reason: '按预览宽度收紧分项间距' } as const
   if (field !== 'columns' || node.children.some(child => protectedLayout(child, device))) return
   const content = width - (style.paddingLeft ?? style.padding ?? 0) - (style.paddingRight ?? style.padding ?? 0)
   if (autoStack(style, content, stackAt)) return

@@ -3,10 +3,11 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { NButton, NDropdown, NInput, NPagination, NTable } from 'naive-ui'
 import { IconDelete, IconDown, IconPlus } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
+import type { PublishedColumns } from './datasetCollection'
 import { removeColumn, type DraftTable } from './datasetDraft'
 
 // 父组件持有独立草稿，关闭弹窗即丢弃，单元格编辑不直接写入画布。
-const props = defineProps<{ table: DraftTable }>()
+const props = defineProps<{ table: DraftTable; published?: PublishedColumns }>()
 const emit = defineEmits<{ edit: []; map: [field: 'label' | 'value', col: number] }>()
 const page = ref(1)
 const size = 5
@@ -86,6 +87,9 @@ function dropRow(index: number) {
                 第 {{ col + 1 }} 列 · {{ role(col) }} <IconDown aria-hidden="true" />
               </NButton>
             </NDropdown>
+            <code v-if="published && (col === table.label || col === table.value)" class="grid-published">
+              CMS · {{ col === table.label ? published.label : published.value }}
+            </code>
             <div class="grid-toolbar">
               <NInput size="small" :value="table.keys[col]" placeholder="列名"
                 :input-props="{ id: id + '-0-' + col, 'aria-label': '第 ' + (col + 1) + ' 列名称' }"
@@ -138,6 +142,12 @@ function dropRow(index: number) {
 .grid-mapping {
   min-height: 26px;
   font-size: 12px;
+}
+.grid-published {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 .grid-scroll {
   overflow: auto;

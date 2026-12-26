@@ -1,4 +1,5 @@
 import { corners } from './appearance'
+import { protectedLayout } from './autoLayout'
 import { deviceStyle } from './canvasStyle'
 import { applyCommand } from './engine'
 import { indexLayers } from './layerMove'
@@ -14,10 +15,29 @@ interface Change {
   style: NodeStyle
 }
 
+function protectedBranch(node: DesignNode): boolean {
+  const style = deviceStyle(node, 'mobile')
+  return protectedLayout(node, 'mobile') || !!node.sourceId || !!style.rotation ||
+    style.position === 'sticky' || node.children.some(protectedBranch)
+}
+
 function changeFor(node: DesignNode, issue: LayoutIssue): Change | undefined {
   const { device, kind, size } = issue
   const style = deviceStyle(node, device)
   if (style.freeLayout || style.position === 'absolute' || style.rotation || style.lockAspect) return
+  if (issue.kind === 'mobile-row') {
+    if (device !== 'mobile' || !(issue.rowOverflow && issue.rowOverflow > 1) || node.kind !== 'section' ||
+      node.children.length < 2 || style.direction !== 'row' || style.wrap || style.columns ||
+      style.heightMode === 'fixed' || style.heightMode === 'fill' || style.widthMode === 'hug' ||
+      style.aspectRatio || protectedBranch(node)) return
+    return { summary: `横排：不换行 → 自动换行（原溢出 ${issue.rowOverflow} px）`, style: { wrap: true } }
+  }
+  if (issue.kind === 'tight-lines') {
+    const value = issue.lineHeight
+    if (value >= 1 && value < 1.2 && style.lineHeight != null && Math.abs(style.lineHeight - value) < 0.001)
+      return { summary: `正文行高：${value} → 1.5 倍`, style: { lineHeight: 1.5 } }
+    return
+  }
   if (issue.kind === 'contrast' || issue.kind === 'hover-contrast' || issue.kind === 'selected-contrast') {
     const { ink, paper, minimum } = issue
     const color = readableInk(ink, paper, minimum)
@@ -84,7 +104,8 @@ function changeFor(node: DesignNode, issue: LayoutIssue): Change | undefined {
       next.heightPx = 24
       changes.push(`高度：${style.heightPx} → 24 px`)
     } else {
-      if ((style.minHeight ?? 0) >= 24) return
+      // hug 会将最小高度强制置零，不生成无效补丁。
+      if (style.heightMode === 'hug' || (style.minHeight ?? 0) >= 24) return
       next.minHeight = 24
       changes.push(`最小高度：${style.minHeight ?? 0} → 24 px`)
     }
@@ -151,22 +172,26 @@ export function layoutActions(layers: ReturnType<typeof indexLayers>, issue: Lay
   if (issue.kind === 'contrast' && (bound('color') || !['heading', 'text', 'button'].includes(node.kind) ||
     (node.kind === 'button' && (style.buttonMode === 'disabled' || style.buttonMode === 'selected' ||
       style.hoverBackground || style.selectedBackground)))) return
-  const resizeText = issue.kind === 'hierarchy' || issue.kind === 'small-text'
+  const resizeText = issue.kind === 'hierarchy' || issue.kind === 'small-text' || issue.kind === 'tight-lines'
   if (resizeText && (node.kind !== (issue.kind === 'hierarchy' ? 'heading' : 'text') ||
-    bound('fontSize') || style.heightMode === 'fixed')) return
+    bound(issue.kind === 'tight-lines' ? 'lineHeight' : 'fontSize') || style.heightMode === 'fixed')) return
+  const reflow = issue.kind === 'mobile-row' || issue.kind === 'tight-lines'
+  if (reflow && (style.heightMode === 'fill' || style.position === 'sticky')) return
   if (issue.kind === 'consistency' && (node.kind !== 'button' || bound('radius') ||
     corners.some((corner) => bound(corner) || style[corner] != null))) return
   // 自带实色底的内层（含按钮默认底色）隔开了祖先的渐变。
   let inheritsPaper = contrast && !style.background && node.kind !== 'button'
   for (let parent = layer.parent; parent; parent = parent.parent) {
     const parentStyle = deviceStyle(parent.node, issue.device)
+    if (reflow && (parentStyle.heightMode === 'fixed' || parentStyle.heightMode === 'fill' ||
+      parentStyle.rotation || parentStyle.position === 'absolute' || parentStyle.freeLayout)) return
     if (inheritsPaper && parentStyle.overlayColor) return
     if (parentStyle.background) inheritsPaper = false
     if (resizeText && parentStyle.heightMode === 'fixed') return
     if (parentStyle.freeLayout) return state || issue.kind === 'irregular-gap' ? undefined : { change: undefined }
   }
   const change = changeFor(node, issue)
-  if (state || issue.kind === 'irregular-gap') return change && { change, localOnly: true }
+  if (state || reflow || issue.kind === 'irregular-gap') return change && { change, localOnly: true }
   return { change }
 }
 

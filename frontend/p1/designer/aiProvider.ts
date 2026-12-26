@@ -1,6 +1,7 @@
 import { authSession } from '../../src/features/auth/session'
 import { accountMode } from '../repository'
 import { writeLocally } from './localWriting'
+import { inspectContext, requestBody } from './generationPreflight'
 import type { CreationTask } from './creationPlan'
 
 export type Usage = { input: number; output: number }
@@ -63,22 +64,26 @@ export async function remoteModels(owner: string, signal: AbortSignal) {
 export function remoteProvider(owner: string, model?: StudioModel): Provider {
   return async ({ prompt, signal, progress }) => {
     requireAccount(owner)
+    const { issue } = inspectContext(prompt, model)
+    if (issue) throw new ProposalError(issue)
     const res = await authSession.request(endpoint, {
       method: 'POST',
       signal,
       redirect: 'error',
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json', 'X-Studio-Account': owner },
-      body: JSON.stringify({ prompt, model }),
+      body: requestBody(prompt, model),
     })
     if (!res.ok) {
       const errors: Record<number, string> = {
         400: '模型或请求无效，请重新选择模型并检查请求',
         401: '请重新登录',
         403: '会话或编辑权限已变更，请刷新工作台',
+        408: '上传超时，请检查网络后重试',
         413: '请求过长，请缩小参考范围',
         429: '请求过于频繁，请稍后重试',
         503: '远端模型暂不可用',
+        504: '生成超时，请稍后重试或手动导入提案',
       }
       throw new ProposalError(errors[res.status] || '生成失败，可重试或切换到本机')
     }

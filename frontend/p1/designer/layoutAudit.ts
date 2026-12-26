@@ -21,6 +21,7 @@ const layoutTitles = {
   gap: '间距过大',
   padding: '内边距过大',
   'small-target': '点击区域过小',
+  'mobile-row': '移动端横排溢出',
   'missing-image': '图片缺失',
   'missing-source': '组件源缺失',
 }
@@ -30,6 +31,7 @@ export const issueTitles = {
   ...qualityTitles,
   contrast: '文字对比度不足',
   'small-text': '正文字号偏小',
+  'tight-lines': '正文行距过紧',
   hierarchy: '字号层级不清',
   consistency: '按钮圆角不一致',
   'irregular-gap': '同组间距不一致',
@@ -49,10 +51,12 @@ export const suggestions: Record<keyof typeof issueTitles, string> = {
   gap: '减少留白，适当缩小同级内容的间距。',
   padding: '减小左右内边距，为内容留出更多宽度。',
   'small-target': '增大按钮内边距，或放宽固定宽高限制。',
+  'mobile-row': '允许横排内容在移动端换行，核对顺序与行间距。',
   'missing-image': '在素材库中重新选择可用的图片。',
   'missing-source': '检查组件来源，重新插入有效实例。',
   contrast: '仅调整文字颜色，增强与底色的对比度，保留背景和字号。',
   'small-text': '将正文字号增大到 12 px，保留配色并检查窄屏换行。',
+  'tight-lines': '将多行正文行高调至 1.5 倍，检查段落间距与下方内容。',
   hierarchy: '适当增大标题字号，与相邻正文拉开层级，保留配色。',
   consistency: '如按钮用途相同，将圆角与同组按钮统一，保留配色与尺寸。',
   'irregular-gap': '若区块用途相同，可沿用同组其余区块的间距。',
@@ -73,6 +77,7 @@ export type LayoutIssue = Target & ({ kind: keyof typeof layoutTitles } | Design
   suggestion: string
   size?: { width: number; height: number }
   verticalOverflow?: boolean
+  rowOverflow?: number
 }
 
 interface Target {
@@ -155,7 +160,7 @@ export function auditLayout({ viewport, page, device, zoom, doc }: LayoutAuditIn
   }
   function report(
     { id, label }: Target, kind: keyof typeof layoutTitles, detail: string,
-    evidence?: Pick<LayoutIssue, 'size' | 'verticalOverflow'>,
+    evidence?: Pick<LayoutIssue, 'size' | 'verticalOverflow' | 'rowOverflow'>,
   ) {
     issues.push({ id, label, kind, detail, device, suggestion: suggestions[kind], ...evidence })
   }
@@ -188,6 +193,9 @@ export function auditLayout({ viewport, page, device, zoom, doc }: LayoutAuditIn
     const stacked = nodes?.some((item) => !item.hidden && deviceStyle(item, device).position === 'absolute')
     const inherited = stacked && paper ? undefined : paper
     let flowCount = 0
+    const mobileRow = device === 'mobile' && parent.dataset.flow === 'row'
+    let widest = 0
+    let occupied = 0
     for (const el of Array.from(parent.children)) {
       if (!(el instanceof HTMLElement) || !el.classList.contains('yk-canvas-node')) continue
       const node = local.get(el.dataset.nodeId ?? '')
@@ -221,7 +229,14 @@ export function auditLayout({ viewport, page, device, zoom, doc }: LayoutAuditIn
               flows.push({ ...target, ...finding, device, suggestion: suggestions[finding.kind] })
           }
         }
-        if (css.position !== 'absolute') flowCount++
+        if (css.position !== 'absolute') {
+          flowCount++
+          if (mobileRow) {
+            const width = box.width + (parseFloat(css.marginLeft) || 0) + (parseFloat(css.marginRight) || 0)
+            widest = Math.max(widest, width)
+            occupied += width
+          }
+        }
         const outside = boundary(box, bounds)
         if (outside) report(target, 'bounds', '超出' + (parent === surface ? '画布' : '父容器') + outside)
         if (!el.classList.contains('yk-canvas-divider')) {
@@ -234,7 +249,7 @@ export function auditLayout({ viewport, page, device, zoom, doc }: LayoutAuditIn
             verticalOverflow: el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 1,
           })
           if (node && !outside && !issue && copy.textContent.trim())
-            group.sample(target, node, el, css, text, layerPaper, flowCount)
+            group.sample(target, node, el, css, text, layerPaper, flowCount, copy)
         }
         if (el.classList.contains('yk-canvas-button')) {
           const disabled = node && deviceStyle(node, device).buttonMode === 'disabled'
@@ -260,7 +275,16 @@ export function auditLayout({ viewport, page, device, zoom, doc }: LayoutAuditIn
       }
       // 全绝对定位的容器可能没有流式高度，仍需检查子项。实例内按 DOM 走，不用源 ID 回查本页。
       if (section) {
-        const count = visit(el, box, layerPaper, node?.children, instance)
+        const row = visit(el, box, layerPaper, node?.children, instance)
+        const count = row.flowCount
+        // 以当前渲染的排列为准，已按容器宽度转成纵排的断点不再建议换行。
+        if (device === 'mobile' && node && count >= 2 && count === node.children.length &&
+          el.dataset.flow === 'row' && css.flexWrap === 'nowrap' && el.clientWidth > 0) {
+          const inner = el.clientWidth - (parseFloat(css.paddingLeft) || 0) - (parseFloat(css.paddingRight) || 0)
+          const rowOverflow = Math.round(row.occupied + (count - 1) * (parseFloat(css.columnGap) || 0) - inner)
+          if (rowOverflow > 1 && row.widest <= inner + 1 && el.scrollWidth > el.clientWidth + 1)
+            report(target, 'mobile-row', `横排内容超出容器 ${rowOverflow} px`, { rowOverflow })
+        }
         const gap = spacing(target, el, css, box.width, count)
         if (node && gap && count === node.children.length && box.height > 0)
           group.section(target, node, css, gap)
@@ -275,13 +299,16 @@ export function auditLayout({ viewport, page, device, zoom, doc }: LayoutAuditIn
       report(item, 'overlap', '与「' + other.label + '」大面积重叠')
     }
     contrastChecked += group.finish()
-    return flowCount
+    return { flowCount, widest, occupied }
   }
   const sheet = surface.closest('.design-sheet')
   const paper = sheet ? backdrop(getComputedStyle(sheet), undefined) : undefined
   visit(surface, canvas, backdrop(getComputedStyle(surface), paper), page.nodes)
+  const all = issues.concat(design, links, performance, flows)
+  const accessibility = all.filter(item => ['contrast', 'hover-contrast', 'selected-contrast',
+    'small-text', 'tight-lines', 'small-target', 'clipped', 'overflow'].includes(item.kind))
   return {
-    issues: issues.concat(design, links, performance, flows), layout: issues, design, links, performance, flows,
+    issues: all, layout: issues, design, links, performance, flows, accessibility,
     flowsChecked, contrastChecked, checked, width: canvas.width,
   }
 }

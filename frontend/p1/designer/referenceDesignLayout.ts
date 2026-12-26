@@ -1,7 +1,9 @@
 import { inferLines, type LineBox, type ReferenceLine } from './referenceDesignType'
 
 export type Vertical = 'start' | 'center' | 'end'
-type Column = { width: number; background: string; lines?: ReferenceLine[]; justify?: Vertical }
+// after 是前置非空文字行数；只记录版位，不携带任何像素或素材地址。
+export type ImageSlot = { after: number; height: number }
+type Column = { width: number; background: string; lines?: ReferenceLine[]; justify?: Vertical; images?: ImageSlot[] }
 export type ReferenceBand = {
   height: number
   background: string
@@ -99,15 +101,23 @@ function boundaries(rows: number[][], edges: number[][]) {
     const score = delta.reduce((a, b) => a + b, 0) / delta.length
     if (score > 20 && (flat[y] || flat[y - 1] || delta.every((d) => d > 18)))
       candidates.push({ row: y, score: 100 + score })
-    else if (!flat[y] && !flat[y - 1] && shiftedBoundary(rows, y, Math.max(minGap, Math.ceil(width * 0.08))))
+    // 两侧留白且仍在同一张卡片内部的变色，通常是图片与文字的分界。
+    else if (!flat[y] && !flat[y - 1] && distance(rows[y][0], rows[y][width - 1]) >= 14 &&
+      shiftedBoundary(rows, y, Math.max(minGap, Math.ceil(width * 0.08))))
       candidates.push({ row: y, score: 100 })
   }
   for (const { start, end } of runs(flat)) {
-    if (!start || end === height || end - start < minGap) continue
+    if (!start || end === height) continue
+    if (end - start < minGap) {
+      // 窄行距仅在上下都有大面积卡片时成立，不把字行空隙切开。
+      const dense = (row: number[]) => row.filter((pixel) => distance(pixel, rows[start][0]) > 14).length > width * 0.55
+      if (end - start < 2 || !dense(rows[start - 1]) || !dense(rows[end])) continue
+    }
     if (distance(rows[start][0], rows[end - 1][0]) > 14) continue
     if (candidates.some(({ row }) => row >= start && row <= end)) continue
-    // 短留白上下若都有多个断开的笔画，则更像同组文字的行间距。
-    const strokes = (row: number[]) => runs(row.map((color) => distance(color, row[0]) >= 24)).length
+    // 只统计窄笔画；连续两排三张以上的卡片也有多个断点，但色块明显宽于字形。
+    const strokes = (row: number[]) => runs(row.map(color => distance(color, row[0]) >= 24))
+      .filter(span => span.end - span.start < width * 0.075).length
     if (end - start <= width * 0.085 && strokes(rows[start - 1]) >= 3 && strokes(rows[end]) >= 3) continue
     candidates.push({ row: Math.floor((start + end) / 2), score: Math.min(99, end - start) })
   }
@@ -171,10 +181,11 @@ function sampleLines(rows: number[][], start: number, end: number, fill: number)
   const mask = rows.map((row) => row.slice(start, end).map((pixel) => distance(pixel, fill) >= 40))
   const spans = runs(mask.map((row) => row.filter(Boolean).length >= 2))
   const boxes: LineBox[] = []
+  const images: ImageSlot[] = []
   let top = rows.length, bottom = 0
   for (const span of spans) {
     const height = span.end - span.start
-    if (height < 2 || height > width * 0.12) continue
+    if (height < 2) continue
     const pixels: number[] = []
     let left = end - start, right = end - start
     for (let y = span.start; y < span.end; y++) {
@@ -187,13 +198,43 @@ function sampleLines(rows: number[][], start: number, end: number, fill: number)
     }
     const length = end - start - left - right
     const density = pixels.length / (length * height)
+    // 只提议连续的大块密集前景；不推断其中的物体、文字或链接。
+    if (height >= Math.max(8, width * 0.065) && height < rows.length && length >= (end - start) * 0.55 &&
+      density >= 0.76 && height >= length * 0.18 && images.length < 2) {
+      images.push({ after: boxes.length, height: Math.min(800, Math.round(height * 1100 / width)) })
+      top = Math.min(top, span.start)
+      bottom = span.end
+      continue
+    }
+    if (height > width * 0.12) continue
     if (length < height || density < 0.1 || density > 0.85) continue
     top = Math.min(top, span.start)
     bottom = span.end
     boxes.push({ left, right, height, color: hex(colors(pixels)[0]) })
   }
-  if (!boxes.length || boxes.length > 16) return
-  return { lines: inferLines(boxes, width, end - start), justify: verticalAlign(top, rows.length - bottom, rows.length) }
+  if ((!boxes.length && !images.length) || boxes.length > 16) return
+  return {
+    ...(boxes.length && { lines: inferLines(boxes, width, end - start) }),
+    ...(images.length && { images }),
+    justify: verticalAlign(top, rows.length - bottom, rows.length),
+  }
+}
+
+function measureCard(rows: number[][], start: number, end: number, background: number, single: boolean) {
+  // 卡片上下的页面留白不参与底色、图片或字行采样。两侧边沿比中心更少被配图遮挡。
+  const occupied = rows.map(row => row.slice(start, end).filter(pixel => distance(pixel, background) > 12).length)
+  const dense = occupied.map(count => count >= (end - start) * 0.85)
+  const first = dense.indexOf(true)
+  const last = dense.lastIndexOf(true)
+  const edges = rows.slice(first, last + 1).flatMap(row => [row[start], row[end - 1]])
+  const edge = colors(edges)[0]
+  const inset = start > 0 || end < rows[0].length
+  const card = inset && last - first >= 4 && distance(edge, background) > 12 &&
+    edges.filter(pixel => distance(pixel, edge) < 16).length > edges.length * 0.65
+  const body = card ? rows.slice(first, last + 1) : rows
+  const fill = card ? edge : colors(body.flatMap(row => row.slice(start, end)))[0]
+  const full = single && !card
+  return { background: hex(fill), ...sampleLines(body, full ? 0 : start, full ? rows[0].length : end, fill) }
 }
 
 function measureBand(rows: number[][], background: number): ReferenceBand {
@@ -206,10 +247,15 @@ function measureBand(rows: number[][], background: number): ReferenceBand {
   const columns: ReturnType<typeof runs> = []
   for (const span of runs(active)) {
     const last = columns.at(-1)
-    if (last && span.start - last.end < width * 0.018) last.end = span.end
+    const gutter = last && span.start - last.end >= 2 &&
+      rows.filter(row => distance(row[last.end - 1], background) > 12 &&
+        distance(row[span.start], background) > 12).length >= rows.length * 0.35
+    if (last && !gutter && span.start - last.end < width * 0.018) last.end = span.end
     else columns.push(span)
   }
-  const spans = flushColumns(rows) ?? columns.filter(({ start, end }) => end - start >= width * 0.075)
+  const visible = columns.filter(({ start, end }) => end - start >= width * 0.075)
+  const insetCards = visible.length > 1 && visible[0].start > 0 && visible.at(-1)!.end < width
+  const spans = insetCards ? visible : flushColumns(rows) ?? visible
   if (!spans.length || spans.length > 6) spans.splice(0, spans.length, { start: 0, end: width })
   const occupied = spans.reduce((sum, { start, end }) => sum + end - start, 0)
   const outer = spans[0].start + width - spans[spans.length - 1].end
@@ -218,11 +264,9 @@ function measureBand(rows: number[][], background: number): ReferenceBand {
     background: hex(background),
     padding: percent(outer / 2),
     gap: spans.length > 1 ? percent((width - occupied - outer) / (spans.length - 1)) : 0,
-    columns: spans.map(({ start, end }) => {
-      const fill = colors(rows.flatMap((row) => row.slice(start, end)))[0]
-      const hints = sampleLines(rows, spans.length === 1 ? 0 : start, spans.length === 1 ? width : end, fill)
-      return { width: percent(end - start), background: hex(fill), ...hints }
-    }),
+    columns: spans.map(({ start, end }) => ({
+      width: percent(end - start), ...measureCard(rows, start, end, background, spans.length === 1),
+    })),
   }
 }
 

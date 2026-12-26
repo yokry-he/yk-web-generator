@@ -52,6 +52,9 @@ export function styleCreationBlock(
       align: book ? 'center' : 'start', justify: book ? 'center' : 'end',
       minHeight: book ? 480 : 380, gap: book ? 24 : 16, padding: book ? 60 : 36,
     }, { minHeight: book ? 360 : 300, padding: 20 })
+    if (!root.style.backgroundImage) {
+      dress(root, { minHeight: 240, padding: 32, gap: 14 }, { minHeight: 180, padding: 18 })
+    }
     for (const child of root.children) {
       if (child.kind === 'button')
         dress(child, { background: book ? ink : paper, color: book ? paper : ink, radius: book ? 4 : 0 })
@@ -60,6 +63,10 @@ export function styleCreationBlock(
           ...title, color: book ? ink : paper, fontSize: book ? 48 : 60, maxWidth: book ? 780 : 920,
         }, { fontSize: book ? 30 : 34 })
       else dress(child, { color: book ? ink : '#ffffff', textAlign: title.textAlign, maxWidth: 640 })
+    }
+    if (!root.style.backgroundImage) {
+      const heading = root.children.find((node) => node.kind === 'heading')
+      if (heading) dress(heading, { fontSize: 36 }, { fontSize: 26 })
     }
     return
   }

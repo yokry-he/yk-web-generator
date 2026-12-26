@@ -9,7 +9,7 @@ import { canvasKeysBlocked } from './canvasKeys'
 import { resolveInstance } from './instances'
 import { measureTransform, pixelHeight, resizeDirections, transform, transformPatch, type Handle, type TransformFrame } from './transform'
 import { rotateVector, rotationAngle, rotationCenter } from './transformRotation'
-import { directGrips, directPatch, directRanges, projectGrip, type DirectGrip, type GripPreview } from './transformDirect'
+import { directGrips, directPatch, directRanges, pairGrip, projectGrip, type DirectGrip, type GripPreview } from './transformDirect'
 import { projectStyles } from './designSystem'
 import DirectHandles from './DirectHandles.vue'
 import SmartGapMarks from './smartGapMarks.vue'
@@ -309,7 +309,7 @@ function project(active: Drag, event: PointerEvent, rect: DOMRect, keys: Pointer
   const rotation = (frame.space?.angle ?? 0) + (active.handle === 'move' ? 0 : frame.rotation ?? 0)
   const { x: dx, y: dy } = rotateVector(screenX / s, screenY / s, -rotation)
   if (typeof active.handle !== 'string')
-    return { box: active.frame.box, direct: projectGrip(active.handle, dx, dy) }
+    return { box: active.frame.box, direct: pairGrip(projectGrip(active.handle, dx, dy), keys.altKey) }
   const tolerance = props.snap && !keys.altKey && !frame.space && !frame.rotation ? 6 / s : 0
   const resizing = active.handle !== 'move'
   const proportional = resizing && (keys.shiftKey || frame.lockAspect) && frame.box.width > 0 && frame.box.height > 0
@@ -452,7 +452,7 @@ useEventListener(
 )
 
 function onKey(event: KeyboardEvent, handle: Grip) {
-  if (drag || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return
+  if (drag || event.isComposing || event.ctrlKey || event.metaKey || (event.altKey && typeof handle === 'string')) return
   const step = event.shiftKey ? 10 : 1
   const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0
   const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0
@@ -476,7 +476,7 @@ function onKey(event: KeyboardEvent, handle: Grip) {
     const direct = projectGrip(handle, handle.dx * delta, handle.dy * delta)
     if (event.key === 'Home') direct.value = 0
     if (event.key === 'End') direct.value = directRanges[handle.field].max
-    commit({ box: layout.value.box, direct })
+    commit({ box: layout.value.box, direct: pairGrip(direct, event.altKey) })
     return
   }
   if (!dx && !dy) return
@@ -580,7 +580,7 @@ function onKey(event: KeyboardEvent, handle: Grip) {
         :aria-live="preview ? 'off' : 'polite'"
       >
         <strong v-if="preview?.angle !== undefined">旋转 {{ angle }}°</strong>
-        <strong v-else-if="preview?.direct">{{ preview.direct.grip.label }} · {{ preview.direct.value }} px</strong>
+        <strong v-else-if="preview?.direct">{{ preview.direct.paired ? '联动 · ' : '' }}{{ preview.direct.grip.label }} · {{ preview.direct.value }} px</strong>
         <template v-else>
           <strong>{{ precise(box.width) }} × {{ precise(box.height) }} px</strong>
           <span v-if="!preview">，旋转 {{ angle }}°</span>

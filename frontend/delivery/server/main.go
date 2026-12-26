@@ -12,10 +12,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"studioapp/business"
+	"studioapp/cms"
 )
 
 // 仅嵌入目标构建产物，蓝图和店员配置都不在静态文件系统。
@@ -31,6 +33,12 @@ var forms []byte
 
 //go:embed public-datasets.json
 var snapshots []byte
+
+//go:embed collections.json
+var collections []byte
+
+//go:embed public-charts.json
+var charts []byte
 
 func main() {
 	var enabled struct{ Booking, Forms bool }
@@ -48,14 +56,44 @@ func main() {
 		log.Fatal(err)
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if os.Getenv("STUDIO_CMS_USERS") != "" {
+			w.Header().Set("X-Studio-CMS-Version", "1")
+		}
+		if os.Getenv("STUDIO_CONNECTORS") != "" {
+			w.Header().Set("X-Studio-Connectors-Version", "1")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
-	if enabled.Booking || enabled.Forms {
-		dir := os.Getenv("STUDIO_DATA_DIR")
-		if dir == "" {
-			dir = ".runtime"
+	dir := os.Getenv("STUDIO_DATA_DIR")
+	if dir == "" {
+		dir = ".runtime"
+	}
+	reserved := []string{os.Getenv("STUDIO_PUBLIC_DATASETS")}
+	if os.Getenv("STUDIO_CMS_USERS") != "" {
+		var models []cms.Collection
+		if json.Unmarshal(collections, &models) != nil {
+			log.Fatal("集合定义无效")
 		}
+		for _, model := range models {
+			if model.Publish != nil {
+				reserved = append(reserved, model.Key)
+			}
+		}
+	}
+	handler, err = withAdapters(handler, os.Getenv("STUDIO_CONNECTORS"), snapshots, strings.Join(reserved, ","))
+	if err != nil {
+		log.Fatal(err)
+	}
+	var chartIDs []string
+	if json.Unmarshal(charts, &chartIDs) != nil {
+		log.Fatal("图表映射无效")
+	}
+	handler, err = cms.Wrap(handler, dir, collections, os.Getenv("STUDIO_CMS_USERS"), os.Getenv("STUDIO_PUBLIC_DATASETS"), chartIDs)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if enabled.Booking || enabled.Forms {
 		service, err := business.NewWithServices(dir, os.Getenv("STUDIO_STAFF_PASSWORD"), forms, enabled.Booking)
 		if err != nil {
 			log.Fatalf("无法启用业务服务：%v", err)

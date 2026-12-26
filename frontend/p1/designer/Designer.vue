@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, provide, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import type { Collection } from './collections'
 import { createReusableTemplate, useMediaQuery, useElementSize, useEventListener } from '@vueuse/core'
 import { NAlert, NButton, NDrawer, NDrawerContent, NDropdown, NEmpty, useMessage } from 'naive-ui'
 import {
@@ -47,6 +48,7 @@ import CanvasMeasure from './CanvasMeasure.vue'
 import CanvasSelection from './CanvasSelection.vue'
 import SelectionPath from './SelectionPath.vue'
 import SelectionBatch from './SelectionBatch.vue'
+import MotionStagger from './MotionStagger.vue'
 import { DesignSources } from './designSystem'
 import type { Guide } from './transformRulers'
 import type { Command, DesignNode, Device, InstanceText, NodeKind, Variable, WidgetKind } from './model'
@@ -537,6 +539,9 @@ function addBlock(kind: BlockKind) {
 function applyData(variables: Variable[]) {
   if (execute({ type: 'variables', variables })) editingData.value = false
 }
+function applyModels(collections: Collection[]) {
+  if (!readOnly.value) execute({ type: 'collections', collections })
+}
 const [LeftTemplate, LeftPanel] = createReusableTemplate()
 const [RightTemplate, RightPanel] = createReusableTemplate()
 const variantTarget = ref<HTMLElement>()
@@ -722,6 +727,7 @@ const commands = computed<DesignerCommand[]>(() => [
               :sources="sources"
               @command="execute"
             />
+            <MotionStagger v-if="!locked" :key="'stagger:' + multiple.join(':')" :nodes="selected" :device="device" @command="execute" />
             <SelectionBatch v-if="!locked" :sources="sources" :key="multiple.join(':')" :nodes="selected" :device="device" @command="execute" />
             <NButton v-if="!mixed" type="primary" :disabled="locked" @click="action('group')">组合图层</NButton>
             <NButton @click="clearSelection">取消选择</NButton>
@@ -1089,7 +1095,8 @@ const commands = computed<DesignerCommand[]>(() => [
         <VariantPanel :key="node.id" :node="node" :doc="doc" :locked="locked" @patch="patch" />
       </Teleport>
     </div>
-    <DataPanel v-if="editingData" :doc="doc" @close="editingData = false" @apply="applyData" />
+    <DataPanel v-if="editingData" :doc="doc" :read-only="readOnly" @close="editingData = false"
+      @apply="applyData" @models="applyModels" />
     <WritingReview
       v-if="creation"
       :key="dockEpoch"
@@ -1113,6 +1120,7 @@ const commands = computed<DesignerCommand[]>(() => [
     />
     <DatasetEditor
       v-if="editingDataset && editable && node?.widget"
+      :collections="doc.collections"
       :config="node.widget"
       @close="editingDataset = false"
       @apply="patch({ widget: $event })"

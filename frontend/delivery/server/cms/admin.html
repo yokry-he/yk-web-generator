@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex,nofollow">
+    <meta name="referrer" content="same-origin">
+    <title>内容管理</title>
+    <link rel="stylesheet" href="./admin.css">
+    <script type="module" src="./admin.js"></script>
+  </head>
+  <body class="cms">
+    <header class="mast">
+      <div class="wrap line">
+        <h1 class="brand">
+          <svg aria-hidden="true" class="mark" viewBox="0 0 24 24">
+            <path d="m2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5"/>
+          </svg>
+          内容管理
+        </h1>
+        <div id="account" class="actions" hidden>
+          <bdi id="user" class="username"></bdi>
+          <span id="role" class="badge"></span>
+          <button class="btn plain" id="logout">退出登录</button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap main">
+      <noscript>请启用 JavaScript 后重新加载页面。</noscript>
+      <div class="feedback">
+        <span id="notice" role="status">正在检查登录状态…</span>
+        <span class="error" role="alert" id="error"></span>
+        <button class="btn" id="retry" hidden>重新加载</button>
+      </div>
+      <form id="login" class="login" method="post" action="./api/login" hidden>
+        <h2 class="heading">登录管理后台</h2>
+        <label class="label" for="username">账号</label>
+        <input class="control" id="username" autocomplete="username" required>
+        <label class="label" for="password">密码</label>
+        <input class="control" type="password" id="password" autocomplete="current-password" required>
+        <p class="error" id="loginError" role="alert"></p>
+        <button id="signIn" class="btn primary">登录</button>
+      </form>
+      <div id="dashboard" class="layout" hidden>
+        <nav class="sidebar" aria-label="内容集合">
+          <h2 class="caption">内容集合</h2>
+          <div id="collections" class="collections"></div>
+          <select id="collection" class="control compact" aria-label="切换集合"></select>
+        </nav>
+        <section class="list" aria-labelledby="heading">
+          <div class="line">
+            <h2 class="heading" id="heading" tabindex="-1"></h2>
+            <button class="btn primary" id="create" hidden>新建记录</button>
+          </div>
+          <p class="meta" id="summary"></p>
+          <div class="tools">
+            <input class="control search" id="query" type="search" placeholder="搜索内容或记录编号" aria-label="搜索记录">
+            <select class="control" id="filter" aria-label="发布状态">
+              <option value="">全部状态</option>
+              <option value="draft">草稿</option>
+              <option value="live">已发布</option>
+            </select>
+            <button class="btn icon" id="refresh" aria-label="刷新" title="刷新">
+              <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 12a9 9 0 0 1 15-6.7L21 8m0-6v6h-6m6 4a9 9 0 0 1-15 6.7L3 16m0 6v-6h6"/>
+              </svg>
+            </button>
+          </div>
+          <div id="records"></div>
+          <div class="empty" id="empty" hidden>
+            <p id="emptyText"></p>
+            <button class="btn" id="clear" hidden>清除筛选</button>
+          </div>
+          <nav class="pager line" id="pager" aria-label="记录分页">
+            <span class="meta" id="pageInfo" role="status"></span>
+            <div class="actions">
+              <button class="btn" id="prev">上一页</button>
+              <button class="btn" id="next">下一页</button>
+            </div>
+          </nav>
+        </section>
+      </div>
+      <button class="btn icon top" id="top" aria-label="回到顶部" title="回到顶部" hidden>↑</button>
+    </main>
+    <dialog class="modal" id="detail" aria-labelledby="title">
+      <form id="record" class="editor" method="post">
+        <header class="line bar">
+          <h2 class="title" id="title" tabindex="-1"></h2>
+          <button type="button" id="close" class="btn icon plain" aria-label="关闭" title="关闭">×</button>
+        </header>
+        <div class="scroll" id="scroll">
+          <p class="meta" id="identity"></p>
+          <p class="mapping" id="mapping"></p>
+          <div class="fields" id="fields"></div>
+        </div>
+        <footer class="footer">
+          <div class="feedback">
+            <span class="error" id="formError" role="alert"></span>
+            <button type="button" id="reload" class="btn" hidden>重新加载</button>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn danger plain" id="remove">删除</button>
+            <button type="button" class="btn" id="undo">撤销修改</button>
+            <button type="submit" class="btn primary" id="save"></button>
+            <button type="button" class="btn" id="publish"></button>
+            <button type="button" class="btn" id="done">完成</button>
+          </div>
+        </footer>
+      </form>
+    </dialog>
+    <dialog class="modal confirm" id="confirm" aria-labelledby="question" aria-describedby="reason">
+      <h2 class="title" id="question"></h2>
+      <p id="reason"></p>
+      <form class="actions" method="dialog">
+        <button class="btn" value="cancel" autofocus>取消</button>
+        <button class="btn" value="ok" id="proceed"></button>
+      </form>
+    </dialog>
+  </body>
+</html>

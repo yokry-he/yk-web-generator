@@ -4,7 +4,7 @@ import { blankPage } from './pages'
 import { makeWidget } from './widgets'
 import { makeBlock } from './presets'
 import type { BlockSpec, BlockType, CreationMode, PageSpec } from './creationPlan'
-import { styleCreationBlock, type CreationLook } from './creationLooks'
+import { creationLooks, styleCreationBlock, type CreationLook } from './creationLooks'
 import { linkCreationStyles } from './creationLayersTokens'
 import type { SitePath } from './creationSite'
 
@@ -79,12 +79,28 @@ function build(spec: BlockSpec, pages: DesignPage[], page: DesignPage, doc: Desi
     node.children[1].text = title
     if (!description) node.children.splice(2, 1)
     if (brand === title || !brand) node.children.shift()
+    // 内页保留标题与路径，避免每一页重复首页大封面。
+    if (page !== pages[0]) {
+      delete node.style.backgroundImage
+      node.style = { ...node.style, background: '#193e38', minHeight: 220, padding: 32 }
+      node.mobile = { padding: 18, minHeight: 160 }
+    }
     return node
   }
   if (kind === 'contact') {
     const form = makeBlock('contact', { name: brand, goal: '' }, doc, page)
     form.children[0].children[0].text = title
     if (description) form.children[0].children[1].text = description
+    const config = form.children[1].form!
+    if (/申请|报名/.test(title)) {
+      const action = title.includes('报名') ? '报名' : '申请'
+      form.children[1].text = title
+      config.submit = '提交' + action
+      config.success = '已收到你的' + action
+      if (/借用/.test(title)) config.fields.splice(2, 0,
+        ...['设备名称', '数量', '归还日期'].map((label) =>
+          ({ id: crypto.randomUUID(), label, kind: 'text' as const, required: true })))
+    }
     return form
   }
   const content = [label(title, { color: '#192638' }, true)]
@@ -124,11 +140,14 @@ function build(spec: BlockSpec, pages: DesignPage[], page: DesignPage, doc: Desi
 export type EntryMode = 'none' | 'home' | 'link'
 
 // 只在分配页面 ID、完成勾选和视觉处理之后调整新页的原生导航。不接受提案里的目标 ID。
-function connectSite(pages: DesignPage[], specs: PageSpec[], path: SitePath) {
+function connectSite(pages: DesignPage[], specs: PageSpec[], path: SitePath, look: CreationLook) {
   const targetFor = (kind: BlockType) =>
     pages.find((_, i) => specs[i].blocks.some((block) => block.kind === kind))
   const action = targetFor('booking') ?? targetFor('contact') ?? targetFor('table')
   pages.forEach((page, i) => {
+    const target = path === 'act' && action && action !== page ? action
+      : path === 'browse' ? pages[0] : pages[(i + 1) % pages.length]
+    let linked = false
     page.nodes.forEach((node, j) => {
       const kind = specs[i].blocks[j].kind
       if (path === 'browse' && !i && kind === 'nav') {
@@ -145,12 +164,17 @@ function connectSite(pages: DesignPage[], specs: PageSpec[], path: SitePath) {
       }
       if (kind !== 'hero') return
       const button = node.children.find((child) => child.kind === 'button')
-      const target = path === 'act' && action && action !== page ? action
-        : path === 'browse' ? pages[0] : pages[(i + 1) % pages.length]
       if (!button || target === page) return
       button.text = target.name
       button.href = '#' + target.id
+      linked = true
     })
+    // 目录、问答等没有首屏的页面也应能继续访问。独立按钮不干扰表单及网格结构。
+    if (!linked && path !== 'browse' && (path === 'story' || (action && action !== page))) {
+      const { ink, paper } = creationLooks[look]
+      page.nodes.push({ ...makeNode('button'), text: target.name, href: '#' + target.id,
+        style: { background: ink, color: paper, padding: 16, weight: 600, widthMode: 'fill' } })
+    }
   })
 }
 
@@ -181,6 +205,8 @@ export function buildCreation(
   path?: SitePath,
 ) {
   if (!specs.length || specs.some((p) => !p.blocks.length)) throw Error('请至少选择一个区块')
+  if (mode === 'pages' && specs.some((p) => p.blocks.every((block) => block.kind === 'nav')))
+    throw Error('每页至少选择一个非导航区块，或排除整页')
   const pages = mode === 'pages' ? buildCreationPages(specs, doc, brand) : [blankPage(current.name)]
   const commands: Command[] = []
   if (mode === 'pages') {
@@ -209,7 +235,7 @@ export function buildCreation(
       page.nodes.forEach((node, j) => styleCreationBlock(node, specs[i].blocks[j].kind, activeId, look))
     }
   }
-  if (mode === 'pages' && path && pages.length > 1) connectSite(pages, specs, path)
+  if (mode === 'pages' && path && pages.length > 1) connectSite(pages, specs, path, look)
   // 视觉方向决定最终字段值。useDocument 依据首条 addPage 跳页，
   // 令牌放在批次末尾，由引擎在整批完成后统一校验新页引用。
   const styles = linkStyles && mode === 'pages' && pages.length > 1

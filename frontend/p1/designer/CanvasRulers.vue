@@ -15,6 +15,19 @@ const other = (axis: Axis) => axis === 'x' ? 'y' : 'x'
 const px = (n: number) => n + 'px'
 const position = (axis: Axis, offset: number) => axis === 'x' ? { left: px(offset) } : { top: px(offset) }
 const ranges = shallowRef<Record<Axis, RulerRange>>()
+const distances = computed(() => {
+  const active = draft.value
+  if (!active || !ranges.value) return ''
+  let start = 0
+  let end = ranges.value[active.axis].length
+  for (const line of guides.value) {
+    if (line.axis !== active.axis || line.id === active.id) continue
+    if (line.at < active.at) start = Math.max(start, line.at)
+    else end = Math.min(end, line.at)
+  }
+  const distance = (n: number) => Math.round(n * 100) / 100
+  return ' · ' + distance(active.at - start) + ' / ' + distance(end - active.at) + ' px'
+})
 const ticks = computed(() => {
   const r = ranges.value
   return r && { x: rulerTicks(r.x), y: rulerTicks(r.y) }
@@ -271,7 +284,7 @@ onBeforeUnmount(() => cancel())
         <span v-if="result?.error" class="guide-error" role="alert">{{ result.error }}</span>
       </form>
       <span v-if="draft" class="ruler-readout" role="status">
-        {{ removing ? '移出画布' : names[draft.axis] + ' · ' + draft.at + ' px' }}
+        {{ removing ? '移出画布' : names[draft.axis] + ' · ' + draft.at + ' px' + distances }}
       </span>
     </template>
   </div>

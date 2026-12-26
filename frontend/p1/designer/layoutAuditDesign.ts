@@ -12,6 +12,7 @@ export type DesignFinding =
   | ContrastFinding
   | { kind: 'irregular-gap'; gap: number; common: number }
   | { kind: 'small-text'; fontSize: number }
+  | { kind: 'tight-lines'; lineHeight: number }
   | { kind: 'hierarchy'; heading: number; body: number }
   | { kind: 'consistency'; radius: number; common: number }
 
@@ -123,7 +124,7 @@ export function designGroup(parent: HTMLElement, report: Report, device: Device 
 
   function sample(
     target: Target, node: DesignNode, el: HTMLElement, css: CSSStyleDeclaration,
-    text: CSSStyleDeclaration, paper: string | null | undefined, index: number,
+    text: CSSStyleDeclaration, paper: string | null | undefined, index: number, copy: HTMLElement,
   ) {
     if (paper === null || node.textRuns?.length || el.dataset.buttonState ||
       !['heading', 'text', 'button'].includes(node.kind)) return
@@ -134,6 +135,13 @@ export function designGroup(parent: HTMLElement, report: Report, device: Device 
     // 按排版像素提示，不把画布缩放当作小字号，也不把经验值当作合规结论。
     if (node.kind === 'text' && size < 12)
       report(target, { kind: 'small-text', fontSize: size }, `正文 ${size} px，建议至少 12 px`)
+    // 只对实际换行的正文提示阅读密度；单行标签和 normal 行高不作推断。
+    if (node.kind === 'text' && text.lineHeight.endsWith('px')) {
+      const px = parseFloat(text.lineHeight)
+      const lineHeight = Number((px / size).toFixed(3))
+      if (lineHeight >= 1 && lineHeight < 1.2 && copy.clientHeight > px * 1.5)
+        report(target, { kind: 'tight-lines', lineHeight }, `多行正文行高为字号的 ${lineHeight} 倍，建议增至 1.5 倍`)
+    }
     const minimum = size >= 24 || (size >= 14 * 96 / 72 && weight >= 700) ? 3 : 4.5
     function check(kind: ContrastKind, ink: string, paper: string) {
       checked++

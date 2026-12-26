@@ -7,8 +7,8 @@ interface UseSite {
   owner?: DesignNode
 }
 
-// 反向遍历真实引用，不展开实例投影。内层源本身也是外层源的内容。
-export function componentImpact(doc: DesignDoc, sourceId: string, variantId?: string) {
+// 内层源本身也是外层源的内容。只记录最近的外层源，间接关系由遍历推导。
+export function componentIndex(doc: DesignDoc) {
   const consumers = new Map<string, UseSite[]>()
   const sources = new Map<string, { node: DesignNode; page: DesignPage }>()
   const owners = new Map<string, DesignNode>()
@@ -25,7 +25,11 @@ export function componentImpact(doc: DesignDoc, sourceId: string, variantId?: st
     for (const child of node.children) visit(page, child, node.reusable ? node : owner)
   }
   for (const page of doc.pages) for (const node of page.nodes) visit(page, node)
+  return { sources, owners, consumers }
+}
 
+export function componentImpact(doc: DesignDoc, sourceId: string, variantId?: string, index = componentIndex(doc)) {
+  const { sources, owners, consumers } = index
   const queue = new Set([sourceId])
   const rows = []
   for (const id of queue) {

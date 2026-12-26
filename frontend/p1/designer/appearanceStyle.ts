@@ -35,6 +35,12 @@ export function overlayImage(style: NodeStyle) {
   const end = isHexColor(style.overlayEnd)
     ? style.overlayEnd + Math.round(number(style, 'overlayEndOpacity') * 255 / 100).toString(16).padStart(2, '0')
     : 'transparent'
+  if (style.overlayType === 'mesh') {
+    const point = (ink: string, x: AppearanceNumber, y: AppearanceNumber) =>
+      'radial-gradient(ellipse 85% 100% at ' + number(style, x) + '% ' + number(style, y) + '%, ' + ink + ', transparent)'
+    const front = point(color, 'overlayX', 'overlayY')
+    return end === 'transparent' ? front : front + ', ' + point(end, 'overlayEndX', 'overlayEndY')
+  }
   if (style.overlayType === 'radial') {
     const center = style.overlayX == null && style.overlayY == null ? ''
       : ' at ' + number(style, 'overlayX') + '% ' + number(style, 'overlayY') + '%'

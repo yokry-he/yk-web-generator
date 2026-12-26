@@ -1,6 +1,7 @@
 import type { Project } from '../studio'
 import { checkBlueprintText } from '../blueprintText'
 import { buildCreationPages } from './creationLayers'
+import { equipmentBlock } from './sitePlanning'
 import { planRequest, readPlan, type BlockSpec, type PageSpec } from './creationPlan'
 import { validateDesign } from './engine'
 import type { DesignDoc } from './model'
@@ -129,6 +130,10 @@ function pageContent({ reference, cover, booking, brandTitle }: Blueprint, name:
         { label: '如何更改时间？', value: '使用原浏览器取消预约，再选择新时段。' },
       ],
     }
+  const equipment = equipmentBlock(name)
+  if (equipment) return equipment
+  if (/申请|报名/.test(name))
+    return { kind: 'contact', title: name, description: '填写联系方式与具体需求，提交前请核对信息。' }
   if (/联系|留言|咨询/.test(name))
     return { kind: 'contact', title: name, description: '留下邮箱和想了解的内容，我们将通过邮件回复。' }
   if (reference.kind === '数据看板' || /看板|报表|渠道分析|数据概览/.test(name)) return dashboard(name)

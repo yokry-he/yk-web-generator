@@ -6,6 +6,7 @@ import { sameGradientStops, validGradientStops } from './gradientLayers'
 import { bindingCounts } from './bindings'
 import { validShapePoints } from './shape'
 import { breakpointError, sameBreakpoints } from './responsive'
+import { validateCollections } from './collections'
 import { defaults as presentationDefaults, easings, layouts, locales, motions, samePresentation, type Presentation } from './presentation'
 import { validLine } from './borders'
 import { expansionError, sameRecords, sameThemes, themeLimit, tokenKinds, validToken, pageNodeLimit, projectNodeLimit } from './designSystem'
@@ -190,6 +191,8 @@ const styleRules: Record<keyof NodeStyle, (value: unknown, scope: ReferenceScope
   overlayEnd: (value) => value === '' || color(value),
   overlayEndOpacity: appearanceNumber('overlayEndOpacity'),
   overlayX: appearanceNumber('overlayX'),
+  overlayEndX: appearanceNumber('overlayEndX'),
+  overlayEndY: appearanceNumber('overlayEndY'),
   overlayY: appearanceNumber('overlayY'),
   overlayType: appearanceChoice('overlayType'),
   overlayOpacity: appearanceNumber('overlayOpacity'),
@@ -839,7 +842,8 @@ function validatePresentation(value: unknown): asserts value is Presentation {
 }
 
 function inspect(value: unknown): DesignIndex {
-  record(value, ['schemaVersion', 'pages', 'variables', 'media', 'styleTokens', 'styleThemes', 'breakpoints', 'presentation'])
+  record(value, ['schemaVersion', 'pages', 'variables', 'media', 'styleTokens', 'styleThemes', 'breakpoints', 'presentation', 'collections'])
+  if (value.collections !== undefined) validateCollections(value.collections)
   if (value.presentation !== undefined) validatePresentation(value.presentation)
   if (value.breakpoints !== undefined) validateBreakpoints(value.breakpoints)
   check(value.schemaVersion === 1 || value.schemaVersion === 2, '不支持的设计文档版本')
@@ -1643,6 +1647,16 @@ function applySingle(
     if (sameMedia(doc.media, command.media)) return doc
     return { ...doc, media: command.media.map((item) => ({ ...item })) }
   }
+  if (command.type === 'collections') {
+    record(command, ['type', 'collections'])
+    validateCollections(command.collections)
+    const data = JSON.stringify(command.collections)
+    if (JSON.stringify(doc.collections ?? []) === data) return doc
+    const next = { ...doc }
+    if (command.collections.length) next.collections = JSON.parse(data)
+    else delete next.collections
+    return next
+  }
   if (command.type === 'variables') {
     record(command, ['type', 'variables'])
     validateVariables(command.variables)
@@ -1776,6 +1790,7 @@ function sameDesign(a: DesignDoc, b: DesignDoc) {
     a.pages.length !== b.pages.length ||
     !sameBreakpoints(a.breakpoints, b.breakpoints) ||
     !samePresentation(a.presentation, b.presentation) ||
+    (a.collections !== b.collections && JSON.stringify(a.collections) !== JSON.stringify(b.collections)) ||
     !sameVariables(a.variables, b.variables) ||
     !sameRecords(a.styleTokens ?? [], b.styleTokens ?? []) ||
     !sameThemes(a.styleThemes, b.styleThemes) ||

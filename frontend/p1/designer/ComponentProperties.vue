@@ -4,6 +4,7 @@ import { NButton, NCheckbox, NInput, NPopconfirm, NSelect, NSwitch, type InputIn
 import { IconDelete, IconEdit, IconLocation, IconPlus, IconPushpin, IconUndo } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import ComponentPropertyBatch from './ComponentPropertyBatch.vue'
+import ComponentExposure from './ComponentExposure.vue'
 import ComponentSlotBatch from './ComponentSlotBatch.vue'
 import type { ComponentProp, DesignNode, NodePatch, PropValue } from './model'
 import { canOverrideText } from './instances'
@@ -106,6 +107,10 @@ function addFields(items: ComponentProp[]) {
   if (instance.value || cannotAdd.value || !items.length || items.length > remaining.value) return false
   return patch({ componentProps: [...fields.value, ...items] })
 }
+function exposeFields(componentProps: ComponentProp[]) {
+  if (instance.value || draft.value || readOnly.value || batch.value) return false
+  return patch({ componentProps })
+}
 function save() {
   if (!draft.value || instance.value || error.value) return
   const { id, targetId, name } = draft.value
@@ -159,6 +164,8 @@ async function pinValue(field: ComponentProp, event: MouseEvent) {
         </Tool>
       </template>
     </div>
+    <ComponentExposure v-if="!instance && !stage" :source="source" :locked="readOnly || !!draft || batch"
+      :apply="exposeFields" />
     <ComponentPropertyBatch
       v-if="batch && !instance" :source="source" :layers="available" :remaining="remaining"
       :legacy-counts="legacyCounts" :locked="readOnly" :apply="addFields" @close="batch = false"

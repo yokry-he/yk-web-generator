@@ -8,7 +8,7 @@ export const filterFields = ['filterBlur', 'brightness', 'contrast', 'saturation
 export const maskFields = ['blendMode', 'backgroundBlendMode', 'mask', 'maskAngle', 'maskStart'] as const
 export const typography = ['letterSpacing', 'wordSpacing', 'fontStyle', 'textDecoration', 'textTransform'] as const
 export const maxShadows = 4
-export const overlayFields = ['overlayColor', 'overlayType', 'overlayOpacity', 'overlayEnd', 'overlayEndOpacity', 'overlayAngle', 'overlayX', 'overlayY'] as const
+export const overlayFields = ['overlayColor', 'overlayType', 'overlayOpacity', 'overlayEnd', 'overlayEndOpacity', 'overlayAngle', 'overlayX', 'overlayY', 'overlayEndX', 'overlayEndY'] as const
 
 function numeric(label: string, min: number, max: number, initial: number, unit = 'px', step = 1) {
   return { label, min, max, initial, unit, step }
@@ -19,6 +19,8 @@ export const appearanceNumbers = {
   overlayEndOpacity: numeric('终色强度', 0, 100, 45, '%'),
   overlayX: numeric('叠加中心 X', 0, 100, 50, '%'),
   overlayY: numeric('叠加中心 Y', 0, 100, 50, '%'),
+  overlayEndX: numeric('终色中心 X', 0, 100, 85, '%'),
+  overlayEndY: numeric('终色中心 Y', 0, 100, 80, '%'),
   overlayAngle: numeric('叠加角度', 0, 360, 0, '°'),
   radiusTopLeft: numeric('左上圆角', 0, 200, 0),
   radiusTopRight: numeric('右上圆角', 0, 200, 0),
@@ -58,7 +60,7 @@ const blendModes = {
   darken: '变暗', lighten: '变亮', 'soft-light': '柔光', difference: '差值',
 }
 export const appearanceChoices = {
-  overlayType: choice('叠加方式', 'linear', { linear: '线性渐变', radial: '径向渐变', solid: '均匀填充' }),
+  overlayType: choice('叠加方式', 'linear', { linear: '线性渐变', radial: '径向渐变', solid: '均匀填充', mesh: '双点自由渐变' }),
   gradientType: choice('渐变类型', 'linear', { linear: '线性', radial: '径向' }),
   mask: choice('蒙版', 'none', { none: '无蒙版', linear: '线性淡出', radial: '径向淡出' }),
   blendMode: choice('混合模式', 'normal', blendModes),
@@ -88,7 +90,10 @@ export function activeAppearance(key: keyof NodeStyle, style: NodeStyle) {
       return !!style.overlayColor && style.overlayType !== 'solid' && (key === 'overlayEnd' || !!style.overlayEnd)
     case 'overlayX':
     case 'overlayY':
-      return !!style.overlayColor && style.overlayType === 'radial'
+      return !!style.overlayColor && (style.overlayType === 'radial' || style.overlayType === 'mesh')
+    case 'overlayEndX':
+    case 'overlayEndY':
+      return !!style.overlayColor && !!style.overlayEnd && style.overlayType === 'mesh'
     case 'gradientType':
     case 'gradientStart':
     case 'gradientStops':

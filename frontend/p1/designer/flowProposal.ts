@@ -3,7 +3,7 @@ import { applyCommand } from './engine'
 import {
   containsPrivateTerm, invalidSelectionRef, selectionPrivateTerms, selectionStructure, type SelectionStructure,
 } from './selectionQuickAi'
-import type { Command, DesignDoc, DesignNode, DesignPage, Device, FlowStep, NodePatch } from './model'
+import type { Command, DesignDoc, DesignNode, DesignPage, Device, FlowStep, NodePatch, FormField } from './model'
 
 const limit = 12
 const actions: Record<FlowStep['action'], string> = {
@@ -76,6 +76,7 @@ export interface FlowRow {
   after: string
   replaces: boolean
   warnings: readonly string[]
+  validation?: boolean
 }
 export type FlowPreset = 'reveal' | 'toggle' | 'navigate' | 'notice' | 'refresh'
 
@@ -195,6 +196,7 @@ export function flowRequest(targets: FlowTargets, instruction: string): string {
       : '{"flows":[{"key":"T1","steps":[{"action":"notice","target":"已完成"}]}]}。'),
     '只使用下列编号，每个触发器最多出现一次，每条 1 至 8 步，按顺序执行。show、hide、toggle、scroll、refresh 的 target 是容器编号，refresh 只刷新容器已绑定的公开数据，不能指定 URL。navigate 是页面编号，跳转即结束。notice 是 1 至 120 字的纯文字，禁止链接、代码、标签、变量和联系方式。',
     '每步可选 condition，仅含 section 容器编号和 state（visible 或 hidden），按当时状态判断。禁止其他字段。',
+    '表单仅在校验且提交成功后按顺序执行。字段校验由本机单独处理，不生成校验步骤、失败分支或表单配置。refresh 不等待请求完成，不能将后续提示描述成刷新结果。续改仅变更指定触发器和步骤，保留其余方案。',
     '范围：仅可改所列 T 编号；S 和 P 仅作引用。parent 为直接父容器，null 为页根。order 为同级序号，siblings 为同级总数。replaces 表示已有交互，勿无故覆盖。结构只读，交互跨端生效。' +
       (targets.truncated ? '触发器已截断，不要补全其他层。' : ''),
     '布局断点：' + scope.device,
@@ -343,8 +345,43 @@ export function readFlow(raw: string, targets: FlowTargets): FlowRow[] {
   })
 }
 
+export function formFields(targets: FlowTargets, key: string) {
+  return scopes.get(targets)?.nodes.get(key)?.form?.fields.map(({ label, kind, required }) =>
+    ({ label, kind, required })) ?? []
+}
+
+// 规则只来自本机指令，和模型返回的 steps 分开审阅；不接受任意表单补丁。
+export function reviewValidation(targets: FlowTargets, key: string, rules: Map<number, Partial<Pick<FormField, 'kind' | 'required'>>>) {
+  const scope = scopes.get(targets)
+  const node = scope?.nodes.get(key)
+  if (!scope || !node?.form || node.kind !== 'form') throw Error('请指定本次选区内的表单编号')
+  const form = node.form
+  const before: string[] = []
+  const after: string[] = []
+  const fields = form.fields.slice()
+  const kinds = { text: '单行文本', textarea: '多行文本', email: '邮箱格式' }
+  for (const [number, rule] of rules) {
+    const field = fields[number - 1]
+    if (!Number.isInteger(number) || !field) throw Error(key + ' 字段编号超出范围')
+    const { kind = field.kind, required = field.required } = rule
+    if (!Object.hasOwn(kinds, kind) || typeof required !== 'boolean') throw Error('不支持的表单校验')
+    if (kind === field.kind && required === field.required) continue
+    const label = '字段 ' + number + ' · ' + field.label + '：'
+    before.push(label + kinds[field.kind] + (field.required ? '必填' : '选填'))
+    after.push(label + kinds[kind] + (required ? '必填' : '选填'))
+    fields[number - 1] = { ...field, kind, required }
+  }
+  if (!after.length) return []
+  const row: FlowRow = Object.freeze({
+    key: key + ':form', label: key + ' · 表单校验', before: before.join('；'), after: after.join('；'),
+    replaces: false, warnings: Object.freeze([]), validation: true,
+  })
+  scope.reviewed.set(row, { type: 'patch', id: node.id, patch: { form: { ...form, fields } } })
+  return [row]
+}
+
 export function prepareFlow(doc: DesignDoc, page: DesignPage, targets: FlowTargets, rows: readonly FlowRow[]) {
-  if (!rows.length || rows.length > limit) throw Error('请先选择需要应用的交互')
+  if (!rows.length || rows.length > limit * 2) throw Error('请先选择需要应用的交互')
   const scope = scopes.get(targets)
   if (
     !scope ||
@@ -354,12 +391,14 @@ export function prepareFlow(doc: DesignDoc, page: DesignPage, targets: FlowTarge
   )
     throw Error('图层或交互已变化，请重新生成提案')
   const seen = new Set<string>()
-  const commands = rows.map((row) => {
+  const merged = new Map<string, NodePatch>()
+  for (const row of rows) {
     const patch = scope.reviewed.get(row)
-    if (!patch || seen.has(row.key)) throw Error('交互提案重复或已变化，请重新审阅')
+    if (patch?.type !== 'patch' || seen.has(row.key)) throw Error('交互提案重复或已变化，请重新审阅')
     seen.add(row.key)
-    return structuredClone(patch)
-  })
+    merged.set(patch.id, { ...merged.get(patch.id), ...structuredClone(patch.patch) })
+  }
+  const commands = Array.from(merged, ([id, patch]) => ({ type: 'patch' as const, id, patch }))
   const command: Command = { type: 'batch', commands }
   const draft = applyCommand(doc, page.id, command)
   if (draft === doc) throw Error('提案未改变原有交互')

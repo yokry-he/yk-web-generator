@@ -445,6 +445,7 @@ export function styleRequest(targets: StyleTargets, instruction: string): string
     `整数范围：gap 0–${maximum('gap', device)}，padding 0–${maximum('padding', device)}，radius 0–32，fontSize 12–${maximum('fontSize', device)}，weight 400/500/600/700；lineHeight 为 1.15–2。`,
     '智能排版：按层级安排标题、正文和留白。仅在需要改变布局时使用 columns（整数 1 到该层 maxColumns）；不要把标题和正文分到不同列。只改当前设备。',
     '精调时 rowGap/columnGap 与 gap 同范围且互斥，paddingTop/Right/Bottom/Left 与 padding 同范围且互斥。仅改要求指定的方向。',
+    '续改的增减基于上一版数值；省略对象时仅调整上一版涉及的图层。指定容器内的对象只匹配其后代。恢复某属性时删除对应提案字段，保留其余改动。',
     '范围：仅可修改所列 L 编号的 allowed 字段。parent 为直接父级，null 为页根，G 编号仅作只读参照。order 为同级序号，siblings 为同级总数。遵守布局约束，不返回结构信息。' +
       (targets.truncated ? '范围已截断，不要补全其他层。' : ''),
     '设计偏好：' +
@@ -609,10 +610,13 @@ export function preciseStyle(targets: StyleTargets, instruction: string, json = 
     throw Error('请先选择要求对应的样式断点')
   if (/不要|不改|不动|别动|除.+以外|保持.+不变/.test(text))
     throw Error('快速草拟不处理排除条件，请直接指定需要调整的图层编号。')
-  const clauses = text.split(/[;。\n]+|,\s*(?=(?:再|并|只|仅)?(?:把|将|让|改)?(?:第|标题|正文|按钮|容器|图片|区块|卡片|表单|预约|组件|分隔线|L\d+))/i)
+  const clauses = text.replace(/[,;]\s*(?:其他|其余)(?:保持)?不变[。]?$/, '')
+    .split(/[;。\n]+|,\s*(?=(?:再|并|只|仅)?(?:把|将|让|改)?(?:第|标题|正文|按钮|容器|图片|区块|卡片|表单|预约|组件|分隔线|L\d+))/i)
     .map((part) => part.trim()).filter(Boolean)
   if (!clauses.length || clauses.length > 12) throw Error('请每次填写 1 至 12 条要求')
   const previous = new Map(readStyle(json, targets).map((row) => [row.key, row.style]))
+  // 每轮开始时固定缺省范围，避免后句意外扩散到同类兄弟图层。
+  const priorKeys = new Set(previous.keys())
   let papers: Map<string, string | undefined> | undefined
   function samples() {
     return papers ??= new Map(paletteSamples(targets).map(({ layer, paper }) => [layer.key, paper]))
@@ -620,7 +624,7 @@ export function preciseStyle(targets: StyleTargets, instruction: string, json = 
   let changed = false
   for (const [i, clause] of clauses.entries()) {
     try {
-      if (applyIntent(targets, previous, clause, samples)) changed = true
+      if (applyIntent(targets, previous, clause, samples, priorKeys)) changed = true
     } catch (e) {
       throw Error('第 ' + (i + 1) + ' 条：' + (e instanceof Error ? e.message : '无法识别改动'))
     }
@@ -654,27 +658,52 @@ const lengths: Record<string, Field[]> = {
   上下内边距: ['paddingTop', 'paddingBottom'], 左右内边距: ['paddingLeft', 'paddingRight'],
   水平内边距: ['paddingLeft', 'paddingRight'], 垂直内边距: ['paddingTop', 'paddingBottom'],
 }
+const restoreFields = new Map<string, Field[]>([
+  ...Object.entries(lengths), ['对齐', ['textAlign']], ['配色', ['color', 'background']], ['阴影', ['shadow']],
+])
 const numerals: Record<string, number> = { 单: 1, 一: 1, 双: 2, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5 }
 const numeral = (text: string) => numerals[text] ?? Number(text)
 const measureNames = Object.keys(lengths).join('|')
 const measure = new RegExp('^(' + measureNames +
   ')(?:设为|设置为|改为|改成|调整为|设成|调到|调整到|增加到|减少到|到|:|为)?' +
-  '(增加|增大|加大|调大|放大|加|减少|减小|调小|缩小|减|[+-])?(\\d+(?:\\.\\d+)?)([a-z%]+|像素)?', 'i')
+  '(?:再)?(增加|增大|加大|调大|放大|加|减少|减小|调小|缩小|减|[+-])?(\\d+(?:\\.\\d+)?)([a-z%]+|像素)?', 'i')
 const nudge = new RegExp('^(' + measureNames + ')(?:再|稍微|更)?(?:调|加|增|减|放|缩)?(大|小|高|低|宽|窄)(?:一点|一些)')
 
 // 从句首逐项消费，无法解释的尾句也拒绝，避免将“间距增大”泛化为整组放大字号。
 function applyIntent(
   targets: StyleTargets, previous: Map<string, Style>, clause: string, samples: () => Map<string, string | undefined>,
+  priorKeys: ReadonlySet<string>,
 ) {
   let text = clause.replace(/\s+/g, '').replace(/^(?:桌面|手机|平板)(?:端)?/, '')
-    .replace(/^(?:再|并|只|仅)?(?:把|将|给|让|调整|修改|改(?!成|为))?(?:所有|全部)?/, '')
+    .replace(/^(?:再|并|只|仅)?(?:把|将|给|让|调整|修改|改(?!成|为))?/, '')
+  const all = /^(?:所有|全部)/.test(text)
+  text = text.replace(/^(?:所有|全部)/, '')
   let layers = targets.layers
-  const ids = text.match(/^L\d+(?:[、和与及,]L\d+)*/i)?.[0]
+  const ids = text.match(/^L\d+(?:(?:至|到|[-~])L\d+|(?:[、和与及,]L\d+)*)/i)?.[0]
+  let inside = false
   if (ids) {
-    const keys = new Set(ids.toUpperCase().match(/L\d+/g))
+    const endpoints = ids.toUpperCase().match(/L\d+/g)!
+    const keys = new Set(endpoints)
+    if (/[至到~-]/.test(ids)) {
+      const [start, end] = endpoints.map((key) => targets.layers.findIndex((layer) => layer.key === key))
+      if (start < 0 || end < start) throw Error('请按图层顺序指定编号范围')
+      for (const layer of targets.layers.slice(start, end + 1)) keys.add(layer.key)
+    }
     layers = layers.filter((layer) => keys.has(layer.key))
     if (layers.length !== keys.size) throw Error('图层编号不在当前选区内')
     text = text.slice(ids.length)
+    const within = text.match(/^(?:容器)?(?:内|里|下)(?:的)?(?=第|标题|正文|按钮|容器|图片|区块|卡片|表单|预约|组件|分隔线)/)
+    if (within) {
+      if (layers.some((layer) => layer.kind !== 'section')) throw Error('请指定容器编号')
+      inside = true
+      // 图层按父先子后的画布顺序编号，只沿可见的匿名父链向下走。
+      layers = targets.layers.filter(({ key, structure }) => {
+        if (!structure.parent || !keys.has(structure.parent)) return false
+        keys.add(key)
+        return true
+      })
+      text = text.slice(within[0].length)
+    }
   }
   const kind = text.match(/^(?:第([一二两三四]|\d+)(?:个|层|张)?)?(标题|正文|按钮|容器|图片|区块|卡片|表单|预约|组件|分隔线)/)
   if (kind) {
@@ -685,10 +714,31 @@ function applyIntent(
     }
     text = text.slice(kind[0].length)
   }
+  if (!ids && !kind && !all && priorKeys.size) layers = layers.filter(({ key }) => priorKeys.has(key))
   if (!layers.length) throw Error('当前范围没有匹配的可编辑图层')
+  text = text.replace(/^(?:的|再)/, '')
+  const restore = text.match(/^(?:恢复|还原|撤销)(.+?)(?:到原稿|为原稿)?$/)
+  if (restore) {
+    const fields = restoreFields.get(restore[1])
+    if (!fields && restore[1] !== '原稿') throw Error('请指定要恢复的属性或原稿')
+    let restored = false
+    for (const { key } of layers) {
+      const style = { ...previous.get(key) }
+      for (const field of fields ?? Object.keys(style) as Field[]) {
+        if (!Object.hasOwn(style, field)) continue
+        delete style[field]
+        restored = true
+      }
+      if (Object.keys(style).length) previous.set(key, style)
+      else previous.delete(key)
+    }
+    if (!restored) throw Error('上一版没有对应改动')
+    return true
+  }
   if (layers.every(({ kind }) => kind === 'heading' || kind === 'text')) {
     text = text.replace(/^(?:改为|改成|调到|设为)(?=\d+(?:px|像素))/i, '字号')
-      .replace(/^(?=(?:放大|缩小|增大|调大|调小)\d)/, '字号')
+      .replace(/^(?=(?:放大|缩小|增大|调大|调小|加|减|大|小)\d)/, '字号')
+      .replace(/^字号(大|小)(?=\d)/, (_, op) => op === '大' ? '字号加' : '字号减')
   }
   const requested = new Map<Field, (layer: Layer) => Style[Field]>()
   function add(field: Field, value: Style[Field], relative = false) {
@@ -754,7 +804,7 @@ function applyIntent(
     const style = { ...previous.get(key) }
     function set(field: Field, value: Style[Field]) {
       if (!allowed.includes(field)) {
-        if (ids) throw Error(key + ' 不支持修改' + names[field] + '或该属性已受保护')
+        if (ids && !inside) throw Error(key + ' 不支持修改' + names[field] + '或该属性已受保护')
         return
       }
       applied.add(field)
@@ -763,7 +813,7 @@ function applyIntent(
       changed = true
     }
     for (const [field, resolve] of requested) {
-      if (ids && !allowed.includes(field)) throw Error(key + ' 不支持修改' + names[field] + '或该属性已受保护')
+      if (ids && !inside && !allowed.includes(field)) throw Error(key + ' 不支持修改' + names[field] + '或该属性已受保护')
       if (allowed.includes(field)) set(field, resolve(layer))
     }
     if (paint) {

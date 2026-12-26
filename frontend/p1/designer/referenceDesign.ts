@@ -44,7 +44,7 @@ function paint(node: DesignNode, background: string) {
 
 function textLayers(region: Region, col: number) {
   const fill = region.columns[col].background
-  return transcriptLines(region.texts[col]).map((line, i) => {
+  const layers = transcriptLines(region.texts[col]).map((line, i) => {
     const { role, fontSize, weight, textAlign, color, background } = lineAt(region, col, i)
     const layer = makeNode(role)
     layer.text = line
@@ -62,6 +62,16 @@ function textLayers(region: Region, col: number) {
     if (mobileSize !== fontSize) layer.mobile = { fontSize: mobileSize }
     return layer
   })
+  // 逆序插入，同一位置的多个图片仍保持原阅读顺序。取消默认示例素材，等待用户替换。
+  for (const slot of [...(region.columns[col].images ?? [])].reverse()) {
+    const image = makeNode('image')
+    delete image.asset
+    image.text = '待替换配图'
+    image.style = { width: 100, heightMode: 'fixed', heightPx: slot.height, minHeight: 0, imageFit: 'cover' }
+    image.mobile = { heightPx: Math.min(200, slot.height) }
+    layers.splice(slot.after, 0, image)
+  }
+  return layers
 }
 
 function styleBand(node: DesignNode, block: BlockSpec, band: ReferenceBand, fullHeight: number, region?: Region) {
@@ -82,7 +92,7 @@ function styleBand(node: DesignNode, block: BlockSpec, band: ReferenceBand, full
     const lines = region.texts.flatMap((text, col) => transcriptLines(text)
       .map((value, i) => ({ value, role: lineAt(region, col, i).role })))
     const title = lines.find(({ role }) => role === 'heading') ?? lines[0]
-    node.text = title ? [...title.value].slice(0, 32).join('') : '空白分区'
+    node.text = title ? [...title.value].slice(0, 32).join('') : region.columns.some(col => col.images?.length) ? '配图区' : '空白分区'
   }
   if (hero) {
     node.style.justify = columns[0].justify ?? 'center'

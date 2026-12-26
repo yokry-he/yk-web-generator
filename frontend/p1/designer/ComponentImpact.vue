@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { NButton, NCheckbox, NInput, NPagination, NSelect } from 'naive-ui'
-import { componentImpact } from './componentImpact'
+import { componentImpact, componentIndex } from './componentImpact'
+import ComponentDependencies from './ComponentDependencies.vue'
 import { componentTitle } from './reusableCatalog'
 import type { DesignDoc } from './model'
 
 const props = defineProps<{ doc: DesignDoc; id: string; canLocate: boolean }>()
 const emit = defineEmits<{ locate: [pageId: string, id: string] }>()
-const all = computed(() => componentImpact(props.doc, props.id))
+const index = computed(() => componentIndex(props.doc))
+const all = computed(() => componentImpact(props.doc, props.id, undefined, index.value))
 const variant = ref('')
 const search = ref('')
 const nested = ref(false)
@@ -16,7 +18,7 @@ const options = computed(() => [
   { label: '全部变体与跟随源', value: '' },
   ...variants.value.map(item => ({ label: '变体：' + item.name, value: item.id })),
 ])
-const impact = computed(() => variant.value ? componentImpact(props.doc, props.id, variant.value) : all.value)
+const impact = computed(() => variant.value ? componentImpact(props.doc, props.id, variant.value, index.value) : all.value)
 const matches = computed(() => {
   const term = search.value.trim().toLowerCase()
   return impact.value.rows.filter(({ node, page, direct, owner, via }) => {
@@ -38,6 +40,8 @@ const rows = computed(() => matches.value.slice((page.value - 1) * 6, page.value
 </script>
 
 <template>
+  <ComponentDependencies :index="index" :id="id" :can-locate="canLocate"
+    @locate="(pageId, nodeId) => emit('locate', pageId, nodeId)" />
   <details class="impact">
     <summary class="impact-summary">
       源影响范围 · {{ all.pages }} 页 · {{ all.direct }} 直接 / {{ all.rows.length - all.direct }} 间接

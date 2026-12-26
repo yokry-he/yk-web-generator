@@ -6,6 +6,7 @@ import { canEdit, snapshot, type Project } from '../studio'
 import { useAssets } from '../designer/assets'
 import { planDelivery } from './manifest'
 import PreflightReport from './PreflightReport.vue'
+import ApiWorkbench from './ApiWorkbench.vue'
 
 const props = defineProps<{ project: Project }>()
 const emit = defineEmits<{ close: [] }>()
@@ -24,7 +25,9 @@ const check = computed(() => {
 const plan = computed(() => check.value.plan)
 const port = ref<number | null>(8080)
 const feeds = ref<string[]>([])
-const local = computed(() => plan.value?.snapshots.filter(item => !item.reason) ?? [])
+const models = computed(() => props.project.design?.collections ?? [])
+const local = computed(() => plan.value?.snapshots.filter(item =>
+  !item.reason && !models.value.some(model => model.publish && model.key === item.feed)) ?? [])
 const reviews = computed(() => plan.value?.forms.filter(form => form.records?.workflow === 'review').length)
 const validPort = computed(() => port.value !== null && Number.isInteger(port.value) && port.value >= 1 && port.value <= 65535)
 const missing = computed(() => plan.value?.site.builtins.some((k) => !assets.value[k]))
@@ -97,7 +100,7 @@ async function download() {
             <dd class="delivery-value">
               {{
                 plan.dynamic
-                  ? [plan.bookings && '预约管理', plan.forms.length && '表单收件'].filter(Boolean).join('、')
+                  ? [plan.bookings && '预约管理', plan.forms.length && '表单收件', models.length && '内容管理'].filter(Boolean).join('、')
                   : plan.snapshots.length ? '公开数据读取' : '纯静态'
               }}
             </dd>
@@ -114,6 +117,13 @@ async function download() {
                 :input-props="{ 'aria-label': '本机端口' }" class="delivery-number" />
             </div>
             <p v-if="!validPort" class="delivery-note" role="alert">请输入 1 至 65535 的端口。</p>
+            <template v-if="models.length">
+              <strong>内容管理 · {{ models.length }} 个集合</strong>
+              <p v-for="model in models" :key="model.key" class="delivery-note">
+                {{ model.name }} · {{ model.publish ? model.key + ' 公开列：' + model.publish.label + '、' + model.publish.value : '仅后台可见' }}
+              </p>
+              <p class="delivery-note">在服务端配置 STUDIO_CMS_USERS 后启用 /cms/，公开列仅返回已发布记录。</p>
+            </template>
             <template v-if="plan.snapshots.length">
               <strong>本地公开快照</strong>
               <NCheckboxGroup v-if="local.length" v-model:value="feeds" class="delivery-feeds" :disabled="busy">
@@ -121,9 +131,10 @@ async function download() {
                   {{ item.feed }} · {{ item.rows.length }} 行
                 </NCheckbox>
               </NCheckboxGroup>
+              <ApiWorkbench :sources="local.filter(item => !feeds.includes(item.feed))" :disabled="busy" />
               <p class="delivery-note">
                 <template v-if="feeds.length">Go 提供 {{ feeds.length }} 个只读接口。</template>
-                <template v-if="feeds.length < plan.snapshots.length">{{ plan.snapshots.length - feeds.length }} 个数据源需同源反代。</template>
+                <template v-if="feeds.length < plan.snapshots.length">{{ plan.snapshots.length - feeds.length }} 个数据源由 CMS 或同源接口提供。</template>
                 读取失败时显示随包快照。
               </p>
             </template>

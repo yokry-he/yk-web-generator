@@ -3,6 +3,8 @@ export type Camera = Point & { scale: number }
 export const boardSize = { width: 404, height: 336 }
 export const minZoom = 0.06
 export const maxZoom = 3
+const limit = 1e6
+const pitch = { x: boardSize.width + 40, y: boardSize.height + 44 }
 
 // 画板坐标只属于编辑器，不能混入站点内容、页面排序或作品导出。
 export function readPositions(raw: string | null, ids: string[]) {
@@ -13,7 +15,7 @@ export function readPositions(raw: string | null, ids: string[]) {
   for (const pair of pairs) {
     if (!Array.isArray(pair) || !ids.includes(pair[0])) continue
     const p = pair[1]
-    if (Number.isFinite(p?.x) && Number.isFinite(p?.y) && Math.abs(p.x) <= 1e6 && Math.abs(p.y) <= 1e6)
+    if (Number.isFinite(p?.x) && Number.isFinite(p?.y) && Math.abs(p.x) <= limit && Math.abs(p.y) <= limit)
       result.set(pair[0], { x: p.x, y: p.y })
   }
   return result
@@ -39,9 +41,60 @@ export function arrange(count: number, width: number, height: number): Point[] {
     }
   }
   return Array.from({ length: count }, (_, i) => ({
-    x: (i % cols) * (boardSize.width + 40),
-    y: Math.floor(i / cols) * (boardSize.height + 44),
+    x: (i % cols) * pitch.x,
+    y: Math.floor(i / cols) * pitch.y,
   }))
+}
+
+// 起止点均相对工作区，框选和画板在同一世界坐标系中计算，包含未挂载缩略图的页面。
+export function boardRect(a: Point, b: Point, camera: Camera) {
+  return {
+    x: (Math.min(a.x, b.x) - camera.x) / camera.scale,
+    y: (Math.min(a.y, b.y) - camera.y) / camera.scale,
+    width: Math.abs(b.x - a.x) / camera.scale,
+    height: Math.abs(b.y - a.y) / camera.scale,
+  }
+}
+
+export function intersectsBoard(p: Point, box: ReturnType<typeof boardRect>) {
+  return p.x < box.x + box.width && p.x + boardSize.width > box.x
+    && p.y < box.y + box.height && p.y + boardSize.height > box.y
+}
+
+// 限制整组位移而非逐点裁切，抵达本机缓存的坐标边界时也保持相对距离。
+export function moveBoards(points: Point[], delta: Point): Point[] {
+  function offset(axis: keyof Point) {
+    const values = points.map(p => p[axis])
+    return Math.max(-limit - Math.min(...values), Math.min(limit - Math.max(...values), delta[axis]))
+  }
+  const dx = offset('x')
+  const dy = offset('y')
+  return points.map(p => ({ x: p.x + dx, y: p.y + dy }))
+}
+
+export const boardAlignments = [
+  { key: 'left', label: '左对齐' }, { key: 'center', label: '水平居中' }, { key: 'right', label: '右对齐' },
+  { key: 'top', label: '顶对齐' }, { key: 'middle', label: '垂直居中' }, { key: 'bottom', label: '底对齐' },
+] as const
+
+export function alignBoards(points: Point[], mode: typeof boardAlignments[number]['key']) {
+  if (points.length < 2) return points
+  const axis = mode === 'left' || mode === 'center' || mode === 'right' ? 'x' : 'y'
+  const cross = axis === 'x' ? 'y' : 'x'
+  const values = points.map(p => p[axis])
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const line = mode === 'left' || mode === 'top' ? min : mode === 'right' || mode === 'bottom' ? max : (min + max) / 2
+  const aligned = points.map(p => ({ ...p }))
+  // 同一行左对齐或同一列顶对齐时避免画板完全重叠；保留已有的较大间距。
+  const sorted = aligned.slice().sort((a, b) => a[cross] - b[cross] || a[axis] - b[axis])
+  let next = -limit
+  sorted.forEach((p, i) => {
+    p[axis] = line
+    p[cross] = Math.min(limit - pitch[cross] * (sorted.length - i - 1), Math.max(next, p[cross]))
+    next = p[cross] + pitch[cross]
+  })
+  return aligned
 }
 
 export function frame(points: Point[], width: number, height: number, max = 1): Camera {

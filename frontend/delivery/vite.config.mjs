@@ -23,7 +23,11 @@ export default defineConfig(async () => {
     const image = readFileSync('public/media/' + key + '.webp')
     if (image.toString('ascii', 8, 12) !== 'WEBP') throw new Error('内置图片格式错误。')
   }
-  const { module: { publicSnapshots } } = await runnerImport('./src/delivery/publicSnapshots.ts')
+  const { module: { publicSnapshots, collectionFeeds } } = await runnerImport('./src/delivery/publicSnapshots.ts')
+  const { module: { validateCollections } } = await runnerImport('./src/designer/collections.ts')
+  const models = JSON.parse(readFileSync('server/collections.json','utf8'))
+  validateCollections(models)
+  const charts = collectionFeeds(site.design, models)
   const snapshots = publicSnapshots(site.design)
   for (const item of snapshots) {
     if (item.reason) console.warn('仅支持外部反代：' + item.feed + '（' + item.reason + '）')
@@ -36,6 +40,7 @@ export default defineConfig(async () => {
       writeBundle() {
         const data = Object.fromEntries(available.map(item => [item.feed, item.rows]))
         writeFileSync('server/public-datasets.json', JSON.stringify(data))
+        writeFileSync('server/public-charts.json', JSON.stringify(charts))
       },
     }],
     define: {

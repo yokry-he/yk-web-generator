@@ -1,6 +1,32 @@
 <script lang="ts">
+import type { FormField } from './model'
+
+// 与交付服务 business/forms.go 共用规则口径。邮箱只允许 ASCII，因此合法地址的字节数等于字符数。
+export const formFieldLimits = { text: 500, textarea: 2000, email: 254 } as const
+const emailPattern = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:[.][a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/
+
+// Go strings.TrimSpace 使用 Unicode White_Space，与 JS trim 对 U+0085、U+FEFF 的处理不同。
+function normalize(value: string) {
+  let start = 0
+  let end = value.length
+  while (start < end && /\p{White_Space}/u.test(value[start])) start++
+  while (end > start && /\p{White_Space}/u.test(value[end - 1])) end--
+  return value.slice(start, end)
+}
+
+function fieldError(field: FormField, value: string, length: number) {
+  if (!value) return field.required ? '此项为必填项' : ''
+  const tooLong = length > formFieldLimits[field.kind]
+  if (field.kind === 'email') return tooLong || !emailPattern.test(value) ? '请输入有效的邮箱地址' : ''
+  const text = field.kind === 'textarea' ? value.replace(/[\r\n\t]/g, '') : value
+  if (/\p{Cc}/u.test(text)) return '请移除不可见的控制字符。'
+  if (!tooLong) return ''
+  return field.kind === 'text' ? '请输入不超过 500 字的单行文本。' : '请输入不超过 2000 字的文本。'
+}
+
 // 同一 invalid_field 可能对应多条提示。只翻译已知文案，保留服务端的其他消息和原始校验状态。
 const errorTranslations = new Map<string, [string, string]>([
+  ['请移除不可见的控制字符。', ['請移除不可見的控制字元。', 'Remove invisible control characters.']],
   ['此项为必填项', ['此項為必填項', 'This field is required.']],
   ['请输入有效的邮箱地址', ['請輸入有效的電子郵件地址', 'Enter a valid email address.']],
   ['此项为必填项。', ['此項為必填項。', 'This field is required.']],
@@ -58,7 +84,13 @@ const emit = defineEmits<{ success: [] }>()
 const id = 'sample-form-' + crypto.randomUUID()
 const form = ref<HTMLFormElement>()
 const notice = ref<HTMLElement>()
+const failureNotice = ref<HTMLElement>()
 const errors = ref<string[]>([])
+const lengths = ref<number[]>([])
+const attempted = ref(false)
+const invalidFields = computed(() => props.config.fields.flatMap((field, index) =>
+  errors.value[index] ? [{ field, index }] : [],
+))
 const submitted = ref(false)
 const history = ref<InstanceType<typeof FormRecords>>()
 
@@ -115,63 +147,87 @@ function reset() {
   key()
   submitted.value = false
   errors.value = []
+  lengths.value = []
+  attempted.value = false
 }
-watch([() => props.preview, () => props.formId], reset)
+// 设计器可能替换为等值副本。只有表单实际变化才清空输入、记录和未完成的请求。
+const identity = computed(() => JSON.stringify([props.formId, props.preview, props.config]))
+watch(identity, reset)
 
 function control(index: number) {
   return form.value?.elements.namedItem(id + '-' + index) as HTMLInputElement | HTMLTextAreaElement | null
 }
 
-function validate() {
-  if (!props.preview || submitted.value) return
-  errors.value = props.config.fields.map((field, index) => {
-    const input = control(index)
-    if (!input?.value.trim()) return field.required ? '此项为必填项' : ''
-    if (field.kind === 'email' && input.validity.typeMismatch) return '请输入有效的邮箱地址'
-    return ''
-  })
+function validate(index: number, raw: string) {
+  const value = normalize(raw)
+  const length = Array.from(value).length
+  lengths.value[index] = length
+  errors.value[index] = fieldError(props.config.fields[index], value, length)
+  return value
+}
+
+function edit(index: number, value: string) {
+  if (!props.preview || submitted.value || pending.value) return
+  failure.value = ''
+  validate(index, value)
+}
+
+function blur(index: number) {
+  // 未修改就离开时不能清除服务端给出的字段错误。
+  if (!errors.value[index] && props.preview && !pending.value && !submitted.value)
+    validate(index, control(index)?.value ?? '')
+}
+
+async function locate(index: number) {
+  await nextTick()
+  if (errors.value[index]) control(index)?.focus()
 }
 
 async function submit() {
   if (!props.preview || submitted.value || pending.value) return
-  validate()
-  const first = errors.value.findIndex(Boolean)
-  if (first !== -1) {
-    await nextTick()
-    control(first)?.focus()
-    return
-  }
+  attempted.value = true
+  failure.value = ''
+  // 提交时重新读取原生控件，包含浏览器自动填充或尚未触发更新的内容。
   const fields = Object.fromEntries(
-    props.config.fields.map((field, i) => [field.id, control(i)?.value.trim() ?? '']),
+    props.config.fields.map((field, i) => [field.id, validate(i, control(i)?.value ?? '')]),
   )
+  const first = errors.value.findIndex(Boolean)
+  if (first !== -1) return locate(first)
   if (live) {
     const body = { formId: props.formId, fields }
     const active = (controller = new AbortController())
     pending.value = true
-    failure.value = ''
     try {
+      if (!props.formId) throw new VisitorError('表单不存在，请刷新页面。')
       if (props.config.records?.access === 'owner') {
         await prepareFormSession()
         if (active.signal.aborted) return
       }
-      await request('forms', active.signal, body, key(body))
+      const receipt = await request<{ id: string; createdAt: string }>('forms', active.signal, body, key(body))
       if (active.signal.aborted) return
+      // 201 新建与 200 幂等重放均返回回执。异常响应不能触发成功流程或换掉重试键。
+      if (typeof receipt?.id !== 'string' || !receipt.id.trim() ||
+          typeof receipt.createdAt !== 'string' || !Number.isFinite(Date.parse(receipt.createdAt)))
+        throw new Error('表单提交回执无效')
       key()
     } catch (error) {
       if (active.signal.aborted) return
-      const index =
-        error instanceof VisitorError ? props.config.fields.findIndex((f) => f.id === error.fieldId) : -1
-      if (index >= 0 && error instanceof VisitorError) {
-        errors.value[index] = error.message
-        await nextTick()
-        control(index)?.focus()
-      } else {
-        failure.value = error instanceof VisitorError ? error.message : '暂未收到提交结果，请保持内容不变并重试。'
-      }
-      return
+      const problem = error instanceof VisitorError ? error : undefined
+      if (problem?.code === 'idempotency_conflict') key()
+      const index = props.config.fields.findIndex((field) => field.id === problem?.fieldId)
+      const message = problem?.message.trim() || '暂未收到提交结果，请保持内容不变并重试。'
+      if (index >= 0) errors.value[index] = message
+      else failure.value = message
     } finally {
       if (!active.signal.aborted) pending.value = false
     }
+    if (failure.value) {
+      await nextTick()
+      if (!active.signal.aborted) failureNotice.value?.focus()
+      return
+    }
+    const invalid = errors.value.findIndex(Boolean)
+    if (invalid !== -1) return locate(invalid)
   }
   history.value?.submitted(fields)
   submitted.value = true
@@ -228,7 +284,7 @@ async function restart() {
           <!-- 输入不进入设计文档；仅打开本人记录的预览在组件内暂存样例。 -->
           <form
             v-else
-            :key="preview ? 'preview' : 'design'"
+            :key="identity"
             ref="form"
             class="form-block-fields"
             autocomplete="off"
@@ -250,10 +306,7 @@ async function restart() {
               </label>
               <NInput
                 :theme-overrides="inputTheme"
-                :readonly="pending"
-                :maxlength="
-                  !live ? undefined : field.kind === 'textarea' ? 2000 : field.kind === 'email' ? 254 : 500
-                "
+                :readonly="pending || !preview"
                 size="large"
                 :type="field.kind === 'textarea' ? 'textarea' : 'text'"
                 :rows="4"
@@ -265,18 +318,42 @@ async function restart() {
                   autocomplete: 'off',
                   required: field.required,
                   'aria-invalid': !!errors[index],
-                  'aria-describedby': errors[index] ? id + '-error-' + index : undefined,
+                  'aria-describedby': errors[index] ? id + '-error-' + index : id + '-count-' + index,
                 }"
-                @update:value="errors.length && validate()"
+                @update:value="edit(index, $event)"
+                @blur="blur(index)"
               />
-              <span v-if="errors[index]" :id="id + '-error-' + index" class="form-block-error" role="alert">{{
-                errorText(errors[index])
-              }}</span>
+              <div class="form-block-feedback">
+                <span v-if="errors[index]" :id="id + '-error-' + index" class="form-block-error" role="alert">{{
+                  errorText(errors[index])
+                }}</span>
+                <span
+                  :id="id + '-count-' + index"
+                  class="form-block-count"
+                  :class="{ 'form-block-error': lengths[index] > formFieldLimits[field.kind] }"
+                >{{ lengths[index] ?? 0 }} / {{ formFieldLimits[field.kind] }}</span>
+              </div>
             </div>
             <div class="form-block-actions">
-              <p v-if="failure" role="alert" class="form-block-error">{{ errorText(failure) }}</p>
+              <div v-if="attempted && invalidFields.length" class="form-block-summary">
+                <span aria-live="polite">
+                  {{ t(`请检查 ${invalidFields.length} 项`, `請檢查 ${invalidFields.length} 項`, `Check ${invalidFields.length} field(s)`) }}
+                </span>
+                <NButton
+                  v-for="{ field, index } in invalidFields"
+                  :key="field.id"
+                  text
+                  class="form-block-jump"
+                  :aria-controls="id + '-' + index"
+                  @click="locate(index)"
+                ><span class="form-block-message">{{ index + 1 }}. {{ field.label }}</span></NButton>
+              </div>
+              <p v-if="failure" ref="failureNotice" role="alert" tabindex="-1" class="form-block-error">
+                {{ errorText(failure) }}
+              </p>
               <NButton
                 :loading="pending"
+                :disabled="pending"
                 class="form-block-submit"
                 size="large"
                 type="primary"
@@ -285,13 +362,13 @@ async function restart() {
                 :text-color="surface?.['--yk-theme-on']"
                 :bordered="!surface"
               >
-                <span class="form-block-message">{{ config.submit }}</span>
+                <span class="form-block-message">{{ pending ? t('正在提交…', '正在送出…', 'Submitting…') : config.submit }}</span>
               </NButton>
             </div>
           </form>
           <FormRecords
             v-if="config.records?.access === 'owner'"
-            :key="JSON.stringify([formId, preview])"
+            :key="'records:' + identity"
             ref="history"
             class="form-block-records"
             :form-id="formId"
@@ -372,6 +449,35 @@ async function restart() {
   font-weight: 600;
 }
 
+.form-block-feedback,
+.form-block-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  font-size: 13px;
+  color: var(--yk-theme-muted, #536177);
+}
+
+.form-block-count {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.form-block-summary {
+  margin-bottom: 12px;
+  color: var(--form-error, #b12b34);
+}
+
+.form-block-summary .form-block-jump {
+  min-height: 28px;
+  height: auto;
+  max-width: 100%;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .form-block-required,
 .form-block-error {
   color: var(--form-error, #b12b34);
@@ -429,6 +535,8 @@ async function restart() {
 }
 
 .form-block-notice:focus-visible,
+.form-block-error:focus,
+.form-block-jump:focus-visible,
 .form-block-submit:focus-visible,
 .form-block-retry:focus-visible {
   outline: 2px solid var(--yk-theme-primary, #254bd1);

@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, inject, ref, useId, watch, watchPostEff
 import { NButton, NInputNumber, NSelect, NSwitch, NTooltip } from 'naive-ui'
 import { IconLayout, IconUndo } from '@arco-design/web-vue/es/icon'
 import { protectedLayout } from './autoLayout'
+import { mergeTracks } from './autoLayoutTracks'
 import { constraintFlow, fillConstraint, measuredSize } from './autoLayoutConstraints'
 import { layoutWorkspaceKey } from './layoutWorkspace'
 import LayoutScrub from './LayoutScrub.vue'
@@ -190,12 +191,15 @@ function resetAxis(axis: SizeAxis) {
 }
 
 function proportions(fields: NumberField[], ratios?: readonly number[]) {
+  const patch = Object.fromEntries(fields.map(({ key }, index) => [key, ratios?.[index] ?? 1]))
+  emit('change', mergeTracks(props.local, props.inherited, patch))
+}
+
+// 精调可能等比换算多列；只恢复可见列，不清除切换列数时暂存的其他轨道。
+function resetTracks() {
   const next = { ...props.local }
-  for (const [index, { key }] of fields.entries()) {
-    const value = ratios?.[index] ?? 1
-    if ((props.inherited?.[key] ?? 1) !== value) next[key] = value
-    else delete next[key]
-  }
+  for (const key of gridTrackKeys.slice(0, props.values.columns)) delete next[key]
+  document.getElementById(id + 'track1')?.focus({ preventScroll: true })
   emit('change', next)
 }
 
@@ -307,6 +311,14 @@ const trackPresets = [
     <div v-if="group.kind === 'tracks' || group.kind === 'margins'" class="placement-heading">
       {{ group.label }}
       <span class="placement-caption">{{ group.kind === 'tracks' ? 'fr' : 'px' }}</span>
+      <NTooltip v-if="group.kind === 'tracks' && inherited && group.fields.some(({ key }) => local?.[key] !== undefined)" :delay="250">
+        <template #trigger>
+          <NButton size="tiny" circle quaternary aria-label="恢复继承：列比例" @click="resetTracks">
+            <template #icon><IconUndo /></template>
+          </NButton>
+        </template>
+        恢复继承：列比例
+      </NTooltip>
       <NButton v-if="group.kind === 'tracks'" text type="primary" size="tiny" class="placement-switch"
         :disabled="group.fields.every(({ key }) => (values[key] ?? 1) === 1)" @click="proportions(group.fields)">等分</NButton>
     </div>

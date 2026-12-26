@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, onMounted } from 'vue'
-import { NDrawer, NDrawerContent, NInput, NButton, NAlert, NEmpty, NTabs, NTabPane, type InputInst } from 'naive-ui'
+import { computed, inject, nextTick, ref, onMounted, watch } from 'vue'
+import { NDrawer, NDrawerContent, NInput, NButton, NAlert, NEmpty, NTabs, NTabPane, NModal, type InputInst } from 'naive-ui'
+import CollectionEditor from './CollectionEditor.vue'
+import { collectionError, collectionValues, editCollections } from './collectionDraft'
+import type { Collection } from './collections'
 import { systemEditorKey } from './systemEditor'
 import TokenPanel from './TokenPanel.vue'
 import { IconPlus, IconDelete } from '@arco-design/web-vue/es/icon'
@@ -10,11 +13,11 @@ import DatasetSimulation from './datasetSimulation.vue'
 import { datasetPath } from './datasetBinding'
 import { bindingCounts, variableError } from './variables'
 
-const props = defineProps<{ doc: DesignDoc }>()
+const props = defineProps<{ doc: DesignDoc; readOnly?: boolean }>()
 const editor = inject(systemEditorKey, null)
 const tab = ref('variables')
 const selected = computed(() => editor?.selected.value.length === 1 ? editor.selected.value[0] : undefined)
-const emit = defineEmits<{ close: []; apply: [items: Variable[]] }>()
+const emit = defineEmits<{ close: []; apply: [items: Variable[]]; models: [items: Collection[]] }>()
 const counts = bindingCounts(props.doc)
 const expanded = ref('')
 // 只列出源图层的配置；关联实例共享源绑定，不读取访客提交内容。
@@ -75,14 +78,59 @@ function add() {
   nextTick(() => keys.get(seq)?.focus())
 }
 function apply() {
-  if (!error.value && changed.value) emit('apply', values.value)
+  if (!props.readOnly && !modelsChanged.value && !error.value && changed.value) emit('apply', values.value)
+}
+const drafts = ref(editCollections(props.doc.collections ?? []))
+const models = computed(() => collectionValues(drafts.value))
+const snapshot = computed(() => JSON.stringify(models.value))
+const baseline = ref(snapshot.value)
+const modelsChanged = computed(() => snapshot.value !== baseline.value)
+const conflict = ref(false)
+const modelError = computed(() => conflict.value ? '项目模型已更改，请还原模型后重试。' : collectionError(models.value))
+function resetModels() {
+  drafts.value = editCollections(props.doc.collections ?? [])
+  baseline.value = snapshot.value
+  conflict.value = false
+}
+// 父层成功派发命令后才更新基线；失败时仍可继续修改或重试。
+watch(() => props.doc.collections, items => {
+  const incoming = JSON.stringify(collectionValues(editCollections(items ?? [])))
+  if (incoming === snapshot.value) {
+    baseline.value = incoming
+    conflict.value = false
+  } else if (!modelsChanged.value) resetModels()
+  else conflict.value = incoming !== baseline.value
+})
+function applyModels() {
+  if (!props.readOnly && !modelError.value && modelsChanged.value) emit('models', models.value)
+}
+const discard = ref<'close' | 'models' | null>(null)
+function close() {
+  if (changed.value || modelsChanged.value) discard.value = 'close'
+  else show.value = false
+}
+function confirmDiscard() {
+  if (discard.value === 'models') resetModels()
+  else show.value = false
+  discard.value = null
+}
+function tabProps(name: string) {
+  return {
+    role: 'button', tabindex: 0, 'aria-pressed': tab.value === name,
+    onKeydown(event: KeyboardEvent) {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        tab.value = name
+      }
+    },
+  }
 }
 </script>
 <template>
-  <NDrawer v-model:show="show" placement="right" width="min(410px, 94vw)" @after-leave="emit('close')">
+  <NDrawer :show="show" placement="right" width="min(410px, 94vw)" @update:show="!$event && close()" @after-leave="emit('close')">
     <NDrawerContent title="项目数据" closable>
-      <NTabs v-model:value="tab" type="line">
-      <NTabPane name="variables" tab="文本变量">
+      <NTabs v-model:value="tab" type="line" size="small" justify-content="space-between" tab-class="design-data-tab">
+      <NTabPane name="variables" tab="文本变量" :tab-props="tabProps('variables')">
       <NEmpty v-if="!rows.length" description="暂无项目字段" />
       <div class="design-data-list">
         <div v-for="(item, i) in rows" :key="item.id" class="design-data-row">
@@ -90,15 +138,16 @@ function apply() {
             <NInput
               :ref="(input) => capture(item.id, input)"
               v-model:value="item.key"
-              :readonly="!!item.uses"
+              :readonly="readOnly || !!item.uses"
               placeholder="字段名"
               :input-props="{ 'aria-label': '字段名 ' + (i + 1) }"
             />
             <small v-if="item.uses" class="design-data-count">{{ item.uses }} 处引用</small>
-            <Tool v-else :label="'删除字段 ' + (i + 1)" @click="rows.splice(i, 1)"><IconDelete /></Tool>
+            <Tool v-else :disabled="readOnly" :label="'删除字段 ' + (i + 1)" @click="rows.splice(i, 1)"><IconDelete /></Tool>
           </div>
           <NInput
             v-model:value="item.value"
+            :readonly="readOnly"
             type="textarea"
             :autosize="{ minRows: 1, maxRows: 6 }"
             :input-props="{ 'aria-label': '字段值 ' + (i + 1) }"
@@ -106,15 +155,18 @@ function apply() {
           />
         </div>
       </div>
-      <NButton class="design-data-add" block dashed :disabled="rows.length >= 40" @click="add"
+      <NButton class="design-data-add" block dashed :disabled="readOnly || rows.length >= 40" @click="add"
         ><template #icon><IconPlus /></template>添加字段</NButton
       >
       <NAlert v-if="error && !waitingForKey" type="warning" :show-icon="false" role="alert">{{ error }}</NAlert>
       </NTabPane>
-      <NTabPane v-if="editor" name="tokens" tab="样式令牌" display-directive="show:lazy">
-        <TokenPanel :doc="doc" :node="selected" :locked="editor.locked.value" :execute="editor.execute" />
+      <NTabPane v-if="editor" name="tokens" tab="样式令牌" :tab-props="tabProps('tokens')" display-directive="show:lazy">
+        <TokenPanel :doc="doc" :node="selected" :locked="readOnly || editor.locked.value" :execute="editor.execute" />
       </NTabPane>
-      <NTabPane name="bindings" tab="数据绑定">
+      <NTabPane name="models" tab="数据模型" :tab-props="tabProps('models')" display-directive="show:lazy">
+        <CollectionEditor :items="drafts" :read-only="!!readOnly" />
+      </NTabPane>
+      <NTabPane name="bindings" tab="数据绑定" :tab-props="tabProps('bindings')">
         <NEmpty v-if="!bindings.length" description="暂无数据集或表单记录绑定" />
         <div v-else class="design-data-list">
           <small class="design-data-count">设计器仅使用快照，公开接口由交付站点读取。表单预览仅模拟提交。</small>
@@ -134,16 +186,49 @@ function apply() {
         </div>
       </NTabPane>
       </NTabs>
-      <template v-if="tab === 'variables'" #footer>
-        <div class="design-tools">
-          <NButton @click="show = false">取消</NButton>
-          <NButton type="primary" :disabled="!!error || !changed" @click="apply">应用数据</NButton>
+      <template v-if="tab === 'variables' || tab === 'models'" #footer>
+        <div class="data-actions">
+          <small v-if="readOnly" role="status">项目只读</small>
+          <template v-if="tab === 'variables'">
+            <small v-if="modelsChanged" role="status">请先应用或还原数据模型，以免丢失模型草稿。</small>
+            <div class="design-tools">
+              <NButton @click="close">取消</NButton>
+              <NButton type="primary" :disabled="readOnly || modelsChanged || !!error || !changed" @click="apply">应用数据</NButton>
+            </div>
+          </template>
+          <template v-else>
+            <NAlert v-if="modelError" type="warning" :show-icon="false" role="alert">{{ modelError }}</NAlert>
+            <small v-if="changed" role="status">文本变量草稿已保留，需单独应用。</small>
+            <div class="design-tools">
+              <NButton :disabled="!modelsChanged && !conflict" @click="discard = 'models'">还原模型</NButton>
+              <NButton type="primary" :disabled="readOnly || !!modelError || !modelsChanged" @click="applyModels">应用全部模型</NButton>
+            </div>
+          </template>
         </div>
       </template>
     </NDrawerContent>
   </NDrawer>
+  <NModal :show="!!discard" preset="dialog" style="width: min(380px, 92vw)" title="放弃未应用的更改？"
+    :content="discard === 'models' ? '仅还原数据模型，保留文本变量草稿。' : '关闭后，未应用的草稿将丢失。'"
+    negative-text="继续编辑" positive-text="放弃更改" @update:show="!$event && (discard = null)"
+    @positive-click="confirmDiscard" />
 </template>
 <style scoped>
+:global(.design-data-tab:focus-visible) {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+.data-actions {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.data-actions .design-tools {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
 .design-data-list,
 .design-data-row {
   display: grid;

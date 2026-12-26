@@ -11,6 +11,8 @@ const template = import.meta.glob<string>(
     '../../delivery/server/{go.mod,*.go}',
     '../../delivery/ops/*.{mjs,css,html,js}',
     '../../delivery/server/business/*.{go,html,css,js}',
+    '../../delivery/server/cms/*.{go,html,css,js,md}',
+    '../../../backend/internal/studioproject/cms/model.go',
     '../../../docs/ia/{runtime,release,P8.6}.md',
   ],
   { query: '?raw', import: 'default', eager: true },
@@ -26,7 +28,7 @@ export const runtime = import.meta.glob<string>(
     '../designer/PresentedPage.vue',
     '../designer/gradientLayers.ts',
     '../designer/shape.ts',
-    '../designer/richText.ts',
+    '../designer/{richText,textEditing,collections}.ts',
     '../designer/{responsive,containerLayout,borders}.ts',
     '../designer/{model,canvasStyle,booking,canvasDrop,canvasKeys,buttonStates,inspector,media,engine,bindings,variables,instances,widgets,useWidgetFocus,interaction,flowRuntime,visitor,motion,motionRuntime,appearance,designSystem}.ts',
     '../visitor/*.{ts,vue}',
@@ -41,6 +43,10 @@ export async function pack(source: Project, assets: Record<string, string>, sign
   const files = new Map<string, string | Blob>()
   files.set('runtime.example', runtimeExample(snapshots, options))
   for (const [key, body] of Object.entries(template)) {
+    if (key.endsWith('/cms/model.go')) {
+      files.set('server/cms/model.go', body)
+      continue
+    }
     if (key.startsWith('../../../docs/ia/')) {
       const name = key.endsWith('/runtime.md')
         ? 'BUSINESS.md'
@@ -85,6 +91,7 @@ export async function pack(source: Project, assets: Record<string, string>, sign
     files.set('public/media/' + key + '.webp', image)
   }
   files.set('src/site.json', json(site))
+  files.set('server/collections.json', json(source.design?.collections ?? []))
   files.set('server/forms.json', json(forms))
   files.set('server/services.json', json({ booking: !!bookings, forms: !!forms.length }))
   // 蓝图与版本只留在接手工程内，不进入访客静态目录。

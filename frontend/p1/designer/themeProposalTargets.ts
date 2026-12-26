@@ -11,7 +11,14 @@ const roles = {
   fontFamily: ['标题与正文字体', 'fontFamily'],
   gap: ['区块间距', 'gap'],
   padding: ['区块内边距', 'padding'],
-  radius: ['卡片与按钮圆角', 'radius'],
+  radius: ['卡片与图片圆角', 'radius'],
+  heading: ['标题字号', 'fontSize'],
+  weight: ['标题字重', 'weight'],
+  lineHeight: ['正文行高', 'lineHeight'],
+  line: ['边框色', 'borderColor'],
+  buttonRadius: ['按钮圆角', 'radius'],
+  buttonPadding: ['按钮内边距', 'padding'],
+  buttonWeight: ['按钮字重', 'weight'],
 } as const
 type Role = keyof typeof roles
 type Use = { pageId: string; node: DesignNode; field: TokenField }
@@ -19,18 +26,36 @@ export interface ThemeTarget {
   key: string
   name: string
   kind: StyleToken['kind']
-  role: Role | 'heading' | 'line' | 'mixed' | StyleToken['kind']
+  role: Role | 'mixed' | StyleToken['kind']
   existing?: StyleToken
   uses: Use[]
 }
 
 function usageRole({ field, node }: Use): ThemeTarget['role'] {
+  if (node.kind === 'button') {
+    if (field === 'radius') return 'buttonRadius'
+    if (field === 'padding') return 'buttonPadding'
+    if (field === 'weight') return 'buttonWeight'
+  }
   if (field === 'color') return node.kind === 'button' ? 'inverse' : 'ink'
   if (field === 'background') return node.kind === 'button' ? 'accent' : 'paper'
   if (field === 'borderColor') return 'line'
   if (field === 'gap' || field === 'padding') return field
   if (field === 'fontSize' && node.kind === 'heading') return 'heading'
   return tokenKinds[field]
+}
+
+export const themeGroups = [
+  { key: 'color', label: '颜色' }, { key: 'type', label: '字体' },
+  { key: 'space', label: '间距' }, { key: 'component', label: '组件' },
+] as const
+export type ThemeGroup = typeof themeGroups[number]['key']
+
+export function usageGroup({ field, node }: Use): ThemeGroup {
+  const kind = tokenKinds[field]
+  if (kind === 'color') return 'color'
+  if (kind === 'radius' || (node.kind === 'button' && (field === 'padding' || field === 'weight'))) return 'component'
+  return kind === 'spacing' || kind === 'margin' ? 'space' : 'type'
 }
 
 function overrides(node: DesignNode, field: TokenField) {
@@ -65,6 +90,8 @@ function freeRoles(node: DesignNode, light: boolean, rigid: boolean, top: boolea
     if (!rigid) {
       available.push('fontFamily')
       if (kind === 'text') available.push('fontSize')
+      if (kind === 'heading') available.push('heading', 'weight')
+      if (kind === 'text' && style.lineHeight !== undefined) available.push('lineHeight')
     }
   }
   if (kind === 'section' || kind === 'form') {
@@ -78,8 +105,13 @@ function freeRoles(node: DesignNode, light: boolean, rigid: boolean, top: boolea
   if (kind === 'button') {
     if (!node.tokenRefs?.some((r) => r.field === 'background' || r.field === 'color') &&
         !overrides(node, 'background')) available.push('accent', 'inverse')
-    available.push('radius')
+    available.push('buttonRadius')
+    if (!rigid) {
+      available.push('buttonWeight')
+      if (style.widthMode !== 'fixed') available.push('buttonPadding')
+    }
   }
+  if (style.borderWidth && (kind === 'button' || kind === 'section' || kind === 'form')) available.push('line')
   if (kind === 'image' && !style.shapeMask) available.push('radius')
   return available.filter((role) => {
     const field = roles[role][1]
@@ -95,7 +127,8 @@ export function themeTargets(doc: DesignDoc, bindingPageId?: string) {
   let skipped = 0
   function visit(node: DesignNode, pageId: string, blocked: boolean, rigid: boolean, light: boolean, top = false): boolean {
     blocked ||= !!(node.locked || node.hidden || node.reusable || node.sourceId || node.kind === 'instance')
-    rigid ||= !!(node.style.freeLayout || node.style.heightMode === 'fixed' || node.style.position === 'absolute')
+    rigid ||= [node.style, node.mobile, node.tablet].some((s) =>
+      s?.freeLayout || s?.heightMode === 'fixed' || s?.position === 'absolute')
     light = lightSurface(node, light, tokens)
     // 父层继承值与间距同样会影响锁定子树；保留父层，但继续独立检查未锁定的兄弟层。
     let safe = !blocked && !node.textRuns?.length
@@ -105,10 +138,13 @@ export function themeTargets(doc: DesignDoc, bindingPageId?: string) {
     if (!safe) skipped++
     for (const { tokenId, field } of node.tokenRefs ?? []) {
       const list = bound.get(tokenId) ?? []
-      list.push({ pageId, node, field })
+      const use = { pageId, node, field }
+      list.push(use)
       bound.set(tokenId, list)
       // 改值会同步全部引用；不能只从影响统计中减去锁定层。
-      if (!safe || overrides(node, field)) protectedIds.add(tokenId)
+      // 共用令牌不能只改其中一类，例如按钮内边距和布局间距共用时，保留两者。
+      if (!safe || overrides(node, field) || usageGroup(list[0]) !== usageGroup(use))
+        protectedIds.add(tokenId)
     }
     if (safe && pageId === bindingPageId) {
       for (const role of freeRoles(node, light, rigid, top)) {

@@ -626,6 +626,7 @@ function resetInstance() {
             @toggle="emit('patch', { toggleTarget: $event })"
           />
           <FlowEditor
+            :variables="variables"
             :key="'flow:' + node.id"
             :node="node"
             :page="page"

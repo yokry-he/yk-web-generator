@@ -10,6 +10,31 @@ export interface PublicSnapshot {
   reason?: string
 }
 
+// 集合在绑定后仍可改名或调整公开列，因此导出前与独立站构建时都需检查所有引用。
+export function collectionFeeds(design: DesignDoc, models = design.collections ?? []) {
+  const charts = new Set<string>()
+  const byKey = new Map(models.map(model => [model.key, model]))
+  function visit(node: DesignNode) {
+    const fields = node.widget?.dataset
+    if (fields?.feed) {
+      const model = byKey.get(fields.feed)
+      if (model) {
+        const { publish } = model
+        if (!publish || publish.label !== fields.label || publish.value !== fields.value)
+          throw Error('请在管理数据集中重新绑定「' + model.name + '」的公开列')
+        if (node.widget?.kind === 'chart') {
+          if (!model.fields.some(f => f.key === publish.value && f.kind === 'number'))
+            throw Error('图表「' + model.name + '」的数值列需要数字类型')
+          charts.add(model.key)
+        }
+      }
+    }
+    node.children.forEach(visit)
+  }
+  for (const page of design.pages) page.nodes.forEach(visit)
+  return [...charts]
+}
+
 // 预检和独立工程构建共用此投影。只接收已校验的设计，不读取蓝图、变量、表单或环境。
 export function publicSnapshots(design: DesignDoc) {
   const feeds = new Map<string, PublicSnapshot>()

@@ -5,6 +5,7 @@ import { IconArrowDown, IconArrowUp, IconDelete, IconPlus } from '@arco-design/w
 import Tool from '../Tool.vue'
 import { radioTheme } from './controls'
 import type { FormConfig, FormField } from './model'
+import { formFieldLimits } from './FormBlock.vue'
 
 const props = defineProps<{ config: FormConfig }>()
 const emit = defineEmits<{ change: [config: FormConfig] }>()
@@ -33,7 +34,7 @@ function bind(enabled: boolean) {
 function configure(patch: Partial<Records>) {
   if (props.config.records) emit('change', { ...props.config, records: { ...props.config.records, ...patch } })
 }
-const draft = ref<{ target: Target; value: string }>()
+const draft = ref<{ target: Target; value: string; error: string }>()
 const removing = ref<number>()
 watch(
   () => props.config,
@@ -43,17 +44,24 @@ watch(
   },
 )
 
-function countCodePoints(value: string) {
-  return Array.from(value).length
+function draftError(target: Target, value: string, limit: number) {
+  if (!value.trim()) return emptyMessage
+  if (Array.from(value).length > limit) return `最多 ${limit} 字，离开输入框时将恢复原值。`
+  // Go 交付服务会在启动时拒绝含控制字符的字段标签和记录集名称。
+  if ((typeof target === 'number' || target === 'records') && /\p{Cc}/u.test(value))
+    return '不能包含控制字符，离开输入框时将恢复原值。'
+  return ''
 }
 
-function textProps(target: Target, value: string, maxlength: number, label: string) {
-  const current = draft.value?.target === target ? draft.value.value : value
-  const invalid = !current.trim()
+function currentText(target: Target, value: string) {
+  return draft.value?.target === target ? draft.value.value : value
+}
+
+function textProps(target: Target, value: string, limit: number, label: string) {
+  const current = currentText(target, value)
+  const invalid = draft.value?.target === target && !!draft.value.error
   return {
     value: current,
-    maxlength,
-    countGraphemes: countCodePoints,
     status: invalid ? ('error' as const) : undefined,
     inputProps: {
       id: id + '-' + target,
@@ -62,7 +70,7 @@ function textProps(target: Target, value: string, maxlength: number, label: stri
       'aria-describedby': invalid ? id + '-error' : undefined,
     },
     onUpdateValue: (value: string) => {
-      draft.value = { target, value }
+      draft.value = { target, value, error: draftError(target, value, limit) }
     },
     onBlur: commit,
   }
@@ -70,9 +78,9 @@ function textProps(target: Target, value: string, maxlength: number, label: stri
 
 function commit() {
   if (!draft.value) return
-  const { target, value } = draft.value
+  const { target, value, error } = draft.value
   draft.value = undefined
-  if (!value.trim()) return
+  if (error) return
   if (typeof target === 'number') {
     if (value !== props.config.fields[target].label) update(target, { label: value })
   } else if (target === 'records') {
@@ -163,14 +171,16 @@ function remove(index: number) {
       <NSwitch size="small" aria-label="绑定业务记录" :value="!!config.records" @update:value="bind" />
     </div>
     <div v-if="config.records" class="form-editor-binding">
-      <label :for="id + '-records'">记录集名称</label>
+      <label class="form-editor-metric" :for="id + '-records'">记录集名称
+        <span class="form-editor-count" aria-hidden="true">{{ Array.from(currentText('records', config.records.name)).length }} / 40</span>
+      </label>
       <NInput size="small" v-bind="textProps('records', config.records.name, 40, '记录集名称')" />
       <span
-        v-if="draft?.target === 'records' && !draft.value.trim()"
+        v-if="draft?.target === 'records' && draft.error"
         :id="id + '-error'"
         role="alert"
         class="form-editor-error"
-        >{{ emptyMessage }}</span
+        >{{ draft.error }}</span
       >
       <span>记录可见范围</span>
       <NRadioGroup
@@ -212,7 +222,7 @@ function remove(index: number) {
     </div>
     <div class="form-editor-heading">
       表单字段
-      <span class="form-editor-count">{{ config.fields.length }} / {{ fieldLimit }}</span>
+      <span class="form-editor-count">{{ config.fields.filter(field => field.required).length }} 项必填 · {{ config.fields.length }} / {{ fieldLimit }}</span>
     </div>
     <div
       v-for="(field, index) in config.fields"
@@ -266,6 +276,7 @@ function remove(index: number) {
           role="radiogroup"
           :name="id + '-kind-' + field.id"
           :aria-label="'字段 ' + (index + 1) + ' 类型'"
+          :aria-describedby="id + '-rule-' + index"
           :value="field.kind"
           :theme-overrides="radioTheme"
           @update:value="update(index, { kind: $event })"
@@ -274,37 +285,44 @@ function remove(index: number) {
             kind.label
           }}</NRadioButton>
         </NRadioGroup>
-        <NCheckbox size="small" :checked="field.required" @update:checked="update(index, { required: $event })">
+        <NCheckbox size="small" :aria-label="'字段 ' + (index + 1) + ' 必填'" :checked="field.required" @update:checked="update(index, { required: $event })">
           必填
         </NCheckbox>
       </div>
+      <div class="form-editor-metric form-editor-count">
+        <span :id="id + '-rule-' + index" aria-live="polite">
+          {{ field.required ? '必填' : '选填' }} · {{ field.kind === 'email' ? '单个邮箱' : field.kind === 'text' ? '单行' : '多行' }} · 最多 {{ formFieldLimits[field.kind] }} 字
+        </span>
+        <span>标签 {{ Array.from(currentText(index, field.label)).length }}/40</span>
+      </div>
       <span
-        v-if="draft?.target === index && !draft.value.trim()"
+        v-if="draft?.target === index && draft.error"
         :id="id + '-error'"
         class="form-editor-error"
         role="alert"
-        >{{ emptyMessage }}</span
+        >{{ draft.error }}</span
       >
     </div>
     <NButton size="small" secondary type="primary" :disabled="config.fields.length >= fieldLimit" @click="add">
       <template #icon><IconPlus /></template>添加字段
     </NButton>
     <div v-for="item in messages" :key="item.key" class="form-editor-copy">
-      <label :for="id + '-' + item.key">{{ item.label }}</label>
+      <label class="form-editor-metric" :for="id + '-' + item.key">{{ item.label }}
+        <span class="form-editor-count" aria-hidden="true">{{ Array.from(currentText(item.key, config[item.key])).length }} / {{ item.max }}</span>
+      </label>
       <NInput
         v-bind="textProps(item.key, config[item.key], item.max, item.label)"
         size="small"
         :type="item.key === 'success' ? 'textarea' : 'text'"
         :placeholder="item.label"
         :rows="3"
-        show-count
       />
       <span
-        v-if="draft?.target === item.key && !draft.value.trim()"
+        v-if="draft?.target === item.key && draft.error"
         :id="id + '-error'"
         class="form-editor-error"
         role="alert"
-        >{{ emptyMessage }}</span
+        >{{ draft.error }}</span
       >
     </div>
   </div>
@@ -320,9 +338,19 @@ function remove(index: number) {
 }
 
 .form-editor {
+  container: form-editor / inline-size;
   gap: 12px;
   min-width: 0;
   color: var(--body);
+}
+
+.form-editor-metric {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 8px;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
 }
 
 .form-editor-heading,
@@ -368,6 +396,12 @@ function remove(index: number) {
   align-items: center;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
+}
+
+@container form-editor (max-width: 215px) {
+  .form-editor-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .form-editor-actions .form-editor-action {

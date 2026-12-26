@@ -21,6 +21,7 @@ import { canvasKeysBlocked } from './canvasKeys'
 import { useContainerLayout } from './containerLayout'
 import { resolveText } from './variables'
 import { runStyle, supportsRichText, textParts, textSelectionKey } from './richText'
+import { editTextRuns } from './textEditing'
 import { assetUrl, boundStyle, labels, nodeStyle, deviceStyle, instancePlacement, type CanvasContext } from './canvasStyle'
 import WidgetBlock from './WidgetBlock.vue'
 import { widgetLabels } from './widgets'
@@ -287,7 +288,10 @@ function finish(save: boolean, restoreFocus = false) {
   const text = save && editor.value.textContent ? editor.value.innerText.replace(/\r\n?/g, '\n') : ''
   if (!save && textSelection) textSelection.value = undefined
   canvas.edit()
-  if (save && text !== node.text) canvas.change(node.id, text)
+  if (save && text !== node.text) {
+    if (node.textRuns?.length) canvas.change(node.id, text, editTextRuns(node.text, text, node.textRuns))
+    else canvas.change(node.id, text)
+  }
   // 编辑期间外层没有 tabindex，须等图层恢复可聚焦后再交回焦点。
   if (restoreFocus) nextTick(() => layer.value?.focus({ preventScroll: true }))
 }

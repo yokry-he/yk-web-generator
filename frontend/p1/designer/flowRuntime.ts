@@ -14,37 +14,48 @@ interface FlowRuntime {
 export function runFlow(steps: readonly FlowStep[], runtime: FlowRuntime) {
   if (!Array.isArray(steps) || steps.length > 8) return
   for (const step of steps) {
-    if (!step || typeof step.target !== 'string' || !step.target.trim()) continue
-    const { action, target, condition } = step
-    if (condition !== undefined) {
-      if (!condition || typeof condition.sectionId !== 'string') continue
-      const section = runtime.section(condition.sectionId)
-      if (!section || condition.state !== (section.visible ? 'visible' : 'hidden')) continue
+    if (runFlowStep(step, runtime) === 'navigate') return
+  }
+}
+
+// 试演和实际执行只在注入的副作用上不同。区分条件不满足、目标不可见和幂等写入。
+export function runFlowStep(step: FlowStep, runtime: FlowRuntime) {
+  if (!step || typeof step.target !== 'string' || !step.target.trim()) return 'invalid'
+  const { action, target, condition } = step
+  if (condition !== undefined) {
+    if (!condition || typeof condition.sectionId !== 'string') return 'invalid'
+    const section = runtime.section(condition.sectionId)
+    if (!section) return 'invalid'
+    if (condition.state !== (section.visible ? 'visible' : 'hidden')) return 'unmatched'
+  }
+  if (action === 'navigate') {
+    runtime.navigate(target)
+    return 'navigate'
+  }
+  if (action === 'notice') {
+    if (Array.from(target).length > 120) return 'invalid'
+    runtime.notice(target)
+    return 'executed'
+  }
+  const section = runtime.section(target)
+  if (!section) return 'invalid'
+  switch (action) {
+    case 'refresh':
+      runtime.refresh?.(target)
+      return 'executed'
+    case 'scroll':
+      if (!section.visible) return 'invisible'
+      runtime.scroll(target)
+      return 'executed'
+    case 'show':
+    case 'hide':
+    case 'toggle': {
+      const expanded = action === 'toggle' ? !section.expanded : action === 'show'
+      if (expanded === section.expanded) return 'unchanged'
+      runtime.setExpanded(target, expanded)
+      return 'executed'
     }
-    if (action === 'navigate') {
-      runtime.navigate(target)
-      return
-    }
-    if (action === 'notice') {
-      if (Array.from(target).length <= 120) runtime.notice(target)
-      continue
-    }
-    const section = runtime.section(target)
-    if (!section) continue
-    switch (action) {
-      case 'refresh':
-        runtime.refresh?.(target)
-        break
-      case 'scroll':
-        if (section.visible) runtime.scroll(target)
-        break
-      case 'show':
-      case 'hide':
-      case 'toggle': {
-        const expanded = action === 'toggle' ? !section.expanded : action === 'show'
-        if (expanded !== section.expanded) runtime.setExpanded(target, expanded)
-        break
-      }
-    }
+    default:
+      return 'invalid'
   }
 }

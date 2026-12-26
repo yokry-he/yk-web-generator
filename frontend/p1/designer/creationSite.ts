@@ -62,8 +62,8 @@ export function describePlan(pages: PageSpec[]) {
 type Scene = 'portfolio' | 'service' | 'brand' | 'dashboard'
 
 function sceneFor(text: string, context: ReturnType<typeof siteContext>): Scene {
-  if (/看板|指标|图表|报表|明细|营收|分析|趋势|数据概览/.test(text)) return 'dashboard'
-  if (/预约|订座|服务|报价/.test(text)) return 'service'
+  if (/看板|指标|图表|报表|明细|营收|分析|趋势|数据概览|设备清单/.test(text)) return 'dashboard'
+  if (/预约|订座|服务|报价|预订|报名|申请/.test(text)) return 'service'
   if (/作品|案例|建筑|设计师|摄影/.test(text)) return 'portfolio'
   if (/产品|品牌|商城|商品/.test(text)) return 'brand'
   if (context.图表 || context.表格) return 'dashboard'

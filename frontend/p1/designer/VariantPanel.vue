@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, h, inject, nextTick, ref, useId, watch,
 import { NButton, NInput, NInputNumber, NModal, NRadio, NRadioGroup, NSelect, NText, type SelectInst, type SelectProps } from 'naive-ui'
 import { IconArrowDown, IconArrowUp, IconCopy, IconDelete, IconEdit, IconLayers, IconPalette, IconPlus, IconUndo } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
+import ComponentSync from './ComponentSync.vue'
 import InspectorColor from './InspectorColor.vue'
 import { nodeStyle } from './canvasStyle'
 import { DesignSources, projectStyles } from './designSystem'
@@ -11,9 +12,8 @@ import { variantFields, type DesignDoc, type DesignNode, type NodePatch } from '
 import { reusableCatalog } from './reusableCatalog'
 import { componentImpact } from './componentImpact'
 import { systemEditorKey } from './systemEditor'
+import { composeAppearance } from './variantComposition'
 import {
-  combineVariants,
-  variantConflicts,
   variantLabels,
   variantLimit,
   variantMasks,
@@ -164,20 +164,25 @@ const overlays = computed(() => options.value.filter((item) => item.value !== se
 const impact = computed(() => action.value === 'edit' && selected.value
   ? componentImpact(props.doc, props.node.id, selected.value.id) : undefined)
 const overlay = computed(() => items.value.find((item) => item.id === overlayId.value))
-const keepBase = ref<VariantField[]>([])
-const conflicts = computed(() => variantConflicts(selected.value?.style ?? {}, overlay.value?.style ?? {}))
-const overlayWins = computed(() => conflicts.value.filter((key) => !keepBase.value.includes(key)))
-function combine(id: string) {
+const extraIds = ref<string[]>([])
+const extras = computed(() => overlays.value.filter(item => item.value !== overlayId.value))
+const picks = ref<Partial<Record<VariantField, string>>>({})
+const composition = computed(() => {
+  const layers = [selected.value, overlay.value, ...extraIds.value.map(id => items.value.find(item => item.id === id))]
+  return composeAppearance(layers.filter(item => item !== undefined), picks.value)
+})
+const overlayWins = computed(() => composition.value.conflicts
+  .filter(row => row.winner === overlay.value).map(row => variantLabels[row.field]))
+function combine(id: string, additional: string[] = []) {
   if (!selected.value || !overlays.value.some((item) => item.value === id)) return
   overlayId.value = id
-  keepBase.value = []
-  if (overlay.value) style.value = combineVariants(selected.value.style, overlay.value.style, [])
+  extraIds.value = additional
+  picks.value = {}
+  style.value = composition.value.style
 }
-function resolveConflict(key: VariantField, value: string) {
-  if (!selected.value || !overlay.value || !conflicts.value.includes(key)) return
-  keepBase.value = keepBase.value.filter((field) => field !== key)
-  if (value === 'base') keepBase.value.push(key)
-  style.value = combineVariants(selected.value.style, overlay.value.style, keepBase.value)
+function resolveConflict(field: VariantField, value: string) {
+  picks.value[field] = value === 'base' ? selected.value?.id : value.slice(6)
+  style.value = composition.value.style
 }
 const failure = ref('')
 const nameError = computed(() =>
@@ -360,6 +365,8 @@ function restoreFocus() {
       实例优先于变体：{{ masked.join('、') }}
     </span>
 
+    <ComponentSync v-if="instance && source?.componentProps?.length && !readOnly"
+      :source="source" :node="node" :instances="catalog.instances.get(source.id) ?? []" :locked="readOnly" />
     <VariantMatrix v-if="matrixOpen && !instance" :items="items" :locked="readOnly"
       @apply="addCombinations" @close="matrixOpen = false">
       <template #default="{ style: combined }">
@@ -414,20 +421,27 @@ function restoreFocus() {
         <NText v-if="name && nameError" :id="id + '-error'" type="error" role="alert">{{ nameError }}</NText>
         <template v-if="action === 'combine' && selected && overlay">
           <span class="variant-note">基础：{{ selected?.name }} · 叠加外观</span>
-          <NSelect aria-label="叠加变体" :options="overlays" :value="overlayId" @update:value="combine" />
-          <span v-if="!conflicts.length" class="variant-note">没有冲突的外观项</span>
-          <span v-else class="variant-note" role="status">
-            {{ overlayWins.length ? '叠加值优先：' + overlayWins.map(key => variantLabels[key]).join('、') : '冲突项均保留基础值' }}
+          <NSelect aria-label="叠加变体" :options="overlays" :value="overlayId" @update:value="combine($event)" />
+          <NSelect v-if="extras.length" aria-label="追加变体" multiple filterable
+            :input-props="{ 'aria-label': '搜索追加变体' }" placeholder="继续叠加（可多选）"
+            :value="extraIds" :options="extras" @update:value="combine(overlayId, $event)" />
+          <span v-if="!composition.conflicts.length" class="variant-note">没有冲突的外观项</span>
+          <span v-else-if="!extraIds.length" class="variant-note" role="status">
+            {{ overlayWins.length ? '叠加值优先：' + overlayWins.join('、') : '冲突项均保留基础值' }}
           </span>
-          <div v-for="field in conflicts" :key="field" class="variant-conflict">
+          <span v-else class="variant-note" role="status">
+            已组合 {{ 2 + extraIds.length }} 个变体 · {{ composition.conflicts.length }} 项冲突
+          </span>
+          <div v-for="{ field, candidates, winner } in composition.conflicts" :key="field" class="variant-conflict">
             <strong>{{ variantLabels[field] }}</strong>
             <NRadioGroup
               :name="id + '-conflict-' + field" :aria-label="'组合' + variantLabels[field]" role="radiogroup"
-              class="variant-values" :value="keepBase.includes(field) ? 'base' : 'overlay'"
-              @update:value="resolveConflict(field, $event)"
+              class="variant-values" :value="winner === selected ? 'base' : 'layer:' + winner.id"
+              @update:value="resolveConflict(field, String($event))"
             >
-              <NRadio value="base">基础 {{ variantValue(field, selected.style) }}</NRadio>
-              <NRadio value="overlay">叠加 {{ variantValue(field, overlay.style) }}</NRadio>
+              <NRadio v-for="item in candidates" :key="item.id" :value="item === selected ? 'base' : 'layer:' + item.id">
+                {{ extraIds.length ? item.name : item === selected ? '基础' : '叠加' }} {{ variantValue(field, item.style) }}
+              </NRadio>
             </NRadioGroup>
           </div>
         </template>
@@ -549,6 +563,8 @@ function restoreFocus() {
 }
 .variant-conflict,
 .variant-values {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

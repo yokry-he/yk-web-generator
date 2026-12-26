@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { NButton, NInputNumber, NSelect } from 'naive-ui'
-import { IconAlignCenter, IconAlignLeft, IconAlignRight } from '@arco-design/web-vue/es/icon'
+import { IconAlignCenter, IconAlignLeft, IconAlignRight, IconDown, IconUp } from '@arco-design/web-vue/es/icon'
 import MultiStyleColor from './MultiStyleColor.vue'
 import { lineAt, setLine, type Region } from './referenceDesignRegions'
 import { ink, transcriptLines, type ReferenceLine } from './referenceDesignType'
@@ -29,6 +29,23 @@ const style = computed(() => lineAt(props.region, props.col, selected.value))
 const background = computed(() => style.value.role === 'button'
   ? style.value.background ?? ink(column.value.background) : column.value.background)
 
+function move(step: number) {
+  const from = selected.value
+  const to = from + step
+  if (props.disabled || to < 0 || to >= options.value.length) return
+  const region = props.region
+  const col = props.col
+  const texts = region.texts.slice()
+  const rows = texts[col].split('\n')
+  const indices = rows.flatMap((row, i) => row.trim() ? [i] : [])
+  const a = indices[from], b = indices[to]
+  ;[rows[a], rows[b]] = [rows[b], rows[a]]
+  texts[col] = rows.join('\n')
+  const next = setLine({ ...region, texts }, col, to, lineAt(region, col, from))
+  emit('change', setLine(next, col, from, lineAt(region, col, to)))
+  selected.value = to
+}
+
 function edit(patch: Partial<ReferenceLine>) {
   if (props.disabled) return
   const line = { ...style.value, ...patch }
@@ -47,8 +64,16 @@ function edit(patch: Partial<ReferenceLine>) {
   <details v-if="options.length" class="reference-type">
     <summary class="reference-type-summary">{{ prefix }}行样式 · {{ labels[style.role] }} {{ style.fontSize }} px</summary>
     <div class="reference-type-editor">
-      <NSelect size="small" :aria-label="prefix + '校对行'" :disabled="disabled" :options="options"
-        :value="selected" @update:value="selected = $event" />
+      <div class="reference-line-order">
+        <NSelect size="small" :aria-label="prefix + '校对行'" :disabled="disabled" :options="options"
+          :value="selected" @update:value="selected = $event" />
+        <NButton size="small" :aria-label="prefix + '上移行'" title="上移行" :disabled="disabled || !selected" @click="move(-1)">
+          <template #icon><IconUp /></template>
+        </NButton>
+        <NButton size="small" :aria-label="prefix + '下移行'" title="下移行" :disabled="disabled || selected >= options.length - 1" @click="move(1)">
+          <template #icon><IconDown /></template>
+        </NButton>
+      </div>
       <div class="reference-type-row">
         <span>类型</span>
         <NSelect size="small" :aria-label="prefix + '文字类型'" :disabled="disabled" :options="roles"
@@ -94,6 +119,7 @@ function edit(patch: Partial<ReferenceLine>) {
 
 <style scoped>
 .reference-type { min-width: 0; }
+.reference-line-order { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px; }
 .reference-type-summary { color: var(--accent); cursor: pointer; padding-block: 4px; }
 .reference-type-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 6px; }
 .reference-type-row { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 6px; align-items: center; }

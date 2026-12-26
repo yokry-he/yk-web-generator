@@ -8,6 +8,7 @@ import { instanceLayout } from './instances'
 import CanvasNode, { CanvasLayerList } from './CanvasNode.vue'
 import FlowNotice from './FlowNotice.vue'
 import { runFlow } from './flowRuntime'
+import { resolveText } from './variables'
 import { expansionError, projectSurface, projectSurfaceKey } from './designSystem'
 import { flowHostKey, feedScopeKey, type FeedScope } from './interaction'
 import { liveSite } from './visitor'
@@ -109,7 +110,7 @@ function run(steps: FlowStep[]) {
       destination = id
     },
     notice(text) {
-      messages.push(text)
+      messages.push(Array.from(resolveText(text, props.variables)).slice(0, 120).join(''))
     },
   })
   if (!destination) refreshes.forEach(update => update())
@@ -203,8 +204,8 @@ const canvas = reactive({
   context(id: string, event: MouseEvent) {
     if (!props.preview) emit('context', id, event)
   },
-  change(id: string, text: string) {
-    if (!props.preview) emit('command', { type: 'patch', id, patch: { text } })
+  change(id: string, text: string, textRuns?: DesignNode['textRuns']) {
+    if (!props.preview) emit('command', { type: 'patch', id, patch: textRuns ? { text, textRuns } : { text } })
   },
   navigate,
 })

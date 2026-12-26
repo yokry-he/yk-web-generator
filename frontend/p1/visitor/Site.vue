@@ -10,8 +10,30 @@ import { deviceForWidth } from '../designer/responsive'
 import type { DesignDoc } from '../designer/model'
 import { liveSite } from '../designer/visitor'
 
-const { site } = defineProps<{ site: { name: string; design: DesignDoc; builtins: string[] } }>()
+const { site } = defineProps<{ site: { name: string; design: DesignDoc; builtins: string[]; pageCopy?: boolean } }>()
 const doc = site.design
+const content = shallowRef(doc)
+if (site.pageCopy && doc.variables?.length) {
+  const request = new AbortController()
+  onUnmounted(() => request.abort())
+  // 先显示交付快照；远端仅覆盖已声明的纯文本变量，不能改变结构、链接或样式。
+  void import('../designer/publicDataset').then(async ({ fetchPublicDataset }) => {
+    const { keys, rows } = await fetchPublicDataset('/api/public/datasets/page-copy', request.signal, true)
+    const byName = new Map<string, string>()
+    for (const row of rows) {
+      const name = row[keys.indexOf('variable')]
+      const value = row[keys.indexOf('copy')]
+      if (typeof name !== 'string' || typeof value !== 'string' || byName.has(name) || [...value].length > 500)
+        throw new Error('文案映射无效')
+      byName.set(name, value)
+    }
+    if (!request.signal.aborted && byName.size) content.value = {
+      ...doc, variables: doc.variables?.map(item => ({ ...item, value: byName.get(item.key) ?? item.value })),
+    }
+  }).catch(() => {
+    if (!request.signal.aborted) console.warn('页面文案暂不可用，已保留原始文案')
+  })
+}
 // 保留原始设计的站点无需在首屏加载侧栏、抽屉与语言菜单。
 const PresentedPage = defineAsyncComponent(() => import('../designer/PresentedPage.vue'))
 const locale = ref<SiteLocale>(doc.presentation?.locale ?? 'zh-CN')
@@ -77,12 +99,12 @@ onUnmounted(() => {
     <CanvasSurface
       v-if="page?.nodes.length && !doc.presentation"
       :page="page" :assets="assets" :sources="sources" :device="deviceForWidth(width, doc.breakpoints)"
-      :variables="doc.variables" :stack-at="doc.breakpoints?.stackAt" :selected-id="null" preview
+      :variables="content.variables" :stack-at="doc.breakpoints?.stackAt" :selected-id="null" preview
       @navigate="navigate"
     />
     <PresentedPage
       v-else-if="page?.nodes.length"
-      :doc="doc"
+      :doc="content"
       :page="page"
       :assets="assets"
       :sources="sources"

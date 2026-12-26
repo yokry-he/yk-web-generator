@@ -1,6 +1,8 @@
 node_modules/
 server/dist/
 server/public-datasets.json
+server/public-charts.json
+*.connector.json
 server/studioapp
 .env
 .env.*

@@ -9,6 +9,7 @@ import {
   type AppearancePanel, type LayerMergeKey,
 } from './appearance'
 import { gradientImage, overlayImage } from './appearanceStyle'
+import FillSurface from './FillSurface.vue'
 import { replaceField } from './inspector'
 import type { NodeStyle, ShadowLayer } from './model'
 import AppearanceNumber from './AppearanceNumber.vue'
@@ -101,6 +102,11 @@ function set<K extends AppearanceField>(key: K, value: NodeStyle[K], continuous 
   emit('change', replaceField(props.local, key, value), continuous ? key : undefined)
 }
 function choose<K extends AppearanceChoice>(key: K, value: unknown) {
+  if (key === 'overlayType' && value === 'mesh' && props.values.overlayType !== 'mesh') {
+    emit('change', { ...props.local, overlayType: 'mesh', overlayEnd: props.values.overlayEnd || '#4284cf',
+      overlayX: props.values.overlayX ?? 20, overlayY: props.values.overlayY ?? 20 })
+    return
+  }
   if (validChoice(key, value)) set(key, value)
 }
 // 与变体面板一致：把名称与当前值标在实际接收键盘事件的焦点上。
@@ -177,6 +183,8 @@ function disableMiddle() {
     <div v-show="open" :id="id + '-body'">
       <div v-if="open" :key="context" class="appearance-fields" :class="{ 'appearance-corners': panel === 'corners' }">
         <ShadowLayers v-if="panel === 'shadows'" :layers="values.shadows ?? []" @change="shadows" />
+        <FillSurface v-if="panel === 'overlay' && values.overlayType === 'mesh' && values.overlayColor"
+          :values="values" :base="sample" @commit="emit('change', { ...local, ...$event })" />
         <BorderControls
           v-if="panel === 'borders'" :values="values" :local="local" :inherited="!!inherited"
           @change="(next, key) => emit('change', next, key)"

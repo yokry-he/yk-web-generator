@@ -26,7 +26,7 @@ export interface CanvasContext {
   editing: string | null
   select(id: string | null, extend?: boolean): void
   context(id: string, event: MouseEvent): void
-  change(id: string, text: string): void
+  change(id: string, text: string, runs?: DesignNode['textRuns']): void
   navigate(id: string): void
   section(id: string): { domId: string; expanded: boolean } | undefined
   toggle(id: string): void

@@ -9,7 +9,9 @@ import { createJournal, journalKey, journalScopeKey } from './proposalJournal'
 import { findNode } from './engine'
 import type { Command, DesignDoc } from './model'
 import { systemEditorKey } from './systemEditor'
-import { themeInstructionError, themePresets, themeSession, type ThemePreset } from './themeProposal'
+import { themeInstructionError, themeMix, themePresets, themeSession, type ThemePreset } from './themeProposal'
+import { themeGroups } from './themeProposalTargets'
+import { fontFamilies } from './tokenThemes'
 
 const ProposalPreview = defineAsyncComponent(() => import('./ProposalPreview.vue'))
 const props = defineProps<{
@@ -46,13 +48,45 @@ const summary = ref<HTMLElement>()
 const busy = ref(false)
 const error = ref('')
 const instruction = ref('')
-const preset = ref<ThemePreset>('spring')
+const mix = ref(themeMix('spring'))
+const presets = Object.keys(themePresets) as ThemePreset[]
+const preset = computed(() => presets.find((key) => Object.values(mix.value).every((value) => value === key)))
+const density = { spring: '标准', print: '舒展', cobalt: '紧凑' }
+const shape = { spring: '柔和', print: '方正', cobalt: '轻圆' }
+const groups = session.groups.map((group) => ({
+  ...group,
+  options: [
+    ...presets.map((value) => {
+      const item = themePresets[value]
+      const family = fontFamilies.find((font) => font.value === item.fontFamily)?.label
+      const labels = {
+        color: item.label,
+        type: family + ' · ' + item.fontSize,
+        space: density[value] + ' · ' + item.gap,
+        component: shape[value] + ' · ' + item.radius,
+      }
+      return { value, label: labels[group.key] }
+    }),
+    { value: 'project', label: '项目常用值', disabled: !group.sampled },
+    { value: 'keep', label: '保留原样' },
+  ],
+}))
+const mixName = computed(() => preset.value ? themePresets[preset.value].label : groups
+  .filter(({ count, key }) => count && mix.value[key] !== 'keep')
+  .map(({ key, label, options }) => label + ' ' + options.find((item) => item.value === mix.value[key])?.label).join(' / '))
+const system = computed(() => session.compose(mix.value))
+watch(mix, reset, { deep: true, flush: 'sync' })
 const issue = computed(() => themeInstructionError(instruction.value))
-const request = computed(() => session.request(instruction.value))
+const request = computed(() => system.value.request(instruction.value))
 const review = shallowRef<ReturnType<typeof session.review>>()
 const selected = ref<string[]>([])
 const picked = ref<string>()
 const keys = computed(() => review.value?.rows.map((row) => row.key) ?? [])
+const sections = computed(() => themeGroups.flatMap(({ key, label }) => {
+  const rows = review.value?.rows.filter((item) => item.group === key) ?? []
+  const checked = rows.filter((row) => selected.value.includes(row.key)).length
+  return rows.length ? [{ key, label, rows, checked }] : []
+}))
 const preview = computed(() => {
   if (!review.value || stale.value) return
   try {
@@ -96,7 +130,7 @@ function receive(raw: string) {
   reset()
   if (stale.value || invalid()) return
   try {
-    review.value = session.review(raw)
+    review.value = system.value.review(raw)
     nextTick(() => summary.value?.focus())
     return {
       json: review.value.json,
@@ -106,8 +140,13 @@ function receive(raw: string) {
     error.value = e instanceof Error ? e.message : '无法读取主题提案'
   }
 }
-function toggle(key: string, checked: boolean) {
-  selected.value = checked ? [...selected.value, key] : selected.value.filter((k) => k !== key)
+function toggle(rows: { key: string }[], checked: boolean) {
+  const chosen = new Set(selected.value)
+  for (const { key } of rows) {
+    if (checked) chosen.add(key)
+    else chosen.delete(key)
+  }
+  selected.value = [...chosen]
   error.value = ''
 }
 function apply() {
@@ -148,29 +187,55 @@ function apply() {
         <template v-if="!session.capacity">已达 64 个令牌上限。</template>
       </div>
       <template v-if="session.size">
+        <section class="theme-ai-spec" aria-label="视觉设计系统">
+          <strong>视觉设计系统</strong>
+          <div class="theme-ai-options" role="group" aria-label="换肤预设">
+            <NButton
+              v-for="(item, key) in themePresets" :key="key" class="theme-ai-option" size="small"
+              :aria-pressed="preset === key" :type="preset === key ? 'primary' : 'default'" secondary
+              :disabled="busy" @click="mix = themeMix(key)"
+            >
+              <span class="theme-ai-sample">
+                <span class="theme-ai-palette" aria-hidden="true">
+                  <span v-for="color in [item.ink, item.paper, item.accent]" :key="color"
+                    class="theme-ai-color" :style="{ backgroundColor: color }" />
+                </span>
+                {{ item.label }}
+              </span>
+            </NButton>
+          </div>
+          <div v-for="group in groups" :key="group.key" class="theme-ai-field">
+            <div>
+              <strong>{{ group.label }}</strong>
+              <div class="theme-ai-info">{{ group.count ? group.count + ' 项 · 已绑定 ' + group.bound : '暂无可用项' }}</div>
+            </div>
+            <NSelect v-if="group.count" v-model:value="mix[group.key]" size="small"
+              :aria-label="group.label + '规范'" :options="group.options" :disabled="busy" />
+          </div>
+          <details class="theme-ai-inventory">
+            <summary class="theme-ai-caption">项目样式 · {{ session.size }} 项可用</summary>
+            <div class="theme-ai-list" tabindex="0" role="region" aria-label="项目样式清单">
+              <div v-for="item in session.inventory" :key="item.key" class="theme-ai-source">
+                <strong>{{ item.bound ? '令牌' : '未绑定' }} · {{ item.name }}</strong>
+                <div class="theme-ai-values">
+                  <span v-for="color in item.colors" :key="color" class="theme-ai-color"
+                    :style="{ backgroundColor: color }" aria-hidden="true" />
+                  {{ item.values }}{{ item.total ? ' 等 ' + item.total + ' 种' : '' }} · {{ item.count }} 处
+                </div>
+              </div>
+            </div>
+          </details>
+          <div v-if="Object.values(mix).includes('project')" class="theme-ai-info">
+            项目常用值按同用途的桌面样式及令牌引用频次取样，无有效样本的字段保持原样。
+          </div>
+          <div v-if="!system.size" role="status" class="theme-ai-info">所有可用规范均已保留。</div>
+        </section>
         <ProposalThread
           v-model:instruction="instruction" :reviewing="!!review" :review="receive" range="theme"
-          :preset-name="themePresets[preset].label"
-          ref="source" task-type="theme" :request="request" :ready="!!request" :constraint="session.constraint"
-          :offline="() => session.preset(preset)" @reset="reset" @busy="setBusy"
+          :preset-name="mixName"
+          ref="source" task-type="theme" :request="request" :ready="!!request" :constraint="system.constraint"
+          :offline="system.draft" :offline-disabled="!system.size" @reset="reset" @busy="setBusy"
         >
-          <template #rules>
-            <div class="theme-ai-options" role="group" aria-label="换肤预设">
-              <NButton
-                v-for="(item, key) in themePresets" :key="key" class="theme-ai-option" size="small"
-                :aria-pressed="preset === key" :type="preset === key ? 'primary' : 'default'" secondary
-                @click="preset = key; reset()"
-              >
-                <span class="theme-ai-sample">
-                  <span class="theme-ai-palette" aria-hidden="true">
-                    <span v-for="color in [item.ink, item.paper, item.accent]" :key="color"
-                      class="theme-ai-color" :style="{ backgroundColor: color }" />
-                  </span>
-                  {{ item.label }}
-                </span>
-              </NButton>
-            </div>
-          </template>
           <template #prompt>
             <NInput
               v-model:value="instruction" type="textarea" :disabled="busy" :maxlength="600"
@@ -190,6 +255,14 @@ function apply() {
               {{ selected.length ? '全不选' : '全选' }}
             </NButton>
           </div>
+          <div class="theme-ai-checks" role="group" aria-label="按规范选择">
+            <NCheckbox v-for="section in sections" :key="section.key"
+              :checked="section.checked === section.rows.length"
+              :indeterminate="section.checked > 0 && section.checked < section.rows.length"
+              @update:checked="toggle(section.rows, $event)">
+              {{ section.label }} {{ section.checked }}/{{ section.rows.length }}
+            </NCheckbox>
+          </div>
           <template v-if="preview?.draft">
             <div class="theme-ai-info">
               {{ selected.length ? '所选预览' : '全部预览，尚未勾选' }} · {{ preview.options.length }} 页 ·
@@ -205,10 +278,12 @@ function apply() {
           <div class="theme-ai-info">新增项会同时绑定图层。断点覆盖优先，已存主题不变。请核对配色对比度。</div>
           <div class="theme-ai-rows">
             <div v-for="row in review.rows" :key="row.key" class="theme-ai-row">
-              <NCheckbox :checked="selected.includes(row.key)" @update:checked="toggle(row.key, $event)">
+              <NCheckbox :checked="selected.includes(row.key)" @update:checked="toggle([row], $event)">
                 <span class="theme-ai-name">{{ row.added ? '新增并绑定' : '同步' }} · {{ row.name }}</span>
               </NCheckbox>
               <div class="theme-ai-diff">
+                <span v-if="row.color && row.before.startsWith('#')" class="theme-ai-color"
+                  :style="{ backgroundColor: row.before }" aria-hidden="true" />
                 <span>{{ row.before }} →</span>
                 <span v-if="row.color" class="theme-ai-color" :style="{ backgroundColor: row.color }" aria-hidden="true" />
                 <strong>{{ row.after }}</strong>
@@ -243,6 +318,50 @@ function apply() {
 }
 .theme-ai-title {
   font-size: 15px;
+}
+.theme-ai-spec,
+.theme-ai-checks,
+.theme-ai-field {
+  display: grid;
+  gap: 8px;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr);
+}
+.theme-ai-field {
+  grid-template-columns: minmax(78px, 1fr) minmax(0, 1.45fr);
+}
+.theme-ai-checks {
+  grid-template-columns: repeat(auto-fit, minmax(94px, 1fr));
+}
+.theme-ai-inventory {
+  color: var(--muted);
+  font-size: 12px;
+}
+.theme-ai-caption {
+  cursor: pointer;
+  padding-block: 4px;
+}
+.theme-ai-list {
+  max-height: min(32dvh, 260px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.theme-ai-source {
+  padding-block: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.theme-ai-values {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.theme-ai-caption:focus-visible,
+.theme-ai-list:focus-visible,
+.theme-ai-option:focus-visible,
+.theme-ai-title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .theme-ai-line,
 .theme-ai-diff {
@@ -294,5 +413,10 @@ function apply() {
 .theme-ai-diff {
   justify-content: flex-start;
   padding-inline-start: 24px;
+}
+.theme-ai-values .theme-ai-color,
+.theme-ai-diff .theme-ai-color {
+  border-radius: 3px;
+  outline: 1px solid var(--line);
 }
 </style>

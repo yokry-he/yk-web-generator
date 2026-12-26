@@ -104,9 +104,11 @@ export interface AdvancedAppearance {
   overlayEndOpacity?: number
   overlayX?: number
   overlayY?: number
+  overlayEndX?: number
+  overlayEndY?: number
   overlayOpacity?: number
   overlayAngle?: number
-  overlayType?: 'linear' | 'radial' | 'solid'
+  overlayType?: 'linear' | 'radial' | 'solid' | 'mesh'
   borderTopWidth?: number
   borderRightWidth?: number
   borderBottomWidth?: number
@@ -299,6 +301,7 @@ export interface Breakpoints {
   stackAt?: number
 }
 export interface DesignDoc {
+  collections?: import('./collections').Collection[]
   presentation?: import('./presentation').Presentation
   schemaVersion: 1 | 2
   breakpoints?: Breakpoints
@@ -342,6 +345,7 @@ export interface Destination {
   index: number
 }
 export type Command =
+  | { type: 'collections'; collections: import('./collections').Collection[] }
   | { type: 'breakpoints'; value: Breakpoints }
   | { type: 'styleTokens'; styleTokens: StyleToken[] }
   | { type: 'styleThemes'; styleThemes: StyleTheme[] }

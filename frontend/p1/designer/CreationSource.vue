@@ -16,6 +16,7 @@ import {
   type Usage,
 } from './aiProvider'
 import { meterFor } from './generationMeter'
+import { inspectContext, taskLabels } from './generationPreflight'
 import { createHandoff, handoffLimit, handoffTooLong, readHandoff } from './handoff'
 
 const props = defineProps<{
@@ -46,6 +47,7 @@ const reply = ref('')
 const raw = ref('')
 const imported = computed(() => (dsh.value ? reply.value : raw.value))
 const error = ref('')
+const notice = ref('')
 const local = ref<boolean>()
 const model = ref<StudioModel>()
 const catalog = ref<Awaited<ReturnType<typeof remoteModels>>>()
@@ -63,18 +65,37 @@ const usage = ref<Usage>()
 const remote = computed(() => mode.value === 'remote')
 const meter = meterFor(owner)
 const stats = meter.state
+const requestModel = computed(() => catalog.value?.selectable ? model.value : undefined)
+const context = computed(() => inspectContext(props.request, requestModel.value))
 const limits = [
   { label: '不限', value: 0 },
   ...[5000, 20000, 50000, 100000].map(value => ({ label: value.toLocaleString('zh-CN') + ' tokens', value })),
 ]
+const reserves = [0, 512, 1024, 2048, 4096, 8192].map(value => ({
+  value, label: value ? value.toLocaleString('zh-CN') + ' tokens' : '不预留',
+}))
+const pause = computed(() => {
+  if (stats.running) return pending.value ? '' : '本页另有请求正在生成，请等待完成。'
+  if (stats.blocked) return '已达到本页暂停阈值，可调整阈值或切换至本机生成。'
+  if (!props.ready) return ''
+  if (context.value.issue) return context.value.issue
+  return meter.exceeds(context.value.estimate)
+    ? '预估输入与输出预留超过剩余预算，请精简请求或调整预算。' : ''
+})
 const canGenerate = computed(() => props.ready && (remote.value
-  ? model.value && consent.value && !stats.blocked && !stats.running : local.value))
+  ? model.value && consent.value && !pause.value && !stats.running : local.value))
+// 同一标签页的其他创作入口也可能更改预算或发起请求。
+watch(() => [stats.limit, stats.reserve, stats.calls], () => { consent.value = false }, { flush: 'sync' })
 let finish: ReturnType<typeof meter.begin>
 let timeout: ReturnType<typeof setTimeout> | undefined
 let task: AbortController | undefined
 let probe: AbortController | undefined
 let copyVersion = 0
 
+function restoreModel() {
+  const previous = taskModels(owner)[props.taskType]
+  model.value = catalog.value?.models.find(value => value === previous) ?? catalog.value?.preferred
+}
 async function checkModel() {
   probe?.abort()
   error.value = ''
@@ -87,10 +108,10 @@ async function checkModel() {
     const result = await remoteModels(owner, controller.signal)
     if (probe !== controller || !result) return
     catalog.value = result
-    const previous = taskModels(owner)[props.taskType]
-    model.value = result.models.find((value) => value === previous) ?? result.preferred
+    restoreModel()
   } catch (e) {
-    if (probe === controller && e instanceof ProposalError) error.value = e.message
+    if (probe === controller) error.value = e instanceof ProposalError ? e.message
+      : controller.signal.aborted ? '检测超时，请重新检测' : '模型状态获取失败，请检查网络后重试'
   } finally {
     if (probe === controller) checking.value = false
     clearTimeout(timer)
@@ -113,9 +134,17 @@ function cancel() {
   pending.value = false
   emit('busy', false)
 }
+function stop() {
+  cancel()
+  notice.value = remote.value ? '已停止生成，已处理的部分仍可能计费。' : '已停止生成。'
+}
+function fail(reason: string) {
+  finish?.('failed')
+  error.value = remote.value ? reason + '。本次用量未知，未自动重试。' : reason
+}
 function reset() {
   cancel()
-  consent.value = false
+  notice.value = ''
   usage.value = undefined
   error.value = ''
   emit('reset')
@@ -134,9 +163,13 @@ function resetSource() {
 }
 watch(
   [() => props.taskType, () => props.request, () => props.ready],
-  () => {
+  ([next], [previous]) => {
+    const interrupted = pending.value
     raw.value = ''
     resetSource()
+    if (remote.value && catalog.value && next !== previous) restoreModel()
+    if (interrupted) notice.value = remote.value
+      ? '请求已变更，已停止上次生成，已处理的部分仍可能计费。' : '请求已变更，已停止上次生成。'
   },
   { flush: 'sync' },
 )
@@ -179,12 +212,14 @@ async function generate() {
       error.value = '登录状态已变更，请重新打开创作面板'
       return
     }
-    finish = meter.begin()
+    if (!model.value) return
+    finish = meter.begin({ task: props.taskType, model: model.value, estimate: context.value.estimate })
     if (!finish) return
     consent.value = false
   }
   emit('reset')
   error.value = ''
+  notice.value = ''
   usage.value = undefined
   length.value = 0
   pending.value = true
@@ -192,13 +227,12 @@ async function generate() {
   const controller = (task = new AbortController())
   timeout = setTimeout(() => {
     if (task !== controller) return
-    finish?.('failed')
+    fail('生成超时，请重试或手动导入提案')
     cancel()
-    error.value = '生成超时，请重试或手动导入提案'
   }, 60000)
   try {
     const provider = remote.value
-      ? remoteProvider(owner, catalog.value?.selectable ? model.value : undefined)
+      ? remoteProvider(owner, requestModel.value)
       : localProvider
     const result = await provider({
       prompt: props.request,
@@ -211,11 +245,11 @@ async function generate() {
     if (task !== controller) return
     finish?.('done', result.usage)
     usage.value = result.usage
+    if (remote.value && !result.usage) notice.value = '已完成，服务未返回用量。'
     emit('result', result.json)
   } catch (e) {
     if (task !== controller) return
-    finish?.('failed')
-    error.value = e instanceof ProposalError ? e.message : '生成失败，请重试或手动导入提案'
+    fail(e instanceof ProposalError ? e.message : '生成失败，请重试或手动导入提案')
   } finally {
     if (task === controller) cancel()
   }
@@ -297,7 +331,7 @@ function reviewImport() {
     }}</span>
     <template v-else-if="remote">
       <div v-if="model" class="creation-model">
-        <strong>模型</strong>
+        <strong>{{ taskLabels[taskType] }}</strong>
         <NSelect
           aria-label="DeepSeek 模型"
           :title="model"
@@ -312,22 +346,37 @@ function reviewImport() {
         <span>{{ checking ? '检查服务…' : '远端模型未配置或暂不可用' }}</span>
         <NButton v-if="!checking" text size="small" @click="checkModel">重新检测</NButton>
       </div>
-      <details v-if="model" class="creation-usage">
+      <details class="creation-usage">
         <summary class="creation-details">本页远端 · {{ stats.calls }} 次 · 已知 {{ stats.tokens }} tokens</summary>
         <div class="creation-model">
           <strong>暂停阈值</strong>
-          <NSelect size="small" aria-label="本页远端累计用量暂停阈值" :options="limits" :disabled="pending"
-            :value="stats.limit ?? 0" @update:value="stats.limit = $event || null; consent = false" />
+          <NSelect size="small" aria-label="本页远端累计用量暂停阈值" :options="limits" :disabled="stats.running"
+            :value="stats.limit ?? 0" @update:value="stats.limit = $event || null" />
+          <template v-if="stats.limit !== null">
+            <strong>输出预留</strong>
+            <NSelect v-model:value="stats.reserve" size="small" aria-label="单次输出预留" :options="reserves"
+              :disabled="stats.running" />
+          </template>
         </div>
+        <div>累计输入 {{ stats.input }} · 输出 {{ stats.output }} tokens</div>
         <span>失败 {{ stats.failed }} · 停止 {{ stats.stopped }} · 用量未知 {{ stats.unknown }}</span>
-        <p class="creation-privacy">累计用量达到阈值后暂停新请求。单次可能超出，停止或断流也可能计费。刷新后清零，以服务商账单为准。</p>
+        <div v-for="row in stats.breakdown" :key="row.task + row.model" class="usage-row">
+          <strong>{{ taskLabels[row.task] }} · {{ modelLabels[row.model] }}</strong>
+          <div>{{ row.calls }} 次 · 输入 {{ row.input }} · 输出 {{ row.output }} · 未知 {{ row.unknown }} 次</div>
+        </div>
+        <p class="creation-privacy">按正文粗估输入，不含系统提示。预留仅用于预检，不限制实际输出。停止或断流仍可能计费，实际用量可能超出阈值。刷新清零，以服务商账单为准。</p>
       </details>
-      <NAlert v-if="stats.blocked" role="status" type="warning" :show-icon="false">已达到本页暂停阈值，可调整阈值或切换至本机生成。</NAlert>
     </template>
     <NButton v-else-if="mode === 'manual'" size="small" :disabled="!ready" @click="copyRequest"
       ><template #icon><IconCopy /></template>复制请求</NButton
     >
     <slot v-if="mode !== 'rules'" name="prompt" />
+    <div v-if="remote && ready && model" class="creation-preflight">
+      <div>正文 {{ context.bytes }} / 32768 字节 · 预估输入 {{ context.estimate }} tokens</div>
+      <div v-if="stats.remaining !== null">预算剩余 {{ stats.remaining }} · 输出预留 {{ stats.reserve }} tokens</div>
+      <div v-if="stats.remaining !== null && stats.unknown">尚未扣除 {{ stats.unknown }} 次未知用量</div>
+    </div>
+    <NAlert v-if="remote && pause" role="status" type="warning" :show-icon="false">{{ pause }}</NAlert>
     <p v-if="dsh" class="creation-privacy">
       {{ ready ? '请核对资料后再复制到 DSH。请求不会自动发送。' : '请先填写有效的创作要求。' }}
     </p>
@@ -354,7 +403,7 @@ function reviewImport() {
       >
     </template>
     <template v-else-if="mode !== 'rules'">
-      <NCheckbox v-if="remote && model" v-model:checked="consent" :disabled="pending || !props.ready || stats.blocked || stats.running"
+      <NCheckbox v-if="remote && model" v-model:checked="consent" :disabled="pending || !props.ready || !!pause || stats.running"
         >同意将本次请求发送至 DeepSeek，可能产生费用</NCheckbox
       >
       <div class="creation-line">
@@ -365,9 +414,9 @@ function reviewImport() {
               : '正在生成…'
             : usage
               ? '输入 ' + usage.input + ' · 输出 ' + usage.output + ' tokens'
-              : ''
+              : notice
         }}</span>
-        <NButton v-if="pending" size="small" @click="cancel">停止生成</NButton>
+        <NButton v-if="pending" size="small" @click="stop">停止生成</NButton>
         <NButton v-else size="small" :disabled="!canGenerate" @click="generate"
           ><template #icon><IconThunderbolt /></template>{{ error ? '重新生成' : '生成提案' }}</NButton
         >
@@ -377,7 +426,8 @@ function reviewImport() {
   </div>
 </template>
 <style scoped>
-.creation-usage { font-size: 12px; overflow-wrap: anywhere; }
+.creation-usage, .creation-preflight { font-size: 12px; overflow-wrap: anywhere; }
+.usage-row { border-top: 1px solid var(--line); margin-block: 6px; padding-top: 6px; }
 .creation-usage[open] .creation-model { margin-block: 8px; }
 .creation-source {
   display: grid;
@@ -439,6 +489,9 @@ function reviewImport() {
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 12px;
+}
+@container (max-width: 330px) {
+  .creation-model { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
 .creation-request {
   color: var(--body);

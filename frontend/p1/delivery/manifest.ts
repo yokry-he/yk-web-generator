@@ -4,7 +4,7 @@ import type { DesignDoc, DesignNode } from '../designer/model'
 import { specification } from '../visitor/specification'
 import type { Project } from '../studio'
 import { copyEntries } from '../designer/presentation'
-import { publicSnapshots } from './publicSnapshots'
+import { collectionFeeds, publicSnapshots } from './publicSnapshots'
 
 // 仅检查链接和流程的静态可达性。条件、显隐和禁用状态仍应在真实设备上验收。
 function unlinkedPages(design: DesignDoc) {
@@ -30,6 +30,12 @@ function unlinkedPages(design: DesignDoc) {
 export function planDelivery(source: Project) {
   if (source.archived || source.summaryOnly || !source.design) throw new Error('请选择有已保存设计的活动项目')
   const design = { ...startDesign(source) }
+  collectionFeeds(design)
+  const pageCopy = design.collections?.some(m =>
+    m.key === 'page-copy' && m.publish?.label === 'variable' && m.publish.value === 'copy')
+  if (pageCopy && !design.variables?.length) throw Error('请先在项目数据中添加页面文案使用的变量')
+  // 集合定义仅在服务端嵌入，访客只接收显式发布的两列数据。
+  delete design.collections
   // 不把已经删除的页面分组、图层原文和失效译文带入独立工程。
   if (design.presentation) {
     const config = { ...design.presentation }
@@ -49,11 +55,11 @@ export function planDelivery(source: Project) {
   }
   const { builtins, media, forms, bookings } = specification(design)
   return {
-    site: { name: source.name, design: { ...design, media }, builtins },
+    site: { name: source.name, design: { ...design, media }, builtins, ...(pageCopy ? { pageCopy: true } : {}) },
     forms,
     bookings,
     snapshots: publicSnapshots(design),
-    dynamic: !!(bookings || forms.length),
+    dynamic: !!(bookings || forms.length || source.design.collections?.length),
     unlinked: unlinkedPages(design),
     empty: design.pages.filter((p) => !p.nodes.length).map((p) => p.name),
   }

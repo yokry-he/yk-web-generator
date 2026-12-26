@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { NButton } from 'naive-ui'
-import { IconAlignCenter, IconAlignLeft, IconAlignRight, IconCaretUp, IconPlayArrow, IconSkipNext, IconSkipPrevious } from '@arco-design/web-vue/es/icon'
+import { NButton, NSelect } from 'naive-ui'
+import { IconAlignCenter, IconAlignLeft, IconAlignRight, IconCaretUp, IconDragDotVertical, IconPlayArrow, IconSkipNext, IconSkipPrevious } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import MotionPlayer from './MotionPlayer.vue'
 import MotionEasing from './MotionEasing.vue'
 import { easingValue, isEntrance, motionTime, peakTime, timeline, type MotionClip, type NodeMotion } from './motion'
 import { useMotionDrag } from './useMotionDrag'
+import { snapFrame, type FrameHandle as Handle } from './motionSnap'
 
 const props = defineProps<{
   nodeId: string
@@ -17,15 +18,19 @@ const props = defineProps<{
   index: number
 }>()
 type Field = 'delay' | 'duration'
-type Handle = Field | 'peak'
 const emit = defineEmits<{
   select: [index: number]
+  reorder: [from: number, to: number]
   retime: [index: number, field: Field, value: number, keyboard: boolean]
   ease: [easing: MotionClip['easing'], all: boolean, curve?: MotionClip['curve']]
 }>()
 const player = ref<InstanceType<typeof MotionPlayer>>()
 const drag = useMotionDrag()
-const draft = ref<{ index: number; field: Handle; value: number; snapped: boolean }>()
+const draft = ref<{ index: number; field: Handle; value: number; snapped: string }>()
+const moving = ref<{ from: number; to: number }>()
+const editing = computed(() => !!draft.value || !!moving.value)
+const grid = ref(0)
+const grids = [0, 10, 25, 50, 100, 250].map(value => ({ value, label: value ? value + ' ms' : '自由' }))
 const committed = computed(() => timeline(props.motion.clips))
 const sequence = computed(() => {
   const clips = props.motion.clips
@@ -38,16 +43,30 @@ const sequence = computed(() => {
 const active = computed(() => sequence.value.tracks[draft.value?.index ?? props.index])
 // 缩短时保留原刻度，避免短片段的末端反向追赶指针。
 const span = computed(() => Math.max(sequence.value.total, committed.value.total))
-const canSeek = computed(() => !draft.value && player.value?.available)
+// 长序列只画整倍数主刻度，吸附仍按用户指定的毫秒数。
+const gridWidth = computed(() => {
+  if (!grid.value) return '25%'
+  const ticks = span.value / grid.value
+  return 100 * Math.ceil(ticks / 24) / ticks + '%'
+})
+const canSeek = computed(() => !editing.value && player.value?.available)
 function hasPeak(i: number) {
   const clip = sequence.value.tracks[i]?.clip
   return clip && !isEntrance(props.motion.trigger, i, clip.effect)
 }
 const peak = computed(() => hasPeak(draft.value?.index ?? props.index)
   ? peakTime(active.value.start, active.value.clip.duration) : undefined)
+const guide = computed(() => {
+  if (!draft.value) return
+  const { field, index, value } = draft.value
+  const original = committed.value.tracks[index].clip[field === 'peak' ? 'duration' : field]
+  const delta = (value - original) / (field === 'peak' ? 2 : 1)
+  const time = field === 'peak' ? peak.value! : frameTime(active.value, field)
+  return { time, delta: (delta > 0 ? '+' : '') + delta }
+})
 
 async function ease(easing: MotionClip['easing'], all: boolean, curve?: MotionClip['curve']) {
-  if (draft.value) return
+  if (editing.value) return
   const ms = player.value?.position
   const { nodeId, index } = props
   emit('ease', easing, all, curve)
@@ -86,7 +105,33 @@ function commitAtHead(i: number, field: Handle, value: number) {
 }
 function align(field: Handle) {
   const value = alignedValue(props.index, field)
-  if (!draft.value && value !== undefined) commitAtHead(props.index, field, value)
+  if (!editing.value && value !== undefined) commitAtHead(props.index, field, value)
+}
+
+function sort(event: PointerEvent, from: number) {
+  const label = event.currentTarget as HTMLElement
+  const rows = label.closest('.motion-tracks')?.querySelectorAll<HTMLElement>('.motion-track')
+  if (!rows || rows.length < 2) return
+  const bounds = Array.from(rows, row => row.getBoundingClientRect())
+  const move = (_: number, pointer: PointerEvent) => {
+    if (!moving.value && Math.abs(pointer.clientY - event.clientY) < 4) return
+    const found = bounds.findIndex(rect => pointer.clientY < rect.bottom)
+    const to = found < 0 ? bounds.length - 1 : found
+    if (moving.value?.to !== to) moving.value = { from, to }
+  }
+  if (drag.start(event, move, commit => {
+    const to = moving.value?.to
+    moving.value = undefined
+    if (!commit) return
+    if (to !== undefined && to !== from) emit('reorder', from, to)
+    else emit('select', from)
+  })) rows[from].focus({ preventScroll: true })
+}
+
+function selectTrack(event: MouseEvent, i: number) {
+  // 排序手柄的指针点击已在松手时处理，避免浏览器补发 click 又切回原行。
+  if (event.detail && (event.target as Element).closest('.motion-sort')) return
+  emit('select', i)
 }
 
 function begin(event: PointerEvent, i: number) {
@@ -101,12 +146,12 @@ function begin(event: PointerEvent, i: number) {
   // 峰值是往返片段的中点，移动 1ms 对应总时长变化 2ms。
   const msPerPixel = committed.value.total / width * (field === 'peak' ? 2 : 1)
   const target = alignedValue(i, field)
-  const move = (x: number) => {
+  const move = (x: number, pointer: PointerEvent) => {
     // 点击选片、触屏纵向滚动不应打断暂停帧或写入细微的时间变化。
     if (!draft.value && Math.abs(x - event.clientX) < 2) return
     const raw = original + (x - event.clientX) * msPerPixel
-    const snapped = target !== undefined && !!player.value?.available && Math.abs(raw - target) <= 5 * msPerPixel
-    const value = snapped ? target : motionTime(key, raw)
+    const { value, snapped } = snapFrame(committed.value.tracks[i], field, raw,
+      pointer.altKey ? 0 : grid.value, !pointer.altKey && player.value?.available ? target : undefined, 5 * msPerPixel)
     if (draft.value?.value !== value || draft.value.snapped !== snapped) {
       draft.value = { index: i, field, value, snapped }
     }
@@ -120,14 +165,22 @@ function begin(event: PointerEvent, i: number) {
       const track = committed.value.tracks[i]
       player.value?.seek(frameTime(track, field))
     } else if (change && change.value !== original) {
-      if (change.snapped) commitAtHead(i, field, change.value)
+      if (change.snapped === '播放头') commitAtHead(i, field, change.value)
       else emit('retime', i, key, change.value, false)
     }
   })) return
   lane.closest('button')?.focus({ preventScroll: true })
 }
 function nudge(event: KeyboardEvent, i: number) {
-  if (draft.value || event.metaKey || event.ctrlKey || event.altKey) return
+  if (editing.value || event.metaKey || event.ctrlKey) return
+  if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+    event.preventDefault()
+    event.stopPropagation()
+    const to = i + (event.key === 'ArrowUp' ? -1 : 1)
+    if (props.motion.clips[to]) emit('reorder', i, to)
+    return
+  }
+  if (event.altKey) return
   if (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'Home' || event.key === 'End') {
     event.preventDefault()
     event.stopPropagation()
@@ -143,8 +196,14 @@ function nudge(event: KeyboardEvent, i: number) {
   event.preventDefault()
   event.stopPropagation()
   const field = event.shiftKey ? 'duration' : 'delay'
-  const original = props.motion.clips[i][field]
-  const value = motionTime(field, original + (event.key === 'ArrowLeft' ? -10 : 10))
+  const track = committed.value.tracks[i]
+  const original = track.clip[field]
+  const direction = event.key === 'ArrowLeft' ? -1 : 1
+  const time = frameTime(track, field)
+  const next = grid.value
+    ? (Math.floor(direction * time / grid.value) + 1) * direction * grid.value
+    : time + direction * 10
+  const value = motionTime(field, original + next - time)
   emit('select', i)
   if (value !== original) emit('retime', i, field, value, true)
 }
@@ -161,23 +220,33 @@ watch([() => props.nodeId, () => props.motion], drag.abort)
       :motion="motion"
       :total="committed.total"
       :span="span"
-      :editing="!!draft"
+      :editing="editing"
     >
-      <div class="motion-tracks" role="group" aria-label="动效片段">
+      <div class="motion-tracks" role="group" aria-label="动效片段" :style="{ '--motion-grid': gridWidth }">
         <NButton
           v-for="({ clip, start, end }, i) in sequence.tracks"
           :key="i"
           text
           native-focus-behavior
           class="motion-track"
+          :class="{
+            'motion-source': moving?.from === i,
+            'motion-before': moving?.to === i && i < moving.from,
+            'motion-after': moving?.to === i && i > moving.from,
+          }"
           :aria-pressed="(draft?.index ?? index) === i"
           :aria-label="`第 ${i + 1} 段：${effects[clip.effect]}，${start} 至 ${end} 毫秒`"
-          aria-keyshortcuts="ArrowUp ArrowDown Home End ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight"
+          aria-keyshortcuts="ArrowUp ArrowDown Home End ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowUp Alt+ArrowDown"
           :title="`${start} – ${end} ms`"
-          @click="emit('select', i)"
+          @click="selectTrack($event, i)"
           @keydown="nudge($event, i)"
         >
-          <span class="motion-track-name">{{ i + 1 }} · {{ effects[clip.effect] }}</span>
+          <span class="motion-track-name" :class="{ 'motion-sort': sequence.tracks.length > 1 }"
+            :title="sequence.tracks.length > 1 ? '上下拖动排序' : undefined"
+            @pointerdown="sort($event, i)">
+            <IconDragDotVertical v-if="sequence.tracks.length > 1" aria-hidden="true" />
+            {{ i + 1 }} · {{ effects[clip.effect] }}
+          </span>
           <span class="motion-lane" title="调整开始延迟" @pointerdown="begin($event, i)">
             <span
               v-if="clip.delay" class="motion-gap" aria-hidden="true"
@@ -195,15 +264,21 @@ watch([() => props.nodeId, () => props.motion], drag.abort)
         </NButton>
         <div class="motion-clock" aria-hidden="true">
           <span class="motion-cursor" />
+          <span v-if="guide" class="motion-guide" :style="{ left: 100 * guide.time / span + '%' }" />
         </div>
       </div>
     </MotionPlayer>
     <div v-if="active" class="motion-range">
       <span>{{ active.start }} – {{ active.end }} ms</span>
       <span v-if="peak !== undefined">峰值 {{ peak }} ms</span>
-      <span v-if="draft?.snapped" class="motion-snapped">已吸附</span>
+      <span v-if="guide" class="motion-snapped">{{ guide.delta }} ms</span>
+      <span v-if="draft?.snapped" class="motion-snapped">已吸附{{ draft.snapped }}</span>
       <span v-if="draft?.field === 'delay'">延迟 {{ active.clip.delay }} ms</span>
       <span v-else-if="draft || peak === undefined">时长 {{ active.clip.duration }} ms</span>
+    </div>
+    <div class="motion-grid">
+      <span>拖动网格</span>
+      <NSelect v-model:value="grid" aria-label="拖动网格" size="small" :options="grids" :disabled="editing" />
     </div>
     <div v-if="active" class="motion-keys" role="group" aria-label="关键帧">
       <span class="motion-keys-title">关键帧</span>
@@ -228,7 +303,7 @@ watch([() => props.nodeId, () => props.motion], drag.abort)
     </div>
     <MotionEasing
       v-if="active" :clip="active.clip" :start="active.start" :returning="peak !== undefined"
-      :editing="!!draft" :can-seek="!!canSeek" :position="player?.position"
+      :editing="editing" :can-seek="!!canSeek" :position="player?.position"
       :mixed="motion.clips.some(clip => easingValue(clip) !== easingValue(active.clip))"
       @ease="ease" @scrub="player?.scrub($event, active.start, active.end)"
       @step="player?.keySeek($event, active.start, active.end)"
@@ -255,6 +330,16 @@ watch([() => props.nodeId, () => props.motion], drag.abort)
 }
 .motion-tracks {
   position: relative;
+}
+.motion-grid {
+  display: grid;
+  grid-template-columns: var(--track-label) minmax(0, 1fr);
+  align-items: center;
+}
+.motion-guide {
+  position: absolute;
+  inset-block: -5px 0;
+  border-left: 2px dashed var(--accent);
 }
 .motion-keys {
   display: flex;
@@ -291,12 +376,26 @@ watch([() => props.nodeId, () => props.motion], drag.abort)
   padding-left: 6px;
   text-align: left;
 }
+.motion-sort {
+  display: flex;
+  align-items: center;
+  padding-left: 2px;
+  white-space: nowrap;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  line-height: 32px;
+}
+.motion-sort:active { cursor: grabbing; }
+.motion-source { opacity: .65; }
+.motion-before { box-shadow: inset 0 2px var(--accent); }
+.motion-after { box-shadow: inset 0 -2px var(--accent); }
 .motion-lane {
   flex: 1;
   position: relative;
   height: 32px;
   margin-right: var(--track-end);
-  background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 25%) center / 100% 22px no-repeat;
+  background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px var(--motion-grid)) center / 100% 22px no-repeat;
   cursor: grab;
   touch-action: pan-y;
   user-select: none;

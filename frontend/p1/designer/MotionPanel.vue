@@ -119,10 +119,12 @@ function duplicate() {
   focusTrack()
 }
 function move(offset: -1 | 1) {
-  const next = index.value + offset
-  if (!clips.value[next]) return
+  reorder(index.value, index.value + offset)
+}
+function reorder(from: number, next: number) {
+  if (from === next || !clips.value[from] || !clips.value[next]) return
   const copy = clips.value.slice()
-  copy.splice(next, 0, ...copy.splice(index.value, 1))
+  copy.splice(next, 0, ...copy.splice(from, 1))
   apply({ ...motion.value, clips: copy })
   index.value = next
   focusTrack()
@@ -222,6 +224,7 @@ function updateTransition(change: Partial<MotionTransition>, key?: string) {
             :motion="motion"
             :index="index"
             @select="index = $event"
+            @reorder="reorder"
             @retime="retime"
             @ease="ease"
           />

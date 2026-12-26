@@ -118,8 +118,10 @@ function checkData(project, remember = false) {
   // 官网可不启用业务库。记录首次真实初始化，此后即使回退到官网也不能把丢失的库当作首次启动。
   const file = lstatSync(business, { throwIfNoEntry: false })
   check(file ? file.isFile() : !bound.businessInitialized, '业务数据文件缺失或无效，请检查备份，拒绝创建空库')
-  if (remember && file && !bound.businessInitialized) {
-    atomicWrite(marker, { ...project, businessInitialized: true })
+  const cms = lstatSync(join(dataDir, 'cms-records.json'), { throwIfNoEntry: false })
+  check(cms ? cms.isFile() : !bound.cmsInitialized, 'CMS 内容文件缺失或无效，请检查备份')
+  if (remember && ((file && !bound.businessInitialized) || (cms && !bound.cmsInitialized))) {
+    atomicWrite(marker, { ...bound, businessInitialized: !!file, cmsInitialized: !!cms })
   }
 }
 
@@ -167,8 +169,8 @@ const buildEnv = {
   ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_OPTIONAL_LOCKS: '0',
   npm_config_offline: 'true', GOPROXY: 'off', GOTOOLCHAIN: 'local', GOWORK: 'off',
 }
-for (const key of ['STUDIO_STAFF_PASSWORD', 'STUDIO_DATA_DIR', 'STUDIO_RELEASE_DIR', 'STUDIO_ADDR', 'STUDIO_PUBLIC_DATASETS',
-  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete buildEnv[key]
+for (const key of ['STUDIO_STAFF_PASSWORD', 'STUDIO_DATA_DIR', 'STUDIO_RELEASE_DIR', 'STUDIO_ADDR', 'STUDIO_PUBLIC_DATASETS', 'STUDIO_CMS_USERS',
+  'STUDIO_CONNECTORS', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete buildEnv[key]
 
 function run(program, args, cwd, failure, env = buildEnv) {
   try {
@@ -249,6 +251,8 @@ async function launch(path, data) {
     env: {
       STUDIO_ADDR: addr, STUDIO_DATA_DIR: resolve(data), STUDIO_STAFF_PASSWORD: password,
       STUDIO_PUBLIC_DATASETS: process.env.STUDIO_PUBLIC_DATASETS,
+      STUDIO_CMS_USERS: process.env.STUDIO_CMS_USERS,
+      STUDIO_CONNECTORS: process.env.STUDIO_CONNECTORS,
     },
     stdio: 'ignore',
   })
@@ -271,6 +275,8 @@ async function launch(path, data) {
       }
       const body = await response.json().catch(() => null)
       check(response.status === 200 && body?.ok === true, '健康检查未通过，要求 HTTP 200 和 JSON ok: true')
+      if (process.env.STUDIO_CMS_USERS) check(response.headers.get('x-studio-cms-version') === '1', '目标程序不支持 CMS')
+      if (process.env.STUDIO_CONNECTORS) check(response.headers.get('x-studio-connectors-version') === '1', '目标程序不支持外部 API')
       await delay(50)
       interrupt.signal.throwIfAborted()
       check(!app.exited, '服务在健康检查后退出')
@@ -291,7 +297,7 @@ async function probe(path) {
     cpSync(dataDir, dir, {
       recursive: true, mode: constants.COPYFILE_FICLONE,
       filter(source) {
-        if (/^\.business-.*\.tmp$/.test(basename(source))) return false
+        if (/^\.(business|cms-records)-.*\.tmp$/.test(basename(source))) return false
         const item = lstatSync(source)
         check(item.isDirectory() || item.isFile(), '业务数据目录包含链接或特殊文件，无法安全预检')
         return true

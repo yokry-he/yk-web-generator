@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { NAlert, NButton, NCheckbox, NRadioButton, NRadioGroup, useMessage } from 'naive-ui'
-import { IconImage } from '@arco-design/web-vue/es/icon'
+import { IconImage, IconRedo, IconUndo } from '@arco-design/web-vue/es/icon'
 import type { Project } from '../studio'
 import type { Command, DesignDoc, DesignPage } from './model'
 import { acceptedImages } from './mediaImage'
@@ -50,8 +50,31 @@ const stale = computed(() => props.disabled || props.doc !== original.doc || pro
 // 摘要提案始终只读最初的本机采样，校对文案和视觉导入内容都不进入请求。
 const request = computed(() => sample.value ? referenceRequest(sample.value.layout) : '')
 const bands = computed(() => mode.value === 'offline' ? regions.value : sample.value?.layout.bands ?? [])
+// 校对只替换不可变的分区快照，历史不持有文件、画布或项目副本。
+const snapshot = () => ({
+  regions: regions.value, active: active.value, restoring: restoring.value, excluded: new Set(excluded.value),
+})
+type Revision = ReturnType<typeof snapshot>
+const past = shallowRef<Revision[]>([])
+const future = shallowRef<Revision[]>([])
+function travel(redo: boolean) {
+  const from = redo ? future : past
+  const to = redo ? past : future
+  const step = from.value.at(-1)
+  if (!step || busy.value || importing.value || mode.value !== 'offline' || stale.value) return
+  to.value = [...to.value, snapshot()]
+  from.value = from.value.slice(0, -1)
+  regions.value = step.regions
+  active.value = step.active
+  restoring.value = step.restoring
+  excluded.value = step.excluded
+  error.value = ''
+}
 function changeRegions(next: Region[], restore: boolean) {
   if (expired.value || stale.value || !sample.value || mode.value !== 'offline') return
+  if (next === regions.value && restoring.value === restore) return
+  past.value = [...past.value.slice(-39), snapshot()]
+  future.value = []
   if (regions.value.length !== next.length) excluded.value.clear()
   regions.value = next
   restoring.value = restore
@@ -67,7 +90,8 @@ const rows = computed(() => {
   })
 })
 const selected = computed(() => rows.value.filter((_, i) => !excluded.value.has(i)))
-const hasTranscript = computed(() => regions.value.some((region) => region.texts.some((text) => text.trim())))
+const hasContent = computed(() => regions.value.some(region =>
+  region.texts.some(text => text.trim()) || region.columns.some(column => column.images?.length)))
 const draft = computed<{ pages?: DesignPage[]; command?: Command; error?: string } | undefined>(() => {
   const image = sample.value
   if (!image || !selected.value.length || expired.value) return
@@ -95,6 +119,8 @@ function clearImage() {
   file.value = undefined
   active.value = 0
   regions.value = []
+  past.value = []
+  future.value = []
   restoring.value = false
   if (sample.value) sample.value.canvas.width = sample.value.canvas.height = 0
   sample.value = undefined
@@ -125,6 +151,7 @@ async function pick() {
     }
     file.value = chosen
     regions.value = regionsFrom(result.layout.bands)
+    restoring.value = hasContent.value
     sample.value = result
   } catch (e) {
     if (!controller.signal.aborted)
@@ -174,8 +201,18 @@ function apply() {
         <NRadioButton value="offline">本机识别</NRadioButton>
         <NRadioButton value="ai">AI 辅助</NRadioButton>
       </NRadioGroup>
-      <NCheckbox v-if="mode === 'offline' && !hasTranscript && !importing" :checked="restoring"
-        :disabled="busy" @update:checked="restoring = $event">仅生成布局，不含示例文案</NCheckbox>
+      <div v-if="mode === 'offline' && !importing" class="reference-line">
+        <NCheckbox v-if="!hasContent" :checked="restoring"
+          :disabled="busy" @update:checked="changeRegions(regions, $event)">仅生成布局，不含示例文案</NCheckbox>
+        <div class="reference-actions">
+          <NButton size="small" aria-label="撤销校对" title="撤销校对" :disabled="busy || !past.length" @click="travel(false)">
+            <template #icon><IconUndo /></template>
+          </NButton>
+          <NButton size="small" aria-label="重做校对" title="重做校对" :disabled="busy || !future.length" @click="travel(true)">
+            <template #icon><IconRedo /></template>
+          </NButton>
+        </div>
+      </div>
       <ReferenceRegions v-if="mode === 'offline' && file" v-model:active="active" :file="file" :regions="regions"
         :restoring="restoring" :original="sample.layout.bands" :canvas="sample.canvas" @change="changeRegions"
         @busy="recognizing = $event" @importing="importing = $event" />

@@ -20,6 +20,8 @@ import { displayValue } from './tokenThemes'
 import { creationLooks, type CreationLook } from './creationLooks'
 import { describePlan, siteAlternatives, siteContext, siteGoals, sitePaths, type SiteGoal, type SitePath } from './creationSite'
 import PlanPreview from './PlanPreview.vue'
+import SitePlanningReview from './SitePlanningReview.vue'
+import { checkSiteOutline, siteOutline } from './sitePlanning'
 import ProposalThread from './ProposalThread.vue'
 
 const props = defineProps<{
@@ -53,6 +55,24 @@ const context = computed(() =>
   referenceData(props.scope, props.project, original.doc.pages, original.page, original.selection),
 )
 const goal = ref<SiteGoal>('auto')
+const planning = shallowRef<PageSpec[]>([])
+const planningError = ref('')
+const outline = computed(() => planning.value.length ? siteOutline(planning.value, instruction.value) : undefined)
+function discardPlanning() {
+  planning.value = []
+  planningError.value = ''
+}
+watch(instruction, discardPlanning, { flush: 'sync' })
+function planSite() {
+  reset()
+  discardPlanning()
+  try {
+    planning.value = readPlan(draftPlan('pages', instruction.value, props.project.name,
+      props.scope === 'project' ? props.project.goal : '', true), 'pages')
+  } catch (e) {
+    planningError.value = (e as Error).message
+  }
+}
 const includeCopy = ref(false)
 const path = ref<SitePath | 'default'>('default')
 const routes = shallowRef<ReturnType<typeof siteAlternatives>>([])
@@ -71,17 +91,18 @@ const summary = computed(() => {
 })
 const request = computed(() => planRequest(props.mode, instruction.value,
   props.mode === 'pages' && !includeCopy.value ? { copy: [] } : context.value,
-  props.mode === 'pages' ? { goal: siteGoals[goal.value], structure: structure.value } : undefined))
+  props.mode === 'pages' ? { goal: siteGoals[goal.value], structure: structure.value, outline: outline.value } : undefined))
 function baseDraft() {
+  if (planning.value.length) return JSON.stringify({ pages: planning.value })
   return draftPlan(props.mode, instruction.value, props.project.name,
     props.scope === 'project' ? props.project.goal : '')
 }
 function alternatives(seed?: string) {
-  routes.value = siteAlternatives(seed ?? baseDraft(), instruction.value, goal.value, structure.value, !!seed)
+  routes.value = siteAlternatives(seed ?? baseDraft(), instruction.value, goal.value, structure.value, !!seed || !!outline.value)
   return routes.value
 }
 function offline() {
-  if (props.mode !== 'pages' || goal.value === 'auto') return baseDraft()
+  if (props.mode !== 'pages' || goal.value === 'auto' || outline.value) return baseDraft()
   const [recommended] = alternatives()
   routes.value = [recommended]
   return recommended.json
@@ -89,6 +110,7 @@ function offline() {
 // 范围切换会重建对话，不能保留上一范围已批准的命令或包含蓝图页名的输入。
 watch(() => props.scope, () => {
   reset()
+  discardPlanning()
   instruction.value = ''
   goal.value = 'auto'
   includeCopy.value = false
@@ -168,8 +190,17 @@ function reset() {
 function review(response: string) {
   clear()
   try {
-    plans.value = readPlan(response, props.mode)
-    path.value = currentRoute.value?.path ?? (continuing.value && goal.value !== 'auto' ? goal.value : 'default')
+    const parsed = readPlan(response, props.mode)
+    const json = JSON.stringify({ pages: parsed })
+    const variant = routes.value.find((route) => route.json === json)
+    if (outline.value && !variant) checkSiteOutline(planning.value, parsed)
+    plans.value = parsed
+    if (variant) path.value = variant.path
+    else if (goal.value !== 'auto') path.value = goal.value
+    else if (outline.value) {
+      const hasAction = parsed.some((p) => p.blocks.some((b) => b.kind === 'booking' || b.kind === 'contact'))
+      path.value = hasAction ? 'act' : 'story'
+    }
     return describePlan(plans.value)
   } catch (e) {
     error.value = (e as Error).message
@@ -235,6 +266,8 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
       @update:value="reset"
     />
     <div class="plan-examples">
+      <NButton v-if="mode === 'pages' && !continuing" size="small" secondary type="primary"
+        :disabled="pending || !instruction.trim()" @click="planSite">规划整站</NButton>
       <NButton v-if="!continuing && mode === 'pages' && scope === 'project' && blueprint.length > 1"
         size="tiny" secondary type="primary" :disabled="pending"
         @click="instruction = '按蓝图创建' + blueprint.length + '页整站：' + blueprint.join('、') + '。'">
@@ -250,6 +283,9 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
         >{{ name }}</NButton
       >
     </div>
+    <NAlert v-if="planningError" role="alert" type="warning" :show-icon="false">{{ planningError }}</NAlert>
+    <SitePlanningReview v-if="planning.length && !plans.length" v-model:specs="planning" :disabled="pending"
+      :instruction="instruction" @cancel="discardPlanning" />
     <ProposalThread
       :key="scope"
       :reviewing="!!plans.length"
@@ -296,6 +332,8 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
         <strong>访问路径</strong>
         <NSelect v-model:value="path" size="small" aria-label="访问路径" :options="pathOptions" :disabled="pending" />
       </div>
+      <SitePlanningReview v-if="mode === 'pages' && pages.length" :specs="selected" :pages="pages"
+        :entry="entry" :current="original.page.name" :instruction="instruction" />
       <section v-for="(plan, i) in plans" :key="i" class="plan-list">
         <div v-if="mode === 'pages'" class="plan-heading plan-name">
           <strong>{{ i + 1 }} · {{ plan.name }}</strong>

@@ -5,6 +5,7 @@ import { IconClose, IconCopy, IconDown, IconEye, IconLeft, IconLocation, IconRef
 import Tool from '../Tool.vue'
 import ProposalPreview from './ProposalPreview.vue'
 import { mergeMedia } from './assets'
+import { adviceTargets } from './auditAdvice'
 import { indexLayers } from './layerMove'
 import { auditLayout, issueTitles, type LayoutAuditInput, type LayoutIssue } from './layoutAudit'
 import { linkOptions } from './layoutAuditLinks'
@@ -40,6 +41,7 @@ const pageSize = 8
 const current = ref(1)
 const categories = {
   issues: '全部', layout: '布局', design: '设计审查', links: '链接', performance: '性能', flows: '业务流程',
+  accessibility: '无障碍',
 }
 const category = ref<keyof typeof categories>('issues')
 const filtered = computed(() => result.value?.[category.value] ?? [])
@@ -49,8 +51,8 @@ const AuditAdvisor = defineAsyncComponent(() => import('./AuditAdvisor.vue'))
 const advising = ref(false)
 watch([category, result, expanded], () => { advising.value = false })
 function locateAdvice(key: string) {
-  const issue = filtered.value.find(entry => references.value.get(entry.id) === key)
-  if (issue) locate(issue.id)
+  const target = targets.value.get(key)
+  if (target && layers.value.has(target.id)) locate(target.id)
 }
 const summary = computed(() => result.value
   ? auditSummary(filtered.value, props.device, result.value.width, references.value) : '')
@@ -85,6 +87,8 @@ const candidates = computed(() => filtered.value.map(issue => {
   const available = !!(actions?.change || actions?.removeStep || (actions?.link && destinations.value.has(issue.id)))
   return { issue, actions, available }
 }))
+const targets = computed(() => adviceTargets(filtered.value, references.value,
+  new Set(candidates.value.filter(item => item.actions?.change).map(item => item.issue))))
 const entries = computed(() => candidates.value.slice((current.value - 1) * pageSize, current.value * pageSize))
 const repairable = computed(() => candidates.value.filter(item => item.available).map(item => item.issue))
 const selectedHere = computed(() => repairable.value.filter((issue) => picked.value.has(issue)).length)
@@ -305,7 +309,12 @@ function locate(id: string) {
           <span v-if="category === 'performance'" class="audit-detail">
             按当前尺寸筛查模糊效果与已加载图片，未测量实际耗时。
           </span>
-          <section v-if="filtered.length" class="audit-summary" aria-label="AI 审阅摘要">
+          <span v-if="category === 'accessibility'" class="audit-detail">
+            检查文字可读性、截断和点击区域。字号与行高为阅读建议，不代表合规结论。
+          </span>
+        </template>
+        <template v-if="result?.checked && filtered.length">
+          <section v-show="!reviewRows.length" class="audit-summary" aria-label="AI 审阅摘要">
             <div class="audit-summary-bar">
               <NButton text type="primary" :aria-expanded="expanded" @click="expanded = !expanded">
                 <template #icon><IconUp v-if="expanded" /><IconDown v-else /></template>
@@ -323,7 +332,8 @@ function locate(id: string) {
               <NButton size="small" secondary :aria-expanded="advising" @click="advising = !advising">
                 <template #icon><IconThunderbolt /></template>{{ advising ? '关闭 AI 审阅' : '获取 AI 建议' }}
               </NButton>
-              <AuditAdvisor v-if="advising" :key="summary" :summary="summary" @locate="locateAdvice" />
+              <AuditAdvisor v-if="advising" :key="summary" :summary="summary" :targets="targets" :picked="picked"
+                @locate="locateAdvice" @select="select" />
             </template>
           </section>
         </template>
@@ -351,7 +361,7 @@ function locate(id: string) {
                 :aria-label="'应用修复：' + repairLabel(issue)"
                 :checked="included.has(issue)" @update:checked="include(issue, $event)"
               />
-              <strong class="audit-kind">{{ issueTitles[issue.kind] }} · {{ issue.label }}</strong>
+              <strong class="audit-kind">{{ advising ? references.get(issue.id) + ' · ' : '' }}{{ issueTitles[issue.kind] }} · {{ issue.label }}</strong>
               <span class="audit-name">{{ summary }}</span>
             </li>
           </ol>
@@ -491,6 +501,9 @@ function locate(id: string) {
   grid-template-columns: auto auto minmax(0, 1fr);
   gap: 10px 12px;
   justify-items: start;
+}
+@media (max-width: 400px) {
+  .audit-body .audit-filter { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .audit-filter .audit-tab {
   min-width: 0;

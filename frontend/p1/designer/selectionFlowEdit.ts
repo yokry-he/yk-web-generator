@@ -1,5 +1,5 @@
-import { readFlow, type FlowRow, type FlowTargets } from './flowProposal'
-import type { FlowStep } from './model'
+import { readFlow, reviewValidation, type FlowRow, type FlowTargets } from './flowProposal'
+import type { FlowStep, FormField } from './model'
 import { invalidSelectionRef } from './selectionQuickAi'
 
 type Step = Pick<FlowStep, 'action' | 'target'> & {
@@ -11,6 +11,7 @@ export interface SelectionFlow {
 }
 
 export function flowParts(row: FlowRow, items: SelectionFlow[], targets: FlowTargets) {
+  if (row.validation) return [{ id: row.key, name: '表单校验', detail: row.after }]
   const { key, steps } = items.find((item) => item.key === row.key)!
   return steps.map((step, index) => {
     // 单步恰好等于旧交互时，校验器会过滤该行，直接显示原稿即可。
@@ -56,7 +57,7 @@ function sequence(input: string): Step[] {
       rest = rest.slice(notice[0].length)
     } else if (move) {
       const action = verbs[move[1]]
-      const target = /^[sp]/i.test(move[2]) ? move[2].toUpperCase() : last
+      const target = /^[sp]/i.test(move[2]) ? move[2].toUpperCase() : condition?.section ?? last
       if (!target) throw Error('请明确指定容器编号')
       if (action !== 'navigate') last = target
       steps.push({ action, target, condition })
@@ -86,7 +87,70 @@ function clausesOf(instruction: string) {
   return clauses
 }
 
+// 校验规则与交互步骤共用输入框，但不进入提案 JSON 或远端请求。
+export function splitValidation(input: string) {
+  const rules: string[] = []
+  const actions: string[] = []
+  for (const clause of clausesOf(input)) {
+    const prefix = clause.match(/^(?:表单\s*)?(T\d+)?\s*:?\s*(?=(?:第\s*\d+\s*个?字段|字段\s*\d+))/i)
+    if (!prefix) {
+      actions.push(clause)
+      continue
+    }
+    const key = prefix[1]?.toUpperCase() ?? ''
+    let tail = clause.slice(prefix[0].length)
+    while (tail) {
+      const rule = tail.match(/^(?:第\s*\d+\s*个?字段|字段\s*\d+)[^,]*/)
+      if (!rule) break
+      rules.push((key + ' ' + rule[0]).trim())
+      tail = tail.slice(rule[0].length).replace(/^,\s*/, '')
+    }
+    if (tail) actions.push((key + ' ' + tail).trim())
+  }
+  return { rules: rules.join('；'), actions: actions.join('；') }
+}
+
+type Rule = Partial<Pick<FormField, 'kind' | 'required'>>
+export type ValidationDraft = Map<string, Map<number, Rule>>
+
+export function validationDraft(targets: FlowTargets, input: string, base?: ValidationDraft) {
+  const groups: ValidationDraft = new Map()
+  if (!input.trim()) return base ?? groups
+  for (const clause of clausesOf(input)) {
+    const match = clause.replace(/\s/g, '').match(/^(?:表单)?(T\d+)?:?(?:第([1-8])个?字段|字段([1-8]))(?:设为|改为|改成|设置为|校验)?(邮件格式|邮箱格式|邮箱|邮件|单行文本|多行文本)?(?:且|并)?(选填|非必填|取消必填|必填)?$/i)
+    if (!match || !(match[4] || match[5])) throw Error('请按“表单 T1 字段 1 必填”指定字段与校验方式')
+    const key = match[1]?.toUpperCase() ?? (targets.triggers.length === 1 ? targets.triggers[0].key : '')
+    const index = Number(match[2] ?? match[3])
+    const fields = groups.get(key) ?? new Map<number, Rule>()
+    const rule = fields.get(index) ?? {}
+    if ((match[4] && rule.kind) || (match[5] && rule.required !== undefined)) throw Error('同一字段的校验要求重复')
+    if (match[4]) rule.kind = match[4] === '单行文本' ? 'text' : match[4] === '多行文本' ? 'textarea' : 'email'
+    if (match[5]) rule.required = match[5] === '必填'
+    fields.set(index, rule)
+    groups.set(key, fields)
+  }
+  // 同一轮不接受矛盾要求；跨轮只覆盖本次点名的字段和校验属性。
+  for (const [key, prior] of base ?? []) {
+    const fields = groups.get(key) ?? new Map<number, Rule>()
+    for (const [index, rule] of prior) fields.set(index, { ...rule, ...fields.get(index) })
+    groups.set(key, fields)
+  }
+  return groups
+}
+
+export function validationRows(targets: FlowTargets, draft: ValidationDraft) {
+  return [...draft].flatMap(([key, rules]) => reviewValidation(targets, key, rules))
+}
+
 function revise(steps: Step[], text: string) {
+  const insert = text.match(/^第\s*(\d+)\s*步(前|后)\s*(?:插入|增加|追加)\s*/)
+  if (insert) {
+    const index = Number(insert[1]) - 1
+    if (!steps[index]) throw Error('步骤编号不在上一版范围内')
+    const next = steps.slice()
+    next.splice(index + Number(insert[2] === '后'), 0, ...sequence(text.slice(insert[0].length)))
+    return next
+  }
   const edit = text.match(/^(?:把|将)?第\s*(\d+)\s*步\s*(?:改为|改成|换成|替换为)\s*/)
   const remove = text.match(/^(?:移除|删除|撤销)第\s*(\d+)\s*步$/)
   if (!edit && !remove) {
@@ -114,11 +178,12 @@ export function preciseFlow(targets: FlowTargets, instruction: string, base?: st
   }
   const mentioned = new Set<string>()
   for (const clause of clauses) {
-    const prefix = clause.match(/^(?:(点击|单击|提交)\s*)?(?:按钮|表单)?\s*(T\d+)?\s*(?:提交成功|提交|点击)?(?:后|时)?\s*[:,]?\s*/i)!
-    const key = prefix[2]?.toUpperCase() ?? (targets.triggers.length === 1 ? targets.triggers[0].key : '')
+    const prefix = clause.match(/^(?:(点击|单击|提交)\s*)?(?:按钮|表单)?\s*(T\d+)?\s*(?:校验通过并提交成功|校验通过|提交成功|提交|点击|成功)?(?:后|时)?\s*[:,]?\s*/i)!
+    const key = prefix[2]?.toUpperCase() ?? (targets.triggers.length === 1 ? targets.triggers[0].key :
+      base && flows.size === 1 ? [...flows.keys()][0] : '')
     const trigger = targets.triggers.find((t) => t.key === key)
     if (!trigger) throw Error('请用 T 编号指定一个触发器')
-    if ((trigger.kind === 'button' && /提交|表单/.test(prefix[0])) ||
+    if ((trigger.kind === 'button' && /提交|表单|校验|成功/.test(prefix[0])) ||
         (trigger.kind === 'form' && /点击|单击|按钮/.test(prefix[0])))
       throw Error(key + ' 的类型与触发方式不一致')
     if (mentioned.has(key)) throw Error('同一触发器请用逗号连接多步动作')

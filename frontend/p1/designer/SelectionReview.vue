@@ -17,7 +17,10 @@ import type { Command, DesignDoc, DesignNode, DesignPage, Device } from './model
 import { labels } from './canvasStyle'
 import ProposalThread from './ProposalThread.vue'
 import { invalidSelectionRef } from './selectionQuickAi'
-import { flowParts, preciseFlow, selectedFlows, type SelectionFlow } from './selectionFlowEdit'
+import {
+  flowParts, preciseFlow, selectedFlows, splitValidation, validationDraft, validationRows,
+  type SelectionFlow, type ValidationDraft,
+} from './selectionFlowEdit'
 import { layoutAlternatives, paletteAlternatives, styleAlternatives } from './styleAlternatives'
 import { repairInstruction, type LayoutIssue } from './layoutAudit'
 import {
@@ -36,6 +39,7 @@ import {
 } from './redesign'
 import {
   flowTargets,
+  formFields,
   flowRequest,
   draftFlow,
   readFlow,
@@ -86,6 +90,9 @@ const layoutInstruction = ref('')
 const localTask = ref<'layout' | 'precise'>('layout')
 const precise = computed(() => localTask.value === 'precise')
 const localText = ref('')
+// 校验不进入模型协议。仅在当前范围内按已审步骤版本续用，导入和真实请求不能隐式继承。
+const validationByVersion = new Map<string, ValidationDraft>()
+let pendingValidation: ValidationDraft | undefined
 const localPrompt = ref<InputInst | null>(null)
 const palette = ref<Parameters<typeof draftStyle>[1]>('clean')
 const action = ref<Parameters<typeof draftFlow>[1]>('notice')
@@ -136,14 +143,20 @@ const examples = computed(() => {
     if (!key) return []
     const section = sections.find((s) => s.hidden) ?? sections[0]
     const page = pages.find((p) => !p.current)
+    const form = triggers.find((t) => t.kind === 'form')
+    const first = form && formFields(flows.value, form.key)[0]
     return [
+      ...(form && first ? [form.key + ' 字段 1 ' + (first.required ? '选填' : '必填') + '，提交成功后提示「已收到」'] : []),
       key + ' 提示「已完成」',
+      ...(form && section ? [form.key + ' 校验通过后刷新 ' + section.key] : []),
       ...(section ? [key + ' 显示 ' + section.key + '，再滚动到该区'] : []),
       ...(page ? [key + ' 跳转到 ' + page.key] : []),
     ]
   }
   const kinds = new Set(styles.value.layers.map((row) => row.kind))
   const choices = []
+  const heading = styles.value.layers.find((row) => row.kind === 'heading')
+  if (heading) choices.push(heading.key + ' 字号加 2')
   if (kinds.has('heading')) choices.push('标题居中', '标题字号 28')
   if (kinds.has('button')) choices.push('按钮改成墨绿', '按钮圆角 16')
   if (kinds.has('section')) choices.push('容器间距 20', '容器左右内边距 16')
@@ -170,15 +183,26 @@ const offlineDisabled = computed(
     : design ? invalidLayoutRef.value
     : action.value === 'notice' ? !notice.value.trim() : !target.value,
 )
+const flowPrompt = computed(() => {
+  const text = instruction.value
+  if (!text.trim() || !/字段/.test(text)) return { actions: text, rules: '' }
+  try {
+    const parts = splitValidation(text)
+    if (parts.rules) validationRows(flows.value, validationDraft(flows.value, parts.rules))
+    return parts
+  } catch {
+    return { actions: '', rules: '' }
+  }
+})
 const request = computed(() =>
-  design ? styleRequest(styles.value, instruction.value) : flowRequest(flows.value, instruction.value),
+  design ? styleRequest(styles.value, instruction.value) : flowRequest(flows.value, flowPrompt.value.actions),
 )
 const canSend = computed(
   () =>
     !!instruction.value.trim() &&
     (design
       ? validStyleInstruction(styles.value, instruction.value)
-      : validFlowInstruction(flows.value, instruction.value)),
+      : validFlowInstruction(flows.value, flowPrompt.value.actions)),
 )
 const references = computed(() => referenceEntries.value.map(({ key, label }) => ({ value: key, label })))
 const prompt = ref<InputInst | null>(null)
@@ -204,8 +228,16 @@ function selectPage() {
   ids.value = original.page.nodes.filter((item) =>
     !item.hidden && !item.locked && !item.reusable && !item.sourceId && item.kind !== 'instance').map((item) => item.id)
 }
+function composeFlow(text: string, base?: string) {
+  const { rules, actions } = splitValidation(text)
+  const next = validationDraft(flows.value, rules, base ? validationByVersion.get(base) : undefined)
+  const raw = actions ? preciseFlow(flows.value, actions, base) : base ?? '{"flows":[]}'
+  pendingValidation = next
+  return raw
+}
 function offline() {
-  if (precise.value) return design ? preciseStyle(styles.value, localText.value) : preciseFlow(flows.value, localText.value)
+  if (precise.value) return design ? preciseStyle(styles.value, localText.value) : composeFlow(localText.value)
+  if (!design) pendingValidation = new Map()
   return design
     ? layoutInstruction.value.trim() ? alternatives()[0]?.json ?? '{"styles":[]}' : draftStyle(styles.value, palette.value)
     : draftFlow(flows.value, action.value, target.value ?? '', notice.value)
@@ -224,8 +256,10 @@ function clear() {
   omitted.value.clear()
 }
 watch(range, () => {
+  validationByVersion.clear()
   // 改版范围内的编号会重新分配，沿用旧指令会让相同的 L1/T1 指向不同的对象。
-  const staleDrafts = [instruction, layoutInstruction, localText].filter((draft) => /[LTSPG]\d+/i.test(draft.value.normalize('NFKC')))
+  const staleDrafts = [instruction, layoutInstruction, localText].filter((draft) =>
+    /[LTSPG]\d+|字段\s*\d+|第\s*\d+\s*个?字段/i.test(draft.value.normalize('NFKC')))
   for (const draft of staleDrafts) draft.value = ''
   if (staleDrafts.length) message.info('范围已更改，请重新指定指令中的对象编号')
 })
@@ -250,11 +284,18 @@ function review(raw: string, keepChoices = false) {
     }
   } else skipped.clear()
   const exclusions = keepChoices ? new Set(omitted.value) : new Set<string>()
+  const local = pendingValidation
+  pendingValidation = undefined
   clear()
   try {
+    const validation = design ? new Map() : local ?? validationDraft(flows.value, flowPrompt.value.rules)
     const proposal: Review = design
       ? { mode: 'redesign', rows: readStyle(raw, styles.value) }
-      : { mode: 'flow', rows: readFlow(raw, flows.value), items: JSON.parse(raw).flows }
+      : {
+          mode: 'flow',
+          rows: [...validationRows(flows.value, validation), ...readFlow(raw, flows.value)],
+          items: JSON.parse(raw).flows,
+        }
     if (!proposal.rows.length) {
       message.info('提案与当前设计相同')
       return
@@ -270,6 +311,7 @@ function review(raw: string, keepChoices = false) {
     } else {
       const changed = proposal.items.filter((item) => proposal.rows.some((row) => row.key === item.key))
       proposal.items = changed
+      if (!changed.length) return
       // 手动导入或离线提示可能包含本机原文。保留本次采纳能力，但不让它随上一版 JSON 进入下一轮。
       if (changed.some(({ steps }) => steps.some((step) =>
         step.action === 'notice' && !validFlowInstruction(flows.value, step.target)))) {
@@ -277,8 +319,12 @@ function review(raw: string, keepChoices = false) {
         return
       }
       json = JSON.stringify({ flows: changed })
+      validationByVersion.delete(json)
+      if (validation.size) validationByVersion.set(json, validation)
+      if (validationByVersion.size > 8) validationByVersion.delete(validationByVersion.keys().next().value!)
     }
-    return { json, lines: proposal.rows.map(({ key, label, after }) => ({ key, label, after })) }
+    const lines = proposal.rows.filter((row) => !('validation' in row && row.validation))
+    return { json, lines: lines.map(({ key, label, after }) => ({ key, label, after })) }
   } catch (e) {
     error.value = e instanceof Error ? e.message : '提案格式不正确'
   }
@@ -295,7 +341,7 @@ const filtered = computed(() => {
   if (!plan || !omitted.value.size) return plan
   return plan.mode === 'redesign'
     ? { ...plan, rows: selectedStyles(plan.rows, styles.value, omitted.value) }
-    : { ...plan, rows: selectedFlows(plan.items, flows.value, omitted.value) }
+    : { ...plan, rows: [...plan.rows.filter((row) => row.validation), ...selectedFlows(plan.items, flows.value, omitted.value)] }
 })
 const effective = computed(() => new Map(filtered.value?.rows.map((row) => [row.key, row])))
 function warnings(key: string) {
@@ -425,6 +471,12 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
               <template v-if="row.structure.layout"> · {{ row.structure.layout }}，{{ row.structure.children }} 项</template>
               <template v-if="row.structure.constraints"> · {{ row.structure.constraints.join('、') }}</template>
               <template v-if="'replaces' in row && row.replaces"> · 已有交互</template>
+              <template v-if="!design && row.kind === 'form'">
+                <div v-for="(field, i) in formFields(flows, row.key)" :key="i" class="selection-info">
+                  字段 {{ i + 1 }} · {{ field.label }} · {{ field.required ? '必填' : '选填' }}
+                  {{ field.kind === 'email' ? '邮箱格式' : field.kind === 'textarea' ? '多行文本' : '单行文本' }}
+                </div>
+              </template>
             </div>
           </div>
         </details>
@@ -437,7 +489,7 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
           :initial-mode="repair ? 'manual' : undefined"
           :alternatives="design && !precise ? alternatives : undefined"
           :suggestions="design && !precise ? suggestions : undefined"
-          :refine="design ? (json, text) => refineStyle(styles, json, text) : (json, text) => preciseFlow(flows, text, json)"
+          :refine="design ? (json, text) => refineStyle(styles, json, text) : (json, text) => composeFlow(text, json)"
           ref="source"
           :task-type="mode"
           :request="request"
@@ -542,13 +594,16 @@ defineExpose({ apply, count, cancel: () => source.value?.cancel() })
               :input-props="{ 'aria-label': design ? '局部改版要求' : '交互要求', class: 'proposal-input' }"
               :placeholder="
                 design
-                  ? '例如：背景改成墨绿，增大标题，拉开内容间距'
+                  ? source?.continuing ? '例如：L2 字号再加 2；L3 恢复对齐' : '例如：L1 内的标题居中；L3 至 L5 圆角 12'
                   : source?.continuing ? '例如：T1 第 2 步改为提示「已完成」' : '例如：点击 T1 后显示 S2，滚动到该区并提示已展开'
               "
             />
             <NAlert v-if="instruction.trim() && !canSend" type="warning" :show-icon="false" role="alert">
-              {{ invalidRef ? rangeWarning : '要求中可能包含链接、私有内容或不支持的字符，请改用对象编号。' }}
+              {{ invalidRef ? rangeWarning : !design && flowPrompt.rules && !flowPrompt.actions
+                ? '单独修改字段校验请使用快速草拟的「按要求编排」。'
+                : '要求中可能包含链接、私有内容或不支持的字符，请改用对象编号。' }}
             </NAlert>
+            <span v-else-if="!design && flowPrompt.rules" class="selection-info">字段校验仅在本机处理。</span>
           </template>
         </ProposalThread>
         <NAlert v-if="error || draft?.error" type="warning" :show-icon="false" role="alert">{{

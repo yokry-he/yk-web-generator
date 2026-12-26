@@ -116,6 +116,7 @@ function sharedRow(members: Member[]) {
 
 export function breakpointLink(
   doc: DesignDoc, pageId: string, selected: DesignNode[], readOnly: boolean, sources?: ReadonlyMap<string, DesignNode>,
+  editFields?: LinkField[],
 ) {
   const page = doc.pages.find((item) => item.id === pageId)
   const node = selected.length === 1 ? selected[0] : undefined
@@ -141,10 +142,12 @@ export function breakpointLink(
           s?.heightMode === 'fixed' || s?.widthMode === 'fixed' || s?.lockAspect)) rigid = true
     }
     const source = item.sourceId ? sources?.get(item.sourceId) : undefined
-    for (const row of compareRows(item, tokens, source, batch, rigid)) {
+    // 精细输入允许新增白名单字段；即使单选，也遵守跨端批量布局约束。
+    for (const row of compareRows(item, tokens, source, batch || !!editFields, rigid, editFields)) {
       // 自动适配可分别处理异构选区，但单层也必须通过批量布局保护。
       if (!issue && root?.movable && !rigid && !row.bound && !row.constraint &&
-          ['columns', 'padding', 'gap', 'fontSize'].includes(row.field) &&
+          ['columns', 'padding', 'gap', 'fontSize', 'paddingLeft', 'paddingRight', 'paddingTop', 'paddingBottom',
+            'rowGap', 'columnGap'].includes(row.field) &&
           (batch || !batchConstraint(item, [row.cells.desktop.style, row.cells.tablet.style, row.cells.mobile.style], rigid, row.field)))
         adaptable.push(row)
       const group = groups.get(row.field)

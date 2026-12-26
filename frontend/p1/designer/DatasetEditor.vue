@@ -4,15 +4,17 @@ import { NButton, NCheckbox, NInput, NModal, NSelect } from 'naive-ui'
 import { IconUpload, IconDownload, IconSwap } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import example from './datasetExample.json?raw'
+import type { Collection } from './collections'
 import type { WidgetConfig } from './model'
 import { readData, dataLimit } from './dataset'
-import { draftTable, projectDraft } from './datasetDraft'
+import { draftTable } from './datasetDraft'
+import { alignImportedColumns, datasetCollection, projectCollectionDraft } from './datasetCollection'
 import { isDatasetFeed } from './publicDataset'
 import { checkDatasetSample, datasetPath } from './datasetBinding'
 import DatasetGrid from './DatasetGrid.vue'
 import DatasetSimulation from './datasetSimulation.vue'
 
-const props = defineProps<{ config: WidgetConfig }>()
+const props = defineProps<{ config: WidgetConfig; collections?: Collection[] }>()
 const emit = defineEmits<{ apply: [config: WidgetConfig]; close: [] }>()
 const source = ref('')
 const error = ref('')
@@ -22,8 +24,17 @@ const table = ref(draftTable(props.config))
 const snapshot = ref(false)
 const feed = ref(props.config.dataset?.feed ?? '')
 const sample = ref('')
+const sources = computed(() => (props.collections ?? []).map(item => ({
+  key: item.key, name: item.name, published: !!item.publish, ...datasetCollection(item, props.config.kind),
+})))
+const collectionOptions = computed(() => sources.value.filter(item => item.published).map(item => ({
+  value: item.key,
+  label: item.name + ' · ' + item.key + (item.error ? '（' + item.error + '）' : ''),
+  disabled: !!item.error,
+})))
+const collection = computed(() => sources.value.find(item => item.key === feed.value))
 const feedError = computed(() => feed.value && !isDatasetFeed(feed.value)
-  ? '标识需为 1 至 40 位，以小写英文字母开头，仅含小写字母、数字和短横线。' : '')
+  ? '标识需为 1 至 40 位，以小写英文字母开头，仅含小写字母、数字和短横线。' : collection.value?.error ?? '')
 const dataset = ref({
   pageSize: props.config.dataset?.pageSize ?? 5,
   searchable: props.config.dataset?.searchable ?? true,
@@ -41,12 +52,14 @@ function mapField(field: 'label' | 'value', col: number) {
   table.value[field] = col
 }
 function changeFeed(next: string) {
+  if (next === feed.value) return
+  sample.value = ''
   feed.value = next
-  if (!next) sample.value = ''
+  if (source.value.trim()) table.value = alignImportedColumns(table.value, collection.value?.columns)
 }
 const preview = computed(() => {
   try {
-    return projectDraft(table.value, props.config.kind)
+    return projectCollectionDraft(table.value, props.config.kind, collection.value?.columns)
   } catch (e) {
     return (e as Error).message
   }
@@ -63,7 +76,7 @@ const issue = computed(() => error.value || feedError.value ||
   (typeof preview.value === 'string' ? preview.value : '') || (typeof checked.value === 'string' ? checked.value : ''))
 // 只投影快照与允许持久化的配置，样例和模拟状态均不进入历史。
 const binding = computed<WidgetConfig | undefined>(() => {
-  if (typeof preview.value === 'string') return
+  if (feedError.value || typeof preview.value === 'string') return
   const { label, value, items } = preview.value
   const fields: WidgetConfig['dataset'] = { ...dataset.value, label, value }
   if (feed.value) fields.feed = feed.value
@@ -92,7 +105,9 @@ function update(text: string) {
   source.value = text
   error.value = ''
   try {
-    table.value = draftTable(props.config, text.trim() ? readData(text) : undefined)
+    const data = text.trim() ? readData(text) : undefined
+    const draft = draftTable(props.config, data)
+    table.value = data ? alignImportedColumns(draft, collection.value?.columns) : draft
     snapshot.value = false
   } catch (e) {
     error.value = (e as Error).message
@@ -166,9 +181,9 @@ function apply(asDataset = true) {
           <NButton size="small" @click="edit">返回编辑</NButton>
         </div>
         <template v-else>
-          <DatasetGrid :table="table" @edit="edit" @map="mapField" />
+          <DatasetGrid :table="table" :published="collection?.columns" @edit="edit" @map="mapField" />
           <div class="dataset-line">
-            <strong>字段映射</strong>
+            <strong>{{ collection?.columns ? '快照字段映射' : '字段映射' }}</strong>
             <small class="dataset-note">{{ config.kind === 'chart' ? '条形图数值为 1 至 7 位数字' : '名称必填，数值可为空文本' }}</small>
           </div>
           <div class="dataset-pair">
@@ -194,6 +209,10 @@ function apply(asDataset = true) {
             <strong>公开接口（可选）</strong>
             <NButton v-if="feed" size="small" quaternary @click="changeFeed('')">清除绑定</NButton>
           </div>
+          <NSelect v-if="collectionOptions.length" aria-label="CMS 公开集合" placeholder="选择 CMS 公开集合"
+            :options="collectionOptions" :value="collection?.published ? collection.key : null"
+            :consistent-menu-width="true" filterable @update:value="changeFeed" />
+          <small v-else-if="collections?.length" class="dataset-note">暂无已公开的 CMS 集合</small>
           <NInput :value="feed" placeholder="数据源标识，例如 events-2026" @update:value="changeFeed"
             :status="feedError ? 'error' : undefined"
             :input-props="{ 'aria-label': '公开数据源标识', 'aria-invalid': !!feedError, autocomplete: 'off' }" />
@@ -203,7 +222,8 @@ function apply(asDataset = true) {
             <small v-if="binding?.dataset" class="dataset-path">
               名称：{{ binding.dataset.label }} · 数值：{{ binding.dataset.value }}
             </small>
-            <small class="dataset-note">部署站点需提供同源匿名接口，返回 JSON 对象数组（最多 100 行、256 KB）。读取失败回退快照。</small>
+            <small v-if="collection?.columns" class="dataset-note">仅使用已发布记录的两列。无记录时显示空态，读取失败时回退公开快照。</small>
+            <small v-else class="dataset-note">部署站点需提供同源匿名接口，返回 JSON 对象数组（最多 100 行、256 KB）。读取失败回退快照。</small>
             <div class="dataset-line">
               <strong>响应样例</strong>
               <small class="dataset-note">可选 · 只在本地校验，不保存</small>

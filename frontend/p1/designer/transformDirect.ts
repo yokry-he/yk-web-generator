@@ -214,6 +214,7 @@ export function directGrips(
 export interface GripPreview {
   grip: DirectGrip
   value: number
+  paired?: boolean
   split?: ReturnType<typeof splitGridTrack>
 }
 
@@ -232,7 +233,17 @@ export function projectGrip(grip: DirectGrip, x: number, y: number): GripPreview
   return { grip, value }
 }
 
-export function directPatch(node: DesignNode, device: Device, { grip, value, split }: GripPreview): NodePatch | null {
+const opposite: Partial<Record<DirectField, DirectField>> = {
+  paddingLeft: 'paddingRight', paddingRight: 'paddingLeft', paddingTop: 'paddingBottom', paddingBottom: 'paddingTop',
+  marginLeft: 'marginRight', marginRight: 'marginLeft', marginTop: 'marginBottom', marginBottom: 'marginTop',
+  rowGap: 'columnGap', columnGap: 'rowGap',
+}
+export function pairGrip(preview: GripPreview, paired: boolean) {
+  if (paired && opposite[preview.grip.field]) preview.paired = true
+  return preview
+}
+
+export function directPatch(node: DesignNode, device: Device, { grip, value, split, paired }: GripPreview): NodePatch | null {
   if (node.locked) return null
   const key = device === 'desktop' ? 'style' : device
   if (grip.track) {
@@ -240,5 +251,7 @@ export function directPatch(node: DesignNode, device: Device, { grip, value, spl
     return Object.keys(patch).length ? { [key]: { ...node[key], ...patch } } : null
   }
   if (grip.initial === value) return null
-  return { [key]: replaceField(node[key], grip.field, value) }
+  const next = replaceField(node[key], grip.field, value)
+  const other = paired && opposite[grip.field]
+  return { [key]: other ? replaceField(next, other, value) : next }
 }

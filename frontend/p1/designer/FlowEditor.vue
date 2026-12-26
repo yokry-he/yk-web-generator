@@ -10,6 +10,7 @@ import {
   NEmpty,
   NInput,
   NSelect,
+  type InputInst,
   type SelectInst,
 } from 'naive-ui'
 import {
@@ -26,11 +27,12 @@ import {
 import Tool from '../Tool.vue'
 import { locate } from './engine'
 import FlowDiagnostics from './FlowDiagnostics.vue'
+import FlowGraph from './FlowGraph.vue'
 import { diagnoseFlow, flowSections } from './flowDiagnostics'
 import { containerOptions } from './inspector'
-import type { DesignNode, DesignPage, FlowStep, NodePatch } from './model'
+import type { DesignNode, DesignPage, FlowStep, NodePatch, Variable } from './model'
 
-const props = defineProps<{ node: DesignNode; page: DesignPage; pages: DesignPage[] }>()
+const props = defineProps<{ node: DesignNode; page: DesignPage; pages: DesignPage[]; variables?: Variable[] }>()
 const emit = defineEmits<{ patch: [patch: NodePatch] }>()
 type Action = FlowStep['action']
 type Row = FlowStep & { key: number }
@@ -56,6 +58,11 @@ const rows = ref<Row[]>([])
 const removing = ref<number>()
 const replaceLink = ref(false)
 const actionFields = new Map<number, SelectInst>()
+const conditionFields = new Map<number, SelectInst>()
+const noticeFields = new Map<number, InputInst>()
+const variableOptions = computed(() => props.variables?.map(({ key }) => ({ label: key, value: key })))
+const graph = ref<InstanceType<typeof FlowGraph>>()
+const selected = ref<number>()
 let sequence = 0
 let presetPair: [number, number] | undefined
 
@@ -113,6 +120,7 @@ function open() {
   presetPair = undefined
   const initial = imported.value ? [imported.value] : (props.node.steps ?? [])
   rows.value = initial.map((step) => ({ ...copyStep(step), key: ++sequence }))
+  selected.value = rows.value[0]?.key
   removing.value = undefined
   replaceLink.value = false
   show.value = true
@@ -135,6 +143,17 @@ watch(
 
 function noticeSize(text: string) {
   return Array.from(text).length
+}
+async function insertVariable(row: Row, key: string) {
+  if (!props.variables?.some(item => item.key === key)) return
+  const input = noticeFields.get(row.key)?.textareaElRef
+  const start = input?.selectionStart ?? row.target.length
+  const end = input?.selectionEnd ?? start
+  const token = '{{' + key + '}}'
+  row.target = row.target.slice(0, start) + token + row.target.slice(end)
+  await nextTick()
+  input?.focus()
+  input?.setSelectionRange(start + token.length, start + token.length)
 }
 function targetOptions(action: Action) {
   return action === 'navigate' ? destinations.value : sections.value
@@ -192,16 +211,18 @@ function apply() {
   emit('patch', props.node.kind === 'button' ? { steps, href: '', toggleTarget: '' } : { steps })
 }
 
-function capture(key: number, field: unknown) {
-  if (field) actionFields.set(key, field as SelectInst)
-  else actionFields.delete(key)
+function capture<T>(fields: Map<number, T>, key: number, field: unknown) {
+  if (field) fields.set(key, field as T)
+  else fields.delete(key)
 }
-async function focusRow(index: number, reveal = false) {
+async function focusRow(index: number, reveal = false, condition = false) {
   await nextTick()
   if (!show.value) return
   const row = rows.value[index]
   if (!row) return document.getElementById(id + '-add')?.focus()
-  actionFields.get(row.key)?.focus()
+  selected.value = row.key
+  const fields = condition ? conditionFields : actionFields
+  fields.get(row.key)?.focus()
   if (reveal) document.getElementById(id + '-step-' + row.key)?.scrollIntoView({ block: 'center' })
 }
 function add(...actions: Action[]) {
@@ -285,7 +306,7 @@ function finishRemove(confirm: boolean) {
       :id="id"
       v-model:show="show"
       aria-label="交互编排"
-      width="min(472px, 100vw)"
+      width="min(850px, 100vw)"
       :close-on-esc="removing === undefined"
       @esc="finishRemove(false)"
     >
@@ -337,9 +358,26 @@ function finishRemove(confirm: boolean) {
               </div>
             </template>
           </NEmpty>
-          <ol v-else class="flow-list" aria-label="动作顺序">
-            <li v-for="(row, i) in rows" :key="row.key" class="flow-item">
-              <span class="flow-index" aria-hidden="true">{{ i + 1 }}</span>
+          <div v-else class="flow-workspace">
+            <FlowGraph
+              ref="graph"
+              class="flow-graph"
+              :rows="rows"
+              :selected="selected"
+              :actions="actions"
+              :sections="sectionIndex"
+              :destinations="destinations"
+              :variables="variables"
+              :locked="removing !== undefined"
+              :incomplete="incomplete"
+              @edit="(i, condition) => focusRow(i, true, condition)"
+            />
+          <ol class="flow-list" aria-label="动作顺序">
+            <li v-for="(row, i) in rows" :key="row.key" class="flow-item" @focusin="selected = row.key">
+              <NButton class="flow-index" circle size="tiny" secondary
+                :type="selected === row.key ? 'primary' : 'default'"
+                :aria-label="'返回流程图第 ' + (i + 1) + ' 步'" title="返回流程图"
+                :disabled="removing !== undefined" @click="graph?.focus(i)">{{ i + 1 }}</NButton>
               <div v-if="removing === row.key" class="flow-confirm" role="alert">
                 删除第 {{ i + 1 }} 步？
                 <NButton :id="id + '-keep'" size="small" @click="finishRemove(false)">保留</NButton>
@@ -355,7 +393,7 @@ function finishRemove(confirm: boolean) {
               >
                 <div class="flow-toolbar">
                   <NSelect
-                    :ref="(field) => capture(row.key, field)"
+                    :ref="(field) => capture(actionFields, row.key, field)"
                     role="group"
                     :aria-label="'动作类型 ' + (i + 1)"
                     :options="actionOptions"
@@ -412,6 +450,7 @@ function finishRemove(confirm: boolean) {
                 </div>
                 <NInput
                   v-if="row.action === 'notice'"
+                  :ref="(field) => capture(noticeFields, row.key, field)"
                   v-model:value="row.target"
                   type="textarea"
                   placeholder="提示内容"
@@ -436,6 +475,17 @@ function finishRemove(confirm: boolean) {
                   :status="errors[i].target ? 'error' : undefined"
                   @update:value="chooseTarget(row, $event)"
                 />
+                <NSelect
+                  v-if="row.action === 'notice' && variableOptions?.length"
+                  size="small"
+                  :aria-label="'插入提示变量 ' + (i + 1)"
+                  placeholder="插入项目变量"
+                  :value="null"
+                  :options="variableOptions"
+                  :filterable="variableOptions.length > 8"
+                  :input-props="{ 'aria-label': '搜索提示变量 ' + (i + 1) }"
+                  @update:value="insertVariable(row, $event)"
+                />
                 <span v-if="errors[i].target" :id="id + '-error-' + i" class="flow-error" role="alert">
                   {{ errors[i].target }}
                 </span>
@@ -456,6 +506,7 @@ function finishRemove(confirm: boolean) {
                 </div>
                 <div v-if="row.condition" class="flow-condition">
                   <NSelect
+                    :ref="(field) => capture(conditionFields, row.key, field)"
                     role="group"
                     :aria-label="'条件容器 ' + (i + 1)"
                     :input-props="{ 'aria-label': '搜索条件容器 ' + (i + 1) }"
@@ -481,11 +532,12 @@ function finishRemove(confirm: boolean) {
               </div>
             </li>
           </ol>
+          </div>
           <NButton
             :id="id + '-add'"
             block
             dashed
-            :disabled="rows.length >= limit"
+            :disabled="rows.length >= limit || removing !== undefined"
             @click="add(sections.length ? 'show' : 'notice')"
           >
             <template #icon><IconPlus /></template>添加动作
@@ -578,6 +630,25 @@ function finishRemove(confirm: boolean) {
   overflow-wrap: anywhere;
   margin-bottom: 6px;
 }
+.flow-workspace {
+  display: grid;
+  gap: 18px;
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+}
+.flow-graph {
+  max-height: max(320px, 62dvh);
+}
+@container (min-width: 705px) {
+  .flow-workspace {
+    grid-template-columns: minmax(275px, 2fr) minmax(396px, 3fr);
+  }
+  .flow-graph {
+    position: sticky;
+    top: 0;
+    max-height: max(300px, calc(100dvh - 156px));
+  }
+}
 .flow-list {
   list-style: none;
   padding: 0;
@@ -598,15 +669,10 @@ function finishRemove(confirm: boolean) {
   left: 11px;
   border-left: 2px solid var(--line);
 }
-.flow-index {
-  display: grid;
-  place-items: center;
+.flow-item .flow-index {
   margin-top: 5px;
   width: 24px;
   height: 24px;
-  border-radius: 50%;
-  background: var(--wash);
-  color: var(--accent);
   font-weight: 600;
 }
 .flow-step {

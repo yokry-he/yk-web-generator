@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { NButton, NCheckbox, NRadioButton, NRadioGroup, NTable } from 'naive-ui'
-import { IconDown, IconEye, IconEyeInvisible, IconLocation, IconUp } from '@arco-design/web-vue/es/icon'
+import { IconClose, IconDown, IconEye, IconEyeInvisible, IconLocation, IconUp } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import { canLink, canLinkMember, linkCommand, previewLink, type BreakpointLink, type LinkField, type LinkSource } from './breakpointLink'
 import { adaptationCommand, adaptations, smallDevices } from './breakpointAdapt'
+import BreakpointPrecision from './BreakpointPrecision.vue'
+import { precisionCommand, precisionLink, type PrecisionEdits, type PrecisionField } from './breakpointPrecision'
 import { linkValue } from './breakpointLinkLabels'
 import { breakpoints, devices, type PreviewWidths } from './breakpointPreview'
 import { styleFieldName } from './instanceOverrides'
@@ -30,20 +32,29 @@ const batch = computed(() => props.link.nodes.length > 1)
 const changes = computed(() => props.link.rows.filter((row) => row.different).length)
 const label = computed(() => selectionLabel(props.link.nodes))
 const automatic = ref(false)
+const precise = ref(false)
+const edits = ref<PrecisionEdits>({})
+const precision = computed(() => precise.value && !props.link.issue
+  ? precisionLink(props.doc, props.pageId, props.link) : undefined)
+const edited = computed(() => (Object.keys(edits.value) as PrecisionField[]).filter(field =>
+  targets.value.some(device => edits.value[field]?.[device] !== undefined)))
 const suggestions = computed(() => adaptations(props.link, props.widths, props.doc.breakpoints?.stackAt))
 const omitted = ref(new Set<string>())
 const items = computed(() => suggestions.value.filter(item => targets.value.includes(item.device)))
 const chosen = computed(() => items.value.filter(item => !omitted.value.has(item.key)).map(item => item.key))
-const count = computed(() => automatic.value ? chosen.value.length : fields.value.length)
+const count = computed(() => precise.value ? edited.value.length : automatic.value ? chosen.value.length : fields.value.length)
 const original = ref(false)
-const command = computed(() => automatic.value
-  ? adaptationCommand(items.value, targets.value, chosen.value)
-  : linkCommand(props.link, source.value, targets.value, fields.value))
+const command = computed(() => {
+  if (precision.value) return precisionCommand(precision.value, edits.value, targets.value)
+  if (automatic.value) return adaptationCommand(items.value, targets.value, chosen.value)
+  return linkCommand(props.link, source.value, targets.value, fields.value)
+})
 type Preview = Partial<ReturnType<typeof previewLink>> & { error?: string }
 const preview = computed<Preview | undefined>(() => {
   if (!command.value || props.link.issue) return
   try {
-    return previewLink(props.doc, props.pageId, props.link, command.value, automatic.value ? [] : fields.value)
+    return previewLink(props.doc, props.pageId, precision.value ?? props.link, command.value,
+      precise.value ? edited.value : automatic.value ? [] : fields.value)
   } catch (error) {
     return { error: error instanceof Error ? error.message : '无法预览本次修改' }
   }
@@ -78,19 +89,23 @@ function scopeNote(members: Member[]) {
 function isTarget(device: Device) {
   return source.value === 'inherit' ? device !== 'desktop' : device !== source.value
 }
-watch([source, automatic], () => {
+watch([source, automatic, precise], () => {
   // 反向写入桌面会影响所有跟随端，必须主动勾选。
-  targets.value = automatic.value ? [...smallDevices] : devices.filter((device) => device !== 'desktop' && isTarget(device))
+  targets.value = automatic.value || precise.value ? [...smallDevices] : devices.filter((device) => device !== 'desktop' && isTarget(device))
 }, { immediate: true })
 // 应用、撤销或切页后不为新快照自动勾选上次放弃的建议。
-watch(() => props.link, () => { automatic.value = false })
-watch([() => props.link, source, automatic], () => {
+watch(() => props.link, () => {
+  automatic.value = false
+  if (props.link.issue) precise.value = false
+})
+watch([() => props.link, source, automatic, precise], () => {
+  edits.value = {}
   fields.value = []
   omitted.value.clear()
   detail.value = undefined
   status.value = ''
 })
-watch([fields, chosen], () => {
+watch([fields, chosen, edits], () => {
   status.value = ''
   original.value = false
 })
@@ -103,7 +118,8 @@ function toggle<T>(items: T[], item: T, checked: boolean) {
 }
 async function apply() {
   if (!command.value || !preview.value?.draft) return
-  const result = automatic.value ? '已应用 ' + count.value + ' 项建议' : source.value === 'inherit' ? '已恢复继承' : '已同步所选样式'
+  const result = precise.value ? '已应用精细样式' : automatic.value ? '已应用 ' + count.value + ' 项建议' :
+    source.value === 'inherit' ? '已恢复继承' : '已同步所选样式'
   const affectedCount = command.value.commands.length
   if (!props.execute(command.value, props.link)) {
     status.value = '未能应用本次修改'
@@ -132,13 +148,17 @@ async function apply() {
         <Tool v-if="link.nodes.length" size="small" label="定位选区" @click="emit('locate')"><IconLocation /></Tool>
       </div>
       <span v-if="link.issue" class="link-issue" role="status">{{ link.issue }}</span>
-      <template v-else-if="expanded && (link.rows.length || suggestions.length || automatic)">
-        <NButton size="small" :aria-pressed="automatic" :type="automatic ? 'primary' : 'default'"
+      <template v-else-if="expanded">
+        <NButton v-if="!automatic" size="small" :aria-pressed="precise" :type="precise ? 'primary' : 'default'"
+          :secondary="precise" @click="precise = !precise">
+          {{ precise ? '返回同步' : '精细编辑' }}
+        </NButton>
+        <NButton v-if="!precise" size="small" :aria-pressed="automatic" :type="automatic ? 'primary' : 'default'"
           :secondary="automatic" @click="automatic = !automatic">
           {{ automatic ? '返回同步' : '自动适配' }}
         </NButton>
-        <div v-if="automatic" class="link-targets" role="group" aria-label="适配断点">
-          <NCheckbox v-for="device in smallDevices" :key="device" size="small" :theme-overrides="checkTheme"
+        <div v-if="automatic || precise" class="link-targets" role="group" :aria-label="precise ? '编辑断点' : '适配断点'">
+          <NCheckbox v-for="device in (precise ? devices : smallDevices)" :key="device" size="small" :theme-overrides="checkTheme"
             :checked="targets.includes(device)" :aria-label="'目标' + breakpoints[device].label"
             @update:checked="targets = toggle(targets, device, $event)">
             {{ breakpoints[device].label }} {{ widths[device] }} px
@@ -150,20 +170,24 @@ async function apply() {
         </NRadioGroup>
         <div class="link-actions">
           <span class="link-feedback" role="status">
-            {{ status || (count ? (original ? '原稿' : '预览') + ' · 已选 ' + count + ' 项' : targets.length ? '未选样式' : '未选目标端') }}
+            {{ status || (precise && targets.length && !command ? '暂无改动' : count ? (original ? '原稿' : '预览') + ' · 已选 ' + count + ' 项' : targets.length ? '未选样式' : '未选目标端') }}
             <template v-if="batch && command"> · 将改 {{ command.commands.length }} 层</template>
           </span>
+          <Tool v-if="precise && Object.keys(edits).length" size="small" label="清空精细试算"
+            @click="edits = {}"><IconClose /></Tool>
           <Tool v-if="preview?.draft" size="small" :label="original ? '查看修改预览' : '查看原稿'"
             @click="original = !original"><IconEyeInvisible v-if="original" /><IconEye v-else /></Tool>
           <NButton size="small" type="primary" :disabled="!preview?.draft" @click="apply">
-            {{ automatic ? '应用建议' : source === 'inherit' ? '恢复所选' : '同步所选' }}
+            {{ precise ? '应用样式' : automatic ? '应用建议' : source === 'inherit' ? '恢复所选' : '同步所选' }}
           </NButton>
         </div>
       </template>
     </div>
     <div v-if="expanded && link.nodes.length" :id="id" class="link-detail">
       <div v-if="preview?.error" class="link-note" role="alert">{{ preview.error }}</div>
-      <template v-if="automatic && !link.issue">
+      <BreakpointPrecision v-if="precision" v-model:edits="edits" :link="precision"
+        :targets="targets" :changes="preview?.changes" />
+      <template v-else-if="automatic && !link.issue">
         <div v-if="!items.length" class="link-note" role="status">
           {{ targets.length ? '当前宽度没有可调整的继承值，已保留本端覆盖和受保护样式。' : '未选择适配断点' }}
         </div>
@@ -171,7 +195,7 @@ async function apply() {
           <div class="link-targets">
             <NCheckbox size="small" :checked="count === items.length" :indeterminate="count > 0 && count < items.length"
               @update:checked="checked => items.forEach(item => checked ? omitted.delete(item.key) : omitted.add(item.key))">全选建议</NCheckbox>
-            <span class="link-note">仅调整继承值，保留本端覆盖</span>
+            <span class="link-note">继承桌面 → 本端覆盖 · 按预览宽度估算，保留已有覆盖</span>
           </div>
           <div class="link-scroll link-suggestions" role="region" aria-label="自动适配建议" tabindex="0">
             <div v-for="item in items" :key="item.key" class="link-suggestion" :data-suggestion="item.key">

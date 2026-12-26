@@ -3,7 +3,8 @@ import { computed, inject, nextTick, ref } from 'vue'
 import { NInput, NSelect, type InputInst } from 'naive-ui'
 import { IconCode } from '@arco-design/web-vue/es/icon'
 import type { DesignNode, NodePatch, Variable } from './model'
-import { textSelectionKey, wholeRange, type TextSelection } from './richText'
+import { textSelectionKey, wholeRange, type TextRange, type TextSelection } from './richText'
+import { editTextRuns } from './textEditing'
 import TextRunControls from './TextRunControls.vue'
 
 const props = defineProps<{
@@ -34,11 +35,19 @@ function rememberSelection() {
   selection = { text: el.value, start: el.selectionStart, end: el.selectionEnd }
   if (props.rich) selected.value = { ...selection, id: props.rich.id }
 }
-function selectAll() {
+function selectRange(target?: TextRange) {
   const el = textControl()
   el?.focus()
-  el?.select()
+  if (target) el?.setSelectionRange(target.start, target.end)
+  else el?.select()
   rememberSelection()
+}
+function change(text: string) {
+  if (text === props.value || props.rich?.locked) return
+  if (!props.rich?.textRuns?.length) return emit('change', text)
+  const prior = selection?.text === props.value ? selection : undefined
+  const textRuns = editTextRuns(props.value, text, props.rich.textRuns, prior, textControl()?.selectionStart ?? undefined)
+  emit('format', { text, textRuns }, props.rich.id + ':text')
 }
 function shortcut(event: KeyboardEvent) {
   if (event.ctrlKey || event.metaKey) {
@@ -52,7 +61,7 @@ async function insert(key: string) {
   // 选择器会带走焦点。仅对原文使用旧选区，撤销或外部编辑后默认追加。
   const { start, end } = selection?.text === text ? selection : { start: text.length, end: text.length }
   const token = '{{' + key + '}}'
-  emit('change', text.slice(0, start) + token + text.slice(end))
+  change(text.slice(0, start) + token + text.slice(end))
   await nextTick()
   const el = textControl()
   el?.focus()
@@ -67,11 +76,11 @@ async function insert(key: string) {
     :type="multiline ? 'textarea' : 'text'"
     :autosize="multiline ? { minRows: 2, maxRows: 6 } : false"
     :input-props="{ 'aria-label': label, onSelect: rememberSelection, onClick: rememberSelection,
-      onKeyup: rememberSelection, onKeydown: shortcut }"
+      onBeforeinput: rememberSelection, onKeyup: rememberSelection, onKeydown: shortcut }"
     :placeholder="label"
     :value="value"
     @blur="rememberSelection"
-    @update:value="emit('change', $event)"
+    @update:value="change"
   />
   <NSelect
     v-if="options?.length"
@@ -91,7 +100,7 @@ async function insert(key: string) {
     ref="formatting"
     :node="rich"
     :range="range"
-    @select="selectAll"
+    @select="selectRange"
     @format="(patch, key) => emit('format', patch, key)"
   />
 </template>
