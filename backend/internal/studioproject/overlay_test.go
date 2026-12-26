@@ -11,7 +11,9 @@ func TestOverlayStyle(t *testing.T) {
 		"overlayY":          {50.0, "50%"},
 		"overlayOpacity":    {100.0, -1.0},
 		"overlayAngle":      {360.0, 361.0},
-		"overlayType":       {"solid", "inherit"},
+		"overlayType":       {"mesh", "inherit"},
+		"overlayEndX":       {0.0, 101.0},
+		"overlayEndY":       {100.0, -2.0},
 	} {
 		if !validStyleValue(key, pair[0]) || validStyleValue(key, pair[1]) {
 			t.Errorf("叠加背景字段校验错误: %s", key)

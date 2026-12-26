@@ -15,6 +15,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"yk-web-generator/backend/internal/studioproject/cms"
 )
 
 const (
@@ -57,12 +59,13 @@ type projectDocument struct {
 }
 
 type designDoc struct {
-	Presentation  *presentation `json:"presentation"`
-	Breakpoints   *breakpoints  `json:"breakpoints"`
-	SchemaVersion float64       `json:"schemaVersion"`
-	Media         []mediaItem   `json:"media"`
-	StyleTokens   []styleToken  `json:"styleTokens"`
-	StyleThemes   []styleTheme  `json:"styleThemes"`
+	Collections   []cms.Collection `json:"collections"`
+	Presentation  *presentation    `json:"presentation"`
+	Breakpoints   *breakpoints     `json:"breakpoints"`
+	SchemaVersion float64          `json:"schemaVersion"`
+	Media         []mediaItem      `json:"media"`
+	StyleTokens   []styleToken     `json:"styleTokens"`
+	StyleThemes   []styleTheme     `json:"styleThemes"`
 	Variables     []struct {
 		Key   string  `json:"key"`
 		Value *string `json:"value"`
@@ -255,7 +258,7 @@ func validProjectKey(name string) bool {
 		"style", "tablet", "mobile", "children", "locked", "reusable", "widget", "items", "dataset", "pageSize", "searchable", "sortable",
 		"styleTokens", "styleThemes", "values", "tokenRefs", "field", "tokenId", "allowNested", "componentProps", "targetId", "propValues",
 		"variants", "variantId", "breakpoints", "stackAt",
-		"presentation", "layout", "speed", "locale", "languageSwitch",
+		"presentation", "layout", "speed", "locale", "languageSwitch", "collections", "publish",
 		"brandText", "footerText", "groups", "translations", "source", "feed",
 		"motion", "trigger", "clips", "effect", "duration", "delay", "easing", "curve", "transition",
 		"textRuns", "start", "end",
@@ -332,6 +335,10 @@ func validJSONValue(d *json.Decoder, depth int, field string) bool {
 				}
 			case "variables":
 				if count > maxVariables {
+					return false
+				}
+			case "collections":
+				if count > 12 {
 					return false
 				}
 			case "fields":
@@ -423,6 +430,9 @@ func (c *designCheck) register(id string) bool {
 }
 
 func (doc *designDoc) validate(pages []string) error {
+	if err := cms.Validate(doc.Collections); err != nil {
+		return err
+	}
 	if p := doc.Presentation; p != nil && !p.valid() {
 		return errors.New("项目展示设置不完整或无效。")
 	}
@@ -1197,12 +1207,12 @@ func validStyleValue(key string, value any) bool {
 		return hexColor.MatchString(s)
 	case "gradientStops":
 		return validGradientStops(value)
-	case "gradientOpacity", "overlayOpacity", "overlayEndOpacity", "overlayX", "overlayY":
+	case "gradientOpacity", "overlayOpacity", "overlayEndOpacity", "overlayX", "overlayY", "overlayEndX", "overlayEndY":
 		return number && n >= 0 && n <= 100
 	case "gradientEnd", "gradientMiddle", "gradientStart", "overlayColor", "overlayEnd":
 		return isString && (s == "" || hexColor.MatchString(s))
 	case "overlayType":
-		return s == "linear" || s == "radial" || s == "solid"
+		return s == "linear" || s == "radial" || s == "solid" || s == "mesh"
 	case "gradientType", "mask":
 		return s == "linear" || s == "radial" || (key == "mask" && s == "none")
 	case "blendMode", "backgroundBlendMode":
