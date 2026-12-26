@@ -1,0 +1,136 @@
+// 独立演示上下文；原稿、草稿和历史都只存在本次浏览器会话中。
+import assert from 'node:assert/strict'
+import { chromium } from '../../../templates/admin-system-vue-nest/source/node_modules/playwright/index.mjs'
+
+const browser = await chromium.launch()
+try {
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 760 }, reducedMotion: 'reduce', serviceWorkers: 'block',
+  })
+  page.setDefaultTimeout(8000)
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url())
+    if (url.origin === 'http://localhost:5182' && !url.pathname.startsWith('/api/')) return route.continue()
+    errors.push('请求了外站或业务接口')
+    return route.abort()
+  })
+  const dialog = page.getByRole('dialog', { name: '多断点对照预览' })
+  const panel = dialog.locator('.link-panel')
+  const button = name => page.getByRole('button', { name, exact: true })
+  const target = name => panel.locator('[aria-label="目标' + name + '"]')
+  const field = key => panel.locator('[data-link-field="' + key + '"]').getByRole('checkbox')
+  const layers = dialog.locator('[data-link-highlight]')
+  async function values() {
+    await layers.nth(page.viewportSize().width > 1024 ? 2 : 0).waitFor()
+    return layers.evaluateAll(nodes => nodes.map(node => {
+      const style = getComputedStyle(node)
+      return [style.paddingTop, style.rowGap]
+    }))
+  }
+  async function open() {
+    await button('命令面板').click()
+    const search = page.getByRole('combobox', { name: '搜索命令' })
+    await search.fill('并排')
+    await search.press('Enter')
+    await layers.nth(2).waitFor()
+  }
+  async function close() {
+    await button('关闭对照预览').click()
+    await dialog.waitFor({ state: 'detached' })
+  }
+  async function fit(width) {
+    await page.setViewportSize({ width, height: 760 })
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const overflow = await dialog.evaluate(root => {
+      const parts = root.querySelectorAll('.link-panel,.link-bar,.link-targets,.link-actions,.link-scroll,.link-table,.link-suggestion,.compare-bar,.compare-stage,.pane-bar')
+      return [root, ...parts].filter(el => el.scrollWidth > el.clientWidth + 1 || el.getBoundingClientRect().right > innerWidth + 1)
+        .map(el => el.className)
+    })
+    assert.deepEqual(overflow, [], '横向溢出：' + width + ' · ' + overflow.join(','))
+    assert.ok((await dialog.locator('.compare-stage').boundingBox()).height >= 200)
+    const header = panel.locator('.link-detail > .link-targets')
+    if (await header.count()) assert.ok((await header.boundingBox()).height < 64, '建议全选栏不应挤占列表')
+  }
+
+  await page.goto('http://localhost:5182/p1/')
+  await page.getByText('山野建筑事务所', { exact: true }).first().click()
+  await button('进入设计器').click()
+  await page.locator('.design-sheet .yk-canvas-section').filter({ has: page.locator('.yk-canvas-heading') })
+    .first().evaluate(el => el.click())
+  const initial = [['22px', '18px'], ['44px', '18px'], ['44px', '18px']]
+  const draft = [['22px', '16px'], ['32px', '18px'], ['44px', '18px']]
+  await open()
+  assert.deepEqual(await values(), initial)
+  await button('自动适配').click()
+  assert.deepEqual(await values(), draft)
+  await button('查看原稿').click()
+  assert.deepEqual(await values(), initial)
+  await button('查看修改预览').click()
+  await target('手机').click()
+  assert.deepEqual(await values(), [initial[0], draft[1], initial[2]])
+  await target('平板').click()
+  assert.ok(await button('应用建议').isDisabled())
+  await target('手机').click()
+  await target('平板').click()
+  const item = panel.locator('[data-suggestion^="mobile:gap:"]').getByRole('checkbox')
+  await item.press('Space')
+  assert.deepEqual(await values(), [initial[0], draft[1], initial[2]])
+  await item.press('Space')
+  for (const width of [1440, 1025, 768, 390, 320]) await fit(width)
+  await button('对照手机').click()
+  assert.deepEqual(await values(), [draft[0]])
+  await button('对照平板').click()
+  assert.deepEqual(await values(), [draft[1]])
+  await fit(1440)
+  await close()
+  assert.ok(await button('撤销').isDisabled())
+
+  await open()
+  assert.deepEqual(await values(), initial)
+  await button('自动适配').click()
+  await button('应用建议').click()
+  await panel.getByText('已应用 2 项建议').waitFor()
+  assert.deepEqual(await values(), draft)
+  await button('撤销项目编辑').click()
+  assert.deepEqual(await values(), initial)
+  await button('重做项目编辑').click()
+  assert.deepEqual(await values(), draft)
+  await close()
+  await button('撤销').click()
+  assert.ok(await button('撤销').isDisabled())
+  await open()
+  assert.deepEqual(await values(), initial)
+  await close()
+  await button('重做').click()
+  await open()
+  assert.deepEqual(await values(), draft)
+  await panel.getByText('恢复继承', { exact: true }).click()
+  await panel.getByRole('checkbox', { name: '全选可用' }).click()
+  assert.deepEqual(await values(), [initial[2], initial[2], initial[2]])
+  assert.equal(await panel.locator('.link-transition').count(), 4)
+  for (const width of [1440, 1025, 768, 390, 320]) await fit(width)
+  await button('恢复所选').click()
+  await panel.getByText('已恢复继承').waitFor()
+  await fit(1440)
+  await close()
+  await button('撤销').click()
+  await open()
+  assert.deepEqual(await values(), draft)
+  await panel.getByText('取手机', { exact: true }).click()
+  await field('padding').click()
+  await field('gap').click()
+  assert.deepEqual(await values(), [draft[0], draft[0], draft[2]])
+  await button('同步所选').click()
+  await panel.getByText('已同步所选样式').waitFor()
+  assert.deepEqual(await values(), [draft[0], draft[0], draft[2]])
+  await close()
+  await button('撤销').click()
+  await open()
+  assert.deepEqual(await values(), draft)
+  assert.deepEqual(errors, [])
+  console.log('断点适配通过：选择、试算与取消、同步、恢复继承、撤销重做、320–1440px 布局。')
+} finally {
+  await browser.close()
+}

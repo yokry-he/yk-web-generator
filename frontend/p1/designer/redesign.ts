@@ -1,5 +1,7 @@
-import { copyStyle, corners, isHexColor } from './appearance'
-import { deviceStyle, labels } from './canvasStyle'
+import { copyStyle, corners, filterFields, isHexColor } from './appearance'
+import { boundStyle, deviceStyle, labels } from './canvasStyle'
+import { DesignSources, projectSurface } from './designSystem'
+import { contrastRatio, readableInk } from './layoutAuditDesign'
 import { gridTrackKeys } from './model'
 import { applyCommand } from './engine'
 import {
@@ -16,14 +18,23 @@ export const stylePalettes = [
 type Preset = (typeof stylePalettes)[number]['key']
 const limit = 24
 const color = { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' } as const
+const gapRule = { type: 'integer', minimum: 0, maximum: 48 } as const
+const paddingRule = { type: 'integer', minimum: 0, maximum: 64 } as const
+const sides = ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'] as const
 const fields = {
   background: color,
   color,
   radius: { type: 'integer', minimum: 0, maximum: 32 },
   shadow: { type: 'string', enum: ['none', 'sm', 'md'] },
-  gap: { type: 'integer', minimum: 0, maximum: 48 },
+  gap: gapRule,
+  rowGap: gapRule,
+  columnGap: gapRule,
   columns: { type: 'integer', minimum: 1, maximum: 4 },
-  padding: { type: 'integer', minimum: 0, maximum: 64 },
+  padding: paddingRule,
+  paddingTop: paddingRule,
+  paddingRight: paddingRule,
+  paddingBottom: paddingRule,
+  paddingLeft: paddingRule,
   fontSize: { type: 'integer', minimum: 12, maximum: 64 },
   weight: { type: 'integer', enum: [400, 500, 600, 700] },
   lineHeight: { type: 'number', minimum: 1.15, maximum: 2 },
@@ -38,8 +49,14 @@ const names: Record<Field, string> = {
   radius: '圆角',
   shadow: '阴影',
   gap: '间距',
+  rowGap: '行间距',
+  columnGap: '列间距',
   columns: '网格列数',
   padding: '内边距',
+  paddingTop: '上内边距',
+  paddingRight: '右内边距',
+  paddingBottom: '下内边距',
+  paddingLeft: '左内边距',
   fontSize: '字号',
   weight: '字重',
   lineHeight: '行高',
@@ -121,7 +138,7 @@ const scopes = new WeakMap<StyleTargets, Scope>()
 const typography: Field[] = ['color', 'fontSize', 'weight', 'lineHeight', 'fontFamily', 'textAlign']
 const surface: Field[] = ['background', 'radius', 'shadow', 'padding']
 const candidates: Record<DesignNode['kind'], Field[]> = {
-  section: [...surface, 'gap', 'columns'],
+  section: [...surface, ...sides, 'gap', 'rowGap', 'columnGap', 'columns'],
   heading: typography,
   text: typography,
   button: [...surface, ...typography],
@@ -133,13 +150,17 @@ const candidates: Record<DesignNode['kind'], Field[]> = {
   instance: [],
 }
 
+function complexBackground(style: NodeStyle) {
+  return !!(style.backgroundImage || style.gradientEnd || style.overlayColor)
+}
+
 function editable(node: DesignNode, style: NodeStyle, constrained: boolean, device: Device) {
   if (node.textRuns?.length) return []
   const bound = new Set<string>(node.tokenRefs?.map((ref) => ref.field))
   const rigid = constrained || style.freeLayout || style.heightMode === 'fixed' || style.position === 'absolute'
   return candidates[node.kind].filter((field) => {
     if (bound.has(field)) return false
-    if (field === 'background') return !style.backgroundImage && !style.gradientEnd
+    if (field === 'background') return !complexBackground(style)
     if (field === 'shadow') return !style.shadows?.length
     if (field === 'radius') return !corners.some((corner) => bound.has(corner) || style[corner] !== undefined)
     if (field === 'columns') {
@@ -152,6 +173,9 @@ function editable(node: DesignNode, style: NodeStyle, constrained: boolean, devi
         })
     }
     if (field === 'gap') return !rigid && style.rowGap === undefined && style.columnGap === undefined
+    if (field === 'rowGap' || field === 'columnGap') return !rigid && !bound.has('gap')
+    if (fields[field] === paddingRule && field !== 'padding')
+      return !rigid && !bound.has('padding') && style.widthMode !== 'fixed'
     if (field === 'padding')
       return (
         !rigid &&
@@ -189,7 +213,7 @@ const baseText: Style = {
 }
 
 function toneOf(node: DesignNode, style: NodeStyle, inherited: Layer['tone']): Layer['tone'] {
-  if (style.backgroundImage || style.gradientEnd || node.tokenRefs?.some((ref) => ref.field === 'background'))
+  if (complexBackground(style) || node.tokenRefs?.some((ref) => ref.field === 'background'))
     return 'unknown'
   if (!isHexColor(style.background)) return inherited
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(style.background!.slice(i, i + 2), 16) / 255)
@@ -243,6 +267,12 @@ export function styleTargets(page: DesignPage, selection: readonly string[], dev
         truncated = true
       } else {
         const effective = {
+          rowGap: style.gap ?? 0,
+          columnGap: style.gap ?? 0,
+          paddingTop: style.padding ?? 0,
+          paddingRight: style.padding ?? 0,
+          paddingBottom: style.padding ?? 0,
+          paddingLeft: style.padding ?? 0,
           radius: 0,
           shadow: 'none',
           gap: 0,
@@ -348,7 +378,7 @@ export function validStyleInstruction(targets: StyleTargets, instruction: string
 const intents = {
   紧凑: /紧凑|紧密|减少留白|密集|compact/i,
   宽松: /宽松|通透|舒展|呼吸|留白多|增加留白|loose/i,
-  大字: /大字|放大|更大|易读|适老/,
+  大字: /大字|放大|增大|更大|大一点|易读|适老/,
   粗体: /加粗|粗体|粗一点/,
   直角: /直角|方正|无圆角/,
   圆润: /圆润|圆角|柔和/,
@@ -374,8 +404,8 @@ function preferences(instruction: string) {
 function maximum(field: Field, device: Device) {
   if (field === 'columns') return device === 'mobile' ? 1 : device === 'tablet' ? 2 : 4
   if (field === 'fontSize') return device === 'mobile' ? 36 : device === 'tablet' ? 48 : fields.fontSize.maximum
-  if (field === 'padding') return device === 'mobile' ? 24 : device === 'tablet' ? 40 : fields.padding.maximum
-  if (field === 'gap') return device === 'mobile' ? 24 : device === 'tablet' ? 32 : fields.gap.maximum
+  if (fields[field] === paddingRule) return device === 'mobile' ? 24 : device === 'tablet' ? 40 : fields.padding.maximum
+  if (fields[field] === gapRule) return device === 'mobile' ? 24 : device === 'tablet' ? 32 : fields.gap.maximum
   const rule = fields[field]
   return 'maximum' in rule ? rule.maximum : 0
 }
@@ -414,6 +444,7 @@ export function styleRequest(targets: StyleTargets, instruction: string): string
     'background/color 为 #RRGGBB，shadow 为 none/sm/md，fontFamily 为 sans/serif，textAlign 为 left/center/right。',
     `整数范围：gap 0–${maximum('gap', device)}，padding 0–${maximum('padding', device)}，radius 0–32，fontSize 12–${maximum('fontSize', device)}，weight 400/500/600/700；lineHeight 为 1.15–2。`,
     '智能排版：按层级安排标题、正文和留白。仅在需要改变布局时使用 columns（整数 1 到该层 maxColumns）；不要把标题和正文分到不同列。只改当前设备。',
+    '精调时 rowGap/columnGap 与 gap 同范围且互斥，paddingTop/Right/Bottom/Left 与 padding 同范围且互斥。仅改要求指定的方向。',
     '范围：仅可修改所列 L 编号的 allowed 字段。parent 为直接父级，null 为页根，G 编号仅作只读参照。order 为同级序号，siblings 为同级总数。遵守布局约束，不返回结构信息。' +
       (targets.truncated ? '范围已截断，不要补全其他层。' : ''),
     '设计偏好：' +
@@ -428,6 +459,56 @@ const recipes = {
   clean: { body: '#375950', dark: '#112f2b', accent: '#88e5cb', radius: 8, gap: 18, padding: 32, heading: 34 },
   warm: { body: '#674638', dark: '#37241f', accent: '#ffc69d', radius: 14, gap: 20, padding: 36, heading: 36 },
   bold: { body: '#36416b', dark: '#151d42', accent: '#c4f575', radius: 4, gap: 16, padding: 28, heading: 42 },
+}
+
+// 仅供本机配色：从真实祖先解析底色，不把范围外的颜色或令牌加入模型请求。
+// 合成效果跳过整组；图片上的文字不推测底色，但独立实色按钮仍能成对试色。
+function paletteSamples(targets: StyleTargets) {
+  const { doc, page, nodes } = scopeOf(targets)
+  const sources = new DesignSources(doc?.styleTokens)
+  const byNode = new Map(nodes.map((node, i) => [node, targets.layers[i]]))
+  const samples: { layer: Layer; paper?: string }[] = []
+  function visit(node: DesignNode, inherited?: string) {
+    const layer = byNode.get(node)
+    if (!layer && !node.children.length) return
+    const style = boundStyle(node, targets.device, sources)
+    if ((style.opacity ?? 100) !== 100 || (style.mask && style.mask !== 'none') ||
+      (style.blendMode && style.blendMode !== 'normal') || style.blur ||
+      filterFields.some((key) => style[key] !== undefined)) return
+    const complex = complexBackground(style) || style.shadows?.some((item) => item.inset)
+    const paper = complex ? undefined : style.background || inherited
+    if (layer?.allowed.includes('color')) {
+      if (layer.kind === 'button') {
+        // 状态色可能只覆盖前景或底色之一，避免改动常态后破坏其余状态。
+        if (!complex && layer.allowed.includes('background') && !style.hoverBackground && !style.hoverColor &&
+          !style.selectedBackground && !style.selectedColor && !style.disabledBackground && !style.disabledColor)
+          samples.push({ layer, paper: inherited })
+      } else if (isHexColor(paper)) samples.push({ layer, paper })
+    }
+    for (const child of node.children) visit(child, paper)
+  }
+  const base = projectSurface(sources)?.['--yk-theme-bg'] ?? '#ffffff'
+  for (const root of page.nodes) visit(root, base)
+  return samples
+}
+
+export function paletteDrafts(targets: StyleTargets) {
+  const samples = paletteSamples(targets)
+  return stylePalettes.map(({ key, label, colors: [light, ink, primary] }) => {
+    const recipe = recipes[key]
+    const styles = samples.map(({ layer, paper }) => {
+      const dark = paper ? contrastRatio('#ffffff', paper) > contrastRatio('#000000', paper) : layer.tone === 'dark'
+      const accent = dark ? recipe.accent : primary
+      if (layer.kind === 'button') {
+        const text = dark ? ink : '#ffffff'
+        return { key: layer.key, style: { background: accent, color: readableInk(text, accent, 4.5) ?? text } }
+      }
+      const text = layer.kind === 'divider' ? accent : layer.kind === 'heading'
+        ? dark ? recipe.accent : ink : dark ? light : recipe.body
+      return { key: layer.key, style: { color: readableInk(text, paper!, 4.5) ?? text } }
+    })
+    return { title: label, styles }
+  })
 }
 
 export function draftStyle(targets: StyleTargets, preset: Preset, instruction = ''): string {
@@ -514,66 +595,196 @@ export function draftStyle(targets: StyleTargets, preset: Preset, instruction = 
   return JSON.stringify({ styles })
 }
 
-// 离线续改只调整能明确识别的属性，不能重新套用整套预设覆盖上一轮。
+const localColors: Record<string, string> = {
+  蓝色: '#244cc1', 绿色: '#087465', 墨绿: '#105447', 红色: '#af303b', 黑色: '#171e2d', 白色: '#ffffff',
+}
+
+// 首轮和续改共用同一套字段白名单。每句独立绑定目标，避免把标题的字号套给后一句的按钮。
+export function preciseStyle(targets: StyleTargets, instruction: string, json = '{"styles":[]}') {
+  const text = instruction.normalize('NFKC').trim()
+  if (invalidSelectionRef(text, targets.layers)) throw Error('图层编号不在当前选区内')
+  if (!text || text.length > 600) throw Error('请填写 1 至 600 字的改版要求')
+  const devices = { desktop: '桌面', tablet: '平板', mobile: '手机' }
+  if (Object.values(devices).some((name) => text.includes(name) && name !== devices[targets.device]))
+    throw Error('请先选择要求对应的样式断点')
+  if (/不要|不改|不动|别动|除.+以外|保持.+不变/.test(text))
+    throw Error('快速草拟不处理排除条件，请直接指定需要调整的图层编号。')
+  const clauses = text.split(/[;。\n]+|,\s*(?=(?:再|并|只|仅)?(?:把|将|让|改)?(?:第|标题|正文|按钮|容器|图片|区块|卡片|表单|预约|组件|分隔线|L\d+))/i)
+    .map((part) => part.trim()).filter(Boolean)
+  if (!clauses.length || clauses.length > 12) throw Error('请每次填写 1 至 12 条要求')
+  const previous = new Map(readStyle(json, targets).map((row) => [row.key, row.style]))
+  let papers: Map<string, string | undefined> | undefined
+  function samples() {
+    return papers ??= new Map(paletteSamples(targets).map(({ layer, paper }) => [layer.key, paper]))
+  }
+  let changed = false
+  for (const [i, clause] of clauses.entries()) {
+    try {
+      if (applyIntent(targets, previous, clause, samples)) changed = true
+    } catch (e) {
+      throw Error('第 ' + (i + 1) + ' 条：' + (e instanceof Error ? e.message : '无法识别改动'))
+    }
+  }
+  if (!changed) throw Error('提案与当前设计相同')
+  const raw = JSON.stringify({ styles: targets.layers.flatMap(({ key }) => {
+    const style = previous.get(key)
+    return style ? [{ key, style }] : []
+  }) })
+  readStyle(raw, targets)
+  return raw
+}
+
 export function refineStyle(targets: StyleTargets, json: string, instruction: string) {
   if (typeof instruction === 'string' && invalidSelectionRef(instruction, targets.layers))
     throw Error('图层编号不在当前选区内')
   if (!validStyleInstruction(targets, instruction)) throw Error('请检查修改要求')
-  const previous = new Map(readStyle(json, targets).map((row) => [row.key, row.style]))
-  const text = instruction.normalize('NFKC')
-  const keys = new Set(text.toUpperCase().match(/L\d+/g))
-  if ([...keys].some((key) => !targets.layers.some((layer) => layer.key === key)))
-    throw Error('图层编号不在当前选区内')
-  const wants = preferences(text)
-  const exact: Style = {}
-  const named = [
-    ['标题', 'heading'], ['正文', 'text'], ['按钮', 'button'], ['容器', 'section'], ['图片', 'image'],
-  ].filter(([label]) => text.includes(label)).map(([, kind]) => kind)
-  if (/不要|不改|不动|别动|除.+以外|保持.+不变/.test(text))
-    throw Error('快速草拟不处理排除条件，请直接指定需要调整的图层编号。')
-  const lengths = { fontSize: '字号', gap: '间距', padding: '内边距', radius: '圆角' } as const
-  for (const [name, label] of Object.entries(lengths)) {
-    const field = name as keyof typeof lengths
-    const pattern = new RegExp(label + '\\s*(?:设为|改为|改成|调整为|到|:)?\\s*(-?\\d+(?:\\.\\d+)?)\\s*([a-z%]*)', 'gi')
-    const match = pattern.exec(text)
-    if (match) {
-      if (match[2] && match[2].toLowerCase() !== 'px') throw Error(label + '仅支持 px 单位')
-      if (pattern.test(text)) throw Error('同一属性请分轮调整')
-      const value = Number(match[1])
-      if (!valid(field, value, targets.device)) throw Error(label + '超出当前断点范围')
-      exact[field] = value
-    }
+  if (/(字号|圆角|行高)[^;；。\n]*[,，][^;；。\n]*\1/.test(instruction))
+    throw Error('同一属性请分轮调整，或用分号分开对象')
+  return preciseStyle(targets, instruction, json)
+}
+
+const objects: Record<string, Layer['kind']> = {
+  标题: 'heading', 正文: 'text', 按钮: 'button', 容器: 'section', 区块: 'section', 卡片: 'section',
+  图片: 'image', 表单: 'form', 预约: 'booking', 组件: 'widget', 分隔线: 'divider',
+}
+const lengths: Record<string, Field[]> = {
+  字号: ['fontSize'], 字体大小: ['fontSize'], 行高: ['lineHeight'], 字重: ['weight'], 圆角: ['radius'],
+  间距: ['gap'], 间隔: ['gap'], 行间距: ['rowGap'], 列间距: ['columnGap'], 内边距: ['padding'], 内距: ['padding'],
+  上内边距: ['paddingTop'], 下内边距: ['paddingBottom'], 左内边距: ['paddingLeft'], 右内边距: ['paddingRight'],
+  上下内边距: ['paddingTop', 'paddingBottom'], 左右内边距: ['paddingLeft', 'paddingRight'],
+  水平内边距: ['paddingLeft', 'paddingRight'], 垂直内边距: ['paddingTop', 'paddingBottom'],
+}
+const numerals: Record<string, number> = { 单: 1, 一: 1, 双: 2, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5 }
+const numeral = (text: string) => numerals[text] ?? Number(text)
+const measureNames = Object.keys(lengths).join('|')
+const measure = new RegExp('^(' + measureNames +
+  ')(?:设为|设置为|改为|改成|调整为|设成|调到|调整到|增加到|减少到|到|:|为)?' +
+  '(增加|增大|加大|调大|放大|加|减少|减小|调小|缩小|减|[+-])?(\\d+(?:\\.\\d+)?)([a-z%]+|像素)?', 'i')
+const nudge = new RegExp('^(' + measureNames + ')(?:再|稍微|更)?(?:调|加|增|减|放|缩)?(大|小|高|低|宽|窄)(?:一点|一些)')
+
+// 从句首逐项消费，无法解释的尾句也拒绝，避免将“间距增大”泛化为整组放大字号。
+function applyIntent(
+  targets: StyleTargets, previous: Map<string, Style>, clause: string, samples: () => Map<string, string | undefined>,
+) {
+  let text = clause.replace(/\s+/g, '').replace(/^(?:桌面|手机|平板)(?:端)?/, '')
+    .replace(/^(?:再|并|只|仅)?(?:把|将|给|让|调整|修改|改(?!成|为))?(?:所有|全部)?/, '')
+  let layers = targets.layers
+  const ids = text.match(/^L\d+(?:[、和与及,]L\d+)*/i)?.[0]
+  if (ids) {
+    const keys = new Set(ids.toUpperCase().match(/L\d+/g))
+    layers = layers.filter((layer) => keys.has(layer.key))
+    if (layers.length !== keys.size) throw Error('图层编号不在当前选区内')
+    text = text.slice(ids.length)
   }
-  if (wants.includes('居中')) exact.textAlign = 'center'
-  if (wants.includes('左对齐')) exact.textAlign = 'left'
-  if (/右对齐|居右/.test(text)) exact.textAlign = 'right'
-  if (wants.includes('粗体')) exact.weight = 700
-  if (wants.includes('无阴影')) exact.shadow = 'none'
-  else if (wants.includes('轻阴影')) exact.shadow = 'sm'
-  if (wants.includes('直角')) exact.radius = 0
-  else if (wants.includes('圆润')) exact.radius ??= 16
-  const spacing = wants.includes('紧凑') ? -4 : wants.includes('宽松') ? 4 : 0
-  const size = wants.includes('大字') ? 2 : /缩小|小一点/.test(text) ? -2 : 0
-  let changed = false
-  const styles = targets.layers.flatMap(({ key, kind, current, allowed }) => {
-    const style: Style = { ...previous.get(key) }
-    if ((!keys.size || keys.has(key)) && (!named.length || named.includes(kind))) {
-      for (const field of allowed) {
-        const before = style[field] ?? current[field]
-        let value = exact[field]
-        const delta = field === 'fontSize' ? size : field === 'gap' || field === 'padding' ? spacing : 0
-        if (value === undefined && delta && typeof before === 'number') {
-          value = Math.min(maximum(field, targets.device), Math.max(field === 'fontSize' ? 12 : 0, before + delta))
-        }
-        if (value === undefined || same(before, value)) continue
-        Object.assign(style, { [field]: value })
-        changed = true
-      }
+  const kind = text.match(/^(?:第([一二两三四]|\d+)(?:个|层|张)?)?(标题|正文|按钮|容器|图片|区块|卡片|表单|预约|组件|分隔线)/)
+  if (kind) {
+    layers = layers.filter((layer) => layer.kind === objects[kind[2]])
+    if (kind[1]) {
+      const order = numeral(kind[1])
+      layers = layers.filter((_, i) => i + 1 === order)
     }
-    return Object.keys(style).length ? [{ key, style }] : []
-  })
-  if (!changed) throw Error('未识别到可用的新改动，可尝试“标题居中”“字号 24”或“间距 12”。')
-  return JSON.stringify({ styles })
+    text = text.slice(kind[0].length)
+  }
+  if (!layers.length) throw Error('当前范围没有匹配的可编辑图层')
+  if (layers.every(({ kind }) => kind === 'heading' || kind === 'text')) {
+    text = text.replace(/^(?:改为|改成|调到|设为)(?=\d+(?:px|像素))/i, '字号')
+      .replace(/^(?=(?:放大|缩小|增大|调大|调小)\d)/, '字号')
+  }
+  const requested = new Map<Field, (layer: Layer) => Style[Field]>()
+  function add(field: Field, value: Style[Field], relative = false) {
+    if (requested.has(field)) throw Error(names[field] + '重复，请分轮调整')
+    requested.set(field, (layer) => {
+      const before = previous.get(layer.key)?.[field] ?? layer.current[field]
+      if (relative && typeof before !== 'number') throw Error(layer.key + ' 未确定原值，请直接指定' + names[field])
+      const next = relative && typeof before === 'number' && typeof value === 'number'
+        ? Number((before + value).toFixed(4)) : value
+      if (!valid(field, next, targets.device)) throw Error(layer.key + ' 的' + names[field] + '超出当前断点范围')
+      return next
+    })
+  }
+  let paint: { color: string; role: string } | undefined
+  while (text) {
+    text = text.replace(/^[,、的并再且和]+/, '').replace(/^(?:设为|改成|改为|调整为|单独|设置为|:)/, '')
+    const length = text.match(measure)
+    const adjustment = text.match(nudge)
+    const columns = text.match(/^(?:网格|分成|分为)?([单双一二两三四五]|\d+)列(?:网格|布局)?/)
+    const color = text.match(/^(文字颜色|字体颜色|文本颜色|前景色?|字色|颜色|背景色?|底色)?(?:改成|改为|设为|调整为|为|:)?(#[0-9a-f]{6}|蓝色|绿色|墨绿|红色|黑色|白色)/i)
+    const keyword = text.match(/^(无衬线|衬线|加粗|粗体|居中|中对齐|居左|居右|左对齐|右对齐|直角|方正|无圆角|去掉圆角|圆润|去掉阴影|去除阴影|无阴影|轻阴影|中等阴影|紧凑|宽松|舒展|增加留白|减少留白|放大|缩小|大一点|小一点|增大|调大|调小|更大|圆角)/)
+    if (length) {
+      const [, label, op, raw, unit] = length
+      if (unit && (label === '行高' || label === '字重')) throw Error(label + '不带单位')
+      if (unit && !/^(px|像素)$/i.test(unit)) throw Error(label + '仅支持 px 单位')
+      const sign = op && /减|小|-/.test(op) ? -1 : 1
+      for (const field of lengths[label]) add(field, sign * Number(raw), !!op)
+      text = text.slice(length[0].length)
+    } else if (adjustment) {
+      const sign = /小|低|窄/.test(adjustment[2]) ? -1 : 1
+      for (const field of lengths[adjustment[1]]) {
+        const delta = field === 'weight' ? 100 : field === 'lineHeight' ? 0.1 :
+          field === 'fontSize' || field === 'radius' ? 2 : 4
+        add(field, sign * delta, true)
+      }
+      text = text.slice(adjustment[0].length)
+    } else if (columns) {
+      add('columns', numeral(columns[1]))
+      text = text.slice(columns[0].length)
+    } else if (color) {
+      if (paint) throw Error('请分轮调整颜色')
+      paint = { role: color[1] ?? '', color: localColors[color[2]] ?? color[2] }
+      text = text.slice(color[0].length)
+    } else if (keyword) {
+      const word = keyword[0]
+      if (/衬线/.test(word)) add('fontFamily', word === '无衬线' ? 'sans' : 'serif')
+      else if (/粗/.test(word)) add('weight', 700)
+      else if (/居|对齐/.test(word)) add('textAlign', /右/.test(word) ? 'right' : /左/.test(word) ? 'left' : 'center')
+      else if (/角|方正|圆润/.test(word)) add('radius', /^(圆角|圆润)$/.test(word) ? 16 : 0)
+      else if (/阴影/.test(word)) add('shadow', word === '轻阴影' ? 'sm' : word === '中等阴影' ? 'md' : 'none')
+      else if (/紧凑|宽松|舒展|留白/.test(word)) {
+        for (const field of ['gap', 'padding'] as const)
+          if (layers.some((layer) => layer.allowed.includes(field))) add(field, /紧凑|减少/.test(word) ? -4 : 4, true)
+      } else add('fontSize', /小/.test(word) ? -2 : 2, true)
+      text = text.slice(word.length)
+    } else throw Error('未识别到可用的新改动，请检查目标和属性，或用分号分开对象。')
+  }
+  if (!requested.size && !paint) throw Error('请指定要修改的属性')
+  const applied = new Set<Field>()
+  let changed = false
+  for (const layer of layers) {
+    const { key, current, allowed } = layer
+    const style = { ...previous.get(key) }
+    function set(field: Field, value: Style[Field]) {
+      if (!allowed.includes(field)) {
+        if (ids) throw Error(key + ' 不支持修改' + names[field] + '或该属性已受保护')
+        return
+      }
+      applied.add(field)
+      if (same(style[field] ?? current[field], value)) return
+      Object.assign(style, { [field]: value })
+      changed = true
+    }
+    for (const [field, resolve] of requested) {
+      if (ids && !allowed.includes(field)) throw Error(key + ' 不支持修改' + names[field] + '或该属性已受保护')
+      if (allowed.includes(field)) set(field, resolve(layer))
+    }
+    if (paint) {
+      const { color, role } = paint
+      if (!ids && !kind && layers.length > 1) throw Error('精确配色请指定图层或编号')
+      if (layer.kind === 'button' && !/文字|字体|文本|前景|字色/.test(role) && samples().has(key)) {
+        set('background', color)
+        set('color', readableInk('#ffffff', color, 4.5) ?? '#ffffff')
+      } else if (['heading', 'text', 'divider'].includes(layer.kind) && !/背景|底色/.test(role)) {
+        const paper = samples().get(key)
+        if (!paper || contrastRatio(color, paper) < (layer.kind === 'divider' ? 3 : 4.5))
+          throw Error(key + ' 底色不确定、颜色受保护或对比度不足')
+        set('color', color)
+      } else throw Error('请指定可读的文字颜色或无绑定、无状态色的纯色按钮底色')
+    }
+    if (Object.keys(style).length) previous.set(key, style)
+  }
+  for (const field of requested.keys()) {
+    if (!applied.has(field)) throw Error('未识别到可调整的' + names[field] + '，请检查目标和布局约束')
+  }
+  return changed
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -590,6 +801,33 @@ function describe(field: Field, value: Style[Field]) {
 
 function same(a: unknown, b: unknown) {
   return a === b || (isHexColor(a) && isHexColor(b) && a.toLowerCase() === b.toLowerCase())
+}
+
+// 前景和背景成对取舍，避免撤掉其中一色后破坏已审阅的对比度。
+function groupOf(field: Field) {
+  return field === 'background' || field === 'color' ? 'palette' : field
+}
+
+export function styleParts(row: StyleRow, targets: StyleTargets) {
+  const layer = targets.layers.find((item) => item.key === row.key)!
+  const groups = new Map<string, Field[]>()
+  for (const field of Object.keys(row.style) as Field[]) {
+    const id = row.key + ':' + groupOf(field)
+    groups.set(id, [...groups.get(id) ?? [], field])
+  }
+  return Array.from(groups, ([id, keys]) => ({
+    id, name: keys.map((key) => names[key]).join('与'),
+    detail: keys.map((key) => describe(key, layer.current[key]) + ' → ' +
+      describe(key, row.style[key]).slice(names[key].length + 1)).join('、'),
+  }))
+}
+
+export function selectedStyles(rows: StyleRow[], targets: StyleTargets, omitted: ReadonlySet<string>) {
+  const styles = rows.flatMap(({ key, style }) => {
+    const keep = Object.entries(style).filter(([field]) => !omitted.has(key + ':' + groupOf(field as Field)))
+    return keep.length ? [{ key, style: Object.fromEntries(keep) }] : []
+  })
+  return readStyle(JSON.stringify({ styles }), targets)
 }
 
 export function readStyle(raw: string, targets: StyleTargets): StyleRow[] {
@@ -623,6 +861,9 @@ export function readStyle(raw: string, targets: StyleTargets): StyleRow[] {
     const layer = targets.layers.find((item) => item.key === entry.key)
     if (!layer || seen.has(layer.key)) throw Error('提案包含重复或范围外的图层')
     const { key, label, current, allowed } = layer
+    if (('gap' in entry.style && ('rowGap' in entry.style || 'columnGap' in entry.style)) ||
+      ('padding' in entry.style && sides.some((side) => Object.hasOwn(entry.style!, side))))
+      throw Error(key + ' 请分开调整统一值和分向间距')
     seen.add(key)
     const style: Style = {}
     const before: string[] = []

@@ -1,39 +1,43 @@
 import { shallowRef, watch, type Ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import type { DesignNode } from './model'
-import { layerDistance, type LayerDistance } from './transformRulers'
+import { compareBounds, paperRect, readSelection, selectedLayers, type LayerComparison } from './selectionMeasure'
 
 export function useLayerDistance(
   sheet: Ref<HTMLElement | undefined>,
   zoom: Readonly<Ref<number>>,
-  selection: () => DesignNode | undefined,
+  selection: () => DesignNode | readonly string[] | readonly DesignNode[] | undefined,
 ) {
-  const comparison = shallowRef<LayerDistance>()
+  const comparison = shallowRef<LayerComparison>()
   let target: Element | null = null
+  let snapshot: ReturnType<typeof readSelection>
   function clear() {
     target = null
+    snapshot = undefined
     comparison.value = undefined
   }
   function compare(el: Element | null) {
     if (el === target) return
     const paper = sheet.value
-    const current = paper?.querySelector('.yk-canvas-selected')
-    if (!paper || !current || !el || current === el) return clear()
+    if (!paper || !el || el.matches(selectedLayers)) return clear()
+    const scale = zoom.value / 100
+    // 连续扫过多个参照层时，整组选区只读一次布局。
+    snapshot ??= readSelection(paper, scale)
+    if (!snapshot) return clear()
     target = el
-    comparison.value = layerDistance(
-      paper.getBoundingClientRect(), current.getBoundingClientRect(), el.getBoundingClientRect(), zoom.value / 100,
-    )
+    const other = paperRect(el.getBoundingClientRect(), snapshot.paper, scale)
+    comparison.value = compareBounds(snapshot.bounds, other, snapshot.boxes.length)
   }
   // 不接管点击、按键或拖动。只在 Alt 悬停目标改变时读取布局。
   useEventListener(sheet, 'pointermove', (event: PointerEvent) => {
-    if (!event.altKey || event.buttons || !(event.target instanceof Element) || !selection()) {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.buttons || !(event.target instanceof Element) || !selection()) {
       if (target) clear()
       return
     }
     compare(event.target.closest('.yk-canvas-node'))
   })
   useEventListener(window, 'keydown', (event) => {
-    if (event.key !== 'Alt' || event.repeat || !selection()) return
+    if (event.key !== 'Alt' || event.repeat || event.ctrlKey || event.metaKey || !selection()) return
     if (sheet.value?.querySelector('[data-canvas-key-scope]')) return
     compare(sheet.value?.querySelector('.yk-canvas-node:hover:not(:has(.yk-canvas-node:hover))') ?? null)
   })

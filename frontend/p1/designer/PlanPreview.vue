@@ -42,7 +42,7 @@ watch(current, () => preview.value?.scrollTo(0, 0))
         v-if="width"
         class="plan-paper"
         inert
-        :style="{ width: paper + 'px', zoom: Math.min(1, width / paper) }"
+        :style="{ '--paper-width': paper + 'px', '--fallback-scale': Math.min(1, width / paper) }"
       >
         <CanvasSurface
           :key="current.id"
@@ -71,6 +71,7 @@ watch(current, () => preview.value?.scrollTo(0, 0))
   min-width: 0;
 }
 .plan-preview {
+  container-type: inline-size;
   height: clamp(220px, 38dvh, 420px);
   overflow: auto;
   overscroll-behavior: contain;
@@ -79,8 +80,16 @@ watch(current, () => preview.value?.scrollTo(0, 0))
   background: color-mix(in srgb, var(--accent) 5%, var(--surface));
 }
 .plan-paper {
+  width: var(--paper-width);
+  zoom: var(--fallback-scale);
   margin-inline: auto;
   background: #fff;
   color: #172033;
+}
+/* 让页面缩放与抽屉宽度在同一轮布局生效，旧浏览器使用 ResizeObserver。 */
+@supports (zoom: calc(1px / 1px)) {
+  .plan-paper {
+    zoom: min(1, calc(100cqi / var(--paper-width)));
+  }
 }
 </style>

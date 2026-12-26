@@ -7,7 +7,7 @@ import {
 } from '@arco-design/web-vue/es/icon'
 import { samples } from '../../src/features/studio-v2/runtime/images'
 import Tool from '../Tool.vue'
-import CanvasSurface from './CanvasSurface.vue'
+import PresentedPage from './PresentedPage.vue'
 import { previewPresets } from './breakpointPreview'
 import { assetUrl } from './canvasStyle'
 import { sourcesFor } from './instances'
@@ -25,7 +25,8 @@ const props = defineProps<{
   ids: string[]
   device: Device
   assets: Record<string, string>
-  mode: 'redesign' | 'flow'
+  mode: 'redesign' | 'flow' | 'theme'
+  replay?: number
 }>()
 
 // 作品本身不接收输入；关闭内层实例的运行态和业务注入，试演只能从外部控件推进。
@@ -119,7 +120,7 @@ function locate() {
   box.scrollLeft += rect.left - area.left - Math.max(8, (box.clientWidth - rect.width) / 2)
 }
 // v-show 的 updated 钩子也在 post 队列；等整轮刷新结束后才能测量刚展开的容器。
-watch([frame, page, target, zoom, device, rehearsal], () => nextTick(locate))
+watch([frame, () => props.mode === 'theme' ? page.value?.id : page.value, target, zoom, device, rehearsal], () => nextTick(locate))
 
 function reset() {
   if (rehearsal.value) rehearsal.value = undefined
@@ -133,11 +134,11 @@ function compare(next: 'original' | 'draft') {
 </script>
 
 <template>
-  <section class="proposal-preview" aria-label="提案对照">
+  <section class="proposal-preview" :class="{ 'theme-preview': mode === 'theme' }" :aria-label="mode === 'theme' ? '主题对照' : '提案对照'">
     <div class="proposal-bar">
       <NRadioGroup :value="version" size="small" aria-label="预览版本" @update:value="compare">
         <NRadioButton value="original">原稿</NRadioButton>
-        <NRadioButton value="draft">提案</NRadioButton>
+        <NRadioButton value="draft">{{ mode === 'theme' ? '新主题' : '提案' }}</NRadioButton>
       </NRadioGroup>
       <div class="segment proposal-devices" role="group" aria-label="预览设备">
         <Tool label="桌面预览" :aria-pressed="device === 'desktop'" @click="device = 'desktop'"><IconDesktop /></Tool>
@@ -147,9 +148,10 @@ function compare(next: 'original' | 'draft') {
         <Tool label="手机预览" :aria-pressed="device === 'mobile'" @click="device = 'mobile'"><IconMobile /></Tool>
       </div>
     </div>
-    <div v-if="current.page?.nodes.length" class="proposal-bar">
+    <div v-if="mode === 'theme' || current.page?.nodes.length" class="proposal-bar">
+      <slot v-if="mode === 'theme'" name="pages" />
       <NSelect
-        v-if="options.length > 1"
+        v-else-if="options.length > 1"
         class="proposal-layers"
         size="small"
         aria-label="定位修改图层"
@@ -173,10 +175,8 @@ function compare(next: 'original' | 'draft') {
         :style="{ width: preset.width + 'px', zoom, '--proposal-line': 2 / zoom + 'px' }"
         @submit.capture.stop.prevent
       >
-        <CanvasSurface
+        <PresentedPage :doc="current.doc" :replay="replay"
           :page="page" :device="device" :assets="localAssets" :sources="current.sources"
-          :variables="current.doc.variables" :stack-at="current.doc.breakpoints?.stackAt"
-          :selected-id="null" preview
         />
       </div>
       <NEmpty v-else class="proposal-empty" role="status" :description="page ? '此页面暂无内容' : '目标页面不存在'" />
@@ -248,6 +248,21 @@ function compare(next: 'original' | 'draft') {
 }
 .proposal-flow-frame {
   height: var(--proposal-height);
+}
+.theme-preview {
+  grid-template-rows: auto auto minmax(0, 1fr);
+  min-height: 0;
+  gap: 12px;
+}
+.theme-preview .proposal-frame {
+  max-height: none;
+  min-height: 0;
+  background: var(--line);
+  padding: 12px;
+}
+.theme-preview .proposal-paper {
+  min-height: 0;
+  box-shadow: var(--shadow);
 }
 .proposal-paper {
   min-height: 100%;

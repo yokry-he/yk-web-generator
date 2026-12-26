@@ -16,7 +16,7 @@ const page = ref(1)
 const list = ref<HTMLOListElement>()
 const pageSize = 3
 const repairs = computed(() => findings.value.filter(item => item.level === '修复').length)
-const options = computed(() => ['全部', '页面', '交互', '断点', '无障碍', '资源'].flatMap(value => {
+const options = computed(() => ['全部', '页面', '交互', '断点', '无障碍', '资源', '运行环境'].flatMap(value => {
   const count = findings.value.filter(item => value === '全部' || item.category === value).length
   return count ? [{ value, label: value + ' · ' + count }] : []
 }))

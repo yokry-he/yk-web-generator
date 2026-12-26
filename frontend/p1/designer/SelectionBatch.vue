@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { NButton, NInput, NInputNumber, NSlider } from 'naive-ui'
-import { vSliderLabel } from './inspector'
+import { vSliderLabel } from '../ui/sliderLabel'
 import type { Command, DesignNode, Device } from './model'
 import { canBatch, multiStyleCommand, multiStyleRows, type MultiField } from './multiStyle'
 import InspectorSearch from './InspectorSearch.vue'
 import { focusProperty, type InspectorItem } from './inspectorSearch'
 import MultiStyleColor from './MultiStyleColor.vue'
+import MultiStyleValues from './MultiStyleValues.vue'
 
 const props = defineProps<{ nodes: DesignNode[]; device: Device; sources: ReadonlyMap<string, DesignNode> }>()
 const emit = defineEmits<{ command: [command: Command] }>()
@@ -17,8 +18,8 @@ const draft = ref<number | null>(null)
 const rows = computed(() => multiStyleRows(props.nodes, props.device, props.sources))
 const deviceLabel = computed(() => ({ desktop: '桌面端', tablet: '平板端', mobile: '移动端' })[props.device])
 function searchItems(): InspectorItem[] {
-  const items = rows.value.filter((row) => row.protectedCount < props.nodes.length).map(({ key, label }) => ({
-    key, group: '批量样式', label, control: '批量' + label,
+  const items = rows.value.filter((row) => row.protectedCount < props.nodes.length).map(row => ({
+    key: row.key, group: '批量样式', label: row.label, control: '批量' + row.label, state: row.mixed ? '混合' : '',
   }))
   return [...items, { key: 'name', group: '图层', label: '批量重命名', control: '图层名称前缀' }]
 }
@@ -74,6 +75,7 @@ function change(field: MultiField, value: number | string | null) {
         </div>
         <MultiStyleColor v-else :label="'批量' + row.label" :placeholder="row.placeholder"
           :value="typeof row.value === 'string' ? row.value : undefined" @change="change(row.key, $event)" />
+        <MultiStyleValues v-if="row.choices.length" :row="row" @change="change(row.key, $event)" />
       </template>
     </div>
     <label for="batch-prefix" class="batch-title">批量重命名</label>

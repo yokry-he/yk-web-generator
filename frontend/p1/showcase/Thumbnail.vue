@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { useElementSize } from '@vueuse/core'
 import CanvasSurface from '../designer/CanvasSurface.vue'
+import PresentedPage from '../designer/PresentedPage.vue'
 import { sourcesFor } from '../designer/instances'
 import type { DesignDoc } from '../designer/model'
 
@@ -14,7 +15,9 @@ const sources = sourcesFor(props.design)
 <template>
   <div ref="frame" class="showcase-frame" inert aria-hidden="true">
     <div class="showcase-sheet" :style="{ transform: 'scale(' + width / 1080 + ')' }">
-      <CanvasSurface
+      <PresentedPage v-if="design.presentation" :doc="design" :page="design.pages[0]" device="desktop"
+        :assets="assets" :sources="sources" />
+      <CanvasSurface v-else
         :page="design.pages[0]"
         :selected-id="null"
         :preview="false"

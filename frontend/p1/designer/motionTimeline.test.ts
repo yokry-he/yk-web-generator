@@ -6,6 +6,7 @@ import MotionPanel from './MotionPanel.vue'
 import { makeNode } from './engine'
 import type { DesignNode } from './model'
 import { pauseTimeline } from './motionRuntime'
+import { copyMotion, easingValue, sameMotion } from './motion'
 
 const node: DesignNode = {
   ...makeNode('heading'),
@@ -17,6 +18,17 @@ const node: DesignNode = {
     ],
   },
 }
+it('自定义曲线独立复制、比较，损坏的控制点回退到预设', () => {
+  const motion = copyMotion(node.motion!)
+  motion.clips[0].curve = [0.1, 0.2, 0.8, 1]
+  const clone = copyMotion(motion)
+  expect(sameMotion(clone, motion)).toBe(true)
+  clone.clips[0].curve![0] = NaN
+  expect(sameMotion(clone, motion)).toBe(false)
+  expect(easingValue(clone.clips[0])).toBe('linear')
+  expect(easingValue(motion.clips[0])).toBe('cubic-bezier(0.1,0.2,0.8,1)')
+})
+
 function animation() {
   return {
     currentTime: 0, playState: 'running', cancel: vi.fn(), onfinish: null,
@@ -51,6 +63,58 @@ function capture(el: Element) {
   })
   return { read, release }
 }
+
+it('组合试播和取消不写入文档，减少动效停止播放后仍可一次追加', async () => {
+  const view = await panel()
+  await view.get('.motion-browse').trigger('click')
+  await view.get('[aria-label="重播动效"]').trigger('click')
+  await view.findAll('.motion-preset')[1].trigger('click')
+  expect(animate.mock.results[0].value.cancel).toHaveBeenCalledOnce()
+  await view.get('.motion-presets').trigger('keydown', { key: 'Escape' })
+  expect(view.find('.motion-presets').exists()).toBe(false)
+  await view.get('.motion-browse').trigger('click')
+  await view.get('[aria-label="重播动效"]').trigger('click')
+  document.documentElement.dataset.motion = 'reduce'
+  await vi.waitFor(() => expect(view.get('[aria-label="重播动效"]').attributes('disabled')).toBeDefined())
+  expect(animate.mock.results[1].value.cancel).toHaveBeenCalledOnce()
+  expect(view.emitted('patch')).toBeUndefined()
+  await view.get('.motion-preset-actions').findAll('button')[1].trigger('click')
+  const patches = view.emitted<[Pick<DesignNode, 'motion'>]>('patch')!
+  expect(patches).toHaveLength(1)
+  expect(patches[0][0].motion!.clips.map(clip => clip.effect)).toEqual(['fade', 'pulse', 'rise', 'float'])
+})
+
+it('达到上限不能追加，锁定和切换为实例清除编辑入口', async () => {
+  const view = await panel()
+  await view.setProps({ node: { ...node, motion: { trigger: 'enter', clips: Array(8).fill(node.motion!.clips[0]) } } })
+  await view.get('.motion-browse').trigger('click')
+  expect(view.get('.motion-preset-limit').text()).toContain('还可追加 0 段')
+  expect(view.get('.motion-preset-actions').findAll('button')[1].attributes('disabled')).toBeDefined()
+  await view.setProps({ node: { ...node, locked: true } })
+  expect(view.find('.motion-browse').exists()).toBe(false)
+  await view.setProps({ node: { ...node, kind: 'instance' } })
+  expect(view.find('.motion-timeline').exists()).toBe(false)
+  expect(view.emitted('patch')).toBeUndefined()
+})
+
+it('方向键切段不改时序，从选中起点反复试播不叠加，整组调速只产生一次补丁', async () => {
+  const view = await panel()
+  const tracks = view.findAll('.motion-track')
+  await tracks[0].trigger('keydown', { key: 'ArrowDown' })
+  expect(document.activeElement).toBe(tracks[1].element)
+  const replay = view.get('[aria-label="从选中片段开始重播"]')
+  await replay.trigger('click')
+  await replay.trigger('click')
+  expect(animate.mock.results[0].value.cancel).toHaveBeenCalledOnce()
+  expect(animate.mock.results[1].value.currentTime).toBe(600)
+  await tracks[1].trigger('keydown', { key: 'Home' })
+  expect(document.activeElement).toBe(tracks[0].element)
+  expect(view.emitted('patch')).toBeUndefined()
+  await view.get('[aria-label="缩短全部时长和延迟至 80%"]').trigger('click')
+  expect(view.emitted('patch')).toEqual([[{
+    motion: { trigger: 'enter', clips: node.motion!.clips.map(item => ({ ...item, duration: 320, delay: 80 })) },
+  }, undefined]])
+})
 async function pointer(el: Element, type: string, x: number, pointerId = 3) {
   el.dispatchEvent(new PointerEvent(type, { pointerId, clientX: x, isPrimary: true, button: 0, bubbles: true }))
   await nextTick()
@@ -96,6 +160,86 @@ it.each(['Escape', 'pointercancel', 'lostpointercapture', 'blur', '切换节点'
   await pointer(lane, 'pointerup', 1000)
   expect(view.emitted('patch')).toBeUndefined()
   expect(view.get('.motion-range').text()).toContain('100 – 500 ms')
+})
+
+it('只有往返片段显示峰值，拖峰值等比伸缩且可取消、吸附、一次提交', async () => {
+  const view = await panel()
+  const tracks = view.findAll('.motion-track')
+  expect(tracks[0].find('.motion-peak').exists()).toBe(false)
+  const peak = tracks[1].get('.motion-peak').element
+  const lane = tracks[1].get('.motion-lane').element
+  capture(lane)
+  await pointer(peak, 'pointerdown', 170)
+  await pointer(lane, 'pointerup', 170)
+  const ruler = view.get('.motion-ruler')
+  expect(ruler.attributes('aria-valuenow')).toBe('800')
+  await ruler.trigger('keydown', { key: 'PageDown' })
+  const align = view.get('[aria-label="峰值帧对齐播放头"]')
+  expect(align.attributes('disabled')).toBeUndefined()
+  await pointer(peak, 'pointerdown', 170)
+  await pointer(lane, 'pointermove', 148)
+  expect(view.get('.motion-range').text()).toContain('峰值 700 ms')
+  expect(view.get('.motion-range').text()).toContain('已吸附')
+  await pointer(lane, 'pointercancel', 148)
+  expect(view.emitted('patch')).toBeUndefined()
+  await pointer(peak, 'pointerdown', 170)
+  await pointer(lane, 'pointerup', 148)
+  const [first, second] = node.motion!.clips
+  expect(view.emitted('patch')).toEqual([[{
+    motion: { trigger: 'enter', clips: [first, { ...second, duration: 200 }] },
+  }, undefined]])
+})
+
+it('缓动图仅定位当前段，切换曲线保留暂停位置，应用全部不覆盖过渡', async () => {
+  const view = await panel()
+  const transition = { effect: 'grow', duration: 150, easing: 'ease-out' } as const
+  await view.setProps({ node: { ...node, motion: { ...node.motion!, transition } } })
+  const graph = view.get('.motion-graph')
+  capture(graph.element)
+  await view.findAll('.motion-track')[1].trigger('click')
+  expect(graph.findAll('.motion-spline')).toHaveLength(2)
+  await graph.trigger('keydown', { key: 'Home' })
+  expect(view.get('.motion-ruler').attributes('aria-valuenow')).toBe('600')
+  await pointer(graph.element, 'pointerdown', 60)
+  await pointer(graph.element, 'pointerup', 60)
+  expect(graph.attributes('aria-valuenow')).toBe('100')
+  expect(view.emitted('patch')).toBeUndefined()
+  await view.get('[aria-label="互换加速与减速"]').trigger('click')
+  const [patch] = view.emitted<[Pick<DesignNode, 'motion'>]>('patch')![0]
+  expect(patch.motion!.clips[1].easing).toBe('ease-in')
+  await view.setProps({ node: { ...node, ...patch } })
+  await view.get('[aria-label="当前缓动应用到全部片段"]').trigger('click')
+  expect(view.emitted('patch')?.[1]).toEqual([{
+    motion: { ...node.motion, transition, clips: node.motion!.clips.map(item => ({ ...item, easing: 'ease-in' })) },
+  }, undefined])
+})
+
+it('双向滚动预演跨过不同门槛才换向，快速往返复用动画，减少动效立即清除', async () => {
+  const view = await panel()
+  await view.setProps({ node: { ...node, motion: { ...node.motion!, trigger: 'scroll-pair' } } })
+  const viewport = view.get('.motion-scroll-window')
+  Object.defineProperty(viewport.element, 'clientHeight', { value: 100 })
+  const roll = (top: number) => {
+    viewport.element.scrollTop = top
+    return viewport.trigger('scroll')
+  }
+  await roll(49)
+  expect(animate).not.toHaveBeenCalled()
+  await roll(50)
+  const demo = animate.mock.results[0].value
+  demo.currentTime = 250
+  await roll(25)
+  expect(demo.playbackRate).toBe(1)
+  await roll(24)
+  expect(demo.playbackRate).toBe(-1)
+  await roll(60)
+  expect(demo.playbackRate).toBe(1)
+  expect(demo.currentTime).toBe(250)
+  expect(animate).toHaveBeenCalledOnce()
+  document.documentElement.dataset.motion = 'reduce'
+  await vi.waitFor(() => expect(demo.cancel).toHaveBeenCalledOnce())
+  expect(view.get('.motion-graph').attributes('aria-disabled')).toBe('true')
+  expect(view.emitted('patch')).toBeUndefined()
 })
 
 it('暂停按小样时钟统一到整数毫秒，重复定位不重复请求暂停', () => {

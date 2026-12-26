@@ -6,7 +6,6 @@ import { useMediaQuery } from '@vueuse/core'
 import {
   NButton,
   NDataTable,
-  NDropdown,
   NEmpty,
   NInput,
   NModal,
@@ -14,16 +13,7 @@ import {
   useMessage,
   type DataTableColumns,
 } from 'naive-ui'
-import {
-  IconApps,
-  IconDown,
-  IconFilter,
-  IconList,
-  IconPlus,
-  IconSort,
-  IconArrowRight,
-  IconFolder,
-} from '@arco-design/web-vue/es/icon'
+import { IconPlus, IconArrowRight, IconFolder } from '@arco-design/web-vue/es/icon'
 import {
   active,
   ago,
@@ -43,12 +33,16 @@ import {
   templates,
   type Project,
 } from './studio'
-import Cover from './Cover.vue'
-import Tool from './Tool.vue'
+import HomeComposer from './HomeComposer.vue'
+import { useProjectKind } from './library/useProjectKind'
+import ProjectCard from './library/ProjectCard.vue'
+import ProjectGrid from './library/ProjectGrid.vue'
+import ProjectToolbar from './library/ProjectToolbar.vue'
+import { filterProjects, type ProjectFilter } from './library/filterProjects'
 import Mark from './Mark.vue'
 import ProjectActions from './ProjectActions.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const router = useRouter()
 const route = useRoute()
 const dialog = useDialog()
@@ -60,35 +54,52 @@ const archive = computed(() => route.name === 'archive')
 const resources = computed(() => route.name === 'resources')
 const ShowcaseGallery = defineAsyncComponent({
   loader: () => import('./showcase/Gallery.vue'),
-  errorComponent: () => h('p', { role: 'alert' }, '案例暂时无法加载，请刷新后重试。'),
+  errorComponent: () => h('p', { role: 'alert' }, t('galleryLoadFailed')),
 })
-const view = ref<'grid' | 'list'>('list')
+const view = ref<'grid' | 'list'>(home.value ? 'grid' : 'list')
+const query = ref('')
 const kind = ref('')
-const order = ref('updated')
+const order = ref<ProjectFilter['order']>('updated')
 const editing = ref<Project | null>(null)
 const name = ref('')
-const types = ['', ...kinds].map((key) => ({ label: key || t('typeAll'), key }))
-const sortOptions = ['updated', 'newest', 'sortName'].map((key) => ({ label: t(key), key }))
-watch([() => route.name, () => session.value.space], () => {
+const kindLabel = useProjectKind()
+const types = computed(() => ['', ...kinds].map((key) => ({ label: key ? kindLabel(key) : t('typeAll'), key })))
+function clearFilters() {
   kind.value = ''
+  query.value = ''
+}
+watch([() => route.name, () => session.value.space], () => {
+  clearFilters()
+  view.value = home.value ? 'grid' : 'list'
+  order.value = 'updated'
   editing.value = null
 })
-const source = computed(() =>
-  archive.value ? projects.value.filter((p) => p.archived) : route.name === 'saved' ? starred.value : active.value,
-)
+const source = computed(() => {
+  if (archive.value) return projects.value.filter((p) => p.archived)
+  if (route.name === 'saved') return starred.value
+  if (!home.value) return active.value
+  // 首页搜索只处理其他项目，保持上方最近打开与输入框的位置不变。
+  const visible = new Set(recent.value.map((project) => project.id))
+  return active.value.filter((project) => !visible.has(project.id))
+})
 const filtered = computed(() =>
-  source.value
-    .filter((p) => !kind.value || p.kind === kind.value)
-    .sort((a, b) =>
-      order.value === 'sortName'
-        ? a.name.localeCompare(b.name, 'zh-CN')
-        : order.value === 'newest'
-          ? b.lastOpen - a.lastOpen
-          : b.updated - a.updated,
-    ),
+  filterProjects(source.value, {
+    query: query.value,
+    kind: kind.value,
+    order: order.value,
+    locale: locale.value,
+    kindLabel,
+  }),
 )
+const hasFilter = computed(() => !!(kind.value || query.value.trim()))
 const emptyLabel = computed(() =>
-  kind.value ? 'empty' : archive.value ? 'emptyArchive' : route.name === 'saved' ? 'emptyFavorite' : 'none',
+  hasFilter.value
+    ? 'empty'
+    : archive.value
+      ? 'emptyArchive'
+      : route.name === 'saved'
+        ? 'emptyFavorite'
+        : 'none',
 )
 const showRecent = computed(() => home.value && recent.value.length > 0)
 const firstUse = computed(() => home.value && !active.value.length)
@@ -142,11 +153,15 @@ const columns = computed<DataTableColumns<Project>>(() => [
         h(Mark, { cover: p.cover }),
         h('div', { class: 'truncate' }, [
           h('div', { class: 'truncate' }, p.name),
-          ...(narrow.value ? [h('div', { class: 'project-sub truncate' }, p.kind + ' · ' + ago(p.updated))] : []),
+          ...(narrow.value
+            ? [h('div', { class: 'project-sub truncate' }, kindLabel(p.kind) + ' · ' + ago(p.updated))]
+            : []),
         ]),
       ]),
   },
-  ...(!narrow.value ? [{ title: t('kind'), key: 'kind', width: '18%' }] : []),
+  ...(!narrow.value
+    ? [{ title: t('kind'), key: 'kind', width: '18%', render: (p: Project) => kindLabel(p.kind) }]
+    : []),
   ...(!small.value
     ? [
         {
@@ -172,8 +187,9 @@ const columns = computed<DataTableColumns<Project>>(() => [
 
 <template>
   <section class="library">
-    <div class="section-line page-heading">
-      <h1>{{ $t(showRecent ? 'recent' : firstUse ? 'start' : String(route.name)) }}</h1>
+    <HomeComposer v-if="home && canEdit" :key="session.space" />
+    <div v-else class="section-line page-heading">
+      <h1>{{ $t(String(route.name)) }}</h1>
       <NButton
         v-if="!archive && canEdit"
         type="primary"
@@ -188,99 +204,57 @@ const columns = computed<DataTableColumns<Project>>(() => [
     <NEmpty v-if="!canEdit && (resources || firstUse)" :description="$t('denied')" />
     <template v-else-if="resources || firstUse">
       <ShowcaseGallery v-if="resources" />
-      <h2 class="subheading">{{ $t('templates') }}</h2>
+      <h2 class="subheading">{{ $t(firstUse ? 'start' : 'templates') }}</h2>
       <div class="card-grid">
-        <RouterLink
+        <ProjectCard
           v-for="item in templates"
           :key="item.cover"
-          class="project-card"
           :to="{ name: 'create', query: { template: item.cover } }"
-        >
-          <Cover :cover="item.cover" :name="item.name" />
-          <div class="project-meta">
-            <strong>{{ item.name }}</strong
-            ><span class="muted">{{ kinds[item.index] }}</span>
-          </div>
-        </RouterLink>
+          :cover="item.cover"
+          :name="item.name"
+          :subtitle="kindLabel(kinds[item.index])"
+        />
       </div>
     </template>
     <template v-else>
-      <div v-if="showRecent" class="card-grid recent">
-        <article v-for="p in recent" :key="p.id" class="project-card">
-          <RouterLink class="cover-link" :to="projectLink(p.id)" :aria-label="$t('open') + ' · ' + p.name">
-            <Cover :name="p.name" :cover="p.cover" />
+      <section v-if="showRecent" class="recent-section">
+        <div class="section-line recent-heading">
+          <h2 class="recent-title">{{ $t('recent') }}</h2>
+          <RouterLink class="all-projects" to="/projects">
+            {{ $t('projects') }} <IconArrowRight aria-hidden="true" />
           </RouterLink>
-          <div class="project-meta">
-            <RouterLink class="meta-text truncate" :to="projectLink(p.id)" :title="p.name">
-              <strong class="card-title truncate">{{ p.name }}</strong>
-              <span class="project-sub">{{ p.kind }}　·　{{ ago(p.lastOpen) }}</span>
-            </RouterLink>
-            <ProjectActions :project="p" minimal @action="action" />
-          </div>
-        </article>
-      </div>
-      <div class="section-line library-controls">
-        <div class="section-label">
-          <h2 v-if="home">{{ $t('projects') }}</h2>
-          <span v-if="home" class="count">{{ filtered.length }}</span>
-          <span v-else class="muted">{{ $t('projectCount', { n: filtered.length }) }}</span>
         </div>
-        <div class="filters">
-          <NDropdown trigger="click" :options="types" :value="kind" @select="kind = $event">
-            <NButton
-              quaternary
-              class="filter-trigger"
-              :type="kind ? 'primary' : 'default'"
-              :aria-label="$t('kind')"
-              :title="kind || $t('typeAll')"
-            >
-              <template #icon><IconFilter /></template>
-              <template v-if="!small">{{ kind || $t('typeAll') }} <IconDown class="tiny-icon" /></template>
-            </NButton>
-          </NDropdown>
-          <NDropdown trigger="click" :options="sortOptions" :value="order" @select="order = $event">
-            <NButton quaternary class="filter-trigger" :aria-label="$t('order')" :title="$t(order)">
-              <template #icon><IconSort /></template>
-              <template v-if="!small">{{ $t(order) }} <IconDown class="tiny-icon" /></template>
-            </NButton>
-          </NDropdown>
-          <div class="segment">
-            <Tool :label="$t('list')" :aria-pressed="view === 'list'" @click="view = 'list'"><IconList /></Tool>
-            <Tool :label="$t('grid')" :aria-pressed="view === 'grid'" @click="view = 'grid'"><IconApps /></Tool>
-          </div>
-        </div>
-      </div>
-      <NEmpty v-if="!filtered.length" class="empty" :description="$t(emptyLabel)">
-        <template #icon><IconFolder /></template>
-        <template #extra>
-          <NButton v-if="kind" @click="kind = ''">{{ $t('resetSearch') }}</NButton>
-          <NButton v-else-if="route.name !== 'projects'" @click="router.push('/projects')">{{
-            $t('projects')
-          }}</NButton>
-        </template>
-      </NEmpty>
-      <NDataTable
-        v-else-if="view === 'list'"
-        :bordered="false"
-        :single-line="true"
-        :columns="columns"
-        :data="filtered"
-        :row-key="(p) => p.id"
-      />
-      <div v-else class="card-grid">
-        <article v-for="p in filtered" :key="p.id" class="project-card">
-          <RouterLink class="cover-link" :to="projectLink(p.id)" :aria-label="p.name">
-            <Cover :name="p.name" :cover="p.cover" />
-          </RouterLink>
-          <div class="project-meta">
-            <div class="meta-text truncate">
-              <strong class="card-title truncate" :title="p.name">{{ p.name }}</strong>
-              <span class="project-sub">{{ p.kind }} · {{ ago(p.updated) }}</span>
-            </div>
-            <ProjectActions :project="p" @action="action" />
-          </div>
-        </article>
-      </div>
+        <ProjectGrid :items="recent" recent @action="action" />
+      </section>
+      <template v-if="!home || source.length">
+        <ProjectToolbar
+          v-model:view="view"
+          v-model:kind="kind"
+          v-model:query="query"
+          v-model:order="order"
+          :types="types"
+          :home="home"
+          :count="filtered.length"
+        />
+        <NEmpty v-if="!filtered.length" class="empty" :description="$t(emptyLabel)">
+          <template #icon><IconFolder /></template>
+          <template #extra>
+            <NButton v-if="hasFilter" @click="clearFilters">{{ $t('resetSearch') }}</NButton>
+            <NButton v-else-if="route.name !== 'projects'" @click="router.push('/projects')">{{
+              $t('projects')
+            }}</NButton>
+          </template>
+        </NEmpty>
+        <NDataTable
+          v-else-if="view === 'list'"
+          :bordered="false"
+          :single-line="true"
+          :columns="columns"
+          :data="filtered"
+          :row-key="(p) => p.id"
+        />
+        <ProjectGrid v-else :items="filtered" @action="action" />
+      </template>
     </template>
     <NModal :show="!!editing" preset="card" :title="$t('rename')" class="dialog" @update:show="editing = null">
       <form class="form-stack" :inert="saving" @submit.prevent="saveName">
@@ -291,3 +265,31 @@ const columns = computed<DataTableColumns<Project>>(() => [
     </NModal>
   </section>
 </template>
+
+<style scoped>
+.recent-heading {
+  margin-bottom: calc(var(--gap) - 10px);
+}
+.recent-title {
+  font-size: clamp(1.45rem, 2.36cqw, 2.35rem);
+  font-weight: 700;
+}
+.all-projects {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 2.7rem;
+  font-size: clamp(1rem, 1.25cqw, 1.22rem);
+  font-weight: 500;
+  color: var(--body);
+  transition: color 140ms;
+}
+.all-projects:hover {
+  color: var(--accent);
+}
+.recent-section:not(:last-child) {
+  padding-bottom: var(--gap);
+  margin-bottom: var(--gap);
+  border-bottom: 1px solid var(--line);
+}
+</style>

@@ -225,12 +225,16 @@ describe('整批拒绝无效蓝图与提案', () => {
     expect(plan).toEqual(before)
   })
 
-  it('各页均符合提案约束，但总图层数超限时整批失败', () => {
+  it('五页提案总图层超过旧上限时可完整生成，重新按 v1 校验仍整批失败', () => {
     const plan = { ...website(), pages: ['一', '二', '三', '四', '五'] }
     const items = Array.from({ length: 6 }, (_, i) => ({ label: '系列' + i, value: '春季款' }))
     const raw = reply(plan.pages, Array(8).fill({ ...hero, kind: 'features', items }))
     expect(readPlan(raw, 'pages')).toHaveLength(5)
-    expect(() => buildBlueprintDesign(plan, raw)).toThrow(/1000/)
+    const design = buildBlueprintDesign(plan, raw)
+    expect(design.pages).toHaveLength(5)
+    expect(design.pages.flatMap((page) => flatten(page.nodes)).length).toBeGreaterThan(1000)
+    validateDesign(design)
+    expect(() => validateDesign({ ...design, schemaVersion: 1 })).toThrow(/1000/)
     expect(plan.design).toBeUndefined()
   })
 

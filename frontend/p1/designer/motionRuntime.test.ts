@@ -178,6 +178,43 @@ describe('作品播放', () => {
     expect(animate).toHaveBeenCalledTimes(3)
   })
 
+  it('双向进退场使用真实可见比例，跨门槛时在同一原生时钟反向，焦点与卸载释放', async () => {
+    let ratio: (target: Element, value: number) => void
+    vi.stubGlobal('IntersectionObserver', class {
+      observe = vi.fn()
+      unobserve = vi.fn()
+      disconnect = vi.fn()
+      constructor(callback: IntersectionObserverCallback, options: IntersectionObserverInit) {
+        expect(options.threshold).toEqual([0, 0.25, 0.5])
+        ratio = (target, value) => callback(
+          [{ target, isIntersecting: value > 0, intersectionRatio: value } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver)
+      }
+    })
+    const clock = { currentTime: 225, playbackRate: 1, play: vi.fn(), cancel, playState: 'running' }
+    animate.mockReturnValueOnce(clock)
+    const wrapper = canvas([{ ...makeNode('button'), motion: { ...motion, trigger: 'scroll-pair' } }])
+    const layer = wrapper.get('.yk-canvas-button')
+    const roll = (value: number) => ratio(layer.element, value)
+    roll(0.49)
+    expect(animate).not.toHaveBeenCalled()
+    roll(0.5)
+    roll(0.25)
+    expect(clock.play).not.toHaveBeenCalled()
+    roll(0.24)
+    expect(clock.playbackRate).toBe(-1)
+    roll(0.5)
+    expect(clock.playbackRate).toBe(1)
+    expect(clock.currentTime).toBe(225)
+    expect(animate).toHaveBeenCalledOnce()
+    await layer.trigger('focusin')
+    expect(cancel).toHaveBeenCalledOnce()
+    roll(0)
+    wrapper.unmount()
+    roll(1)
+    expect(animate).toHaveBeenCalledOnce()
+  })
+
   it('系统和工作台的减少动态效果均可在播放中切换，退出即释放', async () => {
     const media = window.matchMedia('(prefers-reduced-motion: reduce)')
     let reduce = true

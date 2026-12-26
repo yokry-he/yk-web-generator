@@ -88,6 +88,10 @@ export function advancePreview(
       result.focusId = id
       result.message = '已定位：' + componentTitle(layers.get(id)!.node)
     },
+    refresh(id) {
+      result.focusId = id
+      result.message = '模拟刷新：' + componentTitle(layers.get(id)!.node)
+    },
     navigate(id) {
       const page = pages.find((item) => item.id === id)
       result.done = true

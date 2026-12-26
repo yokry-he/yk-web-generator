@@ -1,10 +1,13 @@
 import { deviceStyle, labels } from './canvasStyle'
 import { backdrop, designGroup, type DesignFinding } from './layoutAuditDesign'
 import { overlaps, type LayerBox } from './layoutAuditGeometry'
-import type { DesignNode, DesignPage, Device } from './model'
+import { linkProblem, type LinkFinding } from './layoutAuditLinks'
+import { flowInspector, performanceFindings, qualityAdvice, qualityEvidence, qualityTitles, type QualityFinding } from './layoutAuditQuality'
+import type { DesignDoc, DesignNode, DesignPage, Device } from './model'
 
 export interface LayoutAuditInput {
   page: DesignPage
+  doc?: DesignDoc
   device: Device
   viewport?: HTMLElement
   zoom: number
@@ -24,14 +27,21 @@ const layoutTitles = {
 
 export const issueTitles = {
   ...layoutTitles,
+  ...qualityTitles,
   contrast: '文字对比度不足',
   'small-text': '正文字号偏小',
   hierarchy: '字号层级不清',
   consistency: '按钮圆角不一致',
+  'irregular-gap': '同组间距不一致',
+  'hover-contrast': '悬停对比度不足',
+  'selected-contrast': '选中对比度不足',
+  'empty-link': '按钮链接为空',
+  'broken-link': '站内链接失效',
 }
 
 // 建议可作为局部重设计的初始指令，不带图层名、原文或关联对象。
-const suggestions: Record<keyof typeof issueTitles, string> = {
+export const suggestions: Record<keyof typeof issueTitles, string> = {
+  ...qualityAdvice,
   bounds: '收窄图层或调整偏移，让内容留在父级范围内。',
   clipped: '放开固定高度，或调小字号和行高，让文字完整显示。',
   overflow: '为文字留出换行空间，检查字号与容器尺寸。',
@@ -45,6 +55,11 @@ const suggestions: Record<keyof typeof issueTitles, string> = {
   'small-text': '将正文字号增大到 12 px，保留配色并检查窄屏换行。',
   hierarchy: '适当增大标题字号，与相邻正文拉开层级，保留配色。',
   consistency: '如按钮用途相同，将圆角与同组按钮统一，保留配色与尺寸。',
+  'irregular-gap': '若区块用途相同，可沿用同组其余区块的间距。',
+  'hover-contrast': '调整悬停文字色，保留默认配色和悬停底色。',
+  'selected-contrast': '调整选中文字色，保留默认配色和选中底色。',
+  'empty-link': '选择站内页面，或在图层属性中设置链接或点击动作。',
+  'broken-link': '重新选择现有页面，或在图层属性中更换链接。',
 }
 
 export function repairInstruction(kind: LayoutIssue['kind']) {
@@ -52,7 +67,7 @@ export function repairInstruction(kind: LayoutIssue['kind']) {
   return '修复当前断点的' + issueTitles[kind] + '。' + advice
 }
 
-export type LayoutIssue = Target & ({ kind: keyof typeof layoutTitles } | DesignFinding) & {
+export type LayoutIssue = Target & ({ kind: keyof typeof layoutTitles } | DesignFinding | LinkFinding | QualityFinding) & {
   detail: string
   device: Device
   suggestion: string
@@ -114,7 +129,7 @@ function short(value: string) {
 }
 
 // 只读取当前断点，不滚动画布、不写样式、不创建预览副本。
-export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) {
+export function auditLayout({ viewport, page, device, zoom, doc }: LayoutAuditInput) {
   const surface = viewport?.querySelector<HTMLElement>('.yk-canvas-design')
   if (!surface || !Number.isFinite(zoom) || zoom <= 0) return null
   const scale = zoom / 100
@@ -127,6 +142,13 @@ export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) 
   let checked = 0
   const issues: LayoutIssue[] = []
   const design: LayoutIssue[] = []
+  const links: LayoutIssue[] = []
+  const performance: LayoutIssue[] = []
+  const flows: LayoutIssue[] = []
+  const pages = doc && new Set(doc.pages.map((item) => item.id))
+  const inspectFlow = flowInspector(page.nodes, device, pages)
+  let flowsChecked = 0
+  const gapLimit = { mobile: 48, tablet: 64, desktop: 96 }[device]
   let contrastChecked = 0
   function reportDesign(target: Target, finding: DesignFinding, detail: string) {
     design.push({ ...target, ...finding, detail, device, suggestion: suggestions[finding.kind] })
@@ -151,8 +173,9 @@ export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) 
     const horizontal = flow === 'row' || (flow === 'grid' && columns > 1)
     const vertical = flow !== 'row' && (flow !== 'grid' || count > columns)
     const gap = Math.max(horizontal ? px(css.columnGap) : 0, vertical ? px(css.rowGap) : 0)
-    if (gap > { mobile: 48, tablet: 64, desktop: 96 }[device])
+    if (gap > gapLimit)
       report(target, 'gap', '同级内容间距 ' + Math.round(gap) + ' px')
+    else if ((flow === 'row' || flow === 'column') && gap > 0) return gap
   }
 
   function visit(
@@ -160,7 +183,7 @@ export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) 
   ) {
     const local = new Map(nodes?.map((node) => [node.id, node]))
     const siblings: Layer[] = []
-    const group = designGroup(parent, reportDesign)
+    const group = designGroup(parent, reportDesign, device)
     // 同级绝对定位层可能充当背景图，透明文字不能直接假定看见的是父级底色。
     const stacked = nodes?.some((item) => !item.hidden && deviceStyle(item, device).position === 'absolute')
     const inherited = stacked && paper ? undefined : paper
@@ -176,7 +199,9 @@ export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) 
       const section = el.classList.contains('yk-canvas-section')
       const linked = el.classList.contains('yk-canvas-instance')
       const copy = !section && !linked ? el.querySelector<HTMLElement>('.yk-canvas-copy') : null
-      const layerPaper = node && (section || copy) ? backdrop(css, inherited) : null
+      // 顶层渐变可能尚未反映到计算样式；透明后代不能沿用渐变下的实色。
+      const base = node && (section || copy) ? backdrop(css, inherited) : null
+      const layerPaper = base !== null && node && deviceStyle(node, device).overlayColor ? undefined : base
       const name = short(
         node?.name || node?.customText || copy?.textContent || node?.text || el.dataset.label || '',
       )
@@ -185,6 +210,17 @@ export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) 
         : { id: node!.id, label: name || labels[node!.kind] }
       if (box.width > 0 && box.height > 0) {
         if (!instance) checked++
+        if (node) {
+          for (const finding of performanceFindings(node, device, el, box)) {
+            performance.push({ ...target, ...finding, device, detail: qualityEvidence(finding), suggestion: suggestions[finding.kind] })
+          }
+          const findings = inspectFlow(node)
+          if (findings) {
+            flowsChecked++
+            for (const finding of findings)
+              flows.push({ ...target, ...finding, device, suggestion: suggestions[finding.kind] })
+          }
+        }
         if (css.position !== 'absolute') flowCount++
         const outside = boundary(box, bounds)
         if (outside) report(target, 'bounds', '超出' + (parent === surface ? '画布' : '父容器') + outside)
@@ -202,6 +238,11 @@ export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) 
         }
         if (el.classList.contains('yk-canvas-button')) {
           const disabled = node && deviceStyle(node, device).buttonMode === 'disabled'
+          const kind = node && linkProblem(node, device, pages)
+          if (kind) links.push({
+            ...target, kind, device, suggestion: suggestions[kind],
+            detail: kind === 'empty-link' ? '未设置点击动作' : '目标页面已不存在',
+          })
           const width = Number(box.width.toFixed(1))
           const height = Number(box.height.toFixed(1))
           if (!disabled && el.dataset.buttonState !== 'disabled' && Math.min(width, height) < 24) {
@@ -220,7 +261,9 @@ export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) 
       // 全绝对定位的容器可能没有流式高度，仍需检查子项。实例内按 DOM 走，不用源 ID 回查本页。
       if (section) {
         const count = visit(el, box, layerPaper, node?.children, instance)
-        spacing(target, el, css, box.width, count)
+        const gap = spacing(target, el, css, box.width, count)
+        if (node && gap && count === node.children.length && box.height > 0)
+          group.section(target, node, css, gap)
       }
       if (linked) {
         const inner = el.querySelector<HTMLElement>('.yk-instance-surface')
@@ -237,5 +280,8 @@ export function auditLayout({ viewport, page, device, zoom }: LayoutAuditInput) 
   const sheet = surface.closest('.design-sheet')
   const paper = sheet ? backdrop(getComputedStyle(sheet), undefined) : undefined
   visit(surface, canvas, backdrop(getComputedStyle(surface), paper), page.nodes)
-  return { issues: issues.concat(design), layout: issues, design, contrastChecked, checked, width: canvas.width }
+  return {
+    issues: issues.concat(design, links, performance, flows), layout: issues, design, links, performance, flows,
+    flowsChecked, contrastChecked, checked, width: canvas.width,
+  }
 }

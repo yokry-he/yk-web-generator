@@ -8,8 +8,8 @@
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  color-scheme: light;
-  color: #171e2d;
+  color-scheme: var(--yk-theme-scheme, light);
+  color: var(--yk-theme-text, #171e2d);
   font:
     400 16px/1.6 Inter,
     -apple-system,
@@ -23,6 +23,15 @@
   direction: ltr;
   --yk-guide: var(--accent, #335cec);
   --yk-guide-ink: var(--surface, white);
+}
+
+.yk-canvas-themed {
+  background-color: var(--yk-theme-bg);
+}
+
+/* 设计器内预览短页时，底色也需铺满画纸的剩余空间。 */
+.design-sheet > .yk-canvas-themed {
+  flex: 1 0 auto;
 }
 
 .yk-canvas-design:not(:has(> .yk-canvas-node)) {
@@ -100,7 +109,7 @@
   align-items: center;
   width: 100%;
   min-height: 24px;
-  color: #d1d8e3;
+  color: var(--yk-theme-line, #d1d8e3);
 }
 
 .yk-canvas-rule {
@@ -147,7 +156,7 @@
   align-items: center;
   width: fit-content;
   padding: 12px 22px;
-  border-radius: 6px;
+  border-radius: var(--yk-theme-radius, 6px);
   font-size: 15px;
   line-height: 1.4;
   font-weight: 600;
@@ -174,9 +183,9 @@
 }
 
 .yk-canvas-button .yk-canvas-link:focus-visible {
-  outline: 2px solid #2757da;
+  outline: 2px solid var(--yk-theme-primary, #2757da);
   outline-offset: 2px;
-  box-shadow: 0 0 0 2px #fff;
+  box-shadow: 0 0 0 2px var(--yk-theme-on, #fff);
 }
 
 .yk-canvas-copy {
@@ -236,8 +245,8 @@
   /* all: unset 会取消浏览器对替换元素的默认裁剪，不能让 cover 的绘制压住相邻图层。 */
   overflow: clip;
   place-items: center;
-  background-color: #eef1f6;
-  color: #677489;
+  background-color: var(--yk-theme-surface, #eef1f6);
+  color: var(--yk-theme-muted, #677489);
 }
 
 .yk-canvas-missing .yk-canvas-symbol {

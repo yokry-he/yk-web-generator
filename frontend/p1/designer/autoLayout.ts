@@ -2,6 +2,14 @@ import { deviceStyle, fixedSize } from './canvasStyle'
 import { gridTrackKeys, type Command, type DesignNode, type Device, type NodeStyle } from './model'
 
 export type Density = 'compact' | 'regular' | 'loose'
+export const layoutPresets = [
+  { value: 'auto', label: '智能推荐' },
+  { value: 'column', label: '纵向堆叠' },
+  { value: 'wrap', label: '横向换行' },
+  { value: 'grid', label: '自适应分栏' },
+  { value: 'spacing', label: '仅调整间距' },
+] as const
+export type LayoutPreset = typeof layoutPresets[number]['value']
 export interface LayoutMeasure {
   width: number
   stackAt?: number
@@ -42,32 +50,36 @@ function describe(style: NodeStyle, x: number, y: number) {
   return `横向换行 · ${x === y ? x : x + ' × ' + y} px`
 }
 
-function arrangement(node: DesignNode, device: Device, measure: LayoutMeasure, gap: number): {
+function arrangement(node: DesignNode, device: Device, measure: LayoutMeasure, gap: number, preset: LayoutPreset): {
   delta: NodeStyle; reason: string
 } {
   const style = deviceStyle(node, device)
   const children = node.children
-  const styles = children.map((child) => deviceStyle(child, device))
   const delta: NodeStyle = {}
+  if (preset === 'spacing') return { delta, reason: '沿用当前排列方式' }
+  const styles = children.map((child) => deviceStyle(child, device))
   // 自定义轨道和跨格表示明确的版式意图，只协调间距。
   if (gridTrackKeys.some((key) => (style[key] ?? 1) !== 1)
     || styles.some((item) => (item.columnSpan ?? 1) > 1 || (item.rowSpan ?? 1) > 1)) {
     return { delta, reason: '保留列比例与跨格设置' }
   }
 
-  const actions = children.every((child) => child.kind === 'button'
+  const actions = preset === 'auto' && children.every((child) => child.kind === 'button'
     || (child.kind === 'text' && child.text.length <= 10)) && children.some((child) => child.kind === 'button')
-  const cards = children.every((child) => child.kind === 'section' || child.kind === 'image')
+  const cards = preset === 'auto' && children.every((child) => child.kind === 'section' || child.kind === 'image')
   const margins = (item: NodeStyle) => (item.marginLeft ?? 0) + (item.marginRight ?? 0)
   let reason = '按阅读顺序纵向排列'
   let columns = 0
   let wrap = false
-  if (actions) {
+  if (preset === 'wrap') {
+    wrap = true
+    reason = '横向排列，空间不足时换行'
+  } else if (actions) {
     const required = children.reduce((sum, child, index) =>
       sum + (measure.widths.get(child.id) ?? 0) + margins(styles[index]), gap * (children.length - 1))
     wrap = required > measure.width || children.length > 2
     reason = required > measure.width ? '操作项超过可用宽度，分行展示' : '短文案与操作项适合横排'
-  } else if (cards) {
+  } else if (cards || preset === 'grid') {
     // 给图文卡片保留阅读宽度；固定像素和外边距会进一步减少可用列数。
     const minimum = Math.max(...styles.map((item, i) => margins(item) + (
       item.widthMode === 'fixed' ? item.widthPx ?? fixedSize.widthPx
@@ -75,11 +87,11 @@ function arrangement(node: DesignNode, device: Device, measure: LayoutMeasure, g
     )))
     const fit = Math.min(6, children.length, Math.floor((measure.width + gap) / (minimum + gap)))
     if (fit > 1) columns = fit
-    reason = columns ? `同类内容可并排 ${columns} 项` : '单列可保留卡片阅读宽度'
+    reason = columns ? `可用宽度容纳 ${columns} 列` : '单列可保留内容阅读宽度'
   }
   if ((style.columns ?? 0) !== columns) delta.columns = columns
   if (!columns) {
-    const direction = actions ? 'row' : 'column'
+    const direction = actions || preset === 'wrap' ? 'row' : 'column'
     if ((style.direction ?? 'column') !== direction) delta.direction = direction
     if (!!style.wrap !== wrap) delta.wrap = wrap
   }
@@ -91,7 +103,7 @@ function arrangement(node: DesignNode, device: Device, measure: LayoutMeasure, g
 }
 
 export function suggestLayout(node: DesignNode, device: Device, density: Density,
-  measure: LayoutMeasure): LayoutSuggestion | undefined {
+  measure: LayoutMeasure, preset: LayoutPreset = 'auto'): LayoutSuggestion | undefined {
   if (node.kind !== 'section' || node.children.length < 2 || fixedBranch(node, device)
     || !Number.isFinite(measure.width) || measure.width <= 0) return
   const style = deviceStyle(node, device)
@@ -99,7 +111,7 @@ export function suggestLayout(node: DesignNode, device: Device, density: Density
   const { columnGap, rowGap } = measure
   const bound = node.tokenRefs?.some((ref) => ref.field === 'gap')
   const gap = { compact: 8, regular: 16, loose: 24 }[density]
-  const { delta, reason } = arrangement(node, device, measure, bound ? columnGap : gap)
+  const { delta, reason } = arrangement(node, device, measure, bound ? columnGap : gap, preset)
   const next = { ...style, ...delta }
   const changeX = columnGap !== gap && (next.columns || next.direction === 'row')
   const changeY = rowGap !== gap && (next.columns || next.direction !== 'row' || next.wrap)

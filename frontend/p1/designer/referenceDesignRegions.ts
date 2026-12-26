@@ -1,13 +1,98 @@
-import type { ReferenceBand } from './referenceDesignLayout'
+import { normalizeHeights, type ReferenceBand, type Vertical } from './referenceDesignLayout'
+import { defaultLine, transcriptLines, type ReferenceLine } from './referenceDesignType'
 
 export type Region = ReferenceBand & { texts: string[] }
 
-export function regionsFrom(bands: ReferenceBand[]): Region[] {
-  return bands.map((band) => ({ ...band, texts: band.columns.map(() => '') }))
+// 一个间隔最多占一份可用空间，增列后仍为所有列留出可见宽度。
+// 画布以 1100px 为基准，18% 折合 198px，未超过引擎的 200px 上限。
+export const maxSpacing = 18
+export function gapLimit(padding: number, count: number) {
+  return count <= 1 ? 0 : Math.min(maxSpacing, Math.floor((100 - 2 * padding) / count))
 }
 
-function joinText(parts: string[]) {
-  return parts.filter((part) => part.trim()).join('\n')
+export function regionsFrom(bands: ReferenceBand[]): Region[] {
+  return bands.map((band) => {
+    const padding = Math.min(maxSpacing, band.padding)
+    const gap = Math.min(gapLimit(padding, band.columns.length), band.gap)
+    return { ...band, padding, gap, texts: band.columns.map(() => '') }
+  })
+}
+
+// 分区之间移动公共边界，最后一区改动上边界。始终保留相邻区的文字和至少 1% 高度。
+export function heightLimit(regions: Region[], index: number) {
+  const neighbor = regions[index + 1] ?? regions[index - 1]
+  return neighbor ? regions[index].height + neighbor.height - 1 : regions[index].height
+}
+
+export function adjustHeight(regions: Region[], index: number, height: number) {
+  const current = regions[index]
+  if (!current || !Number.isInteger(height) || height < 1 || height > heightLimit(regions, index))
+    throw Error('分区高度超出可调整范围')
+  if (regions.length === 1 || current.height === height) return regions
+  const neighbor = regions[index + 1] ? index + 1 : index - 1
+  const next = regions.slice()
+  next[index] = { ...current, height }
+  next[neighbor] = { ...next[neighbor], height: next[neighbor].height + current.height - height }
+  return next
+}
+
+// 原图标注和 OCR 共用同一投影。导入或增列后，旧间距不能挤掉全部列宽。
+export function columnBounds({ padding, gap, columns }: ReferenceBand) {
+  const inset = Math.min(49, padding)
+  const spacing = Math.min(gap, (100 - 2 * inset) / columns.length)
+  const available = 100 - 2 * inset - spacing * (columns.length - 1)
+  const total = columns.reduce((sum, col) => sum + col.width, 0)
+  let left = inset
+  return columns.map((column) => {
+    const width = available * column.width / total
+    const bounds = { left, width }
+    left += width + spacing
+    return bounds
+  })
+}
+
+export function lineAt(region: Region, col: number, index: number) {
+  return region.columns[col].lines?.[index] ?? defaultLine(index === 0, region.columns.length === 1)
+}
+
+export function setLine(region: Region, col: number, index: number, line: ReferenceLine): Region {
+  const columns = region.columns.slice()
+  const lines = columns[col].lines?.slice() ?? []
+  lines[index] = line
+  columns[col] = { ...columns[col], lines }
+  return { ...region, columns }
+}
+
+export function transcribe(region: Region, col: number, text: string): Region {
+  const texts = region.texts.slice()
+  const before = transcriptLines(texts[col])
+  const after = transcriptLines(text)
+  texts[col] = text
+  const columns = region.columns.slice()
+  const previous = columns[col].lines
+  // 新增、删除整行时，末尾未改动的行携带其样式一起移动。逐字修改保留本行样式。
+  if (previous && before.length && before.length !== after.length) {
+    const lines = previous.slice()
+    let tail = 0
+    while (tail < Math.min(before.length, after.length) && before.at(-tail - 1) === after.at(-tail - 1)) tail++
+    if (before.length > after.length) lines.splice(after.length - tail, before.length - after.length)
+    else if (tail) lines.splice(before.length - tail, 0,
+      ...Array.from({ length: after.length - before.length }, () => defaultLine(false, columns.length === 1)))
+    columns[col] = { ...columns[col], lines }
+  }
+  return { ...region, texts, columns }
+}
+
+function combine(parts: { region: Region; col: number }[]) {
+  const texts: string[] = []
+  const lines: ReferenceLine[] = []
+  for (const { region, col } of parts) {
+    const text = region.texts[col]
+    if (!text?.trim()) continue
+    texts.push(text)
+    transcriptLines(text).forEach((_, i) => lines.push(lineAt(region, col, i)))
+  }
+  return { text: texts.join('\n'), lines }
 }
 
 // 缩列时，原有文案按阅读顺序并入最后一列；不删除用户尚未应用的文字。
@@ -15,11 +100,19 @@ export function resizeRegion(region: Region, count: number): Region {
   if (!Number.isInteger(count) || count < 1 || count > 6) throw Error('分栏数应为 1 至 6')
   if (count === region.columns.length) return region
   const columns = Array.from({ length: count }, (_, i) => ({
+    ...region.columns[i],
     width: Math.round(100 / count),
     background: region.columns[i]?.background ?? region.background,
   }))
-  const texts = columns.map((_, i) => i === count - 1 ? joinText(region.texts.slice(i)) : region.texts[i] ?? '')
-  return { ...region, columns, texts, gap: count > 1 ? region.gap || 2 : 0 }
+  const texts = columns.map((_, i) => region.texts[i] ?? '')
+  if (count < region.columns.length) {
+    const last = count - 1
+    const joined = combine(region.columns.slice(last).map((_, i) => ({ region, col: last + i })))
+    texts[last] = joined.text
+    columns[last].lines = joined.lines
+  }
+  const gap = Math.min(gapLimit(region.padding, count), region.columns.length === 1 ? 2 : region.gap)
+  return { ...region, columns, texts, gap }
 }
 
 export function splitRegion(regions: Region[], index: number) {
@@ -28,7 +121,8 @@ export function splitRegion(regions: Region[], index: number) {
   const height = Math.floor(current.height / 2)
   const next = regions.slice()
   next.splice(index, 1, { ...current, height },
-    { ...current, height: current.height - height, texts: current.texts.map(() => '') })
+    { ...current, height: current.height - height, texts: current.texts.map(() => ''),
+      columns: current.columns.map(({ width, background }) => ({ width, background })) })
   return next
 }
 
@@ -38,9 +132,15 @@ export function mergeRegion(regions: Region[], index: number) {
   if (!current || !below) throw Error('没有可合并的下方分区')
   const count = Math.max(current.columns.length, below.columns.length)
   const base = resizeRegion(current, count)
-  const texts = base.texts.map((value, i) => joinText([value, below.texts[i] ?? '']))
+  const texts = base.texts.slice()
+  const columns = base.columns.map((column, col) => {
+    if (!below.texts[col]?.trim()) return column
+    const joined = combine([{ region: current, col }, { region: below, col }])
+    texts[col] = joined.text
+    return { ...column, lines: joined.lines }
+  })
   const next = regions.slice()
-  next.splice(index, 2, { ...base, height: current.height + below.height, texts })
+  next.splice(index, 2, { ...base, height: current.height + below.height, columns, texts })
   return next
 }
 
@@ -59,8 +159,10 @@ export function validateTranscripts(regions: Region[]) {
 
 export const visionExample = JSON.stringify({
   regions: [
-    { height: 40, columns: [{ text: '城市漫步\n夏日摄影展' }] },
-    { height: 60, columns: [{ width: 60, text: '街景' }, { width: 40, text: '建筑' }] },
+    { height: 40, columns: [{ text: '城市漫步\n夏日摄影展', lines: [
+      { role: 'heading', fontSize: 42, weight: 700, textAlign: 'center' }, { role: 'text', textAlign: 'center' },
+    ] }] },
+    { height: 60, padding: 4, gap: 2, columns: [{ width: 60, text: '街景' }, { width: 40, text: '建筑' }] },
   ],
 })
 
@@ -82,7 +184,42 @@ function background(value: unknown, fallback: string) {
   return value
 }
 
-/** 视觉模型只提供布局与纯文字，不能指定图层 ID、动作、素材或任意样式。 */
+function spacing(value: unknown, fallback: number) {
+  if (value === undefined) return fallback
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > maxSpacing)
+    throw Error('边距与列距应为 0 至 18 的整数百分比')
+  return value
+}
+
+function readLine(value: unknown, first: boolean, single: boolean): ReferenceLine {
+  record(value, ['role', 'fontSize', 'weight', 'textAlign', 'color', 'background'])
+  const role = value.role === undefined ? defaultLine(first, single).role : value.role
+  if (role !== 'heading' && role !== 'text' && role !== 'button') throw Error('文字类型应为 heading、text 或 button')
+  const line = defaultLine(role === 'heading', single)
+  line.role = role
+  const { fontSize, weight, textAlign, color, background: fill } = value
+  if (fontSize !== undefined) {
+    if (typeof fontSize !== 'number' || !Number.isInteger(fontSize) || fontSize < 10 || fontSize > 128)
+      throw Error('字号应为 10 至 128 的整数')
+    line.fontSize = fontSize
+  }
+  if (weight !== undefined) {
+    if (weight !== 400 && weight !== 500 && weight !== 600 && weight !== 700) throw Error('不支持此字重')
+    line.weight = weight
+  }
+  if (textAlign !== undefined) {
+    if (textAlign !== 'left' && textAlign !== 'center' && textAlign !== 'right') throw Error('文字对齐方式无效')
+    line.textAlign = textAlign
+  }
+  if (color !== undefined) line.color = background(color, '')
+  if (fill !== undefined) {
+    if (role !== 'button') throw Error('仅按钮行可设置底色')
+    line.background = background(fill, '')
+  }
+  return line
+}
+
+/** 视觉结构只提供布局、纯文字和受限的逐行样式，不能指定图层 ID、动作或素材。 */
 export function readVision(raw: string, bands: ReferenceBand[]): Region[] {
   if (raw.length > 48000) throw Error('视觉结构最多 48000 字符')
   const source = /^\s*```json\s*\n([\s\S]*?)\n```\s*$/i.exec(raw)?.[1] ?? raw
@@ -97,29 +234,50 @@ export function readVision(raw: string, bands: ReferenceBand[]): Region[] {
     throw Error('视觉结构应有 1 至 8 个分区')
   let fields = 1
   const regions = result.regions.map((item: unknown, index) => {
-    record(item, ['height', 'background', 'columns'])
+    record(item, ['height', 'background', 'columns', 'padding', 'gap'])
     fields += Object.keys(item).length
     if (!Array.isArray(item.columns) || item.columns.length < 1 || item.columns.length > 6)
       throw Error('每个分区应有 1 至 6 列')
     const base = bands[Math.min(index, bands.length - 1)]
     const fill = background(item.background, base.background)
+    const count = item.columns.length
+    const padding = spacing(item.padding, Math.min(base.padding, maxSpacing))
+    const limit = gapLimit(padding, count)
+    const gap = spacing(item.gap, Math.min(base.gap, limit))
+    if (gap > limit) throw Error('当前分栏的列距不能超过 ' + limit + '%')
     const texts: string[] = []
     const columns = item.columns.map((col: unknown, j) => {
-      record(col, ['text', 'width', 'background'])
+      record(col, ['text', 'width', 'background', 'lines', 'justify'])
       fields += Object.keys(col).length
       if (typeof col.text !== 'string') throw Error('每列必须含 text 纯文字')
       texts.push(col.text.replace(/\r\n?/g, '\n'))
+      let justify: Vertical | undefined
+      if (col.justify !== undefined) {
+        if (col.justify !== 'start' && col.justify !== 'center' && col.justify !== 'end') throw Error('列内纵向位置无效')
+        justify = col.justify
+      }
+      let lines: ReferenceLine[] | undefined
+      if (col.lines !== undefined) {
+        if (!Array.isArray(col.lines) || col.lines.length !== transcriptLines(texts[j]).length || col.lines.length > 16)
+          throw Error('lines 应与每列非空文字行一一对应，最多 16 行')
+        lines = col.lines.map((line: unknown, i) => {
+          const style = readLine(line, !i, count === 1)
+          fields += Object.keys(line as object).length
+          return style
+        })
+      }
       return {
+        ...(justify && { justify }),
+        ...(lines && { lines }),
         width: ratio(col.width),
         background: background(col.background, item.background === undefined ? base.columns[j]?.background ?? fill : fill),
       }
     })
-    return { ...base, background: fill, height: ratio(item.height), columns, texts }
+    return { ...base, padding, gap, background: fill, height: ratio(item.height), columns, texts }
   })
-  // 只对通过白名单的扁平结构统计键，防止重复键被 JSON.parse 静默覆盖。
+  // 只对通过白名单的结构统计键，防止重复键被 JSON.parse 静默覆盖。
   if (source.replace(/"(?:[^"\\]|\\.)*"/g, '').split(':').length !== fields + 1)
     throw Error('视觉结构有重复字段')
   validateTranscripts(regions)
-  const total = regions.reduce((sum, region) => sum + region.height, 0)
-  return regions.map((region) => ({ ...region, height: Math.max(1, Math.round(region.height * 100 / total)) }))
+  return normalizeHeights(regions)
 }

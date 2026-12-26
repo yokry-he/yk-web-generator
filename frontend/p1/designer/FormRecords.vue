@@ -1,17 +1,24 @@
 <script setup lang="ts">
-import { inject, onBeforeUnmount, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, ref } from 'vue'
 import { NButton, NTag } from 'naive-ui'
 import { IconDown, IconUp, IconRefresh } from '@arco-design/web-vue/es/icon'
 import { liveSite, request, VisitorError } from './visitor'
 import type { FormConfig } from './model'
+import { useSiteLocale } from './presentation'
 
 const props = defineProps<{ formId?: string; config: FormConfig; preview: boolean }>()
+const { locale, t } = useSiteLocale()
 const live = inject(liveSite, null)
-const labels = { pending: '待审核', received: '已收件', approved: '已通过', rejected: '未通过' }
+const labels = computed(() => ({
+  pending: t('待审核', '待審核', 'Pending review'),
+  received: t('已收件', '已收件', 'Received'),
+  approved: t('已通过', '已通過', 'Approved'),
+  rejected: t('未通过', '未通過', 'Rejected'),
+}))
 const tones = { pending: 'warning', received: 'info', approved: 'success', rejected: 'error' } as const
 interface Submission {
   id: string
-  status: keyof typeof labels
+  status: keyof typeof tones
   createdAt: string
   fields: { id: string; label: string; value: string }[]
 }
@@ -20,6 +27,21 @@ const expanded = ref(false)
 const rows = ref<Submission[]>([])
 const loading = ref(false)
 const failure = ref('')
+const failureText = computed(() => {
+  const message = failure.value
+  switch (message) {
+    case '暂时无法读取记录，请重试。':
+      return t(message, '暫時無法讀取紀錄，請重試。', 'Unable to load records. Please try again.')
+    case '未找到对应记录或页面。':
+      return t(message, '找不到對應的紀錄或頁面。', 'Record or page not found.')
+    case '请求来源不允许。':
+      return t(message, '不允許此請求來源。', 'This request origin is not allowed.')
+    case '请求方法不允许。':
+      return t(message, '不允許此請求方法。', 'This request method is not allowed.')
+    default:
+      return message
+  }
+})
 let current: AbortController | undefined
 onBeforeUnmount(() => current?.abort())
 
@@ -72,7 +94,7 @@ defineExpose({ submitted })
 </script>
 
 <template>
-  <section class="form-records" aria-label="我的提交">
+  <section class="form-records" :aria-label="t('我的提交', '我的提交', 'My submissions')">
     <div class="records-toolbar">
       <NButton
         text
@@ -83,32 +105,38 @@ defineExpose({ submitted })
         @click="toggle"
       >
         <template #icon><IconUp v-if="expanded" /><IconDown v-else /></template>
-        我的记录
+        {{ t('我的记录', '我的紀錄', 'My records') }}
       </NButton>
       <NButton v-if="expanded && live" quaternary :loading="loading" @click="refresh">
-        <template #icon><IconRefresh /></template>刷新记录
+        <template #icon><IconRefresh /></template>{{ t('刷新记录', '重新整理紀錄', 'Refresh records') }}
       </NButton>
     </div>
     <div v-show="expanded" :id="id" :aria-busy="loading">
-      <div class="records-caption">{{ config.records?.name }} · 本浏览器最近 20 条</div>
-      <div v-if="failure" role="alert" class="records-error">{{ failure }}</div>
+      <div class="records-caption">
+        {{ config.records?.name }} · {{ t('本浏览器最近 20 条', '此瀏覽器最近 20 筆', 'Last 20 in this browser') }}
+      </div>
+      <div v-if="failure" role="alert" class="records-error">{{ failureText }}</div>
       <div v-else-if="!rows.length" role="status" class="records-message">
-        {{ loading ? '正在读取记录…' : '暂无提交' }}
+        {{ loading ? t('正在读取记录…', '正在讀取紀錄…', 'Loading records…') : t('暂无提交', '尚無提交', 'No submissions yet') }}
       </div>
       <article v-for="row in rows" :key="row.id" class="records-row">
         <div class="records-toolbar">
-          <time :datetime="row.createdAt">{{ new Date(row.createdAt).toLocaleString('zh-CN') }}</time>
+          <time :datetime="row.createdAt">{{ new Date(row.createdAt).toLocaleString(locale) }}</time>
           <NTag :bordered="false" size="small" :type="tones[row.status]">{{ labels[row.status] }}</NTag>
         </div>
         <dl class="records-fields">
           <template v-for="field in row.fields" :key="field.id">
             <dt class="records-label">{{ field.label }}</dt>
-            <dd class="records-value">{{ field.value || '未填写' }}</dd>
+            <dd class="records-value">{{ field.value || t('未填写', '未填寫', 'Not provided') }}</dd>
           </template>
         </dl>
         <div v-if="!live && row.status === 'pending'" class="records-simulate">
-          <NButton secondary type="success" @click="row.status = 'approved'">模拟通过</NButton>
-          <NButton secondary type="error" @click="row.status = 'rejected'">模拟拒绝</NButton>
+          <NButton secondary type="success" @click="row.status = 'approved'">
+            {{ t('模拟通过', '模擬通過', 'Simulate approval') }}
+          </NButton>
+          <NButton secondary type="error" @click="row.status = 'rejected'">
+            {{ t('模拟拒绝', '模擬拒絕', 'Simulate rejection') }}
+          </NButton>
         </div>
       </article>
     </div>

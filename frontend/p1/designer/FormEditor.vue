@@ -208,6 +208,7 @@ function remove(index: number) {
         >{{ config.fields.length }} 个字段按标识绑定 ·
         {{ config.records.workflow === 'review' ? '待审核 → 通过 / 拒绝' : '已收件' }}</span
       >
+      <span class="form-editor-count">预览仅模拟提交。交付后记录由独立服务收集，不写入公开数据集。</span>
     </div>
     <div class="form-editor-heading">
       表单字段

@@ -1,4 +1,3 @@
-import type { ObjectDirective } from 'vue'
 import type { DesignNode, DesignPage, NodeStyle } from './model'
 
 const side = { min: 0, max: 160, step: 1, unit: 'px' } as const
@@ -30,13 +29,6 @@ export const ranges = {
 } as const
 
 export type NumericField = keyof typeof ranges
-
-// NSlider 将透传属性留在外层。按语义角色关联接收方向键的滑块，不依赖内部样式类。
-export const vSliderLabel: ObjectDirective<HTMLElement, string> = {
-  mounted(root, { value }) {
-    root.querySelector('[role="slider"]')?.setAttribute('aria-labelledby', value)
-  },
-}
 
 export function isNumericField(field: keyof NodeStyle): field is NumericField {
   return Object.hasOwn(ranges, field)

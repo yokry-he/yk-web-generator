@@ -28,6 +28,21 @@ export function gradientImage(style: NodeStyle, background?: string, cover = fal
   return `linear-gradient(${angle}deg, ${colors.join(', ')})`
 }
 
+export function overlayImage(style: NodeStyle) {
+  if (!isHexColor(style.overlayColor)) return
+  const color = style.overlayColor + Math.round(number(style, 'overlayOpacity') * 255 / 100).toString(16).padStart(2, '0')
+  if (style.overlayType === 'solid') return 'linear-gradient(' + color + ', ' + color + ')'
+  const end = isHexColor(style.overlayEnd)
+    ? style.overlayEnd + Math.round(number(style, 'overlayEndOpacity') * 255 / 100).toString(16).padStart(2, '0')
+    : 'transparent'
+  if (style.overlayType === 'radial') {
+    const center = style.overlayX == null && style.overlayY == null ? ''
+      : ' at ' + number(style, 'overlayX') + '% ' + number(style, 'overlayY') + '%'
+    return 'radial-gradient(ellipse' + center + ', ' + color + ', ' + end + ')'
+  }
+  return 'linear-gradient(' + number(style, 'overlayAngle') + 'deg, ' + color + ', ' + end + ')'
+}
+
 function customShadow(style: NodeStyle, preset?: string) {
   const layers = style.shadows
   if (!Array.isArray(layers) || !layers.length || layers.length > maxShadows) return preset

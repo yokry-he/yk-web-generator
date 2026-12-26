@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, shallowRef } from 'vue'
+import { computed, inject, nextTick, onMounted, ref, shallowRef } from 'vue'
 import { NAlert, NButton, NSelect } from 'naive-ui'
-import { IconHistory, IconSwap, IconSend, IconUndo } from '@arco-design/web-vue/es/icon'
+import { IconHistory, IconLayout, IconPalette, IconSwap, IconSend, IconUndo } from '@arco-design/web-vue/es/icon'
 import type { CreationTask } from './creationPlan'
 import CreationSource from './CreationSource.vue'
 import {
-  compareVersions, conversation, createJournal, journalKey, journalScopeKey, revisionRequest,
+  compareVersions, conversation, createJournal, journalKey, journalScopeKey, resumeKey, revisionRequest, threadScope,
   type ProposalVersion, type ReviewedProposal,
 } from './proposalJournal'
 
+type Suggestion = 'layout' | 'palette'
+type Candidate = ReviewedProposal & { title: string; colors?: string[] }
 const props = defineProps<{
   taskType: CreationTask | 'theme'
   presetName?: string
@@ -22,13 +24,15 @@ const props = defineProps<{
   refine?: (json: string, instruction: string) => string
   review: (value: string, keepChoices?: boolean) => ReviewedProposal | undefined
   initialMode?: string
-  alternatives?: (reviewed?: string) => (ReviewedProposal & { title: string })[]
+  alternatives?: (reviewed?: string) => Candidate[]
+  suggestions?: (kind: Suggestion) => Candidate[]
 }>()
 const instruction = defineModel<string>('instruction', { required: true })
 const emit = defineEmits<{ reset: []; busy: [boolean] }>()
 const journal = inject(journalKey, createJournal, true)
 // 范围改变时由父组件的 key 重建整个输入区，取消原请求和旧交接编号。
-const scope = JSON.stringify([inject(journalScopeKey, ''), props.taskType, props.range])
+const scope = threadScope(inject(journalScopeKey, ''), props.taskType, props.range)
+const resume = inject(resumeKey, undefined)
 const versions = computed(() => journal.list(scope))
 const reviewed = shallowRef<ProposalVersion>()
 // 预设和交互目标在父组件内变化时也会撤销预览，不能再对已撤销的结果续改。
@@ -37,31 +41,49 @@ const base = shallowRef<ProposalVersion>()
 const source = ref<InstanceType<typeof CreationSource>>()
 const container = ref<HTMLElement>()
 const busy = ref(false)
+onMounted(() => {
+  const version = resume?.value
+  if (!resume || !version || version.scope !== scope) return
+  resume.value = undefined
+  void restart(version)
+})
 const expanded = ref(false)
-const candidates = shallowRef<{ title: string; version: ProposalVersion }[]>([])
+const candidates = shallowRef<{ title: string; colors?: string[]; version: ProposalVersion }[]>([])
+const suggestion = ref<Suggestion>()
 const variantError = ref('')
 const optionsBar = ref<HTMLElement>()
-function pickCandidate(version: ProposalVersion) {
+function pickCandidate(version: ProposalVersion, keepChoices = true) {
   if (busy.value || !versions.value.includes(version)) return
-  if (props.review(version.json, true)) reviewed.value = version
+  if (!props.review(version.json, keepChoices)) return
+  if (expanded.value && version.id !== right.value) {
+    if (version.id === left.value) left.value = right.value
+    right.value = version.id
+  }
+  reviewed.value = version
 }
-function explore(seed?: ProposalVersion) {
+function explore(seed?: ProposalVersion, kind?: Suggestion) {
   if (!props.alternatives || busy.value) return
   variantError.value = ''
   try {
-    const options = props.alternatives(seed?.json)
-    if (!options.length) throw Error('当前范围没有适用的排版改动')
-    candidates.value = options.map(({ title, json, lines }) => ({
-      title, version: journal.add(scope, { json, lines }, title + ' · 智能排版', seed?.id),
+    const options = kind && props.suggestions ? props.suggestions(kind) : props.alternatives(seed?.json)
+    if (!options.length) throw Error(kind === 'palette'
+      ? '没有可单独试色的文字、按钮或分隔线。复杂底色和绑定颜色受保护，可在项目主题中调整配色。'
+      : '当前范围没有适用的排版改动')
+    const label = kind === 'palette' ? '配色建议' : kind === 'layout' ? '优化布局' : '智能排版'
+    candidates.value = options.map(({ title, json, lines, colors }) => ({
+      title, colors, version: journal.add(scope, { json, lines }, title + ' · ' + label, seed?.id),
     }))
     expanded.value = false
-    pickCandidate(candidates.value[0].version)
-    if (options.length < 3) variantError.value = '已合并没有差异的排版方案。'
+    timeline.value = false
+    pickCandidate(candidates.value[0].version, suggestion.value === kind)
+    suggestion.value = kind
+    if (options.length < 3) variantError.value = '已略过重复或与原稿相同的方案。'
     void nextTick(() => {
       optionsBar.value?.focus({ preventScroll: true })
       optionsBar.value?.scrollIntoView?.({ block: 'start', behavior: 'instant' })
     })
   } catch (e) {
+    reset()
     variantError.value = (e as Error).message
   }
 }
@@ -88,6 +110,7 @@ const context = computed(() => {
 })
 function reset() {
   candidates.value = []
+  suggestion.value = undefined
   variantError.value = ''
   reviewed.value = undefined
   emit('reset')
@@ -105,7 +128,8 @@ function toggle() {
   timeline.value = false
   if (!expanded.value) {
     right.value = active.value?.id ?? versions.value[0].id
-    left.value = versions.value.find((v) => v.id !== right.value)?.id ?? 0
+    left.value = candidates.value.find(({ version }) => version.id !== right.value)?.version.id
+      ?? versions.value.find((v) => v.id !== right.value)?.id ?? 0
   }
   expanded.value = !expanded.value
 }
@@ -137,7 +161,7 @@ function refine() {
   if (!base.value || !props.refine || !props.ready) throw Error('请填写本轮修改要求')
   return props.refine(base.value.json, instruction.value)
 }
-defineExpose({ cancel: () => source.value?.cancel() })
+defineExpose({ cancel: () => source.value?.cancel(), continuing: computed(() => !!base.value) })
 </script>
 
 <template>
@@ -149,7 +173,7 @@ defineExpose({ cancel: () => source.value?.cancel() })
       </span>
       <NButton text type="primary" size="small" :disabled="busy" @click="restart()">独立创作</NButton>
     </div>
-    <div v-if="base && !active && refine && source?.mode === 'rules'" class="thread-actions">
+    <div v-if="base && !active && taskType === 'redesign' && refine && source?.mode === 'rules'" class="thread-actions">
       <NButton v-for="text in ['标题居中', '标题加粗', '正文左对齐']" :key="text" size="tiny"
         :disabled="busy || !!instruction.trim()" @click="instruction = text">{{ text }}</NButton>
     </div>
@@ -170,6 +194,14 @@ defineExpose({ cancel: () => source.value?.cancel() })
       <template #rules>
         <slot v-if="base && props.refine" name="prompt" />
         <template v-else>
+          <div v-if="suggestions" class="thread-pair thread-shortcuts" role="group" aria-label="本地智能建议">
+            <NButton size="small" secondary type="primary" :disabled="busy" @click="explore(undefined, 'layout')">
+              <template #icon><IconLayout /></template>优化布局
+            </NButton>
+            <NButton size="small" secondary type="primary" :disabled="busy" @click="explore(undefined, 'palette')">
+              <template #icon><IconPalette /></template>配色建议
+            </NButton>
+          </div>
           <slot name="rules" />
           <NButton v-if="alternatives" size="small" block secondary type="primary" class="thread-generate"
             :disabled="busy || offlineDisabled" @click="explore()">智能排版 · 生成三版</NButton>
@@ -182,11 +214,22 @@ defineExpose({ cancel: () => source.value?.cancel() })
       <span class="thread-note">本地排版</span>
     </div>
     <div v-if="candidates.length && active" ref="optionsBar"
-      class="thread-options" data-proposal-options tabindex="-1" role="group" aria-label="排版方案">
-      <NButton v-for="{ title, version } in candidates" :key="version.id"
+      class="thread-options" data-proposal-options tabindex="-1" role="group"
+      :aria-label="suggestion === 'palette' ? '配色方案' : '排版方案'">
+      <span v-if="suggestion" class="thread-note thread-scope" role="status">
+        {{ suggestion === 'palette' ? '仅调整文字、按钮和分隔线配色，保留区块底色与排版' : '仅优化排版，保留配色与装饰' }}
+      </span>
+      <NButton v-for="{ title, version, colors } in candidates" :key="version.id" class="thread-candidate"
+        :class="{ 'thread-swatch-option': colors }" :aria-label="colors ? title + '配色' : undefined"
         :aria-pressed="active === version" :disabled="busy || !versions.includes(version)"
         :type="active === version ? 'primary' : 'default'" size="small" @click="pickCandidate(version)">
-        {{ title }}
+        <span v-if="colors" class="thread-swatch-label">
+          <span class="thread-swatches" aria-hidden="true">
+            <span v-for="color in colors.slice(0, 5)" :key="color" class="thread-swatch" :style="{ backgroundColor: color }" />
+          </span>
+          {{ title }}
+        </span>
+        <template v-else>{{ title }}</template>
       </NButton>
     </div>
     <NAlert v-if="variantError" role="status" :show-icon="false">{{ variantError }}</NAlert>
@@ -275,7 +318,14 @@ defineExpose({ cancel: () => source.value?.cancel() })
 }
 .thread-turn:last-child { border-color:var(--accent); background:var(--subtle); }
 .thread-note { font-size: 12px; color: var(--muted); }
-.thread-options { scroll-margin-top: 12px; display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 6px; }
+.thread-shortcuts { margin-bottom: 10px; }
+.thread-options { scroll-margin-top: 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+.thread-scope { flex-basis: 100%; }
+.thread-candidate { flex: 1 0 72px; }
+.thread-swatch-option.n-button { height: 52px; padding-inline: 4px; }
+.thread-swatch-label { display: grid; gap: 5px; justify-items: center; }
+.thread-swatches { display: flex; width: 54px; height: 12px; overflow: hidden; border-radius: 3px; box-shadow: 0 0 0 1px var(--line); }
+.thread-swatch { flex: 1; }
 .thread-journal, .thread-context {
   font-size: 13px;
   color: var(--muted);

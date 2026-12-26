@@ -19,6 +19,31 @@ const advanced: NodeStyle = {
 const project = (...nodes: DesignNode[]): DesignDoc => ({ schemaVersion: 2, pages: [{ id: 'p', name: '首页', nodes }] })
 
 describe('高级外观', () => {
+  it('无叠加的快照保持精简，粘贴时可关闭目标的继承叠加', () => {
+    const plain = captureAppearance(makeNode('section'), undefined, 'desktop')
+    expect(plain).not.toHaveProperty('overlayColor')
+    const node = { ...makeNode('section'), style: { overlayColor: '#012345' } }
+    const patch = pasteAppearance(plain, [node], 'mobile')
+    const updated = applyCommand(project(node), 'p', patch!).pages[0].nodes[0]
+    expect(updated.mobile?.overlayColor).toBe('')
+    expect(updated.style.overlayColor).toBe('#012345')
+  })
+  it('叠加背景位于基础渐变和图片之前，窄屏可关闭而不丢失底层', () => {
+    const node: DesignNode = {
+      ...makeNode('section'),
+      style: { ...advanced, overlayColor: '#012345', overlayType: 'radial', overlayOpacity: 50 },
+      tablet: { overlayType: 'linear', overlayAngle: 75 }, mobile: { overlayColor: '' },
+    }
+    validateDesign(project(node))
+    const background = (device: 'desktop' | 'tablet' | 'mobile') => nodeStyle(node, deviceStyle(node, device), '/hero.jpg').backgroundImage
+    expect(background('desktop')).toMatch(/^radial-gradient\(ellipse, #01234580, transparent\), radial-gradient.*url\(/)
+    expect(background('tablet')).toContain('linear-gradient(75deg, #01234580, transparent)')
+    expect(background('mobile')).not.toContain('#012345')
+    expect(background('mobile')).toContain('/hero.jpg')
+    for (const field of [{ overlayColor: 'url(test)' }, { overlayOpacity: 101 }, { overlayAngle: -1 }, { overlayType: 'bad' }]) {
+      expect(() => validateDesign(project({ ...node, style: field as NodeStyle }))).toThrow()
+    }
+  })
   it('三端逐字段继承，圆角按顺时针输出，图片渐变维持原遮罩透明度', () => {
     const node: DesignNode = {
       ...makeNode('section'), style: advanced,

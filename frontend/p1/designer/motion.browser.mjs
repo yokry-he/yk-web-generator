@@ -30,6 +30,31 @@ async function checkPanel() {
   assert.deepEqual(geometry, { overflow: 0, ordered: true, tracks: 2 })
 }
 
+async function checkPresets(apply) {
+  await click('组合动画预设')
+  await panel.locator('.motion-preset').last().click()
+  assert.equal(await panel.locator('.motion-ruler').getAttribute('aria-valuemax'), '3300')
+  assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth &&
+    Array.from(el.querySelectorAll('.motion-preset')).every(item => item.scrollWidth <= item.clientWidth)))
+  await click('重播动效')
+  await click('重播动效')
+  assert.equal(await layer.evaluate(el => el.getAnimations().filter(a => !(a instanceof CSSTransition)).length), 1)
+  if (apply) {
+    await click('追加 3 段')
+    assert.equal(await panel.locator('.motion-track').count(), 5)
+    await panel.locator('.motion-track:focus').press('ArrowDown')
+    assert.match(await panel.locator('.motion-track:focus').getAttribute('aria-label'), /^第 4 段/)
+    await click('从选中片段开始重播')
+    assert.ok(Number(await panel.locator('.motion-ruler').getAttribute('aria-valuenow')) >= 2220)
+    await click('撤销')
+    await panel.locator('.motion-track').first().press('Home')
+  } else {
+    await panel.getByRole('button', { name: '取消', exact: true }).click()
+  }
+  await checkPanel()
+  assert.equal(await panel.locator('.motion-ruler').getAttribute('aria-valuemax'), '1800')
+}
+
 async function dragTo(selector, distance, cancel = false) {
   const target = panel.locator(selector).first()
   // 等上一次选择的浮层真正退出命中区域，再用坐标拖动。
@@ -183,6 +208,7 @@ try {
   await page.getByText('点按按钮', { exact: true }).click()
   await page.getByRole('switch', { name: '状态过渡' }).click()
   await checkPanel()
+  await checkPresets(true)
   await checkEditing()
   await checkSeek()
   await click('重播动效')
@@ -201,6 +227,7 @@ try {
   await click('属性面板')
   await click('动效与时间轴')
   await checkPanel()
+  await checkPresets(false)
   await dragTo('.motion-grip', -18, true)
   await checkPanel()
   assert.equal(await panel.getByLabel('片段时长（毫秒）').inputValue(), '1200')
@@ -223,7 +250,7 @@ try {
   for (const name of ['motion.ts', 'motionRuntime.ts', 'CanvasNode.vue']) {
     assert.ok(files.includes('../designer/' + name), '缺少交付依赖 ' + name)
   }
-  assert.ok(!files.some((path) => /Motion.*\.vue$|InspectorPanel\.vue$|\.test\.ts$/.test(path)))
+  assert.ok(!files.some((path) => /Motion.*\.vue$|motionComposer\.ts$|InspectorPanel\.vue$|\.test\.ts$/.test(path)))
   assert.deepEqual(errors, [])
   console.log('动效验收通过：桌面与窄屏、拖动与取消、定位、流程草稿、重播、撤销、键盘点按、重复滚入、独立预览、交付清单与减少动态效果。')
 } finally {

@@ -28,6 +28,13 @@ export function slotDisplay(value: string | boolean) {
   return typeof value === 'boolean' ? value ? '显示' : '隐藏' : value || '空文案'
 }
 
+// 命名文本覆盖只能保存纯文本，固定富文本会丢失原有分段样式。
+export function pinnableValue(field: ComponentProp, target?: DesignNode) {
+  if (!target || target.id !== field.targetId || target.locked) return
+  if (field.kind === 'visible') return !target.hidden
+  if (!target.textRuns?.length && target.text.trim() && [...target.text].length <= 500) return target.text
+}
+
 // 在小样中只替换通往真实实例的路径，避免写入源，也不联动同源的其它插槽。
 export function previewInOwner(owner: DesignNode, draft: DesignNode) {
   let item = locate([owner], draft.id)

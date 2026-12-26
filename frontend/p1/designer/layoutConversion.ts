@@ -1,4 +1,5 @@
 import { deviceStyle } from './canvasStyle'
+import { measuredSize } from './autoLayoutConstraints'
 import type { Command, DesignNode, Device, NodeStyle } from './model'
 
 interface Item {
@@ -90,9 +91,18 @@ export function layoutConversion(node: DesignNode, device: Device, layer?: HTMLE
         changes.widthMode = 'fixed'
         changes.widthPx = Math.min(item.width, 3200)
       }
+      // 自由定位的填充高度会延伸到容器底边，不能继续使用原本与同级分摊的填充模式。
+      if (item.style.heightMode === 'fill' && item.style.position !== 'absolute') {
+        if (item.height > 3200) return
+        changes.heightMode = 'fixed'
+        changes.heightPx = item.height
+      }
       patch(item.node, changes)
     }
-    const changes: NodeStyle = { freeLayout: true }
+    // 自由布局的子层不再参与固有尺寸计算，先锁住原本靠内容撑开的轴。
+    const size = measuredSize(layer, style.widthMode === 'hug', style.heightMode === 'hug')
+    if (!size) return
+    const changes: NodeStyle = { freeLayout: true, ...size }
     if ((!style.heightMode || style.heightMode === 'auto') && layer.offsetHeight > (style.minHeight ?? 0))
       changes.minHeight = Math.min(layer.offsetHeight, 1600)
     patch(node, changes)

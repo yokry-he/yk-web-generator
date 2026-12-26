@@ -1,5 +1,5 @@
 import { deviceStyle, nodeStyle } from './canvasStyle'
-import { autoStack, protectedLayout, suggestLayout, type Density, type LayoutSuggestion } from './autoLayout'
+import { autoStack, protectedLayout, suggestLayout, type Density, type LayoutPreset, type LayoutSuggestion } from './autoLayout'
 import type { DesignNode, Device, NodeStyle } from './model'
 
 const px = (value: string) => Number.parseFloat(value) || 0
@@ -22,6 +22,8 @@ export function copyLayer(source: HTMLElement) {
   const inherited = getComputedStyle(source)
   Object.assign(copy.style, {
     width: inherited.width, margin: '0', flex: 'none',
+    // 抽屉中没有原来的父容器，保留主轴分配或交叉轴拉伸得到的可用高度。
+    ...(source.dataset.heightMode === 'fill' ? { height: inherited.height } : {}),
     color: inherited.color, font: inherited.font, textAlign: inherited.textAlign,
   })
   return copy
@@ -41,13 +43,15 @@ function project(el: HTMLElement, node: DesignNode, before: NodeStyle, after: No
 }
 
 export function previewLayout(paper: HTMLElement, source: HTMLElement, root: DesignNode,
-  device: Device, density: Density, nested: boolean, stackAt?: number) {
-  const suggestions: LayoutSuggestion[] = []
+  device: Device, density: Density, nested: boolean, stackAt?: number, preset: LayoutPreset = 'auto',
+  excluded: ReadonlySet<string> = new Set()) {
+  const suggestions: (LayoutSuggestion & { id: string; depth: number; included: boolean })[] = []
   const copy = copyLayer(source)
   paper.replaceChildren(copy)
   let skipped = 0
   // 同层先读后写。父级改排后的子容器即使不参与推荐，也要按新宽度投影自动单列。
   let level = [{ node: root, el: copy }]
+  let depth = 0
   while (level.length) {
     const descendants: typeof level = []
     const updates: (() => void)[] = []
@@ -64,13 +68,17 @@ export function previewLayout(paper: HTMLElement, source: HTMLElement, root: Des
       }
       const css = getComputedStyle(el)
       const width = contentWidth(css)
+      // 明确指定的排列只作用于选区本身，避免把卡片内部的标题和正文也分栏。
+      const choice = node === root || preset === 'spacing' ? preset : 'auto'
       const result = recommend && suggestLayout(node, device, density, {
         width, stackAt, columnGap: px(css.columnGap), rowGap: px(css.rowGap),
-        widths: new Map(children.map((item) => [item.dataset.nodeId!, item.offsetWidth])),
-      })
-      if (result) suggestions.push(result)
+        widths: choice === 'auto' ? new Map(children.map((item) => [item.dataset.nodeId!, item.offsetWidth])) : new Map(),
+      }, choice)
+      // 取消父级时不投影其补丁，下一层直接按保留的轨道和间距重新测量。
+      const included = !excluded.has(node.id)
+      if (result) suggestions.push({ ...result, id: node.id, depth, included })
       else if (recommend && node.children.length > 1) skipped++
-      const command = result && result.command
+      const command = included && result && result.command
       const nowStacked = autoStack(style, width, stackAt)
       if (command || nowStacked !== wasStacked) {
         const before = wasStacked ? stacked(style) : style
@@ -92,6 +100,7 @@ export function previewLayout(paper: HTMLElement, source: HTMLElement, root: Des
     }
     for (const update of updates) update()
     level = descendants
+    depth++
   }
   return { suggestions, skipped, copy }
 }

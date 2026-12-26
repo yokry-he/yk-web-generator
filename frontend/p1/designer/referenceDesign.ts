@@ -3,7 +3,8 @@ import { planRequest, readPlan, type BlockSpec } from './creationPlan'
 import { applyCommand, makeNode } from './engine'
 import { gridTrackKeys, type DesignDoc, type DesignNode, type DesignPage } from './model'
 import type { ReferenceBand, ReferenceLayout } from './referenceDesignLayout'
-import { validateTranscripts, type Region } from './referenceDesignRegions'
+import { lineAt, validateTranscripts, type Region } from './referenceDesignRegions'
+import { ink, transcriptLines } from './referenceDesignType'
 
 export function referenceRequest({ palette, bands }: ReferenceLayout) {
   // 请求只取受限的颜色和比例，不序列化文件、画布、原始尺寸或项目上下文。
@@ -34,14 +35,6 @@ export function localReferenceBlocks(bands: ReferenceBand[]): BlockSpec[] {
   })
 }
 
-function ink(background: string) {
-  const [r, g, b] = [1, 3, 5].map((i) => {
-    const channel = parseInt(background.slice(i, i + 2), 16) / 255
-    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
-  })
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000000' : '#ffffff'
-}
-
 function paint(node: DesignNode, background: string) {
   node.style.background = background
   for (const child of node.children) {
@@ -49,54 +42,85 @@ function paint(node: DesignNode, background: string) {
   }
 }
 
-function textLayers(text: string, hero: boolean) {
-  return text.split('\n').map((line) => line.trim()).filter(Boolean).map((line, i) => {
-    const layer = makeNode(i === 0 ? 'heading' : 'text')
+function textLayers(region: Region, col: number) {
+  const fill = region.columns[col].background
+  return transcriptLines(region.texts[col]).map((line, i) => {
+    const { role, fontSize, weight, textAlign, color, background } = lineAt(region, col, i)
+    const layer = makeNode(role)
     layer.text = line
-    layer.style.fontSize = i ? 16 : hero ? 40 : 22
-    if (i === 0) layer.mobile = { fontSize: hero ? 28 : 20 }
+    if (role === 'button') {
+      // 参考图不能证明交互目标，连预设的占位链接也不带入项目。
+      delete layer.href
+      layer.style.self = textAlign === 'center' ? 'center' : textAlign === 'right' ? 'end' : 'start'
+      layer.style.background = background ?? ink(fill)
+    }
+    Object.assign(layer.style, {
+      fontSize, weight, textAlign, color: color ?? ink(layer.style.background ?? fill),
+      lineHeight: role === 'heading' ? 1.2 : role === 'button' ? 1.4 : 1.6,
+    })
+    const mobileSize = Math.min(fontSize, region.columns.length === 1 ? 28 : 22)
+    if (mobileSize !== fontSize) layer.mobile = { fontSize: mobileSize }
     return layer
   })
 }
 
-function styleBand(node: DesignNode, block: BlockSpec, band: ReferenceBand, aspect: number, texts?: string[]) {
+function styleBand(node: DesignNode, block: BlockSpec, band: ReferenceBand, fullHeight: number, region?: Region) {
   const { columns, padding, gap } = band
   const hero = block.kind === 'hero'
-  const height = Math.round(1100 * aspect * band.height / 100)
+  const height = Math.round(fullHeight * band.height / 100)
   node.style.padding = Math.min(80, Math.max(16, padding * 11))
-  node.style.minHeight = Math.min(hero ? 560 : 420, height)
+  node.style.minHeight = height
+  if (region || hero || block.kind === 'features') {
+    node.style.padding = Math.min(200, padding * 11)
+    // 横向留白不应撑高窄横幅，纵向只需保留安全间距。
+    const vertical = Math.min(node.style.padding, 32, Math.round(height * 0.12))
+    node.style.paddingTop = node.style.paddingBottom = vertical
+    node.mobile = { ...node.mobile, padding: Math.min(18, node.style.padding) }
+    node.tablet = { ...node.tablet, padding: Math.min(40, node.style.padding) }
+  }
+  if (region) {
+    const lines = region.texts.flatMap((text, col) => transcriptLines(text)
+      .map((value, i) => ({ value, role: lineAt(region, col, i).role })))
+    const title = lines.find(({ role }) => role === 'heading') ?? lines[0]
+    node.text = title ? [...title.value].slice(0, 32).join('') : '空白分区'
+  }
   if (hero) {
+    node.style.justify = columns[0].justify ?? 'center'
     delete node.style.backgroundImage
     node.mobile = { ...node.mobile, minHeight: Math.min(280, height) }
     // 参考图无法推断站内链接，不沿用首屏预设自动添加的跳转。
     node.children = node.children.filter((child) => child.kind !== 'button')
-    node.text = block.title
-    if (texts) node.children = textLayers(texts[0], true)
-  }
-  if (texts) {
-    const title = texts.find((text) => text.trim())?.trim().split('\n')[0]
-    node.text = title ? [...title].slice(0, 32).join('') : '空白分区'
+    if (!region) node.text = block.title
   }
   if (hero || block.kind === 'features' || block.kind === 'pricing')
     paint(node, hero ? columns[0].background : band.background)
+  if (region && hero) {
+    node.style.align = 'stretch'
+    node.children = textLayers(region, 0)
+  }
 
   const grid = node.children.find((child) => child.kind === 'section' && child.style.columns)
   if (!grid || grid.children.length !== columns.length) return
-  if (texts) {
+  // 无外边距、无沟槽的拼色布局应贴合分界，保留卡片自身的文字安全边距。
+  const flush = padding === 0 && gap === 0 && columns.length > 1
+  if (region) {
     node.children = [grid]
     grid.text = '分栏'
     grid.style.grow = 1
   }
   grid.style.columns = columns.length
-  grid.style.gap = Math.max(8, Math.min(48, gap * 11))
-  grid.tablet = { columns: Math.min(2, columns.length), track1: 1, track2: 1 }
+  grid.style.gap = Math.min(200, gap * 11)
+  grid.mobile = { ...grid.mobile, gap: Math.min(12, grid.style.gap) }
+  grid.tablet = { columns: Math.min(2, columns.length), track1: 1, track2: 1, gap: Math.min(24, grid.style.gap) }
   grid.children.forEach((card, i) => {
-    if (texts) {
+    paint(card, columns[i].background)
+    card.style.justify = columns[i].justify ?? 'start'
+    if (region) {
       card.text = '第 ' + (i + 1) + ' 列'
-      card.children = textLayers(texts[i], false)
+      card.children = textLayers(region, i)
     }
     grid.style[gridTrackKeys[i]] = columns[i].width
-    paint(card, columns[i].background)
+    if (flush) card.style.radius = 0
     if (columns.length > 3) card.style.padding = 12
   })
 }
@@ -111,8 +135,12 @@ export function buildReference(
 ) {
   if (regions) validateTranscripts(regions)
   const draft = buildCreation([{ name: '参考图', blocks }], 'blocks', doc, page, '', selection)
+  // 长截图按最高分区统一缩放，避免横幅和网格各自截断后丢失校正比例。
+  // 仅约束最小高度，正文换行仍可撑开区块。
+  const tallest = Math.max(...bands.map((band) => band.height))
+  const fullHeight = Math.min(1100 * aspect, 800 * 100 / tallest)
   // buildCreation 的预览与 insert 共享新建图层；着色后再次预演同一批命令，绝不修改原页。
-  draft.pages[0].nodes.forEach((node, index) => styleBand(node, blocks[index], bands[index], aspect, regions?.[index].texts))
+  draft.pages[0].nodes.forEach((node, index) => styleBand(node, blocks[index], bands[index], fullHeight, regions?.[index]))
   applyCommand(doc, page.id, draft.command)
   return draft
 }

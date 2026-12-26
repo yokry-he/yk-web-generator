@@ -279,11 +279,12 @@ describe('解除关联', () => {
   })
 
   it('按替换后的真实节点数与深度校验，已满时仍可解除叶子实例', () => {
-    const others = Array.from({ length: 998 }, (_, i) => box(String(i)))
+    const others = Array.from({ length: 999 }, (_, i) => box(String(i)))
     const full = design([instance(), ...others])
     validateDesign(applyCommand(full, 'p', detach))
     const root = source(box('child'))
-    const over = design([instance(), ...others.slice(1)], [root])
+    const over = design([instance(), ...others], [root])
+    validateDesign(over)
     expect(() => applyCommand(over, 'p', detach)).toThrow(/1000/)
     let parent = instance()
     for (let i = 0; i < 9; i++) parent = box(String(i), parent)

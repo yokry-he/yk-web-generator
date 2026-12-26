@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, h, nextTick, ref, useId, watch } from '
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { NButton, NEmpty, NTag, useMessage, useDialog } from 'naive-ui'
-import { IconArrowLeft, IconDownload, IconEdit, IconHistory, IconLayout, IconLaunch, IconSave } from '@arco-design/web-vue/es/icon'
+import { IconArrowLeft, IconDownload, IconEdit, IconHistory, IconLayout, IconLaunch, IconPalette, IconSave } from '@arco-design/web-vue/es/icon'
 import { projects, templates, snapshot, persist, canEdit, saving, projectLink, type Project } from './studio'
 import { syncPages } from './designer/pages'
 import Cover from './Cover.vue'
@@ -113,6 +113,10 @@ function save() {
           <template #icon><IconHistory /></template>版本历史
         </NButton>
         <HistoryDrawer v-if="reviewing" :project="project" @close="closeHistory" />
+        <NButton v-if="editable" :disabled="saving || project.summaryOnly"
+          @click="router.push({ name: 'design', params: { id: project.id }, query: { panel: 'theme' } })">
+          <template #icon><IconPalette /></template>项目主题
+        </NButton>
         <NButton v-if="editable && project.design" @click="delivering = true">
           <template #icon><IconDownload /></template>交付工程
         </NButton>

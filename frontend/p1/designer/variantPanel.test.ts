@@ -3,7 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { NInputNumber, NSelect } from 'naive-ui'
 import { nextTick } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
-import { applyCommand, validateDesign } from './engine'
+import { applyCommand, createHistory, validateDesign } from './engine'
 import type { ComponentVariant, DesignDoc, DesignNode, NodePatch } from './model'
 import VariantPanel from './VariantPanel.vue'
 
@@ -264,6 +264,36 @@ it('生成 ID 失败时保留草稿和错误提示，重试成功才发补丁', 
   expect(patches(view)).toEqual([])
   await click('应用变体')
   expect(patches(view)[0].variants?.at(-1)).toMatchObject({ name: '次要', style: { radius: 5.5 } })
+})
+
+it('矩阵同时组合两对，处理冲突、重名和名额后只提交一次，不改已引用变体', async () => {
+  const variants = [blue, { ...red, style: { radius: 12, color: '#dd3322' } },
+    ...Array.from({ length: 4 }, (_, i) => ({ id: 'v' + i, name: '样式' + i, style: { radius: i + 1 } }))]
+  const root = { ...source, variants }
+  const doc = project(root, [{ ...instance, variantId: blue.id }])
+  const history = createHistory(doc)
+  const view = mountPanel(root, doc)
+  await click('变体矩阵')
+  await vi.waitFor(() => expect(button('蓝色 叠加 红色')).toBeDefined())
+  await click('蓝色 叠加 红色')
+  await click('红色 叠加 样式0')
+  expect(button('蓝色 叠加 样式0').disabled).toBe(true)
+  await click('全部基础优先')
+  await type('组合名称：蓝色 + 红色', '红色 + 样式0')
+  expect(button('新增 2 个变体').disabled).toBe(true)
+  await type('组合名称：蓝色 + 红色', '双色')
+  expect(patches(view)).toHaveLength(0)
+  await click('新增 2 个变体')
+  expect(patches(view)).toHaveLength(1)
+  history.dispatch('info', { type: 'patch', id: source.id, patch: patches(view)[0] })
+  const next = history.doc.pages[1].nodes[0].variants!
+  expect(next.slice(0, 6)).toEqual(variants)
+  expect(next.slice(6)).toMatchObject([
+    { name: '双色', style: { radius: 0, color: '#dd3322' } },
+    { name: '红色 + 样式0', style: { radius: 12 } },
+  ])
+  history.undo()
+  expect(history.doc).toBe(doc)
 })
 
 it('面板补丁可经引擎完成跨页关联、恢复跟随、删除最后一项，保留实例本地样式', async () => {

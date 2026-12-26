@@ -46,6 +46,7 @@ export function snapAxis(
   let peer: Box | undefined
   let distance = tolerance
   let crossDistance = Infinity
+  let centerDistance = Infinity
   const crossCenter = targetBox[cross] + targetBox[extent] / 2
 
   function consider(line: number, inset: number, sibling?: Box, custom = false) {
@@ -54,14 +55,17 @@ export function snapAxis(
     if (!Number.isFinite(target) || gap > distance + epsilon || target < min - epsilon || target > max + epsilon)
       return
     if (horizontal && moving && inset > 0 && (sibling || custom) && target + box.width > parent.width + epsilon) return
-    const across = sibling ? Math.abs(crossCenter - sibling[cross] - sibling[extent] / 2) : 0
-    // 等距先保留父级；同级共线时优先连接离拖动框更近的一项，最后按 DOM 顺序。
-    if (!custom && guide !== undefined && Math.abs(gap - distance) <= epsilon && across >= crossDistance) return
+    const center = sibling ? Math.abs(crossCenter - sibling[cross] - sibling[extent] / 2) : 0
+    // 共线时先比净距，再比中心距，防止近处的大图层被更远的小图层抢走。
+    const across = sibling ? Math.max(0, center - (targetBox[extent] + sibling[extent]) / 2) : 0
+    if (!custom && guide !== undefined && Math.abs(gap - distance) <= epsilon &&
+        (across > crossDistance || (across === crossDistance && center >= centerDistance))) return
     value = Math.max(min, Math.min(max, target))
     guide = line
     peer = sibling
     distance = gap
     crossDistance = across
+    centerDistance = center
   }
 
   if (tolerance > 0 && Number.isFinite(tolerance)) {
@@ -69,15 +73,42 @@ export function snapAxis(
     consider(parent[pos], 0)
     consider(parent[pos] + parent[size] / 2, length / 2)
     consider(parent[pos] + parent[size], length)
+    const edge = origin + raw * factor
+    let secondary: { line: number; inset: number; peer: Box; error: number; across: number } | undefined
+    // 自由拖动跨行排版时，可把中点对到另一排的边，反之亦然。
+    // 只作候补，不能截走同边、同心、手动线或等距落点。
+    function fallback(line: number, inset: number, item: Box, across: number) {
+      const target = line - origin - inset
+      const error = Math.abs(raw - target)
+      if (error > tolerance + epsilon || target < min || target > max ||
+          (horizontal && target + length > parent.width + epsilon)) return
+      if (!secondary || error < secondary.error - epsilon ||
+          (Math.abs(error - secondary.error) <= epsilon && across < secondary.across))
+        secondary = { line, inset, peer: item, error, across }
+    }
     for (const item of siblings ?? []) {
+      if (!(item.width > 0 && item.height > 0)) continue
       const start = item[pos]
       const end = start + item[size]
+      // 同级快照可达 999 项。投影区间连容差都碰不到时，不再逐个比较五组端点。
+      if (start > edge + length + distance + epsilon || end < edge - distance - epsilon) continue
+      const middle = start + item[size] / 2
       consider(start, 0, item)
       consider(end, length, item)
-      consider(start + item[size] / 2, length / 2, item)
+      consider(middle, length / 2, item)
       if (moving) {
         consider(start, length, item)
         consider(end, 0, item)
+        if (frame.free && guide === undefined) {
+          const across = Math.abs(crossCenter - item[cross] - item[extent] / 2) -
+            (targetBox[extent] + item[extent]) / 2
+          if (across > epsilon) {
+            fallback(start, length / 2, item, across)
+            fallback(end, length / 2, item, across)
+            fallback(middle, 0, item, across)
+            fallback(middle, length, item, across)
+          }
+        }
       }
     }
     for (const line of frame.guides ?? []) {
@@ -89,17 +120,19 @@ export function snapAxis(
       }
     }
     // 居中缩放同时改变两边，不能沿用单活动边的间距公式。等距与参考线同距时保留参考线。
-    if (spacing && siblings && siblings.length >= 2 && Math.abs(factor) === 1 &&
+    if (spacing && (guide === undefined || distance > epsilon) &&
+        siblings && siblings.length >= 2 && Math.abs(factor) === 1 &&
         targetBox.width > 0 && targetBox.height > 0) {
       const { delta } = neighborSpacing(targetBox, siblings, axis, moving ? 0 : factor)
       const candidate = raw + delta / factor
       const error = Math.abs(delta)
       if (error <= tolerance + epsilon && (guide === undefined || error < distance - epsilon) &&
-          candidate >= min && candidate <= max &&
+          candidate >= min - epsilon && candidate <= max + epsilon &&
           !(horizontal && moving && candidate + box.width > parent.width + epsilon)) {
-        return { value: candidate, guide: undefined, peer: undefined, distance: error, byGap: true }
+        return { value: Math.max(min, Math.min(max, candidate)), guide: undefined, peer: undefined, distance: error, byGap: true }
       }
     }
+    if (guide === undefined && secondary) consider(secondary.line, secondary.inset, secondary.peer)
   }
   return { value, guide, peer, distance: guide === undefined ? Infinity : distance }
 }

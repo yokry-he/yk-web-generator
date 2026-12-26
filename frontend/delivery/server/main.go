@@ -29,6 +29,9 @@ var services []byte
 //go:embed forms.json
 var forms []byte
 
+//go:embed public-datasets.json
+var snapshots []byte
+
 func main() {
 	var enabled struct{ Booking, Forms bool }
 	if json.Unmarshal(services, &enabled) != nil {
@@ -39,6 +42,11 @@ func main() {
 		log.Fatal("缺少网页资源")
 	}
 	mux := http.NewServeMux()
+	// 先核对公开范围，错误配置不应触发业务目录初始化。
+	handler, err := withSnapshots(mux, snapshots, os.Getenv("STUDIO_PUBLIC_DATASETS"))
+	if err != nil {
+		log.Fatal(err)
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
@@ -82,7 +90,7 @@ func main() {
 			w.Header().Set("Referrer-Policy", "same-origin")
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("X-Frame-Options", "DENY")
-			mux.ServeHTTP(w, r)
+			handler.ServeHTTP(w, r)
 		}),
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

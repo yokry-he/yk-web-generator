@@ -28,7 +28,8 @@ function commit() {
       <template #trigger="{ onClick, ref: triggerRef }">
         <NButton :ref="triggerRef" size="small" class="multi-swatch" :aria-label="label" :aria-expanded="open"
           :title="label" @click="open ? reset() : onClick()">
-          <span class="multi-sample" :style="{ backgroundColor: color ?? undefined }" />
+          <span class="multi-sample" :class="{ 'multi-sample-mixed': !color && placeholder === '混合' }"
+            :style="{ backgroundColor: color ?? undefined }" />
         </NButton>
       </template>
     </NColorPicker>
@@ -51,5 +52,8 @@ function commit() {
   height: 17px;
   border-radius: 3px;
   box-shadow: inset 0 0 0 1px var(--line);
+}
+.multi-sample-mixed {
+  background: repeating-linear-gradient(135deg, var(--muted) 0 2px, var(--surface) 2px 5px);
 }
 </style>

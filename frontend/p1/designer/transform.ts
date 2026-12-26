@@ -125,7 +125,7 @@ export function measureTransform(
   if (space) frame.space = space
   if (free) frame.free = true
   if (absolute && collectSiblings) {
-    // 文档上限 1000 个真实节点。只取直接子项，关联实例的内部画布不参与。
+    // 单页上限 1000 个真实节点。只取直接子项，关联实例的内部画布不参与。
     const siblings: Box[] = []
     const children = container.children
     const count = Math.min(children.length, 1000)

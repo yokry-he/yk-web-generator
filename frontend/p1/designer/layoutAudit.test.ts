@@ -42,6 +42,82 @@ function render(nodes: DesignNode[], zoom = 100, device: Device = 'desktop', sou
 }
 
 describe('当前画布设计审查', () => {
+  it('顶层渐变即使未反映到 DOM 也不检查对比度；实色子层及断点清空后可独立检查', () => {
+    const style = { fontSize: 16, color: '#eeeeee', background: '#ffffff', overlayColor: '#333333' }
+    const { elements, box, props } = render([
+      layer('遮罩', 'section', { style, children: [
+        layer('继承', 'text', { style: { fontSize: 16, color: '#eeeeee' } }),
+        layer('实底', 'text', { style: { ...style, overlayColor: '' } }),
+      ] }),
+      layer('按钮', 'button', { style: { ...style, hoverColor: '#dddddd' } }),
+      layer('已清空', 'text', { style, mobile: { overlayColor: '' } }),
+    ], 100, 'mobile')
+    elements.forEach((el, i) => {
+      el.style.backgroundImage = 'none'
+      box(i, 0, i * 60, 300, i === 0 ? 180 : 48)
+    })
+    const { design, contrastChecked } = auditLayout(props)!
+    expect(contrastChecked).toBe(2)
+    expect(design.map(({ id }) => id)).toEqual(['实底', '已清空'])
+    const doc = { schemaVersion: 2 as const, pages: [props.page] }
+    for (const id of ['按钮', '继承'])
+      expect(previewRepair(doc, props.page, { ...design[0], id })).toBeUndefined()
+    expect(previewRepair(doc, props.page, design[1])?.command).toMatchObject({
+      patch: { mobile: { overlayColor: '', color: '#767676' } },
+    })
+  })
+
+  it('只核对实际可触发的按钮状态色，保持常态配色', () => {
+    const style = { fontSize: 16, color: '#111111', background: '#ffffff', selectedColor: '#dddddd' }
+    const { elements, box, props } = render([
+      layer('普通', 'button', { style }),
+      layer('切换', 'button', { style: { ...style, buttonMode: 'toggle', hoverBackground: '#222222' } }),
+    ])
+    elements.forEach((_, i) => box(i, 0, i * 80, 160, 48))
+    const { design } = auditLayout(props)!
+    expect(design.map(({ kind }) => kind)).toEqual(['hover-contrast', 'selected-contrast'])
+    const doc = { schemaVersion: 2 as const, pages: [props.page] }
+    const [hover, selected] = design.map((issue) => previewRepair(doc, props.page, issue)!.draft.pages[0].nodes[1])
+    expect(contrastRatio(hover.style.hoverColor!, '#222222')).toBeGreaterThanOrEqual(4.5)
+    expect(selected.style).toMatchObject({ selectedColor: '#767676', color: '#111111' })
+  })
+
+  it('同构区块只修复单一异常间距，不混入分轴、令牌和不同结构', () => {
+    const nodes = [12, 24, 12, 24].map((gap, i) => layer('卡片' + i, 'section', {
+      style: { gap }, children: [layer('标题' + i, 'heading'), layer('正文' + i, 'text')],
+    }))
+    const { box, props, elements } = render(nodes, 75, 'mobile')
+    elements.forEach((_, i) => box(i, 0, i * 60, 320, i % 3 ? 32 : 160))
+    expect(auditLayout(props)?.design).toEqual([])
+    nodes[3].style.rowGap = 24
+    const { design } = auditLayout(props)!
+    expect(design).toMatchObject([{ id: '卡片1', kind: 'irregular-gap', gap: 24, common: 12 }])
+    const doc = { schemaVersion: 2 as const, pages: [props.page] }
+    expect(previewRepair(doc, props.page, design[0])?.command).toMatchObject({ patch: { mobile: { gap: 12 } } })
+    nodes[1].tokenRefs = [{ field: 'gap', tokenId: 'spacing' }]
+    expect(previewRepair(doc, props.page, design[0])).toBeUndefined()
+    expect(auditLayout(props)?.design).toEqual([])
+    delete nodes[1].tokenRefs
+    nodes[1].children[0].kind = 'text'
+    expect(auditLayout(props)?.design).toEqual([])
+  })
+
+  it('空链接和缺页仅提示无有效动作的按钮，不猜测合法外链、流程或点击动效', () => {
+    const buttons: Partial<DesignNode>[] = [
+      {}, { href: '#' }, { href: '' }, { href: '#gone' }, { href: '#home' }, { href: '/info' },
+      { href: '#', toggleTarget: 'group' }, { steps: [{ action: 'notice', target: '成功' }] },
+      { motion: { trigger: 'click', clips: [] } }, { style: { buttonMode: 'toggle' } },
+      { style: { buttonMode: 'disabled' } }, { href: 'https://example.org' },
+    ]
+    const { box, props, elements } = render(buttons.map((patch, i) => layer('b' + i, 'button', patch)))
+    elements.forEach((_, i) => box(i, 0, i * 60, 160, 40))
+    const result = auditLayout({ ...props, doc: { schemaVersion: 2, pages: [props.page] } })!
+    expect(result.links.map(({ id, kind }) => [id, kind])).toEqual([
+      ['b0', 'empty-link'], ['b1', 'empty-link'], ['b2', 'empty-link'], ['b3', 'broken-link'],
+    ])
+    for (const el of elements) expect(el.getBoundingClientRect).toHaveBeenCalledOnce()
+  })
+
   it('按断点实测字号和字重选择阈值，继承底色，不因缩放或舍入误判', () => {
     const children = [
       layer('一般', 'text', { style: { fontSize: 16 } }),

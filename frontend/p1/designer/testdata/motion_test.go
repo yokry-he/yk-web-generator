@@ -14,7 +14,7 @@ func TestStudioMotion(t *testing.T) {
 		t.Helper()
 		checkDocument(t, withDesign(flowButton(fields)), valid)
 	}
-	for _, trigger := range []string{"enter", "scroll", "reenter", "hover", "click"} {
+	for _, trigger := range []string{"enter", "scroll", "reenter", "scroll-pair", "hover", "click"} {
 		check(strings.Replace(motion, "enter", trigger, 1), true)
 	}
 	check(strings.Replace(motion, clip, "", 1), true)

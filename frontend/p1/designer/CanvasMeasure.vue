@@ -1,22 +1,63 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { useEventListener } from '@vueuse/core'
+import { useEventListener, useMutationObserver, useResizeObserver } from '@vueuse/core'
 import { NButton } from 'naive-ui'
 import { IconClose } from '@arco-design/web-vue/es/icon'
 import { canvasKeysBlocked } from './canvasKeys'
-import { distance, type LayerDistance, type PaperPoint } from './transformRulers'
+import { distance, type PaperPoint } from './transformRulers'
+import { compareBounds, precise, readSelection, selectionIntervals, type LayerComparison } from './selectionMeasure'
+import SmartGapMarks from './smartGapMarks.vue'
+import { distributionRuns, measureAxes } from './snappingMarks'
 
-const props = defineProps<{ sheet: HTMLElement; zoom: number; comparison?: LayerDistance }>()
+const props = defineProps<{ sheet: HTMLElement; zoom: number; comparison?: LayerComparison }>()
 const emit = defineEmits<{ close: [] }>()
 const pad = shallowRef<HTMLElement>()
 const anchor = shallowRef<PaperPoint>()
 const end = shallowRef<PaperPoint>()
 const cursor = shallowRef<PaperPoint>()
-const line = computed(() => props.comparison ?? (anchor.value && end.value && { start: anchor.value, end: end.value }))
-const readout = computed(() => line.value && distance(line.value.start, line.value.end))
 const scale = computed(() => props.zoom / 100)
 const pending = ref(false)
 const pointer = shallowRef<PointerEvent>()
+const inspecting = computed(() => !props.comparison && !anchor.value)
+const selection = shallowRef<ReturnType<typeof readSelection>>()
+const intervals = computed(() => selectionIntervals(selection.value?.boxes ?? []))
+const pair = computed(() => {
+  const boxes = selection.value?.boxes
+  if (boxes?.length !== 2 || intervals.value.gaps.length) return
+  const result = compareBounds(boxes[0], boxes[1], 2)
+  if (result.start.x !== result.end.x || result.start.y !== result.end.y) return result
+})
+const line = computed(() => props.comparison ?? (anchor.value && end.value
+  ? { start: anchor.value, end: end.value } : pair.value))
+const readout = computed(() => line.value && distance(line.value.start, line.value.end))
+const marks = computed(() => {
+  if (line.value) return measureAxes(line.value.start, line.value.end)
+  const gaps = intervals.value.gaps
+  // 贴边（零间距）不会生成刻线，不能跳过它串联两段等距。
+  return gaps.length + 1 === selection.value?.boxes.length ? distributionRuns(gaps) : gaps
+})
+const bounds = computed(() => props.comparison?.bounds ?? selection.value?.bounds)
+const count = computed(() => props.comparison?.count ?? selection.value?.boxes.length)
+const detail = computed(() => props.comparison?.detail ?? pair.value?.detail ?? intervals.value.detail)
+
+function refresh() {
+  selection.value = inspecting.value ? readSelection(props.sheet, scale.value) : undefined
+}
+let frame: number | undefined
+function schedule() {
+  if (!inspecting.value || frame !== undefined) return
+  frame = requestAnimationFrame(() => {
+    frame = undefined
+    refresh()
+  })
+}
+// 只观察内容根节点，不让测距层自身的更新触发重新布局。
+const surface = computed(() => inspecting.value ? props.sheet.querySelector<HTMLElement>('.yk-canvas-design') : null)
+useMutationObserver(surface, schedule, {
+  subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'],
+})
+useResizeObserver(() => inspecting.value ? props.sheet : null, schedule)
+watch([inspecting, scale, () => props.sheet], refresh, { flush: 'post' })
 
 function limit(x: number, y: number, rect: DOMRect): PaperPoint {
   return {
@@ -28,19 +69,37 @@ function point(event: PointerEvent) {
   const rect = props.sheet.getBoundingClientRect()
   return limit((event.clientX - rect.left) / scale.value, (event.clientY - rect.top) / scale.value, rect)
 }
+let cursorFrame: number | undefined
+let latest: PointerEvent | undefined
+function clearMove() {
+  if (cursorFrame !== undefined) cancelAnimationFrame(cursorFrame)
+  cursorFrame = undefined
+  latest = undefined
+}
+function updateCursor(event: PointerEvent) {
+  cursor.value = point(event)
+  if (pointer.value || pending.value) end.value = cursor.value
+}
 function down(event: PointerEvent) {
   if (pointer.value || event.button !== 0) return
+  clearMove()
   pointer.value = event
   pad.value?.focus({ preventScroll: true })
   pad.value?.setPointerCapture(event.pointerId)
-  if (!pending.value) anchor.value = point(event)
-  end.value = point(event)
+  updateCursor(event)
+  if (!pending.value) anchor.value = end.value
 }
 function move(event: PointerEvent) {
   if (pointer.value && pointer.value.pointerId !== event.pointerId) return
-  cursor.value = point(event)
   if (pointer.value) pointer.value = event
-  if (pointer.value || pending.value) end.value = cursor.value
+  // 高频指针和滚动共享一次纸张原点读取；松手始终用结算事件，不等待下一帧。
+  latest = event
+  if (cursorFrame !== undefined) return
+  cursorFrame = requestAnimationFrame(() => {
+    cursorFrame = undefined
+    if (latest) updateCursor(latest)
+    latest = undefined
+  })
 }
 function release() {
   const id = pointer.value?.pointerId
@@ -49,12 +108,14 @@ function release() {
 }
 function up(event: PointerEvent) {
   if (pointer.value?.pointerId !== event.pointerId) return
-  move(event)
+  clearMove()
+  updateCursor(event)
   pending.value = !pending.value && !readout.value?.length
   release()
 }
 function cancel(event?: PointerEvent) {
   if (event && pointer.value?.pointerId !== event.pointerId) return
+  clearMove()
   if (!pointer.value && !pending.value) return
   release()
   anchor.value = end.value = undefined
@@ -69,6 +130,10 @@ function initialCursor(rect: DOMRect) {
 }
 function key(event: KeyboardEvent) {
   if (pointer.value || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+  if (latest) {
+    updateCursor(latest)
+    clearMove()
+  }
   const rect = props.sheet.getBoundingClientRect()
   const step = event.shiftKey ? 10 : 1
   const p = cursor.value ?? initialCursor(rect)
@@ -85,9 +150,14 @@ function key(event: KeyboardEvent) {
 }
 
 onMounted(() => {
+  refresh()
   if (!props.comparison) pad.value?.focus({ preventScroll: true })
 })
-onBeforeUnmount(release)
+onBeforeUnmount(() => {
+  clearMove()
+  release()
+  if (frame !== undefined) cancelAnimationFrame(frame)
+})
 watch(() => props.zoom, () => cancel())
 useEventListener(() => props.sheet.parentElement, 'scroll', () => {
   if (pointer.value) move(pointer.value)
@@ -118,21 +188,31 @@ useEventListener(window, 'keydown', (event) => {
       @dblclick.stop
     >
       <svg width="100%" height="100%" fill="none" stroke="currentColor" :stroke-width="1.5 / scale" aria-hidden="true">
+        <rect v-if="bounds" class="measure-bounds" :x="bounds.left" :y="bounds.top"
+          :width="bounds.width" :height="bounds.height" :stroke-dasharray="5 / scale + ' ' + 3 / scale" />
+        <rect v-if="comparison?.target" :x="comparison.target.left" :y="comparison.target.top"
+          :width="comparison.target.width" :height="comparison.target.height" :stroke-width="1 / scale" />
         <template v-if="line">
-          <path :d="'M' + line.start.x + ',' + line.start.y + 'H' + line.end.x + 'V' + line.end.y" stroke-dasharray="4 4" />
+          <path :d="'M' + line.start.x + ',' + line.start.y + 'H' + line.end.x + 'V' + line.end.y" :stroke-dasharray="4 / scale" />
           <line :x1="line.start.x" :x2="line.end.x" :y1="line.start.y" :y2="line.end.y" />
           <circle v-for="(p, i) in [line.start, line.end]" :key="i" :cx="p.x" :cy="p.y" :r="3 / scale" fill="white" />
         </template>
         <circle v-if="cursor" :cx="cursor.x" :cy="cursor.y" :r="5 / scale" />
       </svg>
+      <SmartGapMarks v-if="marks.length" :style="{ '--inverse': 1 / scale }"
+        :gaps="marks" :scale="scale" :measuring="!!line" />
     </div>
   </Teleport>
   <div class="measure-status">
-    <span role="status" aria-atomic="true">
+    <span role="status" aria-atomic="true" class="measure-values">
+      <span v-if="bounds && count" class="measure-size">
+        选区 {{ count }} 层 · {{ precise(bounds.width) }} × {{ precise(bounds.height) }} px
+      </span>
+      <span v-if="detail" class="measure-detail">{{ detail }}</span>
       <template v-if="readout">
         横 {{ readout.dx }} · 纵 {{ readout.dy }} · 距离 {{ readout.length }} px
       </template>
-      <template v-else>距离测量</template>
+      <template v-else-if="!bounds">距离测量</template>
     </span>
     <NButton v-if="!comparison" text class="measure-close" aria-label="退出距离测量" title="退出距离测量" @click="emit('close')">
       <IconClose aria-hidden="true" />
@@ -157,6 +237,14 @@ useEventListener(window, 'keydown', (event) => {
 }
 .measure-passive {
   pointer-events: none;
+}
+.measure-values {
+  display: grid;
+  padding-block: 4px;
+  overflow-wrap: anywhere;
+}
+.measure-size {
+  font-weight: 600;
 }
 .measure-status {
   position: absolute;
@@ -184,7 +272,7 @@ useEventListener(window, 'keydown', (event) => {
   pointer-events: auto;
 }
 .measure-status:not(:has(.measure-close)) {
-  padding: 6px 10px;
+  padding: 2px 10px;
 }
 @media (max-width: 600px) {
   .measure-status {

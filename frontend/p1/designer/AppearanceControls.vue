@@ -4,11 +4,11 @@ import { borderFields } from './borders'
 import { NButton, NSelect, NTooltip, type SelectProps } from 'naive-ui'
 import { IconClose, IconDown, IconRight, IconUndo } from '@arco-design/web-vue/es/icon'
 import {
-  activeAppearance, appearanceChoices, appearanceNumbers, corners, filterFields, gradientFields, maskFields, maxShadows, typography,
+  activeAppearance, appearanceChoices, appearanceNumbers, corners, filterFields, gradientFields, maskFields, maxShadows, typography, overlayFields,
   validChoice, type AppearanceChoice, type AppearanceField, type AppearanceNumber as NumberField,
   type AppearancePanel, type LayerMergeKey,
 } from './appearance'
-import { gradientImage } from './appearanceStyle'
+import { gradientImage, overlayImage } from './appearanceStyle'
 import { replaceField } from './inspector'
 import type { NodeStyle, ShadowLayer } from './model'
 import AppearanceNumber from './AppearanceNumber.vue'
@@ -35,6 +35,7 @@ const panels = {
   borders: { title: '独立边框', fields: borderFields },
   corners: { title: '独立圆角', fields: corners },
   gradient: { title: '渐变细节', fields: gradientFields },
+  overlay: { title: '叠加背景', fields: overlayFields },
   blend: { title: '蒙版与混合', fields: maskFields },
   filters: { title: '图层滤镜', fields: filterFields },
   type: { title: '排版细节', fields: typography },
@@ -86,6 +87,8 @@ function label(key: AppearanceField) {
   if (isNumber(key)) return appearanceNumbers[key].label
   if (isChoice(key)) return appearanceChoices[key].label
   if (key === 'gradientStart') return '渐变起色'
+  if (key === 'overlayColor') return '叠加色'
+  if (key === 'overlayEnd') return '叠加终色'
   return '渐变中间色'
 }
 function numberValue(key: NumberField) {
@@ -159,6 +162,8 @@ function disableMiddle() {
       </NButton>
       <span v-if="panel === 'shadows'" class="appearance-status">{{ values.shadows?.length ?? 0 }} / {{ maxShadows }}</span>
       <span v-else-if="panel === 'gradient'" class="appearance-sample" :style="{ backgroundImage: sample }" />
+      <span v-else-if="panel === 'overlay' && values.overlayColor" class="appearance-sample"
+        :style="{ backgroundColor: values.background, backgroundImage: [overlayImage(values), sample].filter(Boolean).join(', ') }" />
       <span v-else-if="count" class="appearance-status">{{ count }} 项</span>
       <NTooltip v-if="overridden" :delay="250">
         <template #trigger>
@@ -225,6 +230,26 @@ function disableMiddle() {
             v-bind="selectProps(field)"
             @update:value="choose(field, $event)"
           />
+          <div v-else-if="field === 'overlayColor'" class="appearance-color">
+            <InspectorColor label="叠加色" :value="values.overlayColor" placeholder="无叠加"
+              @change="set('overlayColor', $event, true)" />
+            <NTooltip v-if="inherited?.overlayColor && values.overlayColor" :delay="250">
+              <template #trigger>
+                <NButton size="tiny" quaternary circle aria-label="关闭叠加背景" @click="set('overlayColor', '')">
+                  <template #icon><IconClose /></template>
+                </NButton>
+              </template>
+              关闭叠加背景
+            </NTooltip>
+          </div>
+          <div v-else-if="field === 'overlayEnd'" class="appearance-color">
+            <InspectorColor label="叠加终色" :value="values.overlayEnd" placeholder="透明"
+              @change="set('overlayEnd', $event, true)" />
+            <NButton v-if="inherited?.overlayEnd && values.overlayEnd" size="tiny" quaternary circle
+              aria-label="终色透明" title="终色透明" @click="set('overlayEnd', '')">
+              <template #icon><IconClose /></template>
+            </NButton>
+          </div>
           <div v-else-if="field === 'gradientStart'" class="appearance-color">
             <InspectorColor label="渐变起色" :value="start" placeholder="跟随背景色"
               @change="set('gradientStart', $event, true)" />

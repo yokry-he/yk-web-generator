@@ -1,5 +1,6 @@
 import { labels } from '../designer/canvasStyle'
 import { indexLayers } from '../designer/layerMove'
+import { defaults, easingNames, languageNames, layoutNames, motionNames, samePresentation } from '../designer/presentation'
 import type { DesignNode, DesignPage } from '../designer/model'
 import type { Project } from '../studio'
 
@@ -121,6 +122,15 @@ export function compareProjects(current: Project, target: Project) {
         })
       }
     }
+  }
+  if (!samePresentation(current.design?.presentation, target.design?.presentation)) {
+    const summary = (p = defaults) => [
+      layoutNames[p.layout], motionNames[p.motion], p.speed + '%', easingNames[p.easing],
+      languageNames[p.locale], p.languageSwitch ? '允许切换' : '固定语言',
+      p.brandText || '默认品牌', p.footerText || '无页脚', (p.groups?.length ?? 0) + ' 个分组页面',
+      (p.translations?.length ?? 0) + ' 条译文',
+    ].join(' · ')
+    changes.push({ label: '布局、动效与语言变更', before: summary(current.design?.presentation), after: summary(target.design?.presentation) })
   }
   const extras = { variables: '项目变量', styleTokens: '样式令牌', media: '上传素材' }
   for (const key of Object.keys(extras) as (keyof typeof extras)[]) {

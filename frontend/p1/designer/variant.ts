@@ -48,6 +48,31 @@ export function variantMasks(node: DesignNode, style: VariantStyle) {
   })
 }
 
+// 跟随源时可恢复所有变体白名单字段，不触及布局、内容或令牌底值。
+export function variantInheritance(node: DesignNode, style?: VariantStyle) {
+  const protectedFields = new Set<string>(node.tokenRefs?.map(ref => ref.field))
+  const tokens: string[] = []
+  const rows = []
+  const labels = { style: '通用', tablet: '平板', mobile: '手机' }
+  for (const key of variantFields) {
+    if (style && style[key] === undefined) continue
+    if (protectedFields.has(key)) {
+      tokens.push(variantLabels[key])
+      continue
+    }
+    for (const scope of ['style', 'tablet', 'mobile'] as const) {
+      const local = node[scope]
+      if (local?.[key] === undefined) continue
+      rows.push({
+        key: scope + ':' + key,
+        label: labels[scope] + ' · ' + variantLabels[key],
+        value: variantValue(key, local),
+      })
+    }
+  }
+  return { rows, tokens }
+}
+
 export function variantNameError(value: string, items: ComponentVariant[], editingId?: string) {
   const name = value.trim()
   if (!name) return '请输入变体名称'

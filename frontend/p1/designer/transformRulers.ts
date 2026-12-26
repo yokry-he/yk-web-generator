@@ -34,6 +34,18 @@ export function guideValue(range: RulerRange, pixel: number) {
   return Math.min(range.length, Math.max(0, Math.round((pixel - range.origin) / range.scale)))
 }
 
+// 输入使用设计坐标，不经过屏幕像素取整；避免两条线重叠后被拖动逻辑合并。
+export function guideInput(text: string, guide: Guide, guides: Guide[], length: number) {
+  const at = Number(text)
+  if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(text.trim()) || !Number.isFinite(at) || at > length) {
+    return { error: `请输入 0 至 ${length}，最多两位小数` }
+  }
+  if (guides.some((item) => item.id !== guide.id && item.axis === guide.axis && item.at === at)) {
+    return { error: '此位置已有参考线' }
+  }
+  return { value: { ...guide, at } }
+}
+
 export interface PaperPoint {
   x: number
   y: number

@@ -1,5 +1,5 @@
 import type { InjectionKey, ObjectDirective } from 'vue'
-import { timeline, type MotionClip, type NodeMotion } from './motion'
+import { easingValue, isEntrance, peakTime, scrollEnter, scrollExit, scrollInside, timeline, type MotionClip, type NodeMotion } from './motion'
 
 const resting = { translate: '0px 0px', scale: '1' }
 export const motionVisibleKey: InjectionKey<() => boolean> = Symbol('motionVisible')
@@ -9,30 +9,37 @@ export function playTimeline(el: HTMLElement, motion: NodeMotion, opacity = 100)
   if (!el.animate || !motion.clips.length) return
   const { tracks, total } = timeline(motion.clips)
   const base = { ...resting, opacity: opacity / 100 }
+  const paired = motion.trigger === 'scroll-pair'
+  // 观察器也会测到动画位移。双向模式的位移需小于两道门槛之差，否则小图层会自行触发退场。
+  function travel(px: number) {
+    if (!paired) return px + 'px'
+    return px > 0 ? `min(${px}px, 15%)` : `max(${px}px, -15%)`
+  }
   const accent: Record<MotionClip['effect'], Keyframe> = {
     fade: { opacity: base.opacity * 0.45 },
-    rise: { translate: '0px -12px' },
-    slide: { translate: '-12px 0px' },
+    rise: { translate: '0px ' + travel(-12) },
+    slide: { translate: travel(-12) + ' 0px' },
     zoom: { scale: '0.94' },
     pulse: { scale: '1.045' },
-    float: { translate: '0px -6px' },
+    float: { translate: '0px ' + travel(-6) },
   }
   const frames: Keyframe[] = []
-  for (const { start, end, clip } of tracks) {
-    const { effect, easing, duration } = clip
-    const entrance = !frames.length && motion.trigger !== 'hover' && motion.trigger !== 'click' &&
-      effect !== 'pulse' && effect !== 'float'
+  for (const [index, { start, end, clip }] of tracks.entries()) {
+    const { effect, duration } = clip
+    const easing = easingValue(clip)
+    const entrance = isEntrance(motion.trigger, index, effect)
     const offset = start / total
     if (entrance) {
-      const from = { ...base, opacity: 0 }
-      if (effect === 'rise') from.translate = '0px 18px'
-      if (effect === 'slide') from.translate = '-20px 0px'
+      // 双向退场可能停在视口边缘，保留可见内容，聚焦时另行释放动画。
+      const from = { ...base, opacity: paired ? base.opacity * 0.45 : 0 }
+      if (effect === 'rise') from.translate = '0px ' + travel(18)
+      if (effect === 'slide') from.translate = travel(-20) + ' 0px'
       if (effect === 'zoom') from.scale = '0.94'
       frames.push({ ...from, offset: 0 }, { ...from, offset, easing })
     } else {
       frames.push(
         { ...base, offset, easing },
-        { ...base, ...accent[effect], offset: (start + duration / 2) / total, easing },
+        { ...base, ...accent[effect], offset: peakTime(start, duration) / total, easing },
       )
     }
     frames.push({ ...base, offset: end / total })
@@ -48,6 +55,16 @@ export function pauseTimeline(animations: Animation[], total: number, at = Numbe
     animation.currentTime = ms
   }
   return ms
+}
+
+// 原生 play() 在目标端点会自动绕回另一端；同一帧内往返应直接停在原位。
+export function turnTimeline(animation: Animation, entering: boolean, total: number) {
+  const time = Number(animation.currentTime)
+  animation.playbackRate = entering ? 1 : -1
+  if (entering ? time >= total : time <= 0) {
+    animation.pause()
+    animation.currentTime = entering ? total : 0
+  } else animation.play()
 }
 
 // 一个页面共用一份系统与工作台偏好监听；仅在存在订阅者时持有浏览器资源。
@@ -83,18 +100,18 @@ export function observePreference(listener: (reduced: boolean) => void) {
   }
 }
 
-const targets = new Map<Element, (inside: boolean) => void>()
+const targets = new Map<Element, (entry: IntersectionObserverEntry) => void>()
 let viewport: IntersectionObserver | undefined
 
-function observeViewport(el: HTMLElement, repeat: boolean, play: () => void) {
+function observeViewport(el: HTMLElement, trigger: NodeMotion['trigger'], play: (entering: boolean) => void) {
   if (typeof IntersectionObserver === 'undefined') {
-    play()
+    play(true)
     return
   }
   viewport ??= new IntersectionObserver((entries, observer) => {
     if (observer !== viewport) return
-    for (const entry of entries) targets.get(entry.target)?.(entry.isIntersecting)
-  })
+    for (const entry of entries) targets.get(entry.target)?.(entry)
+  }, { threshold: [0, scrollExit, scrollEnter] })
   function stop() {
     if (!targets.delete(el)) return
     viewport?.unobserve(el)
@@ -104,12 +121,13 @@ function observeViewport(el: HTMLElement, repeat: boolean, play: () => void) {
     }
   }
   let previous = false
-  targets.set(el, (inside) => {
-    if (inside && !previous) {
-      if (!repeat) stop()
-      play()
-    }
+  targets.set(el, (entry) => {
+    const paired = trigger === 'scroll-pair'
+    const inside = entry.isIntersecting && (!paired || scrollInside(previous, entry.intersectionRatio))
+    if (inside === previous) return
     previous = inside
+    if (trigger === 'scroll') stop()
+    if (inside || paired) play(inside)
   })
   viewport.observe(el)
   return stop
@@ -168,9 +186,16 @@ function bindPlayback(el: HTMLElement, { motion, opacity }: Playback) {
       // 焦点不能停留在延迟入场的透明控件中。
       el.addEventListener('focusin', cancel)
       if (motion.trigger === 'enter') play()
-      else stopWatching = observeViewport(el, motion.trigger === 'reenter', () => {
+      else stopWatching = observeViewport(el, motion.trigger, (entering) => {
+        if (el.matches(':focus-within')) return
+        if (motion.trigger === 'scroll-pair') {
+          // 快速折返沿用当前时钟，不重置到端点。完整退场后保留起帧，直至重入或释放。
+          if (animation) turnTimeline(animation, entering, timeline(motion.clips).total)
+          else if (entering) animation = playTimeline(el, motion, opacity)
+          return
+        }
         // 位移动画本身可能短暂跨出视口，避免反复触发同一段入场。
-        if (!el.matches(':focus-within') && animation?.playState !== 'running') play()
+        if (animation?.playState !== 'running') play()
       })
     }
   })

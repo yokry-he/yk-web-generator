@@ -15,15 +15,4 @@ export function searchCommands(commands: DesignerCommand[], query: string) {
   })
 }
 
-export function nextCommand(commands: DesignerCommand[], current: number, step: 1 | -1) {
-  for (let i = 0; i < commands.length; i++) {
-    current = (current + step + commands.length) % commands.length
-    if (!commands[current].disabled) return current
-  }
-  return -1
-}
-
-export function commandShortcut(event: KeyboardEvent) {
-  return !event.defaultPrevented && !event.repeat && !event.isComposing && event.keyCode !== 229 &&
-    !event.altKey && !event.shiftKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k'
-}
+export { commandShortcut, nextCommand } from '../ui/commands'

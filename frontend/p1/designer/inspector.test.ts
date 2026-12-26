@@ -37,6 +37,24 @@ function inspect(node: DesignNode, device: Device = 'desktop', nodes = [node]) {
 }
 
 describe('属性面板', () => {
+  it('同样式连续换层后不复用颜色草稿，换端和撤销都显示实际值', async () => {
+    const a = { ...makeNode('heading'), style: { background: '#112233' } }
+    const b = { ...makeNode('heading'), style: { ...a.style }, mobile: { background: '#445566' } }
+    const { wrapper, patch } = inspect(a, 'desktop', [a, b])
+    const color = () => wrapper.get<HTMLInputElement>('input[aria-label="背景色十六进制值"]')
+    await wrapper.setProps({ node: b })
+    await color().setValue('#12')
+    await wrapper.setProps({ node: a })
+    expect(color().element.value).toBe('#112233')
+    await wrapper.setProps({ node: b, device: 'mobile' })
+    expect(color().element.value).toBe('#445566')
+    await color().setValue('#777777')
+    expect(patch()).toEqual({ mobile: { background: '#777777' } })
+    await wrapper.setProps({ node: { ...b, ...patch() } })
+    await wrapper.setProps({ node: b })
+    expect(color().element.value).toBe('#445566')
+  })
+
   it('旧容器默认弹性，切到网格保留方向和间距；空格切换初始隐藏', async () => {
     const node = makeNode('section')
     const { wrapper, select, patch } = inspect(node)
@@ -339,7 +357,9 @@ describe('属性面板', () => {
 
   it.each(['booking', 'divider'] as const)('%s 不展示无效内容和文字属性', (kind) => {
     const { wrapper } = inspect(makeNode(kind))
-    expect(wrapper.text()).not.toMatch(/内容|文字|字号/)
+    expect(wrapper.find('button[aria-label="内容"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="文字"]').exists()).toBe(false)
+    expect(wrapper.find('input[aria-label="字号"]').exists()).toBe(false)
     expect(wrapper.find('[aria-label="插入变量"]').exists()).toBe(false)
     expect(wrapper.find('input[aria-label="边框宽度"]').exists()).toBe(true)
   })

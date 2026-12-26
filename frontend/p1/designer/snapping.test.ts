@@ -8,6 +8,12 @@ const sibling = { left: 194, top: 151, width: 40, height: 40 }
 const frame = { parent, box, widthBase: 400, siblings: [sibling] }
 
 describe('同级参考线', () => {
+  it('共线候选优先连接外框净距最近的参照，不被远处小图层抢占', () => {
+    const tall = { ...sibling, top: 125, height: 200 }
+    const far = { ...sibling, top: 150, height: 10 }
+    expect(transform({ ...frame, siblings: [far, tall] }, 'move', 122, 0, 6).spanX?.gap).toBe(5)
+  })
+
   it.each([
     [22, 28, 94, 91, 194, 151], // 右、下贴相邻的左、上
     [127, 94, 194, 151, 194, 151], // 左、上

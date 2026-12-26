@@ -10,8 +10,9 @@ import { canEdit, projects, snapshot } from '../studio'
 import { mergeMedia, useAssets } from './assets'
 import { validateDesign } from './engine'
 import { startDesign } from './presets'
-import CanvasSurface from './CanvasSurface.vue'
+import PresentedPage from './PresentedPage.vue'
 import { sourcesFor } from './instances'
+import { projectSurface } from './designSystem'
 import { flowHostKey } from './interaction'
 import FlowNotice from './FlowNotice.vue'
 
@@ -38,6 +39,7 @@ const preview = computed(() => {
   }
 })
 const sources = computed(() => sourcesFor(preview.value.doc))
+const surfaceStyle = computed(() => projectSurface(sources.value))
 const page = computed(() => {
   const pages = preview.value.doc?.pages
   const id = route.params.pageId
@@ -67,17 +69,19 @@ function navigate(pageId: string) {
 </script>
 
 <template>
-  <main ref="main" tabindex="-1" :class="page?.nodes.length ? 'project-preview' : 'preview-empty'">
-    <CanvasSurface
-      v-if="page?.nodes.length"
+  <main
+    ref="main"
+    tabindex="-1"
+    :class="page?.nodes.length ? 'project-preview' : 'preview-empty'"
+    :style="page?.nodes.length ? surfaceStyle : undefined"
+  >
+    <PresentedPage
+      v-if="preview.doc && page?.nodes.length"
+      :doc="preview.doc"
       :page="page"
       :assets="assets"
-      :variables="preview.doc?.variables"
       :sources="sources"
       :device="deviceForWidth(width, preview.doc?.breakpoints)"
-      :stack-at="preview.doc?.breakpoints?.stackAt"
-      :preview="true"
-      :selected-id="null"
       @navigate="navigate"
     />
     <NEmpty v-else role="status" :description="preview.error || (page ? '此页面暂无内容' : '目标页面不存在')">
@@ -106,8 +110,9 @@ function navigate(pageId: string) {
 }
 
 .project-preview {
-  color-scheme: light;
-  background: #fff;
+  color-scheme: var(--yk-theme-scheme, light);
+  background: var(--yk-theme-bg, #fff);
+  color: var(--yk-theme-text, inherit);
   overflow-x: clip;
 }
 

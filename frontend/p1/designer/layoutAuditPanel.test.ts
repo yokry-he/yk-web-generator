@@ -246,6 +246,28 @@ it('跨页勾选只预览所选，可取消或清空，整批仅测量一次且�
   expect(execute).not.toHaveBeenCalled()
 })
 
+it('预览中可逐项取消与恢复，不重复读取画布，空选不能确认', async () => {
+  const { execute, measure } = await open(2, true, true)
+  for (const pick of document.querySelectorAll<HTMLElement>('.audit-pick')) pick.click()
+  await nextTick()
+  button('预览所选 · 2').click()
+  await nextTick()
+  const [first, second] = document.querySelectorAll<HTMLElement>('.audit-include')
+  first.click()
+  await nextTick()
+  second.click()
+  await nextTick()
+  expect(button('确认修复').disabled).toBe(true)
+  expect(execute).not.toHaveBeenCalled()
+  second.click()
+  await nextTick()
+  expect(measure).toHaveBeenCalledTimes(2)
+  button('确认修复').click()
+  expect(execute).toHaveBeenCalledExactlyOnceWith({
+    type: 'patch', id: '按钮1', patch: { mobile: { widthPx: 24, heightPx: 24 } },
+  })
+})
+
 it('任一项实测发生变化时整批作废，拒绝提交仍有效的其他项目', async () => {
   const { execute, surface, panel } = await open(2, true, true)
   for (const pick of document.querySelectorAll<HTMLElement>('.audit-pick')) pick.click()

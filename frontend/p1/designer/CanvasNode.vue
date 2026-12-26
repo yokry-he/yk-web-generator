@@ -13,8 +13,9 @@ import { IconImage } from '@arco-design/web-vue/es/icon'
 import type { DesignNode, NodeStyle } from './model'
 import { buttonStyle, type ButtonState } from './buttonStates'
 import { photoStyle } from './shape'
-import { flowHostKey, interactions } from './interaction'
+import { flowHostKey, interactions, feedParentsKey, feedScopeKey } from './interaction'
 import { motionVisibleKey, vMotion } from './motionRuntime'
+import { motionOffKey, useSiteLocale } from './presentation'
 import { instanceLayout } from './instances'
 import { canvasKeysBlocked } from './canvasKeys'
 import { useContainerLayout } from './containerLayout'
@@ -82,20 +83,26 @@ const src = computed(() => {
 const section = computed(() => (node.kind === 'section' ? canvas.section(node.id) : undefined))
 const host = inject(flowHostKey, null)
 const liveBooking = inject(liveSite, null)
+if (liveBooking && node.kind === 'section') {
+  const scope = inject(feedScopeKey, null)
+  if (scope) provide(feedParentsKey, [...inject(feedParentsKey, []), { scope, id: node.id }])
+}
 const runtime = computed(() => preview.value && host?.active() !== false)
 const mode = computed(() => (node.kind === 'button' ? style.value.buttonMode : undefined))
 const disabled = computed(() => mode.value === 'disabled')
 // v-show 隐藏的祖先仍保留子树；实例内层画布也要等外层真正展开后才播放。
 const parentVisible = inject(motionVisibleKey, null)
+const motionOff = inject(motionOffKey, null)
+const { t } = useSiteLocale()
 const visible = () => section.value?.expanded !== false && parentVisible?.() !== false
 if (node.kind === 'section') provide(motionVisibleKey, visible)
 function playback() {
   const motion = node.motion
-  if (!motion?.clips.length || !runtime.value || !visible()) return
+  if (!motion?.clips.length || !runtime.value || !visible() || motionOff?.value) return
   if (disabled.value && (motion.trigger === 'hover' || motion.trigger === 'click')) return
   return { motion, page: canvas.props.page.id, opacity: style.value.opacity }
 }
-const transition = computed(() => runtime.value && !disabled.value ? node.motion?.transition : undefined)
+const transition = computed(() => runtime.value && !disabled.value && !motionOff?.value ? node.motion?.transition : undefined)
 // 切页可能复用同键节点；点按结果只属于当前预览，不复用图层选中态。
 const selection = ref<boolean>()
 if (node.kind === 'button') {
@@ -160,19 +167,20 @@ const href = computed(() => (click.value?.action === 'open' ? click.value.href :
 const interactive = computed(() => {
   if (!runtime.value || href.value) return false
   if (disabled.value || pressed.value !== undefined) return true
-  if (node.kind === 'button' && node.motion?.trigger === 'click') return true
+  if (!motionOff?.value && node.kind === 'button' && node.motion?.trigger === 'click') return true
   return click.value?.action === 'flow' || click.value?.action === 'navigate' || !!controls.value?.ids
 })
 const buttonLabel = computed(() => {
   if (text.value.trim()) return text.value
-  if (disabled.value) return '禁用按钮'
-  if (pressed.value !== undefined) return '切换选中状态'
-  if (!click.value && node.motion?.trigger === 'click') return '播放动效'
-  return click.value?.action === 'flow' ? '执行操作' : controls.value?.ids ? '切换容器' : '跳转页面'
+  if (disabled.value) return t('禁用按钮', '停用按鈕', 'Disabled button')
+  if (pressed.value !== undefined) return t('切换选中状态', '切換選取狀態', 'Toggle selection')
+  if (!click.value && node.motion?.trigger === 'click') return t('播放动效', '播放動效', 'Play animation')
+  if (click.value?.action === 'flow') return t('执行操作', '執行操作', 'Run action')
+  return controls.value?.ids ? t('切换容器', '切換容器', 'Toggle section') : t('跳转页面', '跳轉頁面', 'Go to page')
 })
 const layerLabel = computed(() => {
   if (!preview.value) return label.value + (text.value ? '：' + text.value.slice(0, 60) : '')
-  if (section.value) return node.name || '容器'
+  if (section.value) return node.name || t('容器', '容器', 'Section')
 })
 
 function activate() {
@@ -327,7 +335,7 @@ onBeforeUnmount(() => {
       },
     ]"
     :data-locked="(!preview && locked) || undefined"
-    :data-hover="hover"
+    :data-hover="motionOff ? undefined : hover"
     :data-transition="transition ? '' : undefined"
     :data-button-state="buttonState"
     :data-node-id="node.id"
@@ -378,7 +386,7 @@ onBeforeUnmount(() => {
         decoding="async"
         @error="broken = true"
       />
-      <div v-else class="yk-canvas-missing" role="img" :aria-label="text || '暂无图片'">
+      <div v-else class="yk-canvas-missing" role="img" :aria-label="text || t('暂无图片', '暫無圖片', 'No image')">
         <IconImage class="yk-canvas-symbol" aria-hidden="true" />
       </div>
     </template>
@@ -430,7 +438,7 @@ onBeforeUnmount(() => {
         :href="href"
         :role="pressed !== undefined ? 'button' : undefined"
         :aria-pressed="pressed"
-        :aria-label="text.trim() ? text : '打开链接'"
+        :aria-label="text.trim() ? text : t('打开链接', '開啟連結', 'Open link')"
         target="_blank"
         rel="noopener noreferrer"
         @click="activate"

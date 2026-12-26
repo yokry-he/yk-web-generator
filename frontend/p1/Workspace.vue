@@ -19,43 +19,45 @@ import {
 import {
   IconArrowUp,
   IconDown,
-  IconMenuFold,
-  IconMenuUnfold,
   IconMenu,
   IconSearch,
-  IconSkin,
+  IconPalette,
   IconNotification,
 } from '@arco-design/web-vue/es/icon'
 import {
   active,
   ago,
   look,
-  pending,
   projectLink,
   sections,
   session,
   storageError,
   localConflict,
-  templates,
   failedRoute,
   loading,
   account,
   saveError,
   canEdit,
 } from './studio'
+import { useSpaceNames } from './useSpaceNames'
 import { accountMode, signIn, signOut } from './repository'
 import Tool from './Tool.vue'
 import Navigation from './Navigation.vue'
 import Brand from './Brand.vue'
 import Spaces from './Spaces.vue'
+import WorkspaceSearch from './WorkspaceSearch.vue'
+import { commandShortcut } from './ui/commands'
 import Mark from './Mark.vue'
 import Appearance from './Appearance.vue'
 
-const { t } = useI18n()
+const spaceNames = useSpaceNames()
+const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 // 首次深链接在异步路由解析前没有名称，不能提前挂载工作台或拦截快捷键。
-const showShell = computed(() => !!route.name && !['welcome', 'design', 'preview'].includes(String(route.name)))
+const showShell = computed(
+  () => !!route.name && !['welcome', 'design', 'preview'].includes(String(route.name)),
+)
 const mobile = useMediaQuery('(max-width: 980px)')
 const preference = usePreferredReducedMotion()
 const shortcut = navigator.platform.includes('Mac') ? '⌘ K' : 'Ctrl K'
@@ -66,7 +68,8 @@ const drawer = ref(false)
 const showTop = ref(false)
 const content = ref<HTMLElement>()
 const modal = ref<'search' | 'settings' | null>(null)
-const search = ref('')
+const appearance = ref(false)
+const searchBox = ref<InstanceType<typeof WorkspaceSearch>>()
 const name = ref('')
 const input = ref<InstanceType<typeof NInput>>()
 const activities = computed(() =>
@@ -81,11 +84,13 @@ function showNews(show: boolean) {
   news.value = show
   if (show) lastRead.value = Date.now()
 }
-const navOptions = sections.filter((s) => s.key !== 'resources').map((s) => ({ key: s.path, label: t(s.key) }))
-const profile = ['settings', 'look', ...(accountMode ? ['legacy', 'logout'] : ['startDemo'])].map((key) => ({
-  key,
-  label: t(key),
-}))
+const profile = computed(() =>
+  [
+    'settings',
+    ...(top.value ? ['archive'] : []),
+    ...(accountMode ? ['legacy', 'logout'] : ['startDemo']),
+  ].map((key) => ({ key, label: t(key) })),
+)
 const displayName = computed(() => account.value?.user.displayName || (accountMode ? t('personal') : 'Yokry'))
 
 function reloadRoute() {
@@ -96,15 +101,13 @@ function reloadRoute() {
 
 function open(key: string) {
   drawer.value = false
-  if (key === 'look') pending.value = { ...session.value.look }
+  if (key === 'look') appearance.value = true
+  if (key === 'archive') router.push('/archive')
   if (key === 'settings') {
-    name.value = session.value.names[session.value.space]
+    name.value = spaceNames.value[session.value.space]
     modal.value = 'settings'
   }
-  if (key === 'search') {
-    search.value = ''
-    modal.value = 'search'
-  }
+  if (key === 'search') modal.value = 'search'
   if (key === 'startDemo') router.push('/welcome')
   if (key === 'legacy') location.assign('/projects')
   if (key === 'logout')
@@ -114,41 +117,36 @@ function open(key: string) {
 }
 function submitName() {
   if (!name.value.trim()) return
-  session.value.names[session.value.space] = name.value.trim()
+  if (name.value.trim() !== spaceNames.value[session.value.space])
+    session.value.names[session.value.space] = name.value.trim()
   modal.value = null
 }
-const matches = computed(() => {
-  const q = search.value.trim().toLowerCase()
-  return [
-    ...active.value.map((p) => ({ name: p.name, cover: p.cover, type: p.kind, to: projectLink(p.id) })),
-    ...(canEdit.value ? templates : []).map((p) => ({
-      name: p.name,
-      cover: p.cover,
-      type: t('templates'),
-      to: { name: 'create', query: { template: p.cover } },
-    })),
-  ].filter((item) => (item.name + item.type).toLowerCase().includes(q))
-})
 onKeyStroke(['k', 'K'], (e) => {
   if (
     showShell.value &&
-    (e.ctrlKey || e.metaKey) &&
-    !pending.value &&
+    commandShortcut(e) &&
+    !appearance.value &&
     !document.querySelector('[role="dialog"]')
   ) {
     e.preventDefault()
     open('search')
   }
 })
+watch(
+  [locale, () => route.name],
+  () => {
+    if (route.name && route.name !== 'preview') document.title = t(String(route.name)) + ' · YK Studio'
+  },
+  { immediate: true },
+)
 watch(mobile, () => {
   drawer.value = false
 })
 watch(
   () => route.fullPath,
   async () => {
-    drawer.value = news.value = false
+    drawer.value = news.value = appearance.value = false
     modal.value = null
-    if (route.name && route.name !== 'preview') document.title = t(String(route.name)) + ' · YK Studio'
     await nextTick()
     content.value?.scrollTo(0, 0)
     content.value?.focus({ preventScroll: true })
@@ -163,34 +161,33 @@ watch(
     {{ $t('loadFailed') }} <NButton size="small" @click="reloadRoute">{{ $t('retry') }}</NButton>
   </NAlert>
   <div v-if="showShell" class="shell" :class="'layout-' + layout">
-    <aside v-if="!mobile && !top" class="side"><Navigation @settings="open('settings')" /></aside>
+    <aside v-if="!mobile && !top" class="side">
+      <Navigation :rail="rail" @settings="open('settings')" />
+    </aside>
     <div class="workspace">
       <header class="toolbar">
         <Brand v-if="mobile || top" />
-        <template v-if="top">
-          <Spaces />
-          <NDropdown trigger="click" :options="navOptions" :value="route.path" @select="router.push($event)">
-            <NButton quaternary
-              >{{ navOptions.find((n) => n.key === route.path)?.label ?? t('home') }} <IconDown class="tiny-icon"
-            /></NButton>
-          </NDropdown>
-          <RouterLink class="top-nav" to="/resources">{{ $t('resources') }}</RouterLink>
-        </template>
-        <Tool
-          v-if="!mobile && !top"
-          :label="$t(rail ? 'expand' : 'collapse')"
-          @click="session.look.layout = rail ? 'sidebar' : 'rail'"
-        >
-          <IconMenuUnfold v-if="rail" /><IconMenuFold v-else />
+        <span v-if="rail" class="wordmark">YK Studio</span>
+        <Spaces v-if="top || rail" compact />
+        <nav v-if="top" class="workspace-tabs" :aria-label="$t('navLabel')">
+          <RouterLink v-for="item in sections.slice(0, 4)" :key="item.key" class="top-nav" :to="item.path">
+            {{ $t(item.key) }}
+          </RouterLink>
+        </nav>
+        <strong v-if="layout === 'sidebar'" class="toolbar-title">{{ $t(String(route.name)) }}</strong>
+        <span class="spacer" />
+        <Tool :label="$t('search')" :title="$t('search') + ' · ' + shortcut" @click="open('search')">
+          <IconSearch />
         </Tool>
-        <span v-if="mobile || top" class="spacer" />
-        <NButton quaternary class="search-trigger" :aria-label="$t('search')" @click="open('search')">
-          <template #icon><IconSearch /></template>
-          <span class="search-text">{{ $t('search') }}</span
-          ><kbd class="search-key">{{ shortcut }}</kbd>
-        </NButton>
-        <span v-if="!mobile && !top" class="spacer" />
-        <Tool :label="$t('look')" @click="open('look')"><IconSkin /></Tool>
+        <Tool
+          :label="$t('look')"
+          aria-haspopup="dialog"
+          aria-controls="studio-appearance"
+          :aria-expanded="appearance"
+          @click="open('look')"
+        >
+          <IconPalette />
+        </Tool>
         <NPopover v-if="!mobile" :show="news" trigger="click" placement="bottom-end" @update:show="showNews">
           <template #trigger>
             <NButton quaternary class="icon-tool" :aria-label="$t('notifications')">
@@ -216,10 +213,9 @@ watch(
         </NPopover>
         <span class="toolbar-divider" />
         <NDropdown trigger="click" :options="profile" @select="open">
-          <NButton quaternary class="profile" :aria-label="$t('profile')">
+          <NButton quaternary class="profile" :title="displayName" :aria-label="$t('profile')">
             <span class="avatar">{{ Array.from(displayName)[0] }}</span
-            ><span class="account truncate" :title="displayName">{{ displayName }}</span
-            ><IconDown class="tiny-icon account" />
+            ><IconDown v-if="!mobile" class="tiny-icon" />
           </NButton>
         </NDropdown>
         <Tool
@@ -238,9 +234,7 @@ watch(
         @scroll="showTop = ($event.target as HTMLElement).scrollTop > 400"
       >
         <NAlert v-if="storageError" type="warning">{{ $t('localError') }}</NAlert>
-        <NAlert v-else-if="localConflict" type="warning"
-          >其他窗口已更新本机数据，本页暂停写入浏览器。请先保留输入，再刷新。</NAlert
-        >
+        <NAlert v-else-if="localConflict" type="warning">{{ $t('localConflict') }}</NAlert>
         <NAlert v-if="saveError" type="error" closable @close="saveError = ''"
           >{{ $t(saveError) }}
           <NButton v-if="saveError === 'expired' || saveError === 'logoutFailed'" @click="signIn">{{
@@ -273,40 +267,16 @@ watch(
         <Navigation id="app-navigation" mobile @close="drawer = false" @settings="open('settings')" />
       </NDrawerContent>
     </NDrawer>
-    <Appearance />
+    <Appearance v-model:show="appearance" v-model:look="session.look" />
     <NModal
       :show="!!modal"
       preset="card"
       class="dialog"
       :title="$t(modal || 'search')"
-      @after-enter="input?.focus()"
+      @after-enter="(searchBox || input)?.focus()"
       @update:show="modal = null"
     >
-      <template v-if="modal === 'search'">
-        <NInput
-          ref="input"
-          v-model:value="search"
-          clearable
-          :placeholder="$t('search')"
-          :input-props="{ 'aria-label': $t('search') }"
-          @keydown.enter="!$event.isComposing && matches.length && (router.push(matches[0].to), (modal = null))"
-        >
-          <template #prefix><IconSearch /></template>
-        </NInput>
-        <div class="results">
-          <RouterLink
-            v-for="item in matches"
-            :key="JSON.stringify(item.to)"
-            class="result-link"
-            :to="item.to"
-            @click="modal = null"
-          >
-            <Mark :cover="item.cover" /><span class="truncate">{{ item.name }}</span
-            ><small class="result-meta">{{ item.type }}</small>
-          </RouterLink>
-          <NEmpty v-if="!matches.length" :description="$t('empty')" />
-        </div>
-      </template>
+      <WorkspaceSearch v-if="modal === 'search'" ref="searchBox" @close="modal = null" />
       <form v-else-if="modal === 'settings'" class="form-stack" @submit.prevent="submitName">
         <label>{{ $t('title') }}<NInput ref="input" v-model:value="name" maxlength="24" /></label>
         <NButton type="primary" attr-type="submit" :disabled="!name.trim()">{{ $t('save') }}</NButton>

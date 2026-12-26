@@ -5,7 +5,9 @@ import { systemEditorKey } from './systemEditor'
 import TokenPanel from './TokenPanel.vue'
 import { IconPlus, IconDelete } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
-import type { DesignDoc, Variable } from './model'
+import type { DesignDoc, DesignNode, Variable, WidgetConfig } from './model'
+import DatasetSimulation from './datasetSimulation.vue'
+import { datasetPath } from './datasetBinding'
 import { bindingCounts, variableError } from './variables'
 
 const props = defineProps<{ doc: DesignDoc }>()
@@ -14,6 +16,37 @@ const tab = ref('variables')
 const selected = computed(() => editor?.selected.value.length === 1 ? editor.selected.value[0] : undefined)
 const emit = defineEmits<{ close: []; apply: [items: Variable[]] }>()
 const counts = bindingCounts(props.doc)
+const expanded = ref('')
+// 只列出源图层的配置；关联实例共享源绑定，不读取访客提交内容。
+const bindings = computed(() => {
+  const entries: { id: string; title: string; page: string; summary: string; fields: string; widget?: WidgetConfig }[] = []
+  for (const page of props.doc.pages) {
+    function visit(node: DesignNode) {
+      const { widget, form, id } = node
+      if (widget?.dataset) {
+        entries.push({
+          id, widget, page: page.name, title: node.name || node.text || '公开数据集',
+          summary: (widget.kind === 'chart' ? '条形图' : '表格') +
+            (widget.dataset.feed ? ' · 公开接口' : ' · 仅快照') +
+            ' · 快照 ' + widget.items.length + ' 行',
+          fields: '名称：' + widget.dataset.label + ' · 数值：' + widget.dataset.value,
+        })
+      }
+      if (form?.records) {
+        const { name, access, workflow } = form.records
+        entries.push({
+          id, page: page.name, title: name,
+          summary: '表单记录 · ' + (access === 'owner' ? '提交人可查' : '仅店员') +
+            ' · ' + (workflow === 'review' ? '店员审核' : '直接收件'),
+          fields: form.fields.map((field) => field.label).join(' / '),
+        })
+      }
+      node.children.forEach(visit)
+    }
+    page.nodes.forEach(visit)
+  }
+  return entries
+})
 let seq = 0
 function row({ key, value }: Variable) {
   return { id: ++seq, key, value, uses: counts.get(key) ?? 0 }
@@ -81,6 +114,25 @@ function apply() {
       <NTabPane v-if="editor" name="tokens" tab="样式令牌" display-directive="show:lazy">
         <TokenPanel :doc="doc" :node="selected" :locked="editor.locked.value" :execute="editor.execute" />
       </NTabPane>
+      <NTabPane name="bindings" tab="数据绑定">
+        <NEmpty v-if="!bindings.length" description="暂无数据集或表单记录绑定" />
+        <div v-else class="design-data-list">
+          <small class="design-data-count">设计器仅使用快照，公开接口由交付站点读取。表单预览仅模拟提交。</small>
+          <div v-for="entry in bindings" :key="entry.id" class="design-data-row design-binding">
+            <strong>{{ entry.page }} · {{ entry.title }}</strong>
+            <span>{{ entry.summary }}</span>
+            <code v-if="entry.widget?.dataset?.feed" class="design-binding-path">GET {{ datasetPath(entry.widget.dataset.feed) }}</code>
+            <small class="design-data-count">{{ entry.fields }}</small>
+            <template v-if="entry.widget">
+              <NButton size="small" :aria-expanded="expanded === entry.id"
+                @click="expanded = expanded === entry.id ? '' : entry.id">
+                {{ expanded === entry.id ? '收起模拟' : '模拟预览' }}
+              </NButton>
+              <DatasetSimulation v-if="expanded === entry.id" :config="entry.widget" />
+            </template>
+          </div>
+        </div>
+      </NTabPane>
       </NTabs>
       <template v-if="tab === 'variables'" #footer>
         <div class="design-tools">
@@ -114,5 +166,11 @@ function apply() {
 }
 .design-data-add {
   margin-block: 16px;
+}
+.design-binding {
+  overflow-wrap: anywhere;
+}
+.design-binding-path {
+  font-size: 13px;
 }
 </style>

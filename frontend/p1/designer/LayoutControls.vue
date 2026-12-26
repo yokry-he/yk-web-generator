@@ -2,10 +2,12 @@
 import { computed, defineAsyncComponent, inject, ref, useId, watch } from 'vue'
 import { NButton, NInputNumber, NSlider, NTooltip } from 'naive-ui'
 import { IconClose, IconExpand, IconLink, IconUndo } from '@arco-design/web-vue/es/icon'
-import { clampNumber, ranges, replaceField, vSliderLabel } from './inspector'
+import { vSliderLabel } from '../ui/sliderLabel'
+import { clampNumber, ranges, replaceField } from './inspector'
 import { replaceSpacing, spacingParts, type Spacing, type SpacingEdge } from './layout'
 import type { NodeStyle } from './model'
 import { layoutWorkspaceKey } from './layoutWorkspace'
+import LayoutScrub from './LayoutScrub.vue'
 
 const workspace = inject(layoutWorkspaceKey, null)
 const LayoutVisual = defineAsyncComponent(() => import('./LayoutVisual.vue'))
@@ -58,13 +60,13 @@ function inputBounds(key: Spacing | SpacingEdge, value: number | null | undefine
   }
 }
 
-function update(value: number | null, part?: SpacingEdge) {
+function update(value: number | null, part?: SpacingEdge, drag = false) {
   if (value !== null && !Number.isFinite(value)) return
   const next = value === null ? undefined : clampNumber(part ?? limit.value, value)
   if (part) {
     if (next === props.local?.[part]) return
     linkChoice.value = false
-    emit('change', replaceField(props.local, part, next), next === undefined ? undefined : part)
+    emit('change', replaceField(props.local, part, next), next === undefined || drag ? undefined : part)
     return
   }
   const result = replaceSpacing(props.local, props.inherited, props.field, next)
@@ -146,22 +148,20 @@ function reset(part?: SpacingEdge) {
     </div>
     <div v-else class="layout-parts">
       <div v-for="({ key, short }, index) in parts" :key="key" class="layout-part">
-        <NInputNumber
-          size="small"
-          placeholder="自动"
-          :input-props="{ id: id + '-' + key, 'aria-label': short + label, inputmode: 'numeric' }"
-          :value="values[index] ?? null"
-          v-bind="inputBounds(key, values[index])"
-          :show-button="false"
-          :update-value-on-input="false"
-          @update:value="update($event, key)"
-        >
-          <template #prefix>
-            <span :class="inherited && local?.[key] !== undefined ? 'layout-override' : 'layout-unit'">
-              {{ short }}
-            </span>
-          </template>
-        </NInputNumber>
+        <LayoutScrub v-slot="{ value }" :short="short" :label="short + label"
+          :value="values[index]" :max="ranges[key].max" :override="!!inherited && local?.[key] !== undefined"
+          @commit="(next, drag) => update(next, key, drag)">
+          <NInputNumber
+            size="small"
+            placeholder="自动"
+            :input-props="{ id: id + '-' + key, 'aria-label': short + label, inputmode: 'numeric' }"
+            :value="value ?? null"
+            v-bind="inputBounds(key, values[index])"
+            :show-button="false"
+            :update-value-on-input="false"
+            @update:value="update($event, key)"
+          />
+        </LayoutScrub>
         <NTooltip v-if="local?.[key] !== undefined" :delay="250">
           <template #trigger>
             <NButton size="tiny" circle quaternary :aria-label="partReset(short)" @click="reset(key)">

@@ -167,7 +167,7 @@ const buildEnv = {
   ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_OPTIONAL_LOCKS: '0',
   npm_config_offline: 'true', GOPROXY: 'off', GOTOOLCHAIN: 'local', GOWORK: 'off',
 }
-for (const key of ['STUDIO_STAFF_PASSWORD', 'STUDIO_DATA_DIR', 'STUDIO_RELEASE_DIR', 'STUDIO_ADDR',
+for (const key of ['STUDIO_STAFF_PASSWORD', 'STUDIO_DATA_DIR', 'STUDIO_RELEASE_DIR', 'STUDIO_ADDR', 'STUDIO_PUBLIC_DATASETS',
   'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete buildEnv[key]
 
 function run(program, args, cwd, failure, env = buildEnv) {
@@ -246,7 +246,10 @@ async function launch(path, data) {
   const port = await localPort()
   const addr = host + ':' + port
   const child = spawn(path, [], {
-    env: { STUDIO_ADDR: addr, STUDIO_DATA_DIR: resolve(data), STUDIO_STAFF_PASSWORD: password },
+    env: {
+      STUDIO_ADDR: addr, STUDIO_DATA_DIR: resolve(data), STUDIO_STAFF_PASSWORD: password,
+      STUDIO_PUBLIC_DATASETS: process.env.STUDIO_PUBLIC_DATASETS,
+    },
     stdio: 'ignore',
   })
   const done = once(child, 'close').then(() => undefined, error => { app.error = error.code }).finally(() => { app.exited = true })

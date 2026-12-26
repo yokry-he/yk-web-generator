@@ -10,6 +10,7 @@ interface UseSite {
 // 反向遍历真实引用，不展开实例投影。内层源本身也是外层源的内容。
 export function componentImpact(doc: DesignDoc, sourceId: string, variantId?: string) {
   const consumers = new Map<string, UseSite[]>()
+  const sources = new Map<string, { node: DesignNode; page: DesignPage }>()
   const owners = new Map<string, DesignNode>()
   function visit(page: DesignPage, node: DesignNode, owner?: DesignNode) {
     if (node.kind === 'instance' && node.sourceId) {
@@ -17,7 +18,10 @@ export function componentImpact(doc: DesignDoc, sourceId: string, variantId?: st
       list.push({ node, page, owner })
       consumers.set(node.sourceId, list)
     }
-    if (node.reusable && owner) owners.set(node.id, owner)
+    if (node.reusable) {
+      sources.set(node.id, { node, page })
+      if (owner) owners.set(node.id, owner)
+    }
     for (const child of node.children) visit(page, child, node.reusable ? node : owner)
   }
   for (const page of doc.pages) for (const node of page.nodes) visit(page, node)
@@ -36,11 +40,12 @@ export function componentImpact(doc: DesignDoc, sourceId: string, variantId?: st
       const overrides = (n.propValues?.length ?? 0) + (n.textOverrides?.length ?? 0) +
         Number(!!n.customText) + (n.tokenRefs?.length ?? 0) +
         Object.keys(n.style).length + Object.keys(n.mobile ?? {}).length + Object.keys(n.tablet ?? {}).length
-      rows.push({ ...site, direct, overrides })
+      rows.push({ ...site, direct, overrides, via: direct ? undefined : sources.get(id) })
     }
   }
   return {
     rows,
+    source: sources.get(sourceId)?.node,
     pages: new Set(rows.map((row) => row.page.id)).size,
     direct: rows.filter((row) => row.direct).length,
     overridden: rows.filter((row) => row.overrides).length,

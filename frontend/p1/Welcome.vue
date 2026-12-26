@@ -3,7 +3,9 @@ import { NButton } from 'naive-ui'
 import { IconArrowRight } from '@arco-design/web-vue/es/icon'
 import { useRouter } from 'vue-router'
 import { session, type Space } from './studio'
+import { useSpaceNames } from './useSpaceNames'
 import Brand from './Brand.vue'
+const spaceNames = useSpaceNames()
 const router = useRouter()
 function enter(key: Space) {
   session.value.space = key
@@ -15,7 +17,7 @@ function enter(key: Space) {
     <Brand />
     <h1>{{ $t('welcome') }}</h1>
     <NButton
-      v-for="(name, key) in session.names"
+      v-for="(name, key) in spaceNames"
       :key="key"
       size="large"
       block

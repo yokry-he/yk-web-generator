@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useId } from 'vue'
 import { NInputNumber, NSlider } from 'naive-ui'
-import { vSliderLabel } from './inspector'
+import { vSliderLabel } from '../ui/sliderLabel'
 import { motionRanges, motionTime } from './motion'
 
 const { field, value } = defineProps<{ field: keyof typeof motionRanges; value: number }>()

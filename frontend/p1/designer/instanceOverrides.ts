@@ -32,6 +32,8 @@ const fields: Partial<Record<Field, string>> = {
   radiusBottomLeft: '左下圆角', radiusBottomRight: '右下圆角', shadows: '多层阴影',
   gradientType: '渐变类型', gradientMiddle: '渐变中间色', gradientStop: '渐变色标',
   gradientStart: '渐变起色', gradientStops: '附加色标', gradientOpacity: '渐变不透明度', backgroundBlendMode: '背景混合模式',
+  overlayColor: '叠加色', overlayAngle: '叠加角度', overlayOpacity: '叠加强度', overlayType: '叠加方式',
+  overlayEnd: '叠加终色', overlayEndOpacity: '终色强度', overlayX: '叠加中心 X', overlayY: '叠加中心 Y',
   gradientX: '渐变中心 X', gradientY: '渐变中心 Y', mask: '蒙版', maskAngle: '蒙版角度',
   maskStart: '蒙版起点', filterBlur: '模糊', brightness: '亮度', contrast: '对比度',
   hueRotate: '色相旋转', sepia: '复古色调', invert: '反相',

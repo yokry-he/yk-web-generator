@@ -1,6 +1,7 @@
 import { corners, isHexColor, sameShadows, typography } from './appearance'
 import { deviceStyle } from './canvasStyle'
 import { projectStyles } from './designSystem'
+import { applyCommand } from './engine'
 import { sameGradientStops } from './gradientLayers'
 import { resolveInstance } from './instances'
 import { indexLayers } from './layerMove'
@@ -50,14 +51,14 @@ function batchConstraint(node: DesignNode, styles: NodeStyle[], rigid: boolean, 
 // 对照与画布按同一顺序解析实例和令牌。只投影选中层的根样式，不展开子树。
 function compareRows(
   node: DesignNode, tokens: ReadonlyMap<string, StyleToken>, source: DesignNode | undefined,
-  batch: boolean, rigid: boolean,
+  batch: boolean, rigid: boolean, include?: LinkField[],
 ) {
   const root = source ? resolveInstance(node, { ...source, children: [] }) : { ...node, children: [] }
   const [projected] = projectStyles([root], tokens)
   const desktop = projected.style
   const tablet = deviceStyle(projected, 'tablet')
   const mobile = deviceStyle(projected, 'mobile')
-  const fields = Object.keys({ ...desktop, ...tablet, ...mobile }) as LinkField[]
+  const fields = include ?? Object.keys({ ...desktop, ...tablet, ...mobile }) as LinkField[]
   const variant = source?.variants?.find((entry) => entry.id === node.variantId)?.style
   return fields.map((field) => {
     const binding = root.tokenRefs?.find((item) => item.field === field)
@@ -119,7 +120,8 @@ export function breakpointLink(
   const page = doc.pages.find((item) => item.id === pageId)
   const node = selected.length === 1 ? selected[0] : undefined
   const ids = new Set(selected.map((item) => item.id))
-  const empty = { nodes: [], rows: [], node: undefined }
+  const adaptable: Member[] = []
+  const empty = { nodes: [], rows: [], node: undefined, adaptable: [] as Member[] }
   if (!selected.length) return { ...empty, issue: '未选择图层' }
   if (!page || ids.size !== selected.length) return { ...empty, issue: '选区已变化，请重新选择图层' }
   const index = indexLayers(page.nodes)
@@ -131,7 +133,8 @@ export function breakpointLink(
   const groups = new Map<LinkField, Member[]>()
   for (const item of selected) {
     let rigid = false
-    for (let layer = index.get(item.id); batch && layer; layer = layer.parent) {
+    const root = index.get(item.id)
+    for (let layer = root; layer; layer = layer.parent) {
       if (layer.node !== item && ids.has(layer.node.id)) return { ...empty, issue: '不能同时联动容器与其子层' }
       const { style, tablet, mobile } = layer.node
       if ([style, tablet, mobile].some((s) => s?.freeLayout || s?.position === 'absolute' ||
@@ -139,6 +142,11 @@ export function breakpointLink(
     }
     const source = item.sourceId ? sources?.get(item.sourceId) : undefined
     for (const row of compareRows(item, tokens, source, batch, rigid)) {
+      // 自动适配可分别处理异构选区，但单层也必须通过批量布局保护。
+      if (!issue && root?.movable && !rigid && !row.bound && !row.constraint &&
+          ['columns', 'padding', 'gap', 'fontSize'].includes(row.field) &&
+          (batch || !batchConstraint(item, [row.cells.desktop.style, row.cells.tablet.style, row.cells.mobile.style], rigid, row.field)))
+        adaptable.push(row)
       const group = groups.get(row.field)
       if (group) group.push(row)
       else groups.set(row.field, [row])
@@ -146,7 +154,7 @@ export function breakpointLink(
   }
   const rows = [...groups.values()].filter((group) => group.length === selected.length).map(sharedRow)
     .sort((a, b) => Number(b.different) - Number(a.different))
-  return { node, nodes: selected, issue, rows }
+  return { node, nodes: selected, issue, rows, adaptable }
 }
 
 export type BreakpointLink = ReturnType<typeof breakpointLink>
@@ -164,11 +172,26 @@ export function canLink(row: BreakpointLink['rows'][number], source: LinkSource,
   return row.members.some((member) => canLinkMember(member, source, target))
 }
 
+// 引擎整端替换。先合并同一层的全部变更，避免后一条覆盖前一条。
+export function styleBatch() {
+  const patches = new Map<string, NodePatch>()
+  function edit(node: DesignNode, device: Device): NodeStyle {
+    const key = device === 'desktop' ? 'style' : device
+    const patch = patches.get(node.id) ?? {}
+    patches.set(node.id, patch)
+    return patch[key] ??= { ...node[key] }
+  }
+  function command(): Extract<Command, { type: 'batch' }> | undefined {
+    if (patches.size) return { type: 'batch', commands: [...patches].map(([id, patch]) => ({ type: 'patch', id, patch })) }
+  }
+  return { edit, command }
+}
+
 export function linkCommand(
   link: BreakpointLink, source: LinkSource, targets: Device[], fields: LinkField[],
 ): Extract<Command, { type: 'batch' }> | undefined {
   if (link.issue || !fields.length || !targets.length || (source !== 'inherit' && targets.includes(source))) return
-  const patches = new Map<string, NodePatch>()
+  const batch = styleBatch()
   for (const { field, members } of link.rows) {
     if (!fields.includes(field)) continue
     for (const member of members) {
@@ -177,15 +200,39 @@ export function linkCommand(
         if (!canLinkMember(member, source, device)) continue
         // 修改桌面时，未覆盖的小端会自动跟随，不额外固化同值。
         if (device !== 'desktop' && targets.includes('desktop') && !cells[device].override) continue
-        const key = device === 'desktop' ? 'style' : device
-        const patch = patches.get(node.id) ?? {}
-        const next = patch[key] ??= { ...node[key] }
+        const next = batch.edit(node, device)
         if (source === 'inherit') delete next[field]
         else Object.assign(next, { [field]: cells[source].value })
-        patches.set(node.id, patch)
       }
     }
   }
-  // 引擎整端替换。每个图层只发一条 patch，保持选区并共用一次撤销。
-  if (patches.size) return { type: 'batch', commands: [...patches].map(([id, patch]) => ({ type: 'patch', id, patch })) }
+  return batch.command()
+}
+
+// 用同一条命令试算，读取真正生效的值。删除最后一个覆盖时，原字段也要显示回到默认值。
+export function previewLink(doc: DesignDoc, pageId: string, link: BreakpointLink,
+  command: Extract<Command, { type: 'batch' }>, fields: LinkField[]) {
+  const draft = applyCommand(doc, pageId, command)
+  const changes = new Map<LinkField, ReturnType<typeof sharedRow> & { affected: Map<Device, Set<number>> }>()
+  if (fields.length) {
+    const tokens = new Map(doc.styleTokens?.map(item => [item.id, item]))
+    const index = indexLayers(draft.pages.find(page => page.id === pageId)!.nodes)
+    const layers = link.nodes.map(node => compareRows(index.get(node.id)!.node, tokens, undefined, false, false, fields))
+    fields.forEach((field, i) => {
+      const previous = link.rows.find(row => row.field === field)!
+      const members = layers.map(layer => layer[i])
+      const affected = new Map<Device, Set<number>>()
+      for (const device of ['desktop', 'tablet', 'mobile'] as const) {
+        const indices = new Set<number>()
+        members.forEach((member, j) => {
+          const before = previous.members[j].cells[device]
+          const after = member.cells[device]
+          if (before.from !== after.from || !sameValue(field, before.style, after.style)) indices.add(j)
+        })
+        if (indices.size) affected.set(device, indices)
+      }
+      changes.set(field, { ...sharedRow(members), affected })
+    })
+  }
+  return { draft, changes }
 }

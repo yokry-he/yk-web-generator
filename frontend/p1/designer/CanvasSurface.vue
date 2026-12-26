@@ -8,12 +8,22 @@ import { instanceLayout } from './instances'
 import CanvasNode, { CanvasLayerList } from './CanvasNode.vue'
 import FlowNotice from './FlowNotice.vue'
 import { runFlow } from './flowRuntime'
-import { expansionError } from './designSystem'
-import { flowHostKey } from './interaction'
+import { expansionError, projectSurface, projectSurfaceKey } from './designSystem'
+import { flowHostKey, feedScopeKey, type FeedScope } from './interaction'
+import { liveSite } from './visitor'
+import { useSiteLocale } from './presentation'
 import './canvas.css'
 
 const props = defineProps<CanvasProps & { dropDocument?: DesignDoc }>()
+// 关联实例共享外层画布的变量，不重复绘制项目底色。
+const parentSurface = inject(projectSurfaceKey, null)
+const surfaceStyle = computed(() => parentSurface ? undefined : projectSurface(props.sources))
+if (!parentSurface) provide(projectSurfaceKey, surfaceStyle)
 const pageId = computed(() => props.page.id)
+const feeds: FeedScope = new Map()
+const isLive = !!inject(liveSite, null)
+const { t } = useSiteLocale()
+if (isLive) provide(feedScopeKey, feeds)
 // 独立工程也可能接收到未经过编辑器的快照，展开前统一检查整页预算。
 const expansionIssue = computed(() => expansionError([props.page.nodes], props.sources, 'canvas'))
 const emit = defineEmits<{
@@ -74,6 +84,7 @@ function run(steps: FlowStep[]) {
   const pageId = props.page.id
   const active = document.activeElement
   const messages: string[] = []
+  const refreshes = new Set<() => void>()
   let scrollId: string | undefined
   let destination: string | undefined
   let collapsed = false
@@ -86,6 +97,13 @@ function run(steps: FlowStep[]) {
     scroll(id) {
       scrollId = id
     },
+    refresh(id) {
+      if (!isLive) {
+        messages.push(t('模拟刷新数据', '模擬重新整理資料', 'Simulated data refresh'))
+        return
+      }
+      for (const update of feeds.get(id) ?? []) refreshes.add(update)
+    },
     navigate(id) {
       scrollId = undefined
       destination = id
@@ -94,6 +112,7 @@ function run(steps: FlowStep[]) {
       messages.push(text)
     },
   })
+  if (!destination) refreshes.forEach(update => update())
   if (messages.length) host.announce(messages, destination)
   if (destination) navigate(destination)
 
@@ -321,7 +340,8 @@ function drop(event: DragEvent) {
   <div
     ref="root"
     class="yk-canvas-surface"
-    :class="{ 'yk-canvas-design': !preview, 'yk-canvas-dropping': hint || source }"
+    :class="{ 'yk-canvas-design': !preview, 'yk-canvas-dropping': hint || source, 'yk-canvas-themed': surfaceStyle }"
+    :style="surfaceStyle"
     role="region"
     tabindex="-1"
     :aria-label="page.name || '页面画布'"

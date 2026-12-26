@@ -10,7 +10,7 @@ defineProps<{ width: number; custom: boolean; snap: boolean; device: Device; gui
 const direct = defineModel<boolean>('direct', { required: true })
 const rulers = defineModel<boolean>('rulers', { required: true })
 const minimap = defineModel<boolean>('minimap', { required: true })
-const emit = defineEmits<{ resize: [width: number | null]; snap: [on: boolean]; audit: []; clear: []; measure: []; responsive: [] }>()
+const emit = defineEmits<{ resize: [width: number | null]; snap: [on: boolean]; audit: []; clear: []; measure: []; responsive: []; boards: [] }>()
 const open = ref(false)
 const narrow = useMediaQuery('(max-width: 600px)')
 const [OptionsTemplate, Options] = createReusableTemplate()
@@ -30,12 +30,12 @@ function resetWidth() {
   emit('resize', null)
 }
 let afterDrawer: (() => void) | undefined
-function launch(tool: 'audit' | 'measure' | 'responsive') {
+function launch(tool: 'audit' | 'measure' | 'responsive' | 'boards') {
   open.value = false
   document.getElementById(triggerId)?.focus()
   if (tool === 'audit') emit('audit')
   else {
-    const run = () => tool === 'responsive' ? emit('responsive') : emit('measure')
+    const run = () => tool === 'responsive' ? emit('responsive') : tool === 'boards' ? emit('boards') : emit('measure')
     if (narrow.value) afterDrawer = run
     else run()
   }
@@ -93,6 +93,9 @@ useEventListener(
       </div>
       <NButton size="small" aria-haspopup="dialog" @click="launch('responsive')">
         <template #icon><IconDesktop /></template>响应式断点
+      </NButton>
+      <NButton size="small" aria-haspopup="dialog" @click="launch('boards')">
+        <template #icon><IconExpand /></template>多画板
       </NButton>
       <div class="canvas-options-line canvas-snap-row">
         <span>智能吸附</span>

@@ -6,12 +6,13 @@ import { sameGradientStops, validGradientStops } from './gradientLayers'
 import { bindingCounts } from './bindings'
 import { validShapePoints } from './shape'
 import { breakpointError, sameBreakpoints } from './responsive'
+import { defaults as presentationDefaults, easings, layouts, locales, motions, samePresentation, type Presentation } from './presentation'
 import { validLine } from './borders'
-import { expansionError, sameRecords, sameThemes, themeLimit, tokenKinds, validToken } from './designSystem'
+import { expansionError, sameRecords, sameThemes, themeLimit, tokenKinds, validToken, pageNodeLimit, projectNodeLimit } from './designSystem'
 import { canOverrideText, resolveInstance, sourcesFor } from './instances'
 import { maxMediaCount, validMedia } from './media'
 import {
-  clipLimit, copyMotion, motionEasings, motionEffects, motionRanges, motionTriggers, sameMotion, stateEffects,
+  clipLimit, copyMotion, motionEasings, motionEffects, motionRanges, motionTriggers, sameMotion, stateEffects, validCurve,
 } from './motion'
 import { gridTrackKeys, resizeAnchors, textRunFields, variantFields, type ComponentVariant, type TextRun } from './model'
 import { fonts, maxTextRuns, orderedTextBoundary, sameRuns, supportsRichText } from './richText'
@@ -30,6 +31,7 @@ import type {
   NodeStyle,
   StyleToken,
   StyleTheme,
+  TokenRef,
   Variable,
   WidgetConfig,
 } from './model'
@@ -184,6 +186,14 @@ const styleRules: Record<keyof NodeStyle, (value: unknown, scope: ReferenceScope
   gradientStart: (value) => value === '' || color(value),
   gradientStops: validGradientStops,
   gradientOpacity: appearanceNumber('gradientOpacity'),
+  overlayColor: (value) => value === '' || color(value),
+  overlayEnd: (value) => value === '' || color(value),
+  overlayEndOpacity: appearanceNumber('overlayEndOpacity'),
+  overlayX: appearanceNumber('overlayX'),
+  overlayY: appearanceNumber('overlayY'),
+  overlayType: appearanceChoice('overlayType'),
+  overlayOpacity: appearanceNumber('overlayOpacity'),
+  overlayAngle: appearanceNumber('overlayAngle'),
   backgroundBlendMode: appearanceChoice('backgroundBlendMode'),
   gradientMiddle: (value) => value === '' || color(value),
   gradientStop: appearanceNumber('gradientStop'),
@@ -346,7 +356,9 @@ function validateWidget(widget: unknown, scope: ReferenceScope): asserts widget 
   check(widgetKind(kind), '组件类型无效')
   if (dataset !== undefined) {
     check(kind === 'table' || kind === 'chart', '只有表格和条形图能绑定数据集')
-    record(dataset, ['label', 'value', 'pageSize', 'searchable', 'sortable'])
+    record(dataset, ['label', 'value', 'pageSize', 'searchable', 'sortable', 'feed'])
+    check(dataset.feed === undefined || (typeof dataset.feed === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(dataset.feed)),
+      '公开数据源标识无效')
     for (const field of [dataset.label, dataset.value]) {
       check(withinLimit(field, 32) && field.trim() && !/\p{Cc}/u.test(field), '列名应为 1 至 32 个字符')
     }
@@ -365,7 +377,7 @@ function validateWidget(widget: unknown, scope: ReferenceScope): asserts widget 
   }
 }
 
-const flowAction = oneOf('show', 'hide', 'toggle', 'scroll', 'navigate', 'notice')
+const flowAction = oneOf('show', 'hide', 'toggle', 'scroll', 'navigate', 'notice', 'refresh')
 
 function validateSteps(steps: unknown): asserts steps is FlowStep[] {
   check(Array.isArray(steps) && steps.length <= 8, '交互流程最多包含 8 步')
@@ -510,7 +522,6 @@ const patchFields = [
   'motion',
 ] satisfies (keyof NodePatch)[]
 const nodeFields = ['id', 'kind', 'children', 'sourceId', ...patchFields]
-const nodeLimit = 1000
 const pageLimit = 40
 
 function checkLevel(depth: number) {
@@ -547,7 +558,8 @@ function validateMotion(value: unknown, kind: NodeKind) {
       `动效时间须为 ${range.min} 至 ${range.max} 毫秒的整数`)
   }
   for (const clip of clips) {
-    record(clip, ['effect', 'duration', 'delay', 'easing'])
+    record(clip, ['effect', 'duration', 'delay', 'easing', 'curve'])
+    check(clip.curve === undefined || validCurve(clip.curve), '缓动控制点需要四个 0 至 1 的数值')
     check(motionEffects.some((key) => key === clip.effect), '动效片段类型无效')
     check(motionEasings.some((key) => key === clip.easing), '动效缓动曲线无效')
     time(clip.duration, motionRanges.duration)
@@ -633,21 +645,23 @@ function validateContent(node: Record<string, unknown>, scope: ReferenceScope) {
 }
 
 interface DesignIndex {
+  limit: number
   scope: ReferenceScope
   ids: Set<string>
   names: Set<string>
   remaining: number
 }
 
-function newIndex(scope: ReferenceScope): DesignIndex {
-  return { scope, ids: new Set(), names: new Set(), remaining: nodeLimit }
+function newIndex(scope: ReferenceScope, version: 1 | 2 = 1): DesignIndex {
+  const limit = version === 2 ? projectNodeLimit : pageNodeLimit
+  return { scope, ids: new Set(), names: new Set(), remaining: limit, limit }
 }
 
 function validateNodes(nodes: unknown, index: DesignIndex, depth = 1) {
   function visit(list: unknown, level: number) {
     check(Array.isArray(list), '节点列表无效')
     checkLevel(level)
-    check(list.length <= index.remaining, '项目最多包含 1000 个节点')
+    check(list.length <= index.remaining, '项目最多包含 ' + index.limit + ' 个节点')
     index.remaining -= list.length
     for (const node of list) {
       record(node, nodeFields)
@@ -743,9 +757,11 @@ function validateReferences(pages: DesignPage[], styleTokens?: StyleToken[]) {
 
   // 同一套区块引用规则分别用于整页与已被引用的源子树，允许跨根和前向引用。
   function checkScope(nodes: DesignNode[], source: boolean) {
+    let count = 0
     const sections = new Set<string>()
     const targets = new Set<string>()
     visitNodes(nodes, (node, nestingBlocked) => {
+      check(++count <= pageNodeLimit, '每页最多包含 1000 个节点')
       if (node.kind === 'section') sections.add(node.id)
       if (!source && node.sourceId) {
         check(!nestingBlocked, '请在项目组件库中为源容器开启嵌套')
@@ -792,8 +808,39 @@ function validateBreakpoints(value: unknown) {
   check(!error, error)
 }
 
+function validatePresentation(value: unknown): asserts value is Presentation {
+  record(value, [...Object.keys(presentationDefaults), 'brandText', 'footerText', 'groups', 'translations'])
+  const valid = (s: unknown, max: number) => typeof s === 'string' && !!s.trim() && [...s].length <= max
+  check((value.brandText === undefined || valid(value.brandText, 64)) &&
+    (value.footerText === undefined || valid(value.footerText, 180)), '项目页眉或页脚文案无效')
+  if (value.groups !== undefined) {
+    check(Array.isArray(value.groups) && value.groups.length > 0 && value.groups.length <= 40, '导航分组数量无效')
+    const seen = new Set<string>()
+    for (const item of value.groups) {
+      record(item, ['id', 'label'])
+      register(item.id, seen)
+      check(valid(item.label, 24), '导航分组名称无效')
+    }
+  }
+  if (value.translations !== undefined) {
+    check(Array.isArray(value.translations) && value.translations.length > 0 && value.translations.length <= 2080, '译文数量无效')
+    const seen = { en: new Set<string>(), 'zh-TW': new Set<string>() }
+    for (const item of value.translations) {
+      record(item, ['id', 'source', 'locale', 'text'])
+      check((item.locale === 'en' || item.locale === 'zh-TW') && valid(item.source, 4000) &&
+        typeof item.text === 'string' && valid(item.text, 4000) && !item.text.includes('{{'), '译文语言或内容无效')
+      register(item.id, seen[item.locale])
+    }
+  }
+  check(layouts.some((v) => value.layout === v) && motions.some((v) => value.motion === v) &&
+    easings.some((v) => value.easing === v) && locales.some((v) => value.locale === v) &&
+    typeof value.languageSwitch === 'boolean' && typeof value.speed === 'number' &&
+    Number.isInteger(value.speed) && value.speed >= 50 && value.speed <= 200, '项目布局、动效或语言配置无效')
+}
+
 function inspect(value: unknown): DesignIndex {
-  record(value, ['schemaVersion', 'pages', 'variables', 'media', 'styleTokens', 'styleThemes', 'breakpoints'])
+  record(value, ['schemaVersion', 'pages', 'variables', 'media', 'styleTokens', 'styleThemes', 'breakpoints', 'presentation'])
+  if (value.presentation !== undefined) validatePresentation(value.presentation)
   if (value.breakpoints !== undefined) validateBreakpoints(value.breakpoints)
   check(value.schemaVersion === 1 || value.schemaVersion === 2, '不支持的设计文档版本')
   check(
@@ -804,7 +851,7 @@ function inspect(value: unknown): DesignIndex {
   if (value.styleTokens !== undefined) validateTokens(value.styleTokens)
   if (value.styleThemes !== undefined) validateThemes(value.styleThemes, value.styleTokens)
   if (value.media !== undefined) validateMedia(value.media)
-  const index = newIndex(value.media ?? [])
+  const index = newIndex(value.media ?? [], value.schemaVersion)
   for (const page of value.pages) validatePage(page, index)
   validateReferences(value.pages, value.styleTokens)
   return index
@@ -1132,7 +1179,7 @@ function sameWidget(a?: WidgetConfig, b?: WidgetConfig) {
   if (!a || !b || a.kind !== b.kind || a.items.length !== b.items.length) return false
   if (a.dataset?.label !== b.dataset?.label || a.dataset?.value !== b.dataset?.value ||
       a.dataset?.pageSize !== b.dataset?.pageSize || a.dataset?.searchable !== b.dataset?.searchable ||
-      a.dataset?.sortable !== b.dataset?.sortable) return false
+      a.dataset?.sortable !== b.dataset?.sortable || a.dataset?.feed !== b.dataset?.feed) return false
   return a.items.every(({ label, value, asset }, i) => {
     const other = b.items[i]
     return label === other.label && value === other.value && asset === other.asset
@@ -1267,7 +1314,7 @@ function groupNodes(
 ) {
   record(command, ['type', 'id', 'ids'])
   const { ids, id } = command
-  check(Array.isArray(ids) && ids.length >= 2 && ids.length <= nodeLimit, '请至少选择两个图层')
+  check(Array.isArray(ids) && ids.length >= 2 && ids.length <= pageNodeLimit, '请至少选择两个图层')
   const selected = new Set(ids)
   check(selected.size === ids.length, '组合图层不能重复')
   const source = locate(nodes, ids[0])
@@ -1283,7 +1330,7 @@ function groupNodes(
     checkDepth(child, depth)
   }
   const index = getIndex()
-  check(index.remaining > 0, '项目最多包含 1000 个节点')
+  check(index.remaining > 0, '项目最多包含 ' + index.limit + ' 个节点')
   register(id, index.ids)
   // 按画布顺序选取，不按点击顺序重排；未选中的兄弟保持相对顺序。
   const next = siblings.filter((node) => !selected.has(node.id))
@@ -1429,7 +1476,7 @@ function pageIndex(pages: DesignPage[], id: string) {
 
 // 历史快照和批次已逐步校验，只为新增 ID 重建轻量索引，不重验旧样式和素材。
 function snapshotIndex(doc: DesignDoc, scope: ReferenceScope) {
-  const index = newIndex(scope)
+  const index = newIndex(scope, doc.schemaVersion)
   for (const page of doc.pages) {
     index.ids.add(page.id)
     index.names.add(page.name.trim())
@@ -1611,6 +1658,22 @@ function applySingle(
 
   const pages = doc.pages.slice()
   switch (command.type) {
+    case 'transferRoot': {
+      record(command, ['type', 'id', 'destination', 'edge'])
+      const target = pageIndex(pages, command.destination)
+      check(target !== current, '请指定其他页面')
+      check(command.edge === 'start' || command.edge === 'end', '请选择页首或页尾')
+      const root = pages[current].nodes.find(n => n.id === command.id)
+      check(root, '找不到要移动的顶层图层')
+      checkTreeUnlocked(root)
+      // 保留标识和实例关系。待两页同时更新后再验证，不能用删除命令清除原有交互。
+      pages[current] = { ...pages[current], nodes: pages[current].nodes.filter(n => n !== root) }
+      const nodes = pages[target].nodes.slice()
+      if (command.edge === 'start') nodes.unshift(root)
+      else nodes.push(root)
+      pages[target] = { ...pages[target], nodes }
+      break
+    }
     case 'addPage': {
       record(command, ['type', 'page'])
       check(pages.length < pageLimit, '项目最多包含 40 个页面')
@@ -1712,6 +1775,7 @@ function sameDesign(a: DesignDoc, b: DesignDoc) {
   if (
     a.pages.length !== b.pages.length ||
     !sameBreakpoints(a.breakpoints, b.breakpoints) ||
+    !samePresentation(a.presentation, b.presentation) ||
     !sameVariables(a.variables, b.variables) ||
     !sameRecords(a.styleTokens ?? [], b.styleTokens ?? []) ||
     !sameThemes(a.styleThemes, b.styleThemes) ||
@@ -1727,6 +1791,54 @@ function sameDesign(a: DesignDoc, b: DesignDoc) {
 }
 
 const historyLimit = 100
+
+// 主题是一次跨页编辑，不是可序列化的外部命令。只接受当前快照中的图层，
+// 避免逐页提交产生中间状态，或者把旧预览的绑定写回已修改的项目。
+export interface ProjectStyleEdit {
+  type: 'projectStyles'
+  presentation?: Presentation
+  base: DesignDoc
+  tokens: StyleToken[]
+  bindings: ReadonlyMap<DesignNode, TokenRef[]>
+}
+
+export function applyProjectStyles(doc: DesignDoc, edit: ProjectStyleEdit) {
+  check(edit.base === doc, '项目已更新，请重新预览主题')
+  let draft = applyToSnapshot(doc, doc.pages[0].id, { type: 'styleTokens', styleTokens: edit.tokens })
+  if (edit.presentation !== undefined) {
+    validatePresentation(edit.presentation)
+    if (!samePresentation(doc.presentation, edit.presentation)) {
+      draft = { ...draft }
+      if (samePresentation(edit.presentation)) delete draft.presentation
+      else draft.presentation = { ...edit.presentation }
+    }
+  }
+  if (!edit.bindings.size) return draft
+  let applied = 0
+  function update(nodes: DesignNode[]): DesignNode[] {
+    let changed: DesignNode[] | undefined
+    nodes.forEach((node, index) => {
+      if (node.locked) return
+      const refs = edit.bindings.get(node)
+      const next = refs ? patched(node, { tokenRefs: refs }, 'deferred') : node
+      if (refs) applied++
+      const children = update(next.children)
+      if (next === node && children === node.children) return
+      changed ??= nodes.slice()
+      changed[index] = children === node.children ? next : { ...next, children }
+    })
+    return changed ?? nodes
+  }
+  const pages = doc.pages.map((page) => {
+    const nodes = update(page.nodes)
+    return nodes === page.nodes ? page : { ...page, nodes }
+  })
+  check(applied === edit.bindings.size, '主题包含已锁定或不存在的图层')
+  if (pages.every((page, i) => page === doc.pages[i])) return draft
+  const result = { ...draft, pages }
+  validateDesign(result)
+  return result
+}
 
 export function createHistory(doc: DesignDoc) {
   validateDesign(doc)
@@ -1748,8 +1860,8 @@ export function createHistory(doc: DesignDoc) {
       group = undefined
     },
 
-    dispatch(pageId: string, command: Command, mergeKey?: string): void {
-      const next = applyToSnapshot(doc, pageId, command)
+    dispatch(pageId: string, command: Command | ProjectStyleEdit, mergeKey?: string): void {
+      const next = command.type === 'projectStyles' ? applyProjectStyles(doc, command) : applyToSnapshot(doc, pageId, command)
       if (next === doc) return
       // 只有通过校验的有效变化才可截断重做栈或合并到上一步。
       const merge = group && group.pageId === pageId && group.key === mergeKey

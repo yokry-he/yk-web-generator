@@ -11,6 +11,7 @@ import PlanPreview from './PlanPreview.vue'
 import { sampleReference, referenceLimits } from './referenceDesignImage'
 import { buildReference, localReferenceBlocks, referenceBlocks, referenceRequest } from './referenceDesign'
 import ReferenceRegions from './ReferenceRegions.vue'
+import ReferenceDesignMap from './referenceDesignMap.vue'
 import { regionsFrom, type Region } from './referenceDesignRegions'
 
 const props = defineProps<{
@@ -49,11 +50,6 @@ const stale = computed(() => props.disabled || props.doc !== original.doc || pro
 // 摘要提案始终只读最初的本机采样，校对文案和视觉导入内容都不进入请求。
 const request = computed(() => sample.value ? referenceRequest(sample.value.layout) : '')
 const bands = computed(() => mode.value === 'offline' ? regions.value : sample.value?.layout.bands ?? [])
-const overlay = computed(() => {
-  const total = regions.value.reduce((n, row) => n + row.height, 0)
-  const top = regions.value.slice(0, active.value).reduce((n, row) => n + row.height, 0)
-  return { top: top / total * 100 + '%', height: regions.value[active.value].height / total * 100 + '%' }
-})
 function changeRegions(next: Region[], restore: boolean) {
   if (expired.value || stale.value || !sample.value || mode.value !== 'offline') return
   if (regions.value.length !== next.length) excluded.value.clear()
@@ -71,6 +67,7 @@ const rows = computed(() => {
   })
 })
 const selected = computed(() => rows.value.filter((_, i) => !excluded.value.has(i)))
+const hasTranscript = computed(() => regions.value.some((region) => region.texts.some((text) => text.trim())))
 const draft = computed<{ pages?: DesignPage[]; command?: Command; error?: string } | undefined>(() => {
   const image = sample.value
   if (!image || !selected.value.length || expired.value) return
@@ -87,13 +84,6 @@ function resetProposal() {
   error.value = ''
   proposal.value = []
   excluded.value.clear()
-}
-function thumbnail(element: unknown) {
-  if (!(element instanceof HTMLElement) || !sample.value) return
-  const canvas = sample.value.canvas
-  if (canvas.parentNode === element) return
-  canvas.className = 'reference-canvas'
-  element.replaceChildren(canvas)
 }
 function clearImage() {
   reading.value?.abort()
@@ -177,28 +167,17 @@ function apply() {
     <span class="reference-hint">静态 PNG、JPEG、WebP。{{ referenceLimits }}。原图仅在本机处理，不写入项目。</span>
     <NAlert v-if="expired" role="alert" type="warning" :show-icon="false">设计或选区已变化，请重新打开创作面板。</NAlert>
     <template v-if="sample">
-      <div class="reference-summary">
-        <div class="reference-thumb" :style="{ width: 'min(100%, ' + 112 * sample.width / sample.height + 'px)' }">
-          <div :ref="thumbnail" role="img" aria-label="参考图缩略图" />
-          <div v-if="mode === 'offline' && regions[active]" class="reference-area" :style="overlay" aria-hidden="true">
-            <i v-for="(col, i) in regions[active].columns" :key="i" class="reference-area-col" :style="{ flex: col.width }" />
-          </div>
-        </div>
-        <div class="reference-info">
-          <strong role="status">{{ sample.width }} × {{ sample.height }} · {{ bands.length }} 个分区</strong>
-          <span>{{ bands.map(band => band.columns.length + ' 列').join(' / ') }}</span>
-          <div class="reference-colors" role="group" aria-label="参考色板">
-            <span v-for="color in sample.layout.palette" :key="color" class="reference-swatch"
-              role="img" :aria-label="color" :title="color" :style="{ background: color }" />
-          </div>
-        </div>
-      </div>
+      <ReferenceDesignMap v-model:active="active" :sample="sample" :regions="regions"
+        :offline="mode === 'offline'" :disabled="busy || importing || expired"
+        @change="changeRegions($event, restoring)" />
       <NRadioGroup v-model:value="mode" size="small" aria-label="参考图方案" @update:value="resetProposal">
         <NRadioButton value="offline">本机识别</NRadioButton>
         <NRadioButton value="ai">AI 辅助</NRadioButton>
       </NRadioGroup>
+      <NCheckbox v-if="mode === 'offline' && !hasTranscript && !importing" :checked="restoring"
+        :disabled="busy" @update:checked="restoring = $event">仅生成布局，不含示例文案</NCheckbox>
       <ReferenceRegions v-if="mode === 'offline' && file" v-model:active="active" :file="file" :regions="regions"
-        :restoring="restoring" :original="sample.layout.bands" @change="changeRegions"
+        :restoring="restoring" :original="sample.layout.bands" :canvas="sample.canvas" @change="changeRegions"
         @busy="recognizing = $event" @importing="importing = $event" />
       <span v-else class="reference-hint">仅按原始配色和布局摘要生成示例内容，不发送图片、转录文字或导入结果。未接入远端视觉识别。</span>
       <CreationSource v-if="mode === 'ai'" ref="source" task-type="blocks" :request="request"
@@ -221,7 +200,7 @@ function apply() {
 </template>
 
 <style scoped>
-.reference-design, .reference-info {
+.reference-design {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
@@ -229,7 +208,7 @@ function apply() {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
-.reference-line, .reference-actions, .reference-blocks, .reference-colors {
+.reference-line, .reference-actions, .reference-blocks {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -238,22 +217,4 @@ function apply() {
 .reference-line { justify-content: space-between; }
 .reference-actions { margin-inline-start: auto; }
 .reference-hint { color: var(--muted); line-height: 1.6; }
-.reference-summary {
-  display: grid;
-  grid-template-columns: minmax(60px, 30%) minmax(0, 1fr);
-  align-items: center;
-  gap: 12px;
-}
-.reference-info { gap: 6px; }
-.reference-thumb {
-  position: relative;
-  justify-self: center;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  overflow: hidden;
-}
-.reference-thumb :deep(.reference-canvas) { display: block; width: 100%; }
-.reference-area { position: absolute; inset-inline: 0; display: flex; pointer-events: none; }
-.reference-area-col { box-shadow: inset 0 0 0 2px var(--accent), inset 0 0 0 3px #fff; }
-.reference-swatch { width: 22px; height: 22px; flex: none; border-radius: 4px; border: 1px solid var(--line); }
 </style>

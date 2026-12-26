@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRaw, watch } from 'vue'
+import { computed, inject, ref, shallowRef, toRaw, watch } from 'vue'
 import { NButton, NConfigProvider, NInput, NTable, type TableProps } from 'naive-ui'
 import {
   IconDown,
@@ -9,16 +9,28 @@ import {
   IconSortAscending,
   IconSortDescending,
   IconSearch,
+  IconRefresh,
 } from '@arco-design/web-vue/es/icon'
 import type { WidgetConfig } from './model'
 import { assetUrl } from './canvasStyle'
+import { useSiteLocale } from './presentation'
 import { useWidgetFocus } from './useWidgetFocus'
+import { liveSite } from './visitor'
+import { feedParentsKey, subscribeFeeds } from './interaction'
+import { projectControls, projectSurfaceKey } from './designSystem'
 
 const props = defineProps<{ config: WidgetConfig; assets: Record<string, string>; preview: boolean }>()
+const { locale, t } = useSiteLocale()
 const id = 'widget-' + crypto.randomUUID()
 const focus = useWidgetFocus()
 const previewIndex = ref(0)
-const items = computed(() => props.config.items)
+const live = !!inject(liveSite, null)
+const surface = inject(projectSurfaceKey, null)
+const controlTheme = computed(() => projectControls(surface?.value))
+const remote = shallowRef<WidgetConfig['items']>()
+const items = computed(() => remote.value ?? props.config.items)
+const loading = ref(false)
+const revision = ref(0)
 // 预览和关联实例即使复用源配置，也只读取各自的运行状态。
 const editing = computed(() => !props.preview && focus?.config.value === toRaw(props.config))
 const active = computed(() => {
@@ -33,6 +45,34 @@ const query = ref('')
 const order = ref(0)
 const page = ref(1)
 const fields = computed(() => props.config.dataset)
+if (live) {
+  const parents = inject(feedParentsKey, [])
+  watch(() => fields.value?.feed, (feed, _, cleanup) => {
+    if (feed) cleanup(subscribeFeeds(parents, () => { revision.value++ }))
+  }, { immediate: true })
+}
+// 只有交付站点读取同源公开数据。切页或销毁实例时取消订阅，过期响应不回写。
+if (live) watch([fields, revision], async ([data], previous, cleanup) => {
+  if (previous[0] !== data) remote.value = undefined
+  if (!data?.feed) {
+    loading.value = false
+    return
+  }
+  const ctrl = new AbortController()
+  cleanup(() => ctrl.abort())
+  loading.value = true
+  try {
+    const { feedRows } = await import('./feedRows')
+    if (ctrl.signal.aborted) return
+    const rows = await feedRows(data, props.config.kind, ctrl.signal)
+    if (!ctrl.signal.aborted) remote.value = rows
+  } catch {
+    // 后端和列格式错误统一回退为已发布快照，不显示内部响应。
+    if (!ctrl.signal.aborted) remote.value = undefined
+  } finally {
+    if (!ctrl.signal.aborted) loading.value = false
+  }
+}, { immediate: true })
 const matches = computed(() => {
   const term = query.value.trim().toLocaleLowerCase()
   const rows = term
@@ -52,8 +92,22 @@ const currentPage = computed(() =>
 const offset = computed(() => (currentPage.value - 1) * perPage.value)
 const visible = computed(() => matches.value.slice(offset.value, offset.value + perPage.value))
 const sortLabel = computed(() =>
-  order.value === 0 ? '按数值升序' : order.value > 0 ? '按数值降序' : '恢复原始顺序',
+  order.value === 0
+    ? t('按数值升序', '依數值遞增排序', 'Sort by value, ascending')
+    : order.value > 0
+      ? t('按数值降序', '依數值遞減排序', 'Sort by value, descending')
+      : t('恢复原始顺序', '還原原始順序', 'Restore original order'),
 )
+const sortText = computed(() =>
+  order.value === 0
+    ? t('排序', '排序', 'Sort')
+    : order.value > 0
+      ? t('升序', '遞增', 'Ascending')
+      : t('降序', '遞減', 'Descending'),
+)
+function slideLabel(step: number) {
+  return step === -1 ? t('上一张', '上一張', 'Previous slide') : t('下一张', '下一張', 'Next slide')
+}
 watch([query, order], () => {
   page.value = 1
 })
@@ -106,16 +160,25 @@ const tableTheme: TableProps['themeOverrides'] = {
 </script>
 
 <template>
-  <NConfigProvider abstract :theme="null" :theme-overrides="null">
-    <div class="widget-block" :inert="!preview">
+  <NConfigProvider abstract :theme="null" :theme-overrides="controlTheme">
+    <div class="widget-block" :lang="locale" :inert="!preview">
+      <div v-if="fields?.feed && live" class="dataset-feed" role="status">
+        <span>{{ loading ? t('更新中', '更新中', 'Updating') : remote
+          ? t('公开数据', '公開資料', 'Public data')
+          : t('更新失败，显示发布快照', '更新失敗，顯示發佈快照', 'Update failed. Showing saved data.') }}</span>
+        <NButton size="small" quaternary :loading="loading" :disabled="loading"
+          :aria-label="t('刷新数据', '重新整理資料', 'Refresh data')" @click="revision++">
+          <template #icon><IconRefresh /></template>
+        </NButton>
+      </div>
       <div v-if="fields && (fields.searchable || fields.sortable)" class="dataset-controls">
         <NInput
           v-if="fields.searchable"
           v-model:value="query"
           clearable
           size="small"
-          :input-props="{ 'aria-label': '筛选数据' }"
-          :placeholder="'搜索' + fields.label + '或' + fields.value"
+          :input-props="{ 'aria-label': t('筛选数据', '篩選資料', 'Filter data') }"
+          :placeholder="t('搜索', '搜尋', 'Search ') + fields.label + t('或', '或', ' or ') + fields.value"
         >
           <template #prefix><IconSearch aria-hidden="true" /></template>
         </NInput>
@@ -128,11 +191,11 @@ const tableTheme: TableProps['themeOverrides'] = {
           @click="order = order === 0 ? 1 : order > 0 ? -1 : 0"
         >
           <template #icon><IconSortDescending v-if="order < 0" /><IconSortAscending v-else /></template>
-          {{ order === 0 ? '排序' : order > 0 ? '升序' : '降序' }}
+          {{ sortText }}
         </NButton>
       </div>
       <template v-if="config.kind === 'tabs'">
-        <div class="widget-tabs" role="tablist" aria-label="选项卡">
+        <div class="widget-tabs" role="tablist" :aria-label="t('选项卡', '分頁標籤', 'Tabs')">
           <NButton
             v-for="(item, index) in items"
             :id="id + '-trigger-' + index"
@@ -197,8 +260,8 @@ const tableTheme: TableProps['themeOverrides'] = {
         v-else-if="config.kind === 'carousel' && current"
         class="widget-carousel"
         role="group"
-        aria-roledescription="轮播"
-        aria-label="图片轮播"
+        :aria-roledescription="t('轮播', '輪播', 'carousel')"
+        :aria-label="t('图片轮播', '圖片輪播', 'Image carousel')"
         @keydown="onKey($event, active)"
       >
         <div class="widget-frame">
@@ -214,7 +277,7 @@ const tableTheme: TableProps['themeOverrides'] = {
           />
           <div v-else class="widget-placeholder" role="img" :aria-label="current.label">
             <IconImage class="widget-icon" aria-hidden="true" />
-            {{ broken ? '图片加载失败' : '暂无图片' }}
+            {{ broken ? t('图片加载失败', '圖片載入失敗', 'Image failed to load') : t('暂无图片', '暫無圖片', 'No image') }}
           </div>
         </div>
         <div class="widget-caption" aria-live="polite" aria-atomic="true">
@@ -229,8 +292,8 @@ const tableTheme: TableProps['themeOverrides'] = {
             text
             native-focus-behavior
             class="widget-trigger widget-arrow"
-            :aria-label="step === -1 ? '上一张' : '下一张'"
-            :title="step === -1 ? '上一张' : '下一张'"
+            :aria-label="slideLabel(step)"
+            :title="slideLabel(step)"
             @click="activate(active + step)"
           >
             <component :is="step === -1 ? IconLeft : IconRight" class="widget-icon" aria-hidden="true" />
@@ -238,11 +301,13 @@ const tableTheme: TableProps['themeOverrides'] = {
         </div>
       </div>
 
-      <div v-else-if="fields && !matches.length" role="status" class="dataset-empty">没有匹配的数据</div>
+      <div v-else-if="fields && !matches.length" role="status" class="dataset-empty">
+        {{ remote?.length === 0 ? t('暂无数据', '暫無資料', 'No data yet') : t('没有匹配的数据', '沒有符合的資料', 'No matching data') }}
+      </div>
       <NTable
         v-else-if="config.kind === 'table'"
         class="widget-table"
-        aria-label="表格"
+        :aria-label="t('表格', '表格', 'Table')"
         :theme-overrides="tableTheme"
       >
         <colgroup>
@@ -251,7 +316,7 @@ const tableTheme: TableProps['themeOverrides'] = {
         </colgroup>
         <thead>
           <tr>
-            <th scope="col" class="widget-copy">{{ fields?.label ?? '项目' }}</th>
+            <th scope="col" class="widget-copy">{{ fields?.label ?? t('项目', '項目', 'Item') }}</th>
             <th
               scope="col"
               class="widget-copy"
@@ -259,7 +324,7 @@ const tableTheme: TableProps['themeOverrides'] = {
                 fields?.sortable ? (order === 0 ? 'none' : order > 0 ? 'ascending' : 'descending') : undefined
               "
             >
-              {{ fields?.value ?? '内容' }}
+              {{ fields?.value ?? t('内容', '內容', 'Content') }}
             </th>
           </tr>
         </thead>
@@ -275,7 +340,12 @@ const tableTheme: TableProps['themeOverrides'] = {
         </tbody>
       </NTable>
 
-      <ul v-else-if="config.kind === 'chart'" class="widget-chart" role="list" aria-label="条形图">
+      <ul
+        v-else-if="config.kind === 'chart'"
+        class="widget-chart"
+        role="list"
+        :aria-label="t('条形图', '長條圖', 'Bar chart')"
+      >
         <li
           v-for="(item, index) in visible"
           :key="index"
@@ -290,14 +360,28 @@ const tableTheme: TableProps['themeOverrides'] = {
         </li>
       </ul>
       <div v-if="fields && matches.length" class="dataset-pager">
-        <span role="status">{{ matches.length }} 条 · {{ currentPage }} / {{ maxPage }}</span>
+        <span role="status">
+          {{ matches.length }} {{ t('条', '筆', matches.length === 1 ? 'result' : 'results') }} · {{ currentPage }} / {{ maxPage }}
+        </span>
         <template v-if="maxPage > 1">
-          <NButton quaternary size="small" :disabled="currentPage <= 1" aria-label="上一页" @click="page--"
-            ><template #icon><IconLeft /></template
-          ></NButton>
-          <NButton quaternary size="small" :disabled="currentPage >= maxPage" aria-label="下一页" @click="page++"
-            ><template #icon><IconRight /></template
-          ></NButton>
+          <NButton
+            quaternary
+            size="small"
+            :disabled="currentPage <= 1"
+            :aria-label="t('上一页', '上一頁', 'Previous page')"
+            @click="page--"
+          >
+            <template #icon><IconLeft /></template>
+          </NButton>
+          <NButton
+            quaternary
+            size="small"
+            :disabled="currentPage >= maxPage"
+            :aria-label="t('下一页', '下一頁', 'Next page')"
+            @click="page++"
+          >
+            <template #icon><IconRight /></template>
+          </NButton>
         </template>
       </div>
     </div>
@@ -305,6 +389,7 @@ const tableTheme: TableProps['themeOverrides'] = {
 </template>
 
 <style scoped>
+.dataset-feed { display: flex; gap: 8px; align-items: center; justify-content: flex-end; font-size: 13px; }
 .dataset-controls,
 .dataset-pager {
   display: flex;
@@ -336,9 +421,9 @@ const tableTheme: TableProps['themeOverrides'] = {
   }
 }
 .widget-block {
-  /* 作品继承画布文字颜色，浅底与边线不依赖工作台皮肤。 */
-  --widget-line: color-mix(in srgb, currentColor 17%, transparent);
-  --widget-tint: color-mix(in srgb, currentColor 6%, transparent);
+  /* 正文仍继承节点文字色，只有组件内部的底纹和边线使用项目默认色。 */
+  --widget-line: var(--yk-theme-line, color-mix(in srgb, currentColor 17%, transparent));
+  --widget-tint: color-mix(in srgb, var(--yk-theme-primary, currentColor) 6%, var(--yk-theme-surface, transparent));
   container: widget / inline-size;
   /* 容器查询会忽略内容固有宽度，居中排列的 Flex 子项不应因此缩到标题宽度。 */
   contain-intrinsic-inline-size: 720px;
@@ -384,11 +469,11 @@ const tableTheme: TableProps['themeOverrides'] = {
 }
 .widget-tab {
   padding: 8px 14px;
-  border-radius: 6px 6px 0 0;
+  border-radius: var(--yk-theme-radius, 6px) var(--yk-theme-radius, 6px) 0 0;
 }
 .widget-tab[aria-selected='true'] {
   background: var(--widget-tint);
-  box-shadow: inset 0 -3px currentColor;
+  box-shadow: inset 0 -3px var(--yk-theme-primary, currentColor);
 }
 .widget-panel {
   padding: 16px 12px;
@@ -432,7 +517,7 @@ const tableTheme: TableProps['themeOverrides'] = {
   aspect-ratio: 2;
   max-height: 440px;
   min-height: 112px;
-  border-radius: 8px;
+  border-radius: var(--yk-theme-radius, 8px);
   overflow: hidden;
   background: var(--widget-tint);
 }
@@ -463,6 +548,7 @@ const tableTheme: TableProps['themeOverrides'] = {
   font-variant-numeric: tabular-nums;
 }
 .widget-index {
+  color: var(--yk-theme-muted, inherit);
   font-size: 13px;
 }
 .widget-description {
@@ -506,11 +592,11 @@ const tableTheme: TableProps['themeOverrides'] = {
 .widget-bar {
   display: block;
   height: 12px;
-  border-radius: 4px;
+  border-radius: var(--yk-theme-radius, 4px);
   background: var(--widget-tint);
 }
 .widget-bar {
-  background: color-mix(in srgb, currentColor 45%, #268bce);
+  background: var(--yk-theme-primary, color-mix(in srgb, currentColor 45%, #268bce));
 }
 .widget-number {
   text-align: end;

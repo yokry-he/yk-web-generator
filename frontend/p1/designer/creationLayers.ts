@@ -3,9 +3,10 @@ import { applyCommand, makeNode, locate } from './engine'
 import { blankPage } from './pages'
 import { makeWidget } from './widgets'
 import { makeBlock } from './presets'
-import type { BlockSpec, CreationMode, PageSpec } from './creationPlan'
+import type { BlockSpec, BlockType, CreationMode, PageSpec } from './creationPlan'
 import { styleCreationBlock, type CreationLook } from './creationLooks'
 import { linkCreationStyles } from './creationLayersTokens'
+import type { SitePath } from './creationSite'
 
 function section(text: string, children: DesignNode[], style: NodeStyle = {}, mobile: NodeStyle = {}): DesignNode {
   return {
@@ -122,6 +123,37 @@ function build(spec: BlockSpec, pages: DesignPage[], page: DesignPage, doc: Desi
 
 export type EntryMode = 'none' | 'home' | 'link'
 
+// 只在分配页面 ID、完成勾选和视觉处理之后调整新页的原生导航。不接受提案里的目标 ID。
+function connectSite(pages: DesignPage[], specs: PageSpec[], path: SitePath) {
+  const targetFor = (kind: BlockType) =>
+    pages.find((_, i) => specs[i].blocks.some((block) => block.kind === kind))
+  const action = targetFor('booking') ?? targetFor('contact') ?? targetFor('table')
+  pages.forEach((page, i) => {
+    page.nodes.forEach((node, j) => {
+      const kind = specs[i].blocks[j].kind
+      if (path === 'browse' && !i && kind === 'nav') {
+        const links = node.children[1]
+        node.style = { ...node.style, direction: 'column', align: 'stretch' }
+        node.mobile = { ...node.mobile, align: 'stretch' }
+        links.style = { columns: pages.length === 4 ? 2 : Math.min(3, pages.length), gap: 10, padding: 0 }
+        links.mobile = { columns: 1, padding: 0, gap: 6 }
+        for (const link of links.children) {
+          link.style = { ...link.style, widthMode: 'fill', padding: 16, fontSize: 18, borderWidth: 1,
+            borderColor: link.style.color, textAlign: 'center' }
+          link.mobile = { padding: 10, fontSize: 15 }
+        }
+      }
+      if (kind !== 'hero') return
+      const button = node.children.find((child) => child.kind === 'button')
+      const target = path === 'act' && action && action !== page ? action
+        : path === 'browse' ? pages[0] : pages[(i + 1) % pages.length]
+      if (!button || target === page) return
+      button.text = target.name
+      button.href = '#' + target.id
+    })
+  })
+}
+
 // 先分配全部页面 ID，用户取消某一页后重新解析导航，不能留下指向未采纳页面的链接。
 export function buildCreationPages(specs: PageSpec[], doc: DesignDoc, brand: string): DesignPage[] {
   const names = new Set(doc.pages.map((p) => p.name.trim()))
@@ -146,6 +178,7 @@ export function buildCreation(
   entry: EntryMode = 'none',
   look: CreationLook = 'original',
   linkStyles = false,
+  path?: SitePath,
 ) {
   if (!specs.length || specs.some((p) => !p.blocks.length)) throw Error('请至少选择一个区块')
   const pages = mode === 'pages' ? buildCreationPages(specs, doc, brand) : [blankPage(current.name)]
@@ -176,6 +209,7 @@ export function buildCreation(
       page.nodes.forEach((node, j) => styleCreationBlock(node, specs[i].blocks[j].kind, activeId, look))
     }
   }
+  if (mode === 'pages' && path && pages.length > 1) connectSite(pages, specs, path)
   // 视觉方向决定最终字段值。useDocument 依据首条 addPage 跳页，
   // 令牌放在批次末尾，由引擎在整批完成后统一校验新页引用。
   const styles = linkStyles && mode === 'pages' && pages.length > 1

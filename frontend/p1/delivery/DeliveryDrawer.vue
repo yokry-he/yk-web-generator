@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { NButton, NDrawer, NDrawerContent, NAlert } from 'naive-ui'
+import { NButton, NDrawer, NDrawerContent, NAlert, NInputNumber, NCheckbox, NCheckboxGroup } from 'naive-ui'
 import { IconCheckCircle, IconDownload, IconFile, IconStorage, IconCode } from '@arco-design/web-vue/es/icon'
 import { canEdit, snapshot, type Project } from '../studio'
 import { useAssets } from '../designer/assets'
@@ -22,6 +22,11 @@ const check = computed(() => {
   }
 })
 const plan = computed(() => check.value.plan)
+const port = ref<number | null>(8080)
+const feeds = ref<string[]>([])
+const local = computed(() => plan.value?.snapshots.filter(item => !item.reason) ?? [])
+const reviews = computed(() => plan.value?.forms.filter(form => form.records?.workflow === 'review').length)
+const validPort = computed(() => port.value !== null && Number.isInteger(port.value) && port.value >= 1 && port.value <= 65535)
 const missing = computed(() => plan.value?.site.builtins.some((k) => !assets.value[k]))
 let current: AbortController | undefined
 function invalidate() {
@@ -30,18 +35,23 @@ function invalidate() {
   status.value = ''
   failure.value = ''
 }
-watch([() => props.project, canEdit, show], invalidate, { flush: 'sync' })
+watch(plan, () => {
+  feeds.value = []
+  port.value = 8080
+}, { flush: 'sync' })
+watch([plan, port, feeds, canEdit, show], invalidate, { flush: 'sync' })
 onBeforeUnmount(invalidate)
 
 async function download() {
-  if (!canEdit.value || !plan.value || busy.value || !show.value) return
+  if (!canEdit.value || !plan.value || busy.value || !show.value || !validPort.value || !port.value) return
   invalidate()
   const controller = (current = new AbortController())
   busy.value = true
   const saved = snapshot(props.project)
+  const options = { port: port.value, feeds: [...feeds.value] }
   try {
     const { pack } = await import('./pack')
-    const { blob, extension } = await pack(saved, assets.value, controller.signal)
+    const { blob, extension } = await pack(saved, assets.value, controller.signal, options)
     if (controller.signal.aborted || !canEdit.value) return
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -88,13 +98,41 @@ async function download() {
               {{
                 plan.dynamic
                   ? [plan.bookings && '预约管理', plan.forms.length && '表单收件'].filter(Boolean).join('、')
-                  : '纯静态'
+                  : plan.snapshots.length ? '公开数据读取' : '纯静态'
               }}
             </dd>
             <dt class="delivery-key"><IconCode aria-hidden="true" />独立工程</dt>
-            <dd class="delivery-value">{{ plan.dynamic ? 'Vue + Go' : 'Vue · 可选 Go 托管' }}</dd>
+            <dd class="delivery-value">{{ plan.dynamic || feeds.length ? 'Vue + Go' : 'Vue · 可选 Go 托管' }}</dd>
           </dl>
           <PreflightReport :plan="plan" :assets="assets" />
+          <section class="delivery-environment" aria-label="运行环境">
+            <h3 class="delivery-heading">运行环境</h3>
+            <p class="delivery-note">Node 22.13+ 或 24 · npm · Go 1.24+</p>
+            <div class="delivery-port">
+              <span>本机端口</span>
+              <NInputNumber v-model:value="port" :min="1" :max="65535" :precision="0" :disabled="busy"
+                :input-props="{ 'aria-label': '本机端口' }" class="delivery-number" />
+            </div>
+            <p v-if="!validPort" class="delivery-note" role="alert">请输入 1 至 65535 的端口。</p>
+            <template v-if="plan.snapshots.length">
+              <strong>本地公开快照</strong>
+              <NCheckboxGroup v-if="local.length" v-model:value="feeds" class="delivery-feeds" :disabled="busy">
+                <NCheckbox v-for="item in local" :key="item.feed" :value="item.feed">
+                  {{ item.feed }} · {{ item.rows.length }} 行
+                </NCheckbox>
+              </NCheckboxGroup>
+              <p class="delivery-note">
+                <template v-if="feeds.length">Go 提供 {{ feeds.length }} 个只读接口。</template>
+                <template v-if="feeds.length < plan.snapshots.length">{{ plan.snapshots.length - feeds.length }} 个数据源需同源反代。</template>
+                读取失败时显示随包快照。
+              </p>
+            </template>
+            <code v-if="validPort" class="delivery-command">STUDIO_ADDR=127.0.0.1:{{ port }} STUDIO_PUBLIC_DATASETS={{ feeds.join(',') }} npm start</code>
+            <p class="delivery-note">配置仅写入 runtime.example，启动时需显式加载。密码和业务目录由运行环境单独提供。</p>
+            <NAlert v-if="reviews" type="warning">
+              {{ reviews }} 张表单需要店员审核。启动前注入 STUDIO_STAFF_PASSWORD 才能访问 /api/staff/。
+            </NAlert>
+          </section>
           <section>
             <h3>交付清单</h3>
             <ul class="delivery-files">
@@ -112,9 +150,6 @@ async function download() {
               </li>
             </ul>
           </section>
-          <NAlert v-if="plan.forms.some((form) => form.records?.workflow === 'review')" type="warning">
-            存在待审核流程。启用店员后台后，可在 /api/staff/ 处理申请。
-          </NAlert>
           <p class="delivery-note">
             仅导出当前保存的版本。工程包含蓝图、隐藏图层与项目变量，请先检查敏感内容。不会复制工作台账号、业务记录或发布到外网。
           </p>
@@ -128,7 +163,7 @@ async function download() {
         </template>
       </div>
       <template #footer>
-        <NButton type="primary" block :loading="busy" :disabled="!canEdit || !plan || missing" @click="download">
+        <NButton type="primary" block :loading="busy" :disabled="!canEdit || !plan || missing || !validPort" @click="download">
           <template #icon><IconDownload /></template>
           {{ busy ? '正在打包' : status ? '再次下载' : '下载源码包' }}
         </NButton>
@@ -139,9 +174,39 @@ async function download() {
 <style scoped>
 .delivery-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 22px;
   color: var(--body);
   overflow-wrap: anywhere;
+}
+.delivery-environment,
+.delivery-feeds {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.delivery-heading { margin: 0; }
+.delivery-feeds {
+  max-height: 180px;
+  overflow: auto;
+  padding: 3px;
+}
+.delivery-port {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.delivery-number { width: 148px; }
+.delivery-command {
+  padding: 10px 12px;
+  border-left: 2px solid var(--accent);
+  background: var(--line);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  user-select: all;
 }
 .delivery-revision {
   color: var(--muted);

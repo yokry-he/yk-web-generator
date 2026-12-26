@@ -16,11 +16,13 @@ import {
   IconImage,
   IconFullscreen,
   IconFullscreenExit,
+  IconExpand,
   IconSelectAll,
   IconLock,
   IconUnlock,
   IconDown,
   IconEye,
+  IconPalette,
   IconLaunch,
   IconStorage,
   IconLayers,
@@ -47,12 +49,13 @@ import SelectionPath from './SelectionPath.vue'
 import SelectionBatch from './SelectionBatch.vue'
 import { DesignSources } from './designSystem'
 import type { Guide } from './transformRulers'
-import type { DesignNode, Device, InstanceText, NodeKind, Variable, WidgetKind } from './model'
+import type { Command, DesignNode, Device, InstanceText, NodeKind, Variable, WidgetKind } from './model'
 import type { CreationTask } from './creationPlan'
 import type { LayoutIssue } from './layoutAudit'
 import { createJournal, journalKey } from './proposalJournal'
 import { quickTasks, selectionIssue, selectionLabel, type QuickSelection, type QuickTask } from './selectionQuickAi'
 import { cloneForPaste, makeNode } from './engine'
+import type { planProjectTheme } from './projectTheme'
 import { makeWidget, widgetLabels } from './widgets'
 import LayerActions from './LayerActions.vue'
 import TransformOverlay from './TransformOverlay.vue'
@@ -72,6 +75,7 @@ import { layoutWorkspaceKey } from './layoutWorkspace'
 import { textSelectionKey, type TextSelection } from './richText'
 import LayerPanel from './LayerPanel.vue'
 import CanvasSurface from './CanvasSurface.vue'
+import PresentedPage from './PresentedPage.vue'
 import './designer.css'
 
 const route = useRoute()
@@ -101,6 +105,22 @@ const BreakpointPreview = defineAsyncComponent(() => import('./BreakpointPreview
 const ResponsiveSettings = defineAsyncComponent(() => import('./ResponsiveSettings.vue'))
 const responsiveOpen = ref(false)
 const compareOpen = ref(false)
+const BoardOverview = defineAsyncComponent(() => import('./BoardOverview.vue'))
+const boardsOpen = ref(false)
+const ThemeWorkbench = defineAsyncComponent(() => import('./ThemeWorkbench.vue'))
+const themeOpen = ref(route.query.panel === 'theme')
+const themeTrigger = ref<InstanceType<typeof NButton>>()
+function closeTheme() {
+  themeOpen.value = false
+  if (route.query.panel === 'theme') void router.replace({ query: { ...route.query, panel: undefined } })
+  nextTick(() => themeTrigger.value?.$el.focus())
+}
+async function submitTheme({ edit }: ReturnType<typeof planProjectTheme>) {
+  if (!execute(edit)) return false
+  if (await flush()) message.success('项目主题已保存')
+  else message.warning('主题已应用到画布，项目尚未保存')
+  return true
+}
 const message = useMessage()
 const router = useRouter()
 const device = ref<Device>('desktop')
@@ -269,7 +289,7 @@ const freeParent = computed(() => {
   return !!parent && !!deviceStyle(parent, device.value).freeLayout
 })
 const comparison = useLayerDistance(sheet, zoom, () =>
-  !preview.value && !inline.value && !measuring.value && !panning.value && count.value === 1 ? node.value : undefined,
+  !preview.value && !inline.value && !measuring.value && !panning.value && count.value ? selected.value : undefined,
 )
 const activeName = computed(() => {
   const current = node.value
@@ -465,6 +485,11 @@ function locate(pageId: string, id: string) {
   reveal(id)
   drawer.value = null
 }
+function editBoard(pageId: string, command: Command) {
+  if (readOnly.value || !doc.value?.pages.some(p => p.id === pageId)) return false
+  if (page.value?.id !== pageId) navigate(pageId)
+  return execute(command)
+}
 function applyImage(asset: string) {
   if (!editable.value) return
   const current = node.value
@@ -590,6 +615,7 @@ const commands = computed<DesignerCommand[]>(() => [
   { group: '画布', label: '平板端', run: () => chooseDevice('tablet') },
   { group: '画布', label: '移动端', keywords: '手机', run: () => chooseDevice('mobile') },
   { group: '画布', label: '布局检查', run: () => (audit.value = true) },
+  { group: '画布', label: '多画板', keywords: '页面总览 无限画布 多页', run: () => (boardsOpen.value = true) },
   { group: '画布', label: '响应式断点', keywords: '自定义 阈值 继承 容器', run: () => (responsiveOpen.value = true) },
   { group: '画布', label: rulers.value ? '隐藏标尺' : '显示标尺', run: () => (rulers.value = !rulers.value) },
   {
@@ -602,6 +628,7 @@ const commands = computed<DesignerCommand[]>(() => [
   { group: '编辑', label: '撤销', shortcut: 'Mod+Z', disabled: !canUndo.value, run: () => rewind('undo') },
   { group: '编辑', label: '重做', shortcut: 'Mod+Shift+Z', disabled: !canRedo.value, run: () => rewind('redo') },
   { group: '编辑', label: '文案提案', keywords: 'AI 改写 润色', run: () => action('writing') },
+  { group: '项目', label: '项目主题', run: () => (themeOpen.value = true) },
   { group: '项目', label: '预览', run: () => (preview.value = true) },
   { group: '画布', label: '多断点对照预览', keywords: '并排 联排 响应式 比较', run: () => (compareOpen.value = true) },
   { group: '项目', label: '保存', shortcut: 'Mod+S', disabled: saving.value || !dirty.value, run: flush },
@@ -768,8 +795,12 @@ const commands = computed<DesignerCommand[]>(() => [
         <DesignerCommands
           v-if="!preview"
           :commands="commands"
-          :blocked="inline || dragging || measuring || !!drawer || !!library || editingData || audit || (!!creation && !pinned)"
+          :blocked="themeOpen || inline || dragging || measuring || !!drawer || !!library || editingData || audit || (!!creation && !pinned)"
         />
+        <NButton v-if="!preview" ref="themeTrigger" quaternary aria-label="项目主题" title="项目主题" aria-haspopup="dialog"
+          :aria-expanded="themeOpen" @click="themeOpen = true">
+          <template #icon><IconPalette /></template><span class="design-action-label">项目主题</span>
+        </NButton>
         <Tool v-if="!preview" label="项目数据" @click="editingData = true"><IconStorage /></Tool>
         <Tool
           v-else-if="!dirty && !saving && !saveError"
@@ -796,13 +827,23 @@ const commands = computed<DesignerCommand[]>(() => [
         </NButton>
       </div>
     </header>
+    <ThemeWorkbench v-if="themeOpen" :doc="doc" :page-id="page.id" :assets="assets" :device="device"
+      :submit="submitTheme" @close="closeTheme" />
     <ResponsiveSettings
       v-if="responsiveOpen"
       :limits="limits" :node="node" :source="selectedSource" :device="device"
       @apply="execute({ type: 'breakpoints', value: $event })" @close="responsiveOpen = false"
     />
+    <BoardOverview v-if="boardsOpen" :project-id="project.id" :doc="doc" :page-id="page.id" :device="device" :assets="assets"
+      :read-only="readOnly" :sources="sources" :can-undo="canUndo" :can-redo="canRedo"
+      :apply="editBoard" @rewind="rewind" @close="boardsOpen = false"
+      @edit="boardsOpen = false; navigate($event)" />
     <BreakpointPreview
       v-if="compareOpen"
+      :can-undo="canUndo"
+      :can-redo="canRedo"
+      @rewind="rewind"
+      :return-to-canvas="resizeCanvas"
       :read-only="readOnly"
       :doc="doc"
       :page-id="page.id"
@@ -837,6 +878,7 @@ const commands = computed<DesignerCommand[]>(() => [
           /></Tool>
           <Tool label="素材库" @click="library = 'media'"><IconImage /></Tool>
           <Tool label="项目组件库" @click="library = 'components'"><IconApps /></Tool>
+          <Tool v-if="!small" label="多画板" @click="boardsOpen = true"><IconExpand /></Tool>
           <Tool label="AI 创作" :aria-pressed="pinned" @click="openCreation"><IconRobot /></Tool>
           <SelectionPath
             :id="selectedId"
@@ -886,6 +928,7 @@ const commands = computed<DesignerCommand[]>(() => [
             @resize="resizeCanvas"
             @responsive="responsiveOpen = true"
             @audit="audit = true"
+            @boards="boardsOpen = true"
           />
           <LayerActions
             ref="actions"
@@ -947,7 +990,9 @@ const commands = computed<DesignerCommand[]>(() => [
             }"
             :style="{ zoom: zoom / 100, width: available ? paperWidth + 'px' : undefined }"
           >
-            <CanvasSurface
+            <PresentedPage v-if="preview && doc.presentation" :doc="doc" :page="page"
+              :device="device" :assets="assets" :sources="sources" @navigate="navigate" />
+            <CanvasSurface v-else
               :page="page"
               :drop-document="preview ? undefined : doc"
               :sources="sources"

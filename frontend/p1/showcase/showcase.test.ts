@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it } from 'vitest'
+import { planDelivery } from '../delivery/manifest'
+import { preflight } from '../delivery/preflight'
 import { validateDesign } from '../designer/engine'
 import type { DesignNode } from '../designer/model'
 import { startDesign } from '../designer/presets'
@@ -11,8 +13,10 @@ function flatten(nodes: DesignNode[]): DesignNode[] {
   return nodes.flatMap((node) => [node, ...flatten(node.children)])
 }
 
-it('五个案例独立于原模板和示例项目', () => {
-  expect(showcases.map((item) => item.label)).toEqual(['品牌官网', '动效作品集', '数据看板', '商品展示', '移动预约'])
+it('七个案例独立于原模板和示例项目，保留原有顺序', () => {
+  expect(showcases.map((item) => item.label)).toEqual([
+    '品牌官网', '动效作品集', '数据看板', '商品展示', '移动预约', '后台管理', '内容博客',
+  ])
   expect(templates.some((item) => item.name === '咖啡店预约')).toBe(true)
   expect(projects.value.some((item) => item.name === 'Mori 咖啡预约')).toBe(true)
 })
@@ -46,6 +50,29 @@ it.each(showcases)('$label：创建、持久化与重新进入设计器', async 
   const reopened = startDesign(snapshot(saved))
   validateDesign(reopened)
   expect(reopened).toEqual(doc)
+  const plan = planDelivery(saved)
+  expect(plan.empty).toEqual([])
+  expect(plan.unlinked).toEqual([])
+  expect(preflight(plan).findings.filter((finding) => finding.level === '修复')).toEqual([])
+})
+
+it('后台按管理系统交付可检索台账与本人可查的审核单，博客只交付静态文章和内置图', () => {
+  const admin = createShowcase(showcases[5])
+  const blog = createShowcase(showcases[6])
+  const service = planDelivery(admin)
+  const journal = planDelivery(blog)
+  expect(admin.kind).toBe('管理系统')
+  expect(admin.design.presentation?.layout).toBe('classic')
+  const table = flatten(admin.design.pages[0].nodes).find((node) => node.widget?.kind === 'table')?.widget
+  if (!table?.dataset) throw new Error('设备台账缺少数据集')
+  expect(table.dataset).toMatchObject({ searchable: true, sortable: true })
+  expect(table.items.length).toBeGreaterThan(table.dataset.pageSize)
+  expect(service.dynamic).toBe(true)
+  expect(service.forms).toMatchObject([{ records: { access: 'owner', workflow: 'review' } }])
+  expect(blog.kind).toBe('内容社区')
+  expect(journal.dynamic).toBe(false)
+  expect(journal.site.builtins).toEqual(['cabin', 'museum'])
+  for (const plan of [service, journal]) expect(preflight(plan).findings).toEqual([])
 })
 
 it('案例携带真实的动效、数据组件、选购动作与预约节点', () => {

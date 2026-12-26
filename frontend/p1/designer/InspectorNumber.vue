@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { NInputNumber, NSlider } from 'naive-ui'
-import { ranges, vSliderLabel, type NumericField } from './inspector'
+import { vSliderLabel } from '../ui/sliderLabel'
+import { ranges, type NumericField } from './inspector'
 
 defineProps<{ id: string; field: NumericField; label: string; compact: boolean; value?: number }>()
 const emit = defineEmits<{ change: [field: NumericField, value: number | null] }>()

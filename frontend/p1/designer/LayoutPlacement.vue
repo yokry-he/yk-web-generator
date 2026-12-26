@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, inject, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, ref, useId, watch, watchPostEffect } from 'vue'
 import { NButton, NInputNumber, NSelect, NSwitch, NTooltip } from 'naive-ui'
 import { IconLayout, IconUndo } from '@arco-design/web-vue/es/icon'
 import { protectedLayout } from './autoLayout'
+import { constraintFlow, fillConstraint, measuredSize } from './autoLayoutConstraints'
 import { layoutWorkspaceKey } from './layoutWorkspace'
+import LayoutScrub from './LayoutScrub.vue'
 import { deviceStyle, fixedSize, freeOffset } from './canvasStyle'
 import { locate } from './engine'
 import { replaceField } from './inspector'
@@ -34,6 +36,70 @@ const parent = computed(() => {
   return owner && deviceStyle(owner, props.device)
 })
 const pixels = computed(() => !!parent.value?.freeLayout)
+const rendered = ref<string>()
+const measureError = ref(false)
+watchPostEffect((cleanup) => {
+  rendered.value = undefined
+  const owner = position.value?.parent?.node
+  if (props.container || !owner || !workspace?.stackAt()) return
+  const layer = workspace.selected()
+  const host = layer?.parentElement
+  if (layer?.dataset.nodeId !== props.node.id || host?.dataset.nodeId !== owner.id) return
+  const read = () => { rendered.value = host.dataset.flow }
+  read()
+  const observer = new MutationObserver(read)
+  observer.observe(host, { attributes: true, attributeFilter: ['data-flow'] })
+  cleanup(() => observer.disconnect())
+})
+watch([() => props.node, () => props.device], () => { measureError.value = false })
+const flow = computed(() => constraintFlow(parent.value, props.values, rendered.value))
+const flowLabel = { page: '页面', row: '横排 · 宽度', column: '纵排 · 高度', grid: '网格', absolute: '定位区域' }
+const fill = computed(() => fillConstraint(flow.value, parent.value))
+const filling = computed(() => props.values[fill.value.mode] === 'fill'
+  && (flow.value !== 'grid' || props.values.heightMode === 'fill'))
+const hugging = computed(() => props.values.widthMode === 'hug' && props.values.heightMode === 'hug')
+const constraintKeys = ['widthMode', 'heightMode', 'widthPx', 'heightPx', 'grow'] as const
+const canReset = computed(() => constraintKeys.some((key) => props.local?.[key] !== undefined))
+const resetLabel = computed(() => props.inherited ? '恢复继承：尺寸约束' : '清除尺寸约束')
+
+function resetConstraints() {
+  if (!canReset.value) return
+  const next = { ...props.local }
+  for (const key of constraintKeys) delete next[key]
+  document.getElementById(id + '-constraints')?.focus({ preventScroll: true })
+  emit('change', next)
+}
+
+function constrain(choice: 'hug' | 'fill' | 'fixed', share?: number) {
+  measureError.value = false
+  const next = { ...props.local }
+  if (choice === 'fixed') {
+    const layer = workspace?.selected()
+    const size = layer?.dataset.nodeId === props.node.id && measuredSize(layer, true, true)
+    if (!size) {
+      measureError.value = true
+      return
+    }
+    if (props.values.widthMode === 'fixed' && props.values.heightMode === 'fixed'
+      && props.values.widthPx === size.widthPx && props.values.heightPx === size.heightPx) return
+    Object.assign(next, size)
+  } else if (choice === 'hug') {
+    if (hugging.value || props.values.freeLayout) return
+    if (props.values.widthMode !== 'hug') next.widthMode = 'hug'
+    if (props.values.heightMode !== 'hug') next.heightMode = 'hug'
+  } else {
+    if (fill.value.reason) return
+    if (share !== undefined) {
+      if (!fill.value.flex || !filling.value || (props.values.grow || 1) === share) return
+      next.grow = share
+    } else {
+      if (filling.value) return
+      if (props.values[fill.value.mode] !== 'fill') next[fill.value.mode] = 'fill'
+      if (flow.value === 'grid' && props.values.heightMode !== 'fill') next.heightMode = 'fill'
+    }
+  }
+  emit('change', next)
+}
 interface NumberField {
   key: PlacementNumber
   short: string
@@ -83,17 +149,18 @@ const groups = computed<NumberGroup[]>(() => {
 
 // 同类图层切换时仅更新有变化的数值组。自由布局的默认 Y 随顺序而变，也要参与比较。
 function groupInputs(group: NumberGroup) {
-  return [group.label, pixels.value, !!props.inherited,
+  // 属性栏发生交互后由上层 controlsRevision 重建；只切换图层时复用相同的数值控件。
+  return [group.label, props.container, pixels.value, !!props.inherited,
     ...group.fields.flatMap(({ key, fallback }) => [key, props.values[key] ?? fallback, props.local?.[key]]),
   ]
 }
 
-function update(field: NumberField, value: number | null) {
+function update(field: NumberField, value: number | null, drag = false) {
   if (value === null) return reset(field.key)
   if (!Number.isFinite(value)) return
   const decimal = field.key === 'freeX' || field.key === 'freeY'
   const next = Math.min(field.max, Math.max(field.min, decimal ? value : Math.round(value)))
-  if (props.local?.[field.key] !== next) emit('change', replaceField(props.local, field.key, next), field.key)
+  if (props.local?.[field.key] !== next) emit('change', replaceField(props.local, field.key, next), drag ? undefined : field.key)
 }
 
 function reset(key: PlacementField) {
@@ -122,14 +189,21 @@ function resetAxis(axis: SizeAxis) {
   emit('change', next)
 }
 
-function equalize(fields: NumberField[]) {
+function proportions(fields: NumberField[], ratios?: readonly number[]) {
   const next = { ...props.local }
-  for (const { key } of fields) {
-    if ((props.inherited?.[key] ?? 1) !== 1) next[key] = 1
+  for (const [index, { key }] of fields.entries()) {
+    const value = ratios?.[index] ?? 1
+    if ((props.inherited?.[key] ?? 1) !== value) next[key] = value
     else delete next[key]
   }
   emit('change', next)
 }
+
+const trackPresets = [
+  [], [],
+  [[1, 2], [2, 1], [1, 3], [3, 1]],
+  [[1, 2, 1], [2, 1, 1], [1, 1, 2]],
+] as const
 </script>
 
 <template>
@@ -162,6 +236,35 @@ function equalize(fields: NumberField[]) {
     />
   </div>
   <template v-else>
+    <div :id="id + '-constraints'" class="inspector-row placement-constraints" role="group" aria-label="尺寸约束" tabindex="-1">
+      <div class="placement-heading">
+        <span>尺寸约束</span>
+        <NTooltip v-if="canReset" :delay="250">
+          <template #trigger>
+            <NButton size="tiny" circle quaternary :aria-label="resetLabel" @click="resetConstraints">
+              <template #icon><IconUndo /></template>
+            </NButton>
+          </template>
+          {{ resetLabel }}（宽高模式、像素和伸展占比）
+        </NTooltip>
+        <span class="placement-caption placement-switch">{{ flowLabel[flow] }}</span>
+      </div>
+      <div class="placement-actions">
+        <NButton size="tiny" native-focus-behavior :type="hugging ? 'primary' : 'default'"
+          :aria-pressed="hugging" :disabled="values.freeLayout" @click="constrain('hug')">内容撑开</NButton>
+        <NButton size="tiny" native-focus-behavior :type="filling ? 'primary' : 'default'"
+          :aria-pressed="filling" :disabled="!!fill.reason" @click="constrain('fill')">{{ fill.label }}</NButton>
+        <NButton v-if="workspace" size="tiny" native-focus-behavior @click="constrain('fixed')">固定当前</NButton>
+      </div>
+      <span v-if="fill.reason" class="placement-caption">{{ fill.reason }}</span>
+      <div v-else-if="fill.flex && filling" class="placement-actions" role="group" aria-label="剩余空间份额">
+        <span class="placement-caption">占 {{ values.grow || 1 }} 份</span>
+        <NButton v-for="share in [1, 2, 3]" :key="share" size="tiny" native-focus-behavior
+          :aria-pressed="(values.grow || 1) === share" :type="(values.grow || 1) === share ? 'primary' : 'default'"
+          @click="constrain('fill', share)">{{ share }} 份</NButton>
+      </div>
+      <span v-if="measureError" role="alert">未能固定当前尺寸，宽高需在 1 至 3200 px 之间。</span>
+    </div>
     <div v-for="axis in sizeAxes" :id="id + axis.mode" :key="axis.mode" class="inspector-row placement-size"
       v-memo="[values[axis.mode], values[axis.pixels], !!inherited, local?.[axis.mode], local?.[axis.pixels]]"
       role="group" tabindex="-1" :aria-label="axis.label + '设置'">
@@ -205,34 +308,38 @@ function equalize(fields: NumberField[]) {
       {{ group.label }}
       <span class="placement-caption">{{ group.kind === 'tracks' ? 'fr' : 'px' }}</span>
       <NButton v-if="group.kind === 'tracks'" text type="primary" size="tiny" class="placement-switch"
-        :disabled="group.fields.every(({ key }) => (values[key] ?? 1) === 1)" @click="equalize(group.fields)">等分</NButton>
+        :disabled="group.fields.every(({ key }) => (values[key] ?? 1) === 1)" @click="proportions(group.fields)">等分</NButton>
     </div>
     <div v-if="group.kind === 'tracks'" class="placement-preview" aria-hidden="true">
       <i v-for="{ key } in group.fields" :key="key" class="placement-track" :style="{ flexGrow: values[key] ?? 1 }" />
     </div>
+    <div v-if="group.kind === 'tracks' && group.fields.length <= 3" class="placement-ratios" role="group" aria-label="分栏预设">
+      <NButton v-for="ratio in trackPresets[group.fields.length]"
+        :key="ratio.join(':')" size="tiny" native-focus-behavior
+        :disabled="group.fields.every(({ key }, i) => (values[key] ?? 1) === ratio[i])"
+        @click="proportions(group.fields, ratio)">{{ ratio.join(':') }}</NButton>
+    </div>
     <div v-for="field in group.fields" :key="field.key" class="placement-field">
-      <NInputNumber
-        size="small"
-        :value="values[field.key] ?? field.fallback"
-        :min="field.min"
-        :max="field.max"
-        :precision="!container && pixels ? undefined : 0"
-        :input-props="{
-          id: id + field.key,
-          'aria-label': field.label,
-          inputmode: !container && pixels ? 'decimal' : 'numeric',
-        }"
-        :show-button="false"
-        :update-value-on-input="false"
-        @update:value="update(field, $event)"
-      >
-        <template #prefix>
-          <span :class="inherited && local?.[field.key] !== undefined ? 'placement-local' : 'placement-caption'">
-            {{ field.short }}
-          </span>
-        </template>
-        <template v-if="!container && (pixels || group.kind === 'sticky')" #suffix><span class="placement-caption">px</span></template>
-      </NInputNumber>
+      <LayoutScrub v-slot="{ value }" :label="field.label" :short="field.short"
+        :value="values[field.key] ?? field.fallback" :min="field.min" :max="field.max"
+        :override="!!inherited && local?.[field.key] !== undefined"
+        @commit="(next, drag) => update(field, next, drag)">
+        <NInputNumber
+          size="small"
+          :value="value"
+          :min="field.min"
+          :max="field.max"
+          :precision="!container && pixels ? undefined : 0"
+          :input-props="{
+            id: id + field.key,
+            'aria-label': field.label,
+            inputmode: !container && pixels ? 'decimal' : 'numeric',
+          }"
+          :show-button="false"
+          :update-value-on-input="false"
+          @update:value="update(field, $event)"
+        />
+      </LayoutScrub>
       <NTooltip v-if="inherited && local?.[field.key] !== undefined" :delay="250">
         <template #trigger>
           <NButton size="tiny" circle quaternary :aria-label="'恢复继承：' + field.label" @click="reset(field.key)">
@@ -248,6 +355,7 @@ function equalize(fields: NumberField[]) {
 </template>
 
 <style scoped>
+.placement-constraints,
 .placement-size,
 .placement-fields {
   grid-column: 1 / -1;
@@ -269,6 +377,17 @@ function equalize(fields: NumberField[]) {
 }
 .placement-switch {
   margin-left: auto;
+}
+.placement-constraints {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.placement-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 .placement-size {
   display: grid;
@@ -297,8 +416,14 @@ function equalize(fields: NumberField[]) {
   gap: 6px 8px;
 }
 .placement-heading,
-.placement-preview {
+.placement-preview,
+.placement-ratios {
   grid-column: 1 / -1;
+}
+.placement-ratios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 .placement-preview {
   display: flex;

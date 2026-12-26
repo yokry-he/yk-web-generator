@@ -1,5 +1,6 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { accountMode, fetchProject, openAccount, ProjectError, unpack, writeProject } from './repository'
+import { defaults, normalizeLook, type Look } from './appearance/preferences'
 import { cachePrevious } from './history/local'
 import { blueprintPatterns } from './blueprintProposal'
 import type { DesignDoc } from './designer/model'
@@ -121,14 +122,6 @@ function examples() {
     makeProject('知语 AI 助手', 5, 'docs', 3520),
   ]
 }
-export const palettes = { paper: '#335cec', mint: '#007663', coral: '#ba4537', ink: '#95b3ff' }
-export const defaults = { style: 'paper', layout: 'sidebar', density: 'comfortable', motion: 'auto' } as const
-export type Look = {
-  style: keyof typeof palettes
-  layout: 'sidebar' | 'rail' | 'top'
-  density: 'comfortable' | 'compact'
-  motion: 'auto' | 'reduce'
-}
 export type Space = 'demo' | 'personal'
 export type Draft = {
   title: string
@@ -189,7 +182,7 @@ function initial(): Session {
         result.drafts
       ) {
         lastLocal = saved
-        return result
+        return { ...result, look: normalizeLook(result.look) }
       }
       storageError.value = true
     }
@@ -216,8 +209,7 @@ export const recent = computed(() =>
     .slice(0, 3),
 )
 export const starred = computed(() => active.value.filter((p) => p.favorite))
-export const pending = ref<Look | null>(null)
-export const look = computed(() => pending.value ?? session.value.look)
+export const look = computed(() => session.value.look)
 function accountKey() {
   return 'yk-studio-settings-v1:' + account.value!.user.id
 }
@@ -230,14 +222,17 @@ export async function bootstrap() {
     // 只还原该账户的偏好和未提交的新建步骤，已创建项目始终以服务器为准。
     try {
       const value = (lastLocal = localStorage.getItem(accountKey()))
-      if (value) {
+      if (value !== null) {
         const saved = JSON.parse(value)
-        if (saved.look && Object.hasOwn(palettes, saved.look.style)) session.value.look = saved.look
+        if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('localError')
+        session.value.look = normalizeLook(saved.look)
         if (saved.name) session.value.names.personal = saved.name
         if (saved.draft) session.value.drafts.personal = saved.draft
         for (const project of projects.value) project.lastOpen = saved.opened?.[project.id] ?? project.updated
       }
     } catch {
+      // 读取或解析失败时保留原始记录。写入时配额不足则允许清除壁纸后重试。
+      lastLocal = undefined
       storageError.value = true
     }
     ready.value = true
@@ -345,7 +340,7 @@ export function recoveryDestination(baseline: Project) {
 }
 
 function writeLocal(value: object) {
-  if (lastLocal === undefined || (accountMode && storageError.value)) return 'localError'
+  if (lastLocal === undefined) return 'localError'
   if (localConflict.value) return 'conflict'
   try {
     const store = accountMode ? accountKey() : key
@@ -388,11 +383,12 @@ watch(
 )
 
 export function ago(timestamp: number) {
-  const minutes = Math.floor((Date.now() - timestamp) / 60000)
-  if (minutes < 1) return '刚刚'
-  if (minutes < 60) return minutes + ' 分钟前'
-  if (minutes < 1440) return Math.floor(minutes / 60) + ' 小时前'
-  return Math.floor(minutes / 1440) + ' 天前'
+  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000))
+  const lang = look.value.lang
+  if (minutes === 0) return { 'zh-CN': '刚刚', en: 'Just now', ja: 'たった今' }[lang]
+  const [unit, scale] = minutes < 60 ? ['minute', 1] as const
+    : minutes < 1440 ? ['hour', 60] as const : ['day', 1440] as const
+  return new Intl.RelativeTimeFormat(lang).format(-Math.floor(minutes / scale), unit)
 }
 export function projectLink(id: string) {
   return { name: 'project', params: { id } }

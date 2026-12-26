@@ -3,9 +3,10 @@ import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { NAlert, NButton, NInput, NPopconfirm, NSelect } from 'naive-ui'
 import type { ReferenceBand } from './referenceDesignLayout'
 import { detectReference, localDetector } from './referenceDesignOcr'
-import { mergeRegion, readVision, regionsFrom, resizeRegion, splitRegion, visionExample, type Region } from './referenceDesignRegions'
+import { mergeRegion, readVision, regionsFrom, resizeRegion, splitRegion, transcribe, visionExample, type Region } from './referenceDesignRegions'
+import ReferenceTypography from './ReferenceTypography.vue'
 
-const props = defineProps<{ file: File; original: ReferenceBand[]; regions: Region[]; restoring: boolean }>()
+const props = defineProps<{ file: File; canvas: HTMLCanvasElement; original: ReferenceBand[]; regions: Region[]; restoring: boolean }>()
 const active = defineModel<number>('active', { required: true })
 const emit = defineEmits<{ change: [regions: Region[], restore: boolean]; busy: [active: boolean]; importing: [active: boolean] }>()
 const current = computed(() => props.regions[active.value])
@@ -28,11 +29,6 @@ function replace(region: Region, restore = props.restoring) {
   const next = props.regions.slice()
   next[active.value] = region
   update(next, restore)
-}
-function transcribe(i: number, text: string) {
-  const texts = current.value.texts.slice()
-  texts[i] = text
-  replace({ ...current.value, texts }, true)
 }
 function reset() {
   active.value = 0
@@ -74,7 +70,7 @@ async function recognize() {
   notice.value = ''
   error.value = ''
   try {
-    const next = await detectReference(props.file, detector, props.regions, controller.signal)
+    const next = await detectReference(props.file, detector, props.regions, controller.signal, props.canvas)
     if (controller.signal.aborted) return
     update(next, true)
     active.value = next.findIndex(({ texts }) => texts.some(Boolean))
@@ -99,7 +95,7 @@ async function recognize() {
       <template v-else-if="!importing">
         <NPopconfirm v-if="restoring && detector" @positive-click="recognize" positive-text="重新识别" negative-text="取消">
           <template #trigger><NButton size="small">识别文字</NButton></template>
-          成功后将替换所有分区的转录文字。
+          成功后将替换所有分区的转录文字和行样式。
         </NPopconfirm>
         <NButton v-else-if="detector" size="small" @click="recognize">识别文字</NButton>
         <NButton size="small" @click="toggleImport(true)">导入视觉结构</NButton>
@@ -111,6 +107,8 @@ async function recognize() {
         <summary class="region-example">JSON 格式示例</summary>
         <pre class="region-code">{{ visionExample }}</pre>
         <span>最多 8 个分区，每区 1 至 6 列。height、width 为可选的 1 至 100 整数权重，background 可填六位色值。</span>
+        <span>padding、gap 为 0 至 18 的整数百分比。可选 lines 对应非空行，role 为 heading、text 或 button，color 为六位色值。按钮不含链接。</span>
+        <span>列内纵向位置 justify 为 start、center 或 end。</span>
       </details>
       <NInput v-model:value="json" type="textarea" :autosize="{ minRows: 3, maxRows: 6 }"
         :input-props="{ 'aria-label': '视觉结构 JSON', spellcheck: false }" placeholder="粘贴视觉结构 JSON"
@@ -138,11 +136,14 @@ async function recognize() {
           将清除转录文字和分区校正。
         </NPopconfirm>
       </div>
-      <span class="region-note">{{ restoring ? '每列首行为标题，其余为正文。空列只保留布局。' : '当前使用示例文案。转录后只保留填写的文字。' }}</span>
-      <NInput v-for="(text, i) in current.texts" :key="active + ':' + i" type="textarea" :value="text"
-        :disabled="!!task" :autosize="{ minRows: 2, maxRows: 5 }" :placeholder="'第 ' + (i + 1) + ' 列 · 标题和正文'"
-        :input-props="{ 'aria-label': '第 ' + (i + 1) + ' 列转录文字', spellcheck: false }"
-        @update:value="transcribe(i, $event)" />
+      <span class="region-note">{{ restoring ? '每个非空行独立成层，空列仅保留布局。' : '当前使用示例文案。转录后只保留填写的文字。' }}</span>
+      <template v-for="(text, i) in current.texts" :key="active + ':' + i">
+        <NInput type="textarea" :value="text"
+          :disabled="!!task" :autosize="{ minRows: 2, maxRows: 5 }" :placeholder="'第 ' + (i + 1) + ' 列 · 转录文字'"
+          :input-props="{ 'aria-label': '第 ' + (i + 1) + ' 列转录文字', spellcheck: false }"
+          @update:value="replace(transcribe(current, i, $event), true)" />
+        <ReferenceTypography :region="current" :col="i" :disabled="!!task" @change="replace($event, true)" />
+      </template>
     </template>
     <span v-if="notice" role="status">{{ notice }}</span>
     <NAlert v-if="error" type="warning" role="alert" :show-icon="false">{{ error }}</NAlert>

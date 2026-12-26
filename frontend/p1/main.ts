@@ -1,12 +1,14 @@
 import { createApp } from 'vue'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { createI18n } from 'vue-i18n'
-import { zhCN } from 'naive-ui'
+import { watch } from 'vue'
 import App from './App.vue'
 import Library from './Library.vue'
-import { sections, failedRoute, loading, bootstrap, openProject } from './studio'
+import { look, sections, failedRoute, loading, bootstrap, openProject } from './studio'
 import { accountMode } from './repository'
 import zh from './zh.json'
+import en from './en.json'
+import ja from './ja.json'
 import './studio.css'
 
 const router = createRouter({
@@ -51,5 +53,17 @@ router.onError((_error, target) => {
   stopLoading()
   failedRoute.value = router.resolve(target).href
 })
-const i18n = createI18n({ legacy: false, locale: zhCN.name, messages: { [zhCN.name]: zh } })
+const i18n = createI18n({
+  legacy: false,
+  locale: look.value.lang,
+  fallbackLocale: 'zh-CN',
+  messages: { 'zh-CN': zh, en, ja },
+})
+watch(
+  () => look.value.lang,
+  (lang) => {
+    i18n.global.locale.value = lang
+  },
+  { flush: 'sync' },
+)
 createApp(App).use(i18n).use(router).mount('#app')

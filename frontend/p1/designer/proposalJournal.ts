@@ -1,4 +1,4 @@
-import { shallowRef, type InjectionKey } from 'vue'
+import { shallowRef, type InjectionKey, type ShallowRef } from 'vue'
 import type { DesignDoc } from './model'
 
 export interface ProposalLine {
@@ -51,6 +51,11 @@ export function createJournal() {
 
 export const journalKey: InjectionKey<ReturnType<typeof createJournal>> = Symbol('proposalJournal')
 export const journalScopeKey: InjectionKey<string> = Symbol('proposalScope')
+export const resumeKey: InjectionKey<ShallowRef<ProposalVersion | undefined>> = Symbol('resumeProposal')
+
+export function threadScope(snapshot: string, task: string, range: string) {
+  return JSON.stringify([snapshot, task, range])
+}
 
 export function compareVersions(a: ProposalVersion, b: ProposalVersion) {
   if (a.scope !== b.scope) throw Error('只能对比相同范围的方案')

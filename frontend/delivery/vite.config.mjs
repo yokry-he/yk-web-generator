@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { defineConfig, runnerImport } from 'vite'
 import vue from '@vitejs/plugin-vue'
@@ -23,8 +23,21 @@ export default defineConfig(async () => {
     const image = readFileSync('public/media/' + key + '.webp')
     if (image.toString('ascii', 8, 12) !== 'WEBP') throw new Error('内置图片格式错误。')
   }
+  const { module: { publicSnapshots } } = await runnerImport('./src/delivery/publicSnapshots.ts')
+  const snapshots = publicSnapshots(site.design)
+  for (const item of snapshots) {
+    if (item.reason) console.warn('仅支持外部反代：' + item.feed + '（' + item.reason + '）')
+  }
+  const available = snapshots.filter(item => !item.reason)
   return {
-    plugins: [vue()],
+    plugins: [vue(), {
+      name: 'studio-public-snapshots',
+      // 与页面同次生成，避免把整份站点配置或未启用的接口文件放进静态目录。
+      writeBundle() {
+        const data = Object.fromEntries(available.map(item => [item.feed, item.rows]))
+        writeFileSync('server/public-datasets.json', JSON.stringify(data))
+      },
+    }],
     define: {
       'import.meta.env.STUDIO_FORM_SCHEMA': JSON.stringify(createHash('sha256').update(forms).digest('hex')),
     },

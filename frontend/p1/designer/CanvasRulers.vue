@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
-import { NButton } from 'naive-ui'
-import { IconClose } from '@arco-design/web-vue/es/icon'
-import { guideLimit, guideValue, rulerTicks, type Axis, type Guide, type RulerRange } from './transformRulers'
+import { NButton, NInput, type InputInst } from 'naive-ui'
+import { IconCheck, IconClose } from '@arco-design/web-vue/es/icon'
+import { guideInput, guideLimit, guideValue, rulerTicks, type Axis, type Guide, type RulerRange } from './transformRulers'
 
 const props = defineProps<{ sheet: HTMLElement; viewport: HTMLElement; zoom: number }>()
 const guides = defineModel<Guide[]>({ required: true })
@@ -26,11 +26,53 @@ interface Drag {
   guide: Guide
   offset: number
   existing: boolean
+  startPixel: number
+  moved: boolean
   latest: PointerEvent
 }
 let drag: Drag | undefined
 const draft = shallowRef<Guide>()
 const removing = shallowRef(false)
+const editor = shallowRef<HTMLElement>()
+const input = shallowRef<InputInst>()
+const editing = shallowRef<Guide>()
+const coordinate = shallowRef('')
+const result = computed(() => {
+  const guide = editing.value
+  if (guide && ranges.value) return guideInput(coordinate.value, guide, guides.value, ranges.value[guide.axis].length)
+})
+
+function focusGuide(guide: Guide) {
+  const tab = root.value?.querySelector<HTMLElement>('[data-guide="' + guide.id + '"]')
+  const rail = root.value?.querySelector<HTMLElement>('.ruler-' + other(guide.axis))
+  const target = tab ?? rail
+  target?.focus({ preventScroll: true })
+}
+
+function edit(guide: Guide) {
+  if (drag) return
+  editing.value = guide
+  coordinate.value = String(guide.at)
+  nextTick(() => input.value?.select())
+}
+
+function closeEditor(save = false) {
+  const original = editing.value
+  const next = result.value?.value
+  if (!original || (save && !next)) return
+  editing.value = undefined
+  if (save && next && next.at !== original.at) apply(next)
+  else focusGuide(original)
+}
+
+// 只观察下一次按下，避免打开编辑框的 pointerup 随后触发外部 click。
+useEventListener(window, 'pointerdown', (event) => {
+  if (editor.value && !event.composedPath().includes(editor.value)) editing.value = undefined
+}, { capture: true })
+watch(guides, () => {
+  editing.value = undefined
+  cancel()
+})
 const visible = computed(() => {
   const r = ranges.value
   if (!r) return []
@@ -59,9 +101,11 @@ function update(event: PointerEvent) {
   const { axis } = drag.guide
   const view = measure()
   const pixel = axis === 'x' ? event.clientX - view.left : event.clientY - view.top
+  drag.latest = event
+  if (drag.existing && !drag.moved && Math.abs(pixel - drag.startPixel) < 2) return
+  drag.moved = true
   removing.value = pixel < 0
   draft.value = { ...drag.guide, at: guideValue(ranges.value![axis], pixel - drag.offset) }
-  drag.latest = event
 }
 
 function cancel(event?: PointerEvent) {
@@ -81,6 +125,7 @@ function newGuide(axis: Axis): Guide {
 
 function start(event: PointerEvent, axis: Axis, existing?: Guide) {
   if (drag || event.button !== 0 || (!existing && guides.value.length >= guideLimit)) return
+  editing.value = undefined
   const view = measure()
   const button = root.value
   if (!button) return
@@ -92,7 +137,7 @@ function start(event: PointerEvent, axis: Axis, existing?: Guide) {
   drag = {
     button, pointerId: event.pointerId, guide: existing ?? newGuide(axis), latest: event,
     offset: existing ? pixel - range.origin - existing.at * range.scale : 0,
-    existing: !!existing,
+    existing: !!existing, startPixel: pixel, moved: false,
   }
   update(event)
 }
@@ -105,7 +150,7 @@ function apply(guide: Guide, remove = false) {
     return
   }
   guides.value = [...remaining, guide]
-  nextTick(() => root.value?.querySelector<HTMLElement>('[data-guide="' + guide.id + '"]')?.focus({ preventScroll: true }))
+  nextTick(() => focusGuide(guide))
 }
 
 function finish(event: PointerEvent) {
@@ -113,13 +158,20 @@ function finish(event: PointerEvent) {
   update(event)
   const next = draft.value
   const remove = removing.value
-  const existing = drag.existing
+  const { existing, moved, guide } = drag
   cancel()
+  if (existing && !moved) return edit(guide)
   if (next && (!remove || existing)) apply(next, remove)
 }
 
 function onKey(event: KeyboardEvent, guide: Guide) {
   if (drag || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat) edit(guide)
+    return
+  }
   const range = ranges.value![guide.axis]
   const step = event.shiftKey ? 10 : 1
   const values: Record<string, number> = {
@@ -133,7 +185,10 @@ function onKey(event: KeyboardEvent, guide: Guide) {
   event.stopPropagation()
   if (remove) {
     if (!event.repeat) apply(guide, true)
-  } else apply({ ...guide, at: Math.max(0, Math.min(range.length, values[event.key])) })
+  } else {
+    const at = Math.max(0, Math.min(range.length, Math.round(values[event.key] * 100) / 100))
+    if (at !== guide.at) apply({ ...guide, at })
+  }
 }
 
 useEventListener(window, 'keydown', (event) => {
@@ -155,7 +210,7 @@ onBeforeUnmount(() => cancel())
   <div
     ref="root"
     class="canvas-rulers"
-    :data-canvas-key-scope="draft ? '' : undefined"
+    :data-canvas-key-scope="draft || editing ? '' : undefined"
     @pointermove="update"
     @pointerup="finish"
     @pointercancel="cancel"
@@ -193,11 +248,28 @@ onBeforeUnmount(() => cancel())
           :aria-valuenow="guide.at" :aria-valuemin="0" :aria-valuemax="ranges[guide.axis].length"
           :aria-valuetext="guide.at + ' px'"
           :aria-orientation="guide.axis === 'x' ? 'horizontal' : 'vertical'"
-          :title="names[guide.axis] + ' · ' + guide.at + ' px'"
+          :title="names[guide.axis] + ' · ' + guide.at + ' px · 编辑位置'"
           @pointerdown.stop.prevent="start($event, guide.axis, guide)"
+          @click="$event.detail === 0 && edit(guide)"
           @keydown="onKey($event, guide)"
         />
       </div>
+      <form v-if="editing" ref="editor" class="guide-editor" :aria-label="names[editing.axis] + '位置'"
+        @submit.prevent="closeEditor(true)" @keydown.stop @keydown.esc.prevent="closeEditor()" @pointerdown.stop>
+        <NInput ref="input" v-model:value="coordinate" size="small" :status="result?.error ? 'error' : undefined"
+          :input-props="{ 'aria-label': names[editing.axis] + '坐标', inputmode: 'decimal' }">
+          <template #prefix>{{ editing?.axis.toUpperCase() }}</template>
+          <template #suffix>px</template>
+        </NInput>
+        <NButton size="small" type="primary" attr-type="submit" :disabled="!result?.value"
+          aria-label="确认参考线位置" title="确认参考线位置">
+          <template #icon><IconCheck /></template>
+        </NButton>
+        <NButton size="small" aria-label="取消编辑参考线" title="取消编辑参考线" @click="closeEditor()">
+          <template #icon><IconClose /></template>
+        </NButton>
+        <span v-if="result?.error" class="guide-error" role="alert">{{ result.error }}</span>
+      </form>
       <span v-if="draft" class="ruler-readout" role="status">
         {{ removing ? '移出画布' : names[draft.axis] + ' · ' + draft.at + ' px' }}
       </span>
@@ -321,6 +393,27 @@ onBeforeUnmount(() => cancel())
 .ruler-guide:hover {
   --guide: var(--accent);
   z-index: 1;
+}
+.guide-editor {
+  position: absolute;
+  inset: calc(var(--rail) + 6px) 8px auto auto;
+  z-index: 2;
+  box-sizing: border-box;
+  width: min(240px, calc(100% - var(--rail) - 16px));
+  padding: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  pointer-events: auto;
+  user-select: text;
+}
+.guide-error {
+  grid-column: 1 / -1;
+  color: var(--body);
+  font-size: 12px;
 }
 .ruler-readout {
   position: absolute;

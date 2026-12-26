@@ -8,6 +8,17 @@ const frame: TransformFrame = {
 }
 
 describe('邻层等距吸附', () => {
+  it('大选区跨两排或只擦过邻层时不产生等距磁力，细线同排仍能居中', () => {
+    const split = { ...frame, box: rect(150, 90, 40, 180), siblings: [rect(100), rect(260, 200)] }
+    const move = transform(split, 'move', 28, 0, 6)
+    expect(move.box.left).toBe(178)
+    expect(move.gaps.some(g => g.equal)).toBe(false)
+    const grazing = { ...frame, box: rect(150, 129.75) }
+    expect(transform(grazing, 'move', 28, 0, 6).box.left).toBe(178)
+    const fine = { ...frame, box: rect(150, 129, 40, 1) }
+    expect(transform(fine, 'move', 28, 0, 6).box.left).toBe(180)
+  })
+
   it('斜拖后纵向对齐到行外，不再承接上一行的水平等距', () => {
     const move = transform(frame, 'move', 28, 39, 6)
     expect(move.box).toMatchObject({ left: 178, top: 130 })

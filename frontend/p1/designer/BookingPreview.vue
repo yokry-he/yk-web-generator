@@ -1,28 +1,107 @@
-<script setup lang="ts">
-import { computed, nextTick, ref, useId } from 'vue'
+<script lang="ts">
+import { computed, inject, nextTick, ref, useId } from 'vue'
 import {
   NButton,
   NConfigProvider,
   NInput,
   NRadio,
   NRadioGroup,
+  darkTheme,
+  enUS,
+  zhCN,
+  zhTW,
   type GlobalThemeOverrides,
   type InputInst,
 } from 'naive-ui'
 import { IconCalendar, IconCheckCircle, IconExclamationCircle, IconInfoCircle } from '@arco-design/web-vue/es/icon'
 import type { Device } from './model'
 import { nameLimit, useSampleBooking } from './booking'
+import { useSiteLocale } from '../designer/presentation'
+import { projectControls, projectSurfaceKey } from './designSystem'
 
+// 预览和交付站共用控件配色。弹出确认框会挂载到画布外，必须传入实际令牌值。
+export function useBookingTheme(legacy: GlobalThemeOverrides) {
+  const surface = inject(projectSurfaceKey, null)
+  const scheme = computed(() => surface?.value?.['--yk-theme-scheme'])
+  const baseTheme = computed(() => scheme.value === 'dark' ? darkTheme : null)
+  const theme = computed<GlobalThemeOverrides>(() => {
+    const vars = surface?.value
+    const controls = projectControls(vars)
+    if (!vars || !controls) return legacy
+    const primary = vars['--yk-theme-primary']
+    const on = vars['--yk-theme-on']
+    const bg = vars['--yk-theme-bg']
+    const text = vars['--yk-theme-text']
+    const muted = vars['--yk-theme-muted']
+    const size = vars['--yk-theme-size'] ?? '14px'
+    return {
+      ...controls,
+      common: { ...controls.common, fontSize: size, fontSizeMedium: size, fontSizeLarge: size, heightLarge: '44px' },
+      Input: {
+        ...controls.Input, colorFocus: bg, colorFocusError: bg, caretColor: text,
+        border: '1px solid ' + vars['--yk-theme-line'],
+      },
+      Radio: {
+        labelPadding: '0 0 0 8px', textColor: text, textColorDisabled: muted,
+        color: bg, colorDisabled: bg, dotColorActive: primary, dotColorDisabled: muted,
+      },
+      Button: {
+        ...controls.Button, fontWeight: 600, textColorPressedPrimary: on,
+        textColorFocusPrimary: on, textColorDisabledPrimary: on,
+      },
+    }
+  })
+  return { scheme, baseTheme, theme }
+}
+</script>
+
+<script setup lang="ts">
 defineProps<{ device: Device }>()
 
+const { locale, t } = useSiteLocale()
+const uiLocales = { 'zh-CN': zhCN, 'zh-TW': zhTW, en: enUS }
 const id = useId()
 const times = ref<HTMLElement>()
 const customer = ref<InputInst>()
 const notice = ref<HTMLElement>()
 const { slots, time, name, feedback, confirmed, selectTime, updateName, submit, cancel } = useSampleBooking()
 const error = computed(() => feedback.value.kind === 'time' || feedback.value.kind === 'name')
-const availability = { open: '可约', last: '仅余 1 位', full: '已满' }
-const theme: GlobalThemeOverrides = {
+const availability = computed(() => ({
+  open: t('可约', '可預約', 'Available'),
+  last: t('仅余 1 位', '僅剩 1 位', '1 left'),
+  full: t('已满', '已滿', 'Full'),
+}))
+const message = computed(() => {
+  const result = feedback.value
+  // 发生冲突或取消后，样例会清空选择，原时段只保留在反馈中。
+  const hour = result.message.match(/\d{2}:\d{2}/)?.[0]
+  switch (result.kind) {
+    case 'time':
+      return hour
+        ? t(result.message, `${hour} 剛剛額滿，請改選其他時段。`, `${hour} just filled up. Choose another time.`)
+        : t(result.message, '請選擇可預約的時段。', 'Choose an available time.')
+    case 'name':
+      return name.value.trim()
+        ? t(result.message, `姓名不能超過 ${nameLimit} 個字元。`, `Your name cannot exceed ${nameLimit} characters.`)
+        : t(result.message, '請填寫預約姓名。', 'Enter your name.')
+    case 'confirmed':
+      return t(
+        result.message,
+        `預約成功，已為你保留明天 ${result.time} 的座位。`,
+        `Your seat is booked for tomorrow at ${result.time}.`,
+      )
+    case 'cancelled':
+      if (!hour) return result.message
+      return t(
+        result.message,
+        `明天 ${hour} 的預約已取消，名額已釋出。`,
+        `Your booking for tomorrow at ${hour} has been cancelled and the seat released.`,
+      )
+    default:
+      return result.message
+  }
+})
+const { scheme, baseTheme, theme } = useBookingTheme({
   common: {
     primaryColor: '#285844',
     primaryColorHover: '#346b54',
@@ -40,7 +119,7 @@ const theme: GlobalThemeOverrides = {
     textColorDisabled: '#726c64',
   },
   Button: { fontWeight: 600 },
-}
+})
 
 async function reserve() {
   submit()
@@ -60,23 +139,27 @@ async function release() {
 <template>
   <!-- 先切断工作台的深色主题和覆盖项，再为作品注入独立配色。 -->
   <NConfigProvider abstract :theme="null" :theme-overrides="null">
-    <NConfigProvider abstract :theme-overrides="theme">
+    <NConfigProvider abstract :theme="baseTheme" :theme-overrides="theme" :locale="uiLocales[locale]">
       <section
         class="booking-preview"
+        :data-scheme="scheme"
+        :lang="locale"
         :class="{ 'booking-mobile': device === 'mobile' }"
         :aria-labelledby="id + '-title'"
       >
         <form class="booking-form" autocomplete="off" novalidate @submit.prevent.stop="reserve">
           <header class="booking-heading">
-            <h2 :id="id + '-title'" class="booking-title">到店预约</h2>
-            <span class="booking-sample">样例数据</span>
-            <p class="booking-disclaimer">仅供体验，不会向门店发送预约。</p>
+            <h2 :id="id + '-title'" class="booking-title">{{ t('到店预约', '到店預約', 'Book a visit') }}</h2>
+            <span class="booking-sample">{{ t('样例数据', '範例資料', 'Sample data') }}</span>
+            <p class="booking-disclaimer">
+              {{ t('仅供体验，不会向门店发送预约。', '僅供體驗，不會向門市傳送預約。', 'Preview only. No booking will be sent to the store.') }}
+            </p>
           </header>
 
           <div ref="times" class="booking-times" tabindex="-1">
             <div :id="id + '-times'" class="booking-label">
               <IconCalendar class="booking-icon" aria-hidden="true" />
-              明日到店时段
+              {{ t('明日到店时段', '明日到店時段', "Tomorrow's time slots") }}
             </div>
             <NRadioGroup
               class="booking-options"
@@ -104,14 +187,14 @@ async function release() {
               >
                 <span class="booking-hour">{{ slot.time }}</span>
                 <span class="booking-availability">
-                  {{ confirmed && slot.time === time ? '已预约' : availability[slot.availability] }}
+                  {{ confirmed && slot.time === time ? t('已预约', '已預約', 'Booked') : availability[slot.availability] }}
                 </span>
               </NRadio>
             </NRadioGroup>
           </div>
 
           <div class="booking-entry">
-            <label class="booking-label" :for="id + '-name'">预约姓名</label>
+            <label class="booking-label" :for="id + '-name'">{{ t('预约姓名', '預約姓名', 'Name') }}</label>
             <NInput
               ref="customer"
               class="booking-name"
@@ -119,7 +202,7 @@ async function release() {
               :value="name"
               :readonly="confirmed"
               :maxlength="nameLimit"
-              placeholder="例如：小林"
+              :placeholder="t('例如：小林', '例如：小林', 'e.g. Alex')"
               :status="feedback.kind === 'name' ? 'error' : undefined"
               :input-props="{
                 id: id + '-name',
@@ -131,7 +214,7 @@ async function release() {
               @update:value="updateName"
             />
             <NButton v-if="!confirmed" type="primary" size="large" attr-type="submit" class="booking-submit">
-              确认预约
+              {{ t('确认预约', '確認預約', 'Book now') }}
             </NButton>
           </div>
 
@@ -147,9 +230,9 @@ async function release() {
             <IconExclamationCircle v-if="error" class="booking-icon" aria-hidden="true" />
             <IconCheckCircle v-else-if="confirmed" class="booking-icon" aria-hidden="true" />
             <IconInfoCircle v-else class="booking-icon" aria-hidden="true" />
-            <span class="booking-message">{{ feedback.message }}</span>
+            <span class="booking-message">{{ message }}</span>
             <NButton v-if="confirmed" class="booking-cancel" secondary type="primary" @click="release">
-              取消预约
+              {{ t('取消预约', '取消預約', 'Cancel booking') }}
             </NButton>
           </div>
         </form>
@@ -166,20 +249,27 @@ async function release() {
   container: booking / inline-size;
   width: 100%;
   min-width: 0;
-  color-scheme: light;
-  background: #fff;
-  border-top: 1px solid #ebe6dd;
-  color: #312d29;
-  font:
-    400 14px/1.55 -apple-system,
-    BlinkMacSystemFont,
-    'Segoe UI',
-    'PingFang SC',
-    'Microsoft YaHei',
-    sans-serif;
+  color-scheme: var(--yk-theme-scheme, light);
+  background: var(--yk-theme-surface, #fff);
+  border-top: 1px solid var(--yk-theme-line, #ebe6dd);
+  color: var(--yk-theme-text, #312d29);
+  font: 400 var(--yk-theme-size, 14px)/1.55 var(--yk-theme-font, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif);
   letter-spacing: 0;
   overflow-wrap: anywhere;
   --booking-columns: 2;
+  --booking-primary: var(--yk-theme-primary, #285844);
+}
+
+.booking-preview[data-scheme] {
+  --booking-picked: color-mix(in srgb, var(--booking-primary) 12%, var(--yk-theme-surface));
+}
+
+.booking-preview[data-scheme='dark'] {
+  --booking-warning: #ffcf8b;
+  --booking-success: #9ce7c4;
+  --booking-success-bg: #13392d;
+  --booking-error: #ffb5ac;
+  --booking-error-bg: #492323;
 }
 
 .booking-form {
@@ -202,16 +292,13 @@ async function release() {
 
 .booking-title {
   margin: 0;
-  color: #322821;
-  font:
-    600 24px/1.4 'Songti SC',
-    'Noto Serif CJK SC',
-    serif;
+  color: var(--yk-theme-text, #322821);
+  font: 600 24px/1.4 var(--yk-theme-font, 'Songti SC', 'Noto Serif CJK SC', serif);
 }
 
 .booking-sample {
   margin-left: auto;
-  color: #875023;
+  color: var(--booking-warning, #875023);
   font-size: 12px;
   font-weight: 600;
 }
@@ -219,7 +306,7 @@ async function release() {
 .booking-disclaimer {
   flex-basis: 100%;
   margin: 0;
-  color: #72675f;
+  color: var(--yk-theme-muted, #72675f);
   font-size: 13px;
 }
 
@@ -257,13 +344,13 @@ async function release() {
   align-items: center;
   justify-content: center;
   padding: 7px 4px;
-  border-radius: 6px;
-  border: 1px solid #ddd7cd;
-  background: #fff;
+  border-radius: var(--yk-theme-radius, 6px);
+  border: 1px solid var(--yk-theme-line, #ddd7cd);
+  background: var(--yk-theme-surface, #fff);
 }
 
 .booking-option:not(.booking-full):hover {
-  border-color: #799485;
+  border-color: var(--yk-theme-primary, #799485);
 }
 
 .booking-hour,
@@ -274,36 +361,36 @@ async function release() {
 
 .booking-hour {
   font-weight: 600;
-  font-size: 16px;
+  font-size: var(--yk-theme-size, 16px);
   font-variant-numeric: tabular-nums;
 }
 
 .booking-availability {
   font-size: 12px;
-  color: #426451;
+  color: var(--yk-theme-primary, #426451);
 }
 
 .booking-full {
-  background: #f7f6f3;
-  border-color: #ebe7e1;
+  background: var(--yk-theme-bg, #f7f6f3);
+  border-color: var(--yk-theme-line, #ebe7e1);
 }
 
 .booking-full .booking-availability {
-  color: #756c64;
+  color: var(--yk-theme-muted, #756c64);
 }
 
 .booking-last .booking-availability {
-  color: #925018;
+  color: var(--booking-warning, #925018);
 }
 
 .booking-chosen {
-  background: #edf5ef;
-  border-color: #285844;
-  box-shadow: inset 0 0 0 1px #285844;
+  background: var(--booking-picked, #edf5ef);
+  border-color: var(--booking-primary);
+  box-shadow: inset 0 0 0 1px var(--booking-primary);
 }
 
 .booking-chosen .booking-hour {
-  color: #234e3b;
+  color: var(--yk-theme-text, #234e3b);
 }
 
 .booking-name,
@@ -318,9 +405,9 @@ async function release() {
   flex-wrap: wrap;
   gap: 10px 8px;
   padding: 12px;
-  color: #675239;
-  background: #faf6ef;
-  border-radius: 6px;
+  color: var(--yk-theme-text, #675239);
+  background: var(--yk-theme-bg, #faf6ef);
+  border-radius: var(--yk-theme-radius, 6px);
 }
 
 .booking-message {
@@ -329,13 +416,13 @@ async function release() {
 }
 
 .booking-success {
-  color: #224b39;
-  background: #edf5ef;
+  color: var(--booking-success, #224b39);
+  background: var(--booking-success-bg, #edf5ef);
 }
 
 .booking-error {
-  color: #923a27;
-  background: #fdf1ec;
+  color: var(--booking-error, #923a27);
+  background: var(--booking-error-bg, #fdf1ec);
 }
 
 .booking-cancel {
@@ -347,7 +434,7 @@ async function release() {
 .booking-option:focus-within,
 .booking-submit:focus-visible,
 .booking-cancel:focus-visible {
-  outline: 2px solid #285844;
+  outline: 2px solid var(--booking-primary);
   outline-offset: 2px;
 }
 

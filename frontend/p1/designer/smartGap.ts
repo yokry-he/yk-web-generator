@@ -9,10 +9,31 @@ export type SmartGap = Gap & { equal: boolean }
 export function neighborSpacing(box: Box, peers: readonly Box[], axis: Axis, edge: number) {
   const cross = axis === 'x' ? 'top' : 'left'
   const extent = axis === 'x' ? 'height' : 'width'
-  const start = box[cross]
-  const end = start + box[extent]
-  const lane = peers.filter(peer => peer[cross] < end && peer[cross] + peer[extent] > start)
-  return selectionSpacing(box, lane, axis, edge)
+  const pos = axis === 'x' ? 'left' : 'top'
+  const size = axis === 'x' ? 'width' : 'height'
+  // 仅边缘擦过不能判为同排；细线等小图层按自身厚度判断。
+  const sharesLane = (a: Box, b: Box) => {
+    const overlap = Math.min(a[cross] + a[extent], b[cross] + b[extent]) - Math.max(a[cross], b[cross])
+    return overlap >= Math.min(2, Math.min(a[extent], b[extent]) / 4)
+  }
+  let before: Box | undefined, after: Box | undefined
+  const lane: Box[] = []
+  const finish = box[pos] + box[size]
+  for (const peer of peers) {
+    if (!(peer.width > 0 && peer.height > 0) || !sharesLane(box, peer)) continue
+    lane.push(peer)
+    const far = peer[pos] + peer[size]
+    if (far <= box[pos] && (!before || far > before[pos] + before[size])) before = peer
+    if (peer[pos] >= finish && (!after || peer[pos] < after[pos])) after = peer
+  }
+  const result = selectionSpacing(box, lane, axis, edge)
+  // 高选框可能跨两排。两侧分别有邻居，不代表存在可居中的同一条通道。
+  if (before && after && !sharesLane(before, after)) {
+    const [a, b] = result.gaps
+    const center = (b.end - b.start - (a.end - a.start)) / (edge ? 1 : 2)
+    if (result.delta === center) result.delta = Infinity
+  }
+  return result
 }
 
 // 两轴吸附后，同排邻居可能已经换行。此时回退到普通边线吸附，不在空白处制造磁力。

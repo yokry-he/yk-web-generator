@@ -36,7 +36,7 @@ export function modelChoices(data: { enabled?: unknown; model?: unknown; models?
 
 // 仅记住当前页面、当前账号各任务的选择，不保存请求、授权或提案。
 let activeOwner = ''
-export type ProposalTask = CreationTask | 'blueprint' | 'blueprintPages' | 'theme'
+export type ProposalTask = CreationTask | 'blueprint' | 'blueprintPages' | 'theme' | 'audit'
 let choices: Partial<Record<ProposalTask, StudioModel>> = {}
 export function taskModels(owner: string) {
   if (owner !== activeOwner) {

@@ -14,7 +14,7 @@ import {
   downloadProject,
   type Project,
 } from '../studio'
-import { createHistory, makeNode } from './engine'
+import { createHistory, makeNode, type ProjectStyleEdit } from './engine'
 import { useSelection } from './useSelection'
 import { canvasKeysBlocked } from './canvasKeys'
 import { makeBlock, startDesign, type BlockKind } from './presets'
@@ -157,8 +157,9 @@ export function useDocument(id: string, device: Readonly<Ref<Device>>) {
     reveal(target?.selectedId ?? null)
     multiple.value = target?.multiple ?? []
   }
-  function execute(command: Command, mergeKey?: string) {
+  function execute(command: Command | ProjectStyleEdit, mergeKey?: string) {
     if (!page.value || !history || preview.value) return false
+    if (command.type === 'projectStyles' && (!canEdit.value || !project.value || project.value.archived)) return false
     const current = position.value
     try {
       const before = history.doc
@@ -168,6 +169,10 @@ export function useDocument(id: string, device: Readonly<Ref<Device>>) {
       refresh()
       const pages = history.doc.pages
       if (command.type === 'addPage') navigate(command.page.id)
+      if (command.type === 'transferRoot') {
+        navigate(command.destination)
+        reveal(command.id)
+      }
       if (command.type === 'duplicatePage') navigate(pages[pages.findIndex((p) => p.id === command.id) + 1].id)
       if (command.type === 'removePage' && !page.value) {
         const index = before.pages.findIndex((p) => p.id === command.id)

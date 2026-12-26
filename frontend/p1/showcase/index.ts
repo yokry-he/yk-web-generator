@@ -6,6 +6,8 @@ import { portfolio } from './portfolio'
 import { dashboard } from './dashboard'
 import { shop } from './shop'
 import { appointment } from './appointment'
+import { admin } from './admin'
+import { blog } from './blog'
 
 interface Showcase {
   label: string
@@ -44,6 +46,16 @@ export const showcases: Showcase[] = [
     label: '移动预约', name: '白露咖啡手冲体验', cover: 'custom', pattern: 0, design: appointment,
     goal: '顾客在手机上了解手冲体验、查看路线、选择时段并预约或取消。',
     data: ['体验时段', '预约记录'], rules: '每次预约一位，名额已满时需换时段，取消后释放名额。',
+  },
+  {
+    label: '后台管理', name: '光栈设备管理', cover: 'custom', pattern: 3, design: admin,
+    goal: '检索设备台账，提交借用申请、查询审核结果，核对领还流程。',
+    data: ['设备台账', '器材借用单'], rules: '台账为盘点快照。提交不锁定库存，管理员审核通过后现场领用。',
+  },
+  {
+    label: '内容博客', name: '折页志', cover: 'notes', pattern: 4, design: blog,
+    goal: '从图文目录进入建筑与生活随笔，展开作者手记并连续阅读。',
+    data: ['文章', '作者手记'], rules: '文章与配图随静态站点交付，更新内容后需重新导出。',
   },
 ]
 

@@ -39,6 +39,7 @@ const actions: Record<Action, string> = {
   hide: '隐藏容器',
   toggle: '切换显隐',
   scroll: '滚动到容器',
+  refresh: '刷新容器数据',
   navigate: '跳转页面',
   notice: '显示提示',
 }
@@ -169,7 +170,7 @@ const incomplete = computed(() =>
 const sectionIndex = computed(() => flowSections(props.page.nodes))
 const issues = computed(() => {
   if (!show.value || !rows.value.length || incomplete.value === 0) return []
-  if (rows.value.length === 1 && !rows.value[0].condition && rows.value[0].action !== 'scroll') return []
+  if (rows.value.length === 1 && !rows.value[0].condition && !['scroll', 'refresh'].includes(rows.value[0].action)) return []
   const count = incomplete.value < 0 ? rows.value.length : incomplete.value
   const needsSections = rows.value.some((row, i) => i < count && (row.condition || usesSection(row.action)))
   return diagnoseFlow(rows.value, needsSections ? sectionIndex.value : new Map(), count)

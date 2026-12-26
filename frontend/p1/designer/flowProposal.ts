@@ -11,6 +11,7 @@ const actions: Record<FlowStep['action'], string> = {
   hide: '隐藏',
   toggle: '切换显隐',
   scroll: '滚动到',
+  refresh: '刷新容器数据',
   navigate: '跳转到',
   notice: '提示',
 }
@@ -76,7 +77,7 @@ export interface FlowRow {
   replaces: boolean
   warnings: readonly string[]
 }
-export type FlowPreset = 'reveal' | 'toggle' | 'navigate' | 'notice'
+export type FlowPreset = 'reveal' | 'toggle' | 'navigate' | 'notice' | 'refresh'
 
 // 原链接、表单和补丁仅在本次审阅有效。冻结展示行使 Vue 不会代理行身份，也不能改掉替换标记。
 interface Scope {
@@ -192,7 +193,7 @@ export function flowRequest(targets: FlowTargets, instruction: string): string {
     '为所选按钮点击或表单提交成功编排交互。只返回 JSON，例如 ' + (sections.length
       ? '{"flows":[{"key":"T1","steps":[{"action":"show","target":"S1","condition":{"section":"S1","state":"hidden"}}]}]}。'
       : '{"flows":[{"key":"T1","steps":[{"action":"notice","target":"已完成"}]}]}。'),
-    '只使用下列编号，每个触发器最多出现一次，每条 1 至 8 步，按顺序执行。show、hide、toggle、scroll 的 target 是容器编号，navigate 是页面编号，跳转即结束。notice 是 1 至 120 字的纯文字，禁止链接、代码、标签、变量和联系方式。',
+    '只使用下列编号，每个触发器最多出现一次，每条 1 至 8 步，按顺序执行。show、hide、toggle、scroll、refresh 的 target 是容器编号，refresh 只刷新容器已绑定的公开数据，不能指定 URL。navigate 是页面编号，跳转即结束。notice 是 1 至 120 字的纯文字，禁止链接、代码、标签、变量和联系方式。',
     '每步可选 condition，仅含 section 容器编号和 state（visible 或 hidden），按当时状态判断。禁止其他字段。',
     '范围：仅可改所列 T 编号；S 和 P 仅作引用。parent 为直接父容器，null 为页根。order 为同级序号，siblings 为同级总数。replaces 表示已有交互，勿无故覆盖。结构只读，交互跨端生效。' +
       (targets.truncated ? '触发器已截断，不要补全其他层。' : ''),

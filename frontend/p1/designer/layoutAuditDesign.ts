@@ -1,8 +1,16 @@
 import { isHexColor } from './appearance'
-import type { DesignNode } from './model'
+import { statePaint } from './buttonStates'
+import { deviceStyle } from './canvasStyle'
+import type { DesignNode, Device } from './model'
+
+type ContrastKind = 'contrast' | 'hover-contrast' | 'selected-contrast'
+type ContrastFinding = {
+  [K in ContrastKind]: { kind: K; ink: string; paper: string; minimum: 3 | 4.5 }
+}[ContrastKind]
 
 export type DesignFinding =
-  | { kind: 'contrast'; ink: string; paper: string; minimum: 3 | 4.5 }
+  | ContrastFinding
+  | { kind: 'irregular-gap'; gap: number; common: number }
   | { kind: 'small-text'; fontSize: number }
   | { kind: 'hierarchy'; heading: number; body: number }
   | { kind: 'consistency'; radius: number; common: number }
@@ -80,14 +88,38 @@ export function readableInk(ink: string, paper: string, minimum: number) {
 
 interface Target { id: string; label: string }
 type Report = (target: Target, finding: DesignFinding, detail: string) => void
-interface ButtonSample { target: Target; radius: number }
+interface Sample { target: Target; value: number }
+
+// 同组至少三个，且只有一个明显偏离。两种常用规格并存时不推断设计意图。
+function outlier(group: Sample[]) {
+  if (group.length < 3) return
+  const counts = new Map<number, number>()
+  for (const { value } of group) counts.set(value, (counts.get(value) ?? 0) + 1)
+  const common = [...counts].find(([, count]) => count === group.length - 1)?.[0]
+  if (common == null) return
+  const item = group.find(({ value }) => value !== common)!
+  if (Math.abs(item.value - common) >= 4) return { ...item, common }
+}
 
 // 每个直接父级单独比较。只保存实测值，不持有 DOM，也不把名称或原文放入调整指令。
-export function designGroup(parent: HTMLElement, report: Report) {
+export function designGroup(parent: HTMLElement, report: Report, device: Device = 'desktop') {
   let heading: { target: Target; index: number; size: number; weight: number; ink?: string } | undefined
-  const buttons = new Map<string, ButtonSample[]>()
+  const buttons = new Map<string, Sample[]>()
+  const sections = new Map<string, Sample[]>()
   const column = !parent.dataset.flow || parent.dataset.flow === 'column'
   let checked = 0
+
+  function section(target: Target, node: DesignNode, css: CSSStyleDeclaration, gap: number) {
+    const s = deviceStyle(node, device)
+    if (s.gap !== gap || s.rowGap != null || s.columnGap != null || s.wrap || s.justify === 'space-between' ||
+      s.rotation || s.freeLayout || s.columns || (s.position && s.position !== 'flow') ||
+      node.tokenRefs?.some((ref) => ref.field === 'gap')) return
+    const key = [css.flexDirection, css.padding, css.alignItems, css.backgroundColor,
+      node.children.map((child) => child.kind).join(',')].join('|')
+    const group = sections.get(key) ?? []
+    group.push({ target, value: gap })
+    sections.set(key, group)
+  }
 
   function sample(
     target: Target, node: DesignNode, el: HTMLElement, css: CSSStyleDeclaration,
@@ -102,12 +134,26 @@ export function designGroup(parent: HTMLElement, report: Report) {
     // 按排版像素提示，不把画布缩放当作小字号，也不把经验值当作合规结论。
     if (node.kind === 'text' && size < 12)
       report(target, { kind: 'small-text', fontSize: size }, `正文 ${size} px，建议至少 12 px`)
-    if (paper && ink) {
+    const minimum = size >= 24 || (size >= 14 * 96 / 72 && weight >= 700) ? 3 : 4.5
+    function check(kind: ContrastKind, ink: string, paper: string) {
       checked++
-      const minimum = size >= 24 || (size >= 14 * 96 / 72 && weight >= 700) ? 3 : 4.5
       const ratio = contrastRatio(ink, paper)
-      if (ratio < minimum) report(target, { kind: 'contrast', ink, paper, minimum },
+      if (ratio < minimum) report(target, { kind, ink, paper, minimum },
         `文字 ${ink}，底色 ${paper}，对比度 ${contrastLabel(ratio)}，建议至少 ${minimum}:1`)
+    }
+    if (paper && ink) {
+      check('contrast', ink, paper)
+      if (node.kind === 'button') {
+        const style = deviceStyle(node, device)
+        // 复用作品的状态覆盖规则。只检查明确配置的状态，不把默认色重复计入。
+        for (const state of ['hover', 'selected'] as const) {
+          if (state === 'selected' && style.buttonMode !== 'toggle') continue
+          const paint = statePaint(style, state)
+          if (!paint.color && !paint.backgroundColor) continue
+          check(state === 'hover' ? 'hover-contrast' : 'selected-contrast',
+            paint.color ?? ink, paint.backgroundColor ?? paper)
+        }
+      }
     }
     // 顺排且相邻才视为标题与正文。跳过大号展示文字，以及同字号但已通过字重、颜色区分的标题。
     if (column && node.kind === 'heading') heading = { target, index, size, weight, ink }
@@ -119,24 +165,22 @@ export function designGroup(parent: HTMLElement, report: Report) {
     if (node.kind !== 'button' || !ink || !paper || !/^\d+(?:\.\d+)?px$/.test(css.borderRadius)) return
     const key = [ink, paper, size, weight, text.fontFamily, css.padding, css.border, css.boxShadow].join('|')
     const group = buttons.get(key) ?? []
-    group.push({ target, radius: parseFloat(css.borderRadius) })
+    group.push({ target, value: parseFloat(css.borderRadius) })
     buttons.set(key, group)
   }
 
   function finish() {
-    // 同款按钮至少三个，且只有一个明显偏离。两种常用规格并存时不推断设计意图。
     for (const group of buttons.values()) {
-      if (group.length < 3) continue
-      const counts = new Map<number, number>()
-      for (const { radius } of group) counts.set(radius, (counts.get(radius) ?? 0) + 1)
-      const common = [...counts].find(([, count]) => count === group.length - 1)?.[0]
-      if (common == null) continue
-      const item = group.find(({ radius }) => radius !== common)!
-      if (Math.abs(item.radius - common) >= 4) report(item.target,
-        { kind: 'consistency', radius: item.radius, common },
-        `圆角 ${item.radius} px，同组其余 ${group.length - 1} 个同款按钮均为 ${common} px`)
+      const item = outlier(group)
+      if (item) report(item.target, { kind: 'consistency', radius: item.value, common: item.common },
+        `圆角 ${item.value} px，同组其余 ${group.length - 1} 个同款按钮均为 ${item.common} px`)
+    }
+    for (const group of sections.values()) {
+      const item = outlier(group)
+      if (item) report(item.target, { kind: 'irregular-gap', gap: item.value, common: item.common },
+        `间距 ${item.value} px，同组其余 ${group.length - 1} 个同结构区块均为 ${item.common} px`)
     }
     return checked
   }
-  return { sample, finish }
+  return { sample, section, finish }
 }

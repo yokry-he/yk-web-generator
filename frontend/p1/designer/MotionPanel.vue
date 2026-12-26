@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { NButton, NPopconfirm, NSelect, NSwitch } from 'naive-ui'
-import { IconArrowDown, IconArrowUp, IconClockCircle, IconCopy, IconDelete, IconDown, IconPlus, IconRight } from '@arco-design/web-vue/es/icon'
+import {
+  IconAlignLeft, IconApps, IconArrowDown, IconArrowUp, IconClockCircle, IconCopy,
+  IconDelete, IconDown, IconExpand, IconPlus, IconRight, IconShrink,
+} from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import type { DesignNode, Device, NodePatch } from './model'
 import { deviceStyle, labels } from './canvasStyle'
 import { clipLimit, type MotionClip, type MotionTransition, type NodeMotion } from './motion'
+import { adjustTiming, easings } from './motionComposer'
+import MotionPresets from './MotionPresets.vue'
 import MotionTime from './MotionTime.vue'
 import MotionTimeline from './MotionTimeline.vue'
 
@@ -15,6 +20,7 @@ const triggers: Record<NodeMotion['trigger'], string> = {
   enter: '图层入场',
   scroll: '首次滚入视口',
   reenter: '每次滚入视口',
+  'scroll-pair': '滚入进场 · 滚出退场',
   hover: '悬停或聚焦',
   click: '点按按钮',
 }
@@ -23,9 +29,6 @@ const effects: Record<MotionClip['effect'], string> = {
 }
 const states: Record<MotionTransition['effect'], string> = {
   lift: '上浮', grow: '放大', dim: '变暗', inherit: '沿用原有状态',
-}
-const easings: Record<MotionClip['easing'], string> = {
-  'ease-out': '减速', 'ease-in-out': '先加速后减速', 'ease-in': '加速', linear: '匀速',
 }
 function options(labels: Record<string, string>) {
   return Object.entries(labels).map(([value, label]) => ({ value, label }))
@@ -36,21 +39,22 @@ const triggerOptions = computed(() =>
 const effectOptions = options(effects)
 const stateOptions = options(states)
 const easingOptions = options(easings)
-// 坐标按 CSS 缓动函数归一化，SVG 中的纵轴向上表示进度增加。
-const curves = [
-  { value: 'linear', label: '匀速', path: 'M0 1 L1 0' },
-  { value: 'ease-in', label: '加速', path: 'M0 1 C.42 1 1 0 1 0' },
-  { value: 'ease-out', label: '减速', path: 'M0 1 C0 1 .58 0 1 0' },
-  { value: 'ease-in-out', label: '缓入出', path: 'M0 1 C.42 1 .58 0 1 0' },
-] as const
 const id = useId()
 const open = ref(false)
+const browsing = ref(false)
+const readonly = computed(() => props.node.locked || props.node.kind === 'instance')
 const index = ref(0)
 const motion = computed<NodeMotion>(() => props.node.motion ?? { trigger: 'enter', clips: [] })
 const clips = computed(() => motion.value.clips)
 const active = computed(() => clips.value[index.value])
 const transition = computed(() => motion.value.transition)
 const style = computed(() => deviceStyle(props.node, props.device))
+const label = computed(() => props.node.name || props.node.text || labels[props.node.kind])
+const timing = computed(() => ({
+  shorten: adjustTiming(motion.value, 'shorten'),
+  lengthen: adjustTiming(motion.value, 'lengthen'),
+  closeGaps: adjustTiming(motion.value, 'closeGaps'),
+}))
 const summary = computed(() => {
   if (!clips.value.length) return transition.value ? '状态过渡' : ''
   return clips.value.length + ' 段' + (transition.value ? ' · 过渡' : '')
@@ -59,10 +63,30 @@ const summary = computed(() => {
 watch(() => clips.value.length, (length) => {
   index.value = Math.min(index.value, Math.max(0, length - 1))
 })
+watch([() => props.node.id, readonly, open], () => {
+  browsing.value = false
+  index.value = 0
+})
+watch(() => props.node.motion, () => {
+  // 撤销或外部改稿后不继续使用旧的追加位置或替换意图。
+  if (browsing.value) cancelPreset()
+})
 
 function apply(value: NodeMotion, key?: string) {
+  if (readonly.value || value.clips.length > clipLimit) return
   const motion = value.clips.length || value.transition ? value : undefined
   emit('patch', { motion }, key && props.node.id + ':motion:' + key)
+}
+function cancelPreset() {
+  browsing.value = false
+  nextTick(() => document.getElementById(id)?.querySelector<HTMLElement>('.motion-browse')?.focus())
+}
+function applyPreset(value: NodeMotion, first: number) {
+  if (!browsing.value || readonly.value) return
+  browsing.value = false
+  apply(value)
+  index.value = first
+  focusTrack()
 }
 function focusTrack() {
   nextTick(() => {
@@ -119,6 +143,16 @@ function retime(i: number, field: 'delay' | 'duration', value: number, keyboard:
   // 拖动只在抬起时提交，独立撤销；连续按键与数字框共用合并策略。
   edit({ [field]: value }, keyboard ? field : undefined)
 }
+function ease(easing: MotionClip['easing'], all: boolean, curve?: MotionClip['curve']) {
+  const next = clips.value.map((clip,i) => {
+    if (!all && i !== index.value) return clip
+    const updated = { ...clip, easing }
+    if (curve) updated.curve = [...curve]
+    else delete updated.curve
+    return updated
+  })
+  apply({ ...motion.value, clips: next })
+}
 function toggleTransition(on: boolean) {
   const next = { ...motion.value }
   if (on) {
@@ -151,7 +185,23 @@ function updateTransition(change: Partial<MotionTransition>, key?: string) {
       </NButton>
     </h3>
     <div :id="id" :hidden="!open">
-      <div v-if="open" class="motion-fields">
+      <div v-if="open && readonly" class="motion-fields" role="status">
+        {{ node.locked ? '图层已锁定' : '动效跟随源组件' }}
+      </div>
+      <div v-else-if="open" class="motion-fields">
+        <NButton
+          size="small" class="motion-browse" native-focus-behavior
+          :aria-expanded="browsing" :secondary="browsing" @click="browsing = !browsing"
+        >
+          <template #icon><IconApps /></template>组合动画预设
+        </NButton>
+        <MotionPresets
+          v-if="browsing" :node-id="node.id" :motion="motion" :label="label"
+          :opacity="style.opacity" :effects="effects" :trigger-label="triggers[motion.trigger]"
+          @apply="applyPreset" @cancel="cancelPreset"
+        />
+      </div>
+      <div v-if="open && !readonly && !browsing" class="motion-fields">
         <div class="motion-row">
           <span>触发条件</span>
           <NSelect
@@ -166,14 +216,27 @@ function updateTransition(change: Partial<MotionTransition>, key?: string) {
         <template v-if="active">
           <MotionTimeline
             :node-id="node.id"
-            :label="node.name || node.text || labels[node.kind]"
+            :label="label"
             :opacity="style.opacity"
             :effects="effects"
             :motion="motion"
             :index="index"
             @select="index = $event"
             @retime="retime"
+            @ease="ease"
           />
+          <div class="motion-actions" role="group" aria-label="整体节奏">
+            <span class="motion-count">整体节奏</span>
+            <Tool label="缩短全部时长和延迟至 80%" :disabled="!timing.shorten" @click="timing.shorten && apply(timing.shorten)">
+              <IconShrink />
+            </Tool>
+            <Tool label="延长全部时长和延迟至 125%" :disabled="!timing.lengthen" @click="timing.lengthen && apply(timing.lengthen)">
+              <IconExpand />
+            </Tool>
+            <Tool label="清除全部延迟" :disabled="!timing.closeGaps" @click="timing.closeGaps && apply(timing.closeGaps)">
+              <IconAlignLeft />
+            </Tool>
+          </div>
           <div class="motion-actions">
             <span class="motion-count" role="status">片段 {{ index + 1 }} / {{ clips.length }}</span>
             <Tool label="复制动效片段" :disabled="clips.length >= clipLimit" @click="duplicate"><IconCopy /></Tool>
@@ -195,26 +258,6 @@ function updateTransition(change: Partial<MotionTransition>, key?: string) {
           </div>
           <MotionTime field="duration" :value="active.duration" @change="edit({ duration: $event }, 'duration')" />
           <MotionTime field="delay" :value="active.delay" @change="edit({ delay: $event }, 'delay')" />
-          <div class="motion-curves" role="group" aria-label="片段缓动曲线">
-            <span class="motion-curve-title">缓动曲线 · {{ easings[active.easing] }}</span>
-            <NButton
-              v-for="curve in curves" :key="curve.value"
-              size="small" class="motion-curve" native-focus-behavior
-              :type="active.easing === curve.value ? 'primary' : 'default'"
-              :secondary="active.easing === curve.value"
-              :aria-pressed="active.easing === curve.value"
-              :aria-label="easings[curve.value]"
-              @click="active.easing !== curve.value && edit({ easing: curve.value })"
-            >
-              <span class="motion-curve-label">
-                <svg width="32" height="19" viewBox="0 0 1 1" preserveAspectRatio="none" fill="none" aria-hidden="true">
-                  <path d="M0 0 V1 H1" vector-effect="non-scaling-stroke" stroke="currentColor" opacity=".3" />
-                  <path :d="curve.path" vector-effect="non-scaling-stroke" stroke="currentColor" stroke-width="2" />
-                </svg>
-                {{ curve.label }}
-              </span>
-            </NButton>
-          </div>
         </template>
         <NButton dashed class="motion-add" :disabled="clips.length >= clipLimit" @click="add()">
           <template #icon><IconPlus /></template>
@@ -247,6 +290,7 @@ function updateTransition(change: Partial<MotionTransition>, key?: string) {
 .motion-panel {
   padding: 5px 14px;
   border-bottom: 1px solid var(--line);
+  scroll-margin-top: 112px;
 }
 .motion-heading {
   margin: 0;
@@ -302,33 +346,6 @@ function updateTransition(change: Partial<MotionTransition>, key?: string) {
 }
 .motion-count {
   margin-right: auto;
-}
-.motion-curves {
-  display: grid;
-  gap: 6px;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-.motion-curve-title {
-  grid-column: 1 / -1;
-}
-.motion-curve {
-  height: 56px;
-  padding: 0;
-  font-size: 12px;
-}
-.motion-curve-label {
-  display: grid;
-  justify-items: center;
-  gap: 6px;
-}
-.motion-curve:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-@container (max-width: 220px) {
-  .motion-curves {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 .motion-switch {
   justify-content: space-between;

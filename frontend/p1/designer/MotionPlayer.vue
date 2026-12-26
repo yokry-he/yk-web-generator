@@ -4,7 +4,7 @@ import { IconPause, IconPlayArrow, IconRecordStop, IconRotateRight } from '@arco
 import Tool from '../Tool.vue'
 import MotionScroll from './MotionScroll.vue'
 import type { NodeMotion } from './motion'
-import { observePreference, pauseTimeline, playTimeline } from './motionRuntime'
+import { observePreference, pauseTimeline, playTimeline, turnTimeline } from './motionRuntime'
 import { useMotionDrag } from './useMotionDrag'
 
 const props = defineProps<{
@@ -51,7 +51,7 @@ function stop() {
   drag.abort()
   clear()
 }
-defineExpose({ stop, seek, position, available })
+defineExpose({ stop, seek, replayFrom, position, available, scrub, keySeek })
 
 function prepare() {
   if (blocked.value || !sample.value) return false
@@ -68,21 +68,44 @@ function prepare() {
   demo.onfinish = () => {
     // 拖到末端也可能排入 finish 事件；暂停或重新定位后不能清掉当前帧。
     if (status.value !== 'playing' || demo !== animations[0] || demo.playState !== 'finished') return
-    clear()
-    elapsed.value = props.total
+    if (demo.playbackRate < 0) seek(0)
+    else {
+      clear()
+      elapsed.value = props.total
+    }
   }
   return true
 }
 
 // 仅播放器读原生时钟。轨道插槽不依赖 elapsed，暂停与停止后不再请求帧。
 function tick() {
-  elapsed.value = Math.min(props.total, Math.round(Number(animations[0].currentTime)))
+  elapsed.value = Math.max(0, Math.min(props.total, Math.round(Number(animations[0].currentTime))))
   frame = requestAnimationFrame(tick)
 }
+function turn(entering: boolean) {
+  if (blocked.value) return
+  const fresh = !animations.length
+  if (!prepare()) return
+  cancelAnimationFrame(frame)
+  for (const animation of animations) {
+    if (fresh) animation.currentTime = entering ? 0 : props.total
+    turnTimeline(animation, entering, props.total)
+  }
+  if (animations[0].playState === 'paused') return seek(entering ? props.total : 0)
+  status.value = 'playing'
+  tick()
+}
 function replay() {
+  replayFrom(0)
+}
+function replayFrom(ms: number) {
   if (blocked.value) return
   stop()
   if (!prepare()) return
+  // 复用完整序列，后续片段不误用首段的透明入场效果。
+  if (ms > 0) {
+    for (const animation of animations) animation.currentTime = Math.min(ms, props.total)
+  }
   status.value = 'playing'
   tick()
 }
@@ -94,19 +117,21 @@ function seek(ms?: number) {
 }
 function resume() {
   if (blocked.value) return
-  if (elapsed.value === props.total) return replay()
+  if (animations[0]?.playbackRate < 0) {
+    if (elapsed.value === 0) return replay()
+  } else if (elapsed.value === props.total) return replay()
   for (const animation of animations) animation.play()
   status.value = 'playing'
   tick()
 }
-function scrub(event: PointerEvent) {
+function scrub(event: PointerEvent, start = 0, end = props.total) {
   if (blocked.value) return
   const ruler = event.currentTarget as HTMLElement
   const { left, width } = ruler.getBoundingClientRect()
   if (!width) return
   const before = status.value
   const time = before === 'playing' ? Number(animations[0].currentTime) : elapsed.value
-  const update = (x: number) => seek((x - left) * props.total / width)
+  const update = (x: number) => seek(start + Math.min(1, Math.max(0, (x - left) / width)) * (end - start))
   if (!drag.start(event, update, (commit) => {
     if (commit) return
     if (before === 'idle') {
@@ -120,18 +145,18 @@ function scrub(event: PointerEvent) {
   ruler.focus({ preventScroll: true })
   update(event.clientX)
 }
-function keySeek(event: KeyboardEvent) {
+function keySeek(event: KeyboardEvent, start = 0, end = props.total) {
   if (blocked.value || event.metaKey || event.ctrlKey || event.altKey) return
   const step = event.shiftKey ? 10 : 1
-  const now = elapsed.value
+  const now = Math.min(end, Math.max(start, elapsed.value))
   const positions: Record<string, number> = {
     ArrowLeft: now - step, ArrowDown: now - step, ArrowRight: now + step, ArrowUp: now + step,
-    PageDown: now - 100, PageUp: now + 100, Home: 0, End: props.total,
+    PageDown: now - 100, PageUp: now + 100, Home: start, End: end,
   }
   if (!Object.hasOwn(positions, event.key)) return
   event.preventDefault()
   event.stopPropagation()
-  seek(positions[event.key])
+  seek(Math.min(end, Math.max(start, positions[event.key])))
 }
 function hide() {
   if (document.hidden) stop()
@@ -190,9 +215,9 @@ onBeforeUnmount(() => {
       {{ reduced ? '已启用减少动态效果' : '当前浏览器不支持试播' }}
     </span>
     <MotionScroll
-      v-if="motion.trigger === 'scroll' || motion.trigger === 'reenter'"
+      v-if="motion.trigger === 'scroll' || motion.trigger === 'reenter' || motion.trigger === 'scroll-pair'"
       :motion="motion" :disabled="!available" :editing="editing" :playing="status === 'playing'"
-      @play="replay" @reset="stop"
+      @play="replay" @turn="turn" @reset="stop"
     />
     <div class="motion-readout" aria-hidden="true">
       <span><strong class="motion-elapsed">{{ elapsed }}</strong> / {{ span }} ms</span>

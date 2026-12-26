@@ -34,7 +34,8 @@ const sample = computed(() => {
   const tracks = gridTrackKeys.slice(0, v.columns ?? 0).map((key) => 'minmax(0,' + (v[key] ?? 1) + 'fr)')
   return {
     display: v.columns ? 'grid' : 'flex', gridTemplateColumns: tracks.join(' '),
-    flexDirection: v.direction, alignItems: v.align, justifyContent: v.justify,
+    flexDirection: v.direction ?? 'column', flexWrap: v.wrap ? 'wrap' as const : undefined,
+    alignItems: v.align, justifyContent: v.columns ? undefined : v.justify,
     columnGap: size(v.columnGap ?? v.gap), rowGap: size(v.rowGap ?? v.gap),
     padding: [v.paddingTop, v.paddingRight, v.paddingBottom, v.paddingLeft].map((n) => size(n ?? v.padding)).join(' '),
   }
@@ -43,8 +44,7 @@ function convert() {
   const { section, device, selected, execute } = props.workspace
   const node = section()
   const command = node && layoutConversion(node, device.value, selected())
-  error.value = !command
-  if (command) execute(command)
+  error.value = !command || !execute(command)
 }
 </script>
 
@@ -94,7 +94,7 @@ function convert() {
       <template #icon><IconSwap /></template>
       {{ values.freeLayout ? '按位置转自动布局' : '保留位置转自由布局' }}
     </NButton>
-    <span v-if="error" role="status">无法测量全部子层或图层过多</span>
+    <span v-if="error" role="status">无法转换，请检查图层状态、数量和尺寸范围。</span>
   </div>
 </template>
 

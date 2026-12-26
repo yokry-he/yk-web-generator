@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { NInputNumber, NSlider } from 'naive-ui'
-import { vSliderLabel } from './inspector'
+import { vSliderLabel } from '../ui/sliderLabel'
 
 const props = defineProps<{
   spec: { min: number; max: number; step: number; unit: string }

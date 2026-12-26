@@ -2,6 +2,7 @@ import type { Project } from '../studio'
 import { assetUrl } from '../designer/canvasStyle'
 import { archive } from './archive'
 import { planDelivery } from './manifest'
+import { runtimeExample, type RuntimeOptions } from './runtimeOptions'
 
 // 模板作为惰性模块随工作台版本发布，不读取本机环境文件，也不打包整个编辑器。
 const template = import.meta.glob<string>(
@@ -19,6 +20,10 @@ export const runtime = import.meta.glob<string>(
     '../designer/{CanvasSurface,CanvasNode,InstanceView,WidgetBlock,BookingPreview,FormBlock,FormRecords,FlowNotice}.vue',
     '../designer/{canvas,appearance}.css',
     '../designer/appearanceStyle.ts',
+    '../designer/presentation.ts',
+    '../designer/{publicDataset,dataset,feedRows}.ts',
+    './publicSnapshots.ts',
+    '../designer/PresentedPage.vue',
     '../designer/gradientLayers.ts',
     '../designer/shape.ts',
     '../designer/richText.ts',
@@ -31,9 +36,10 @@ export const runtime = import.meta.glob<string>(
 )
 const json = (data: unknown) => JSON.stringify(data, null, 2) + '\n'
 
-export async function pack(source: Project, assets: Record<string, string>, signal: AbortSignal) {
-  const { site, bookings, forms } = planDelivery(source)
+export async function pack(source: Project, assets: Record<string, string>, signal: AbortSignal, options?: RuntimeOptions) {
+  const { site, bookings, forms, snapshots } = planDelivery(source)
   const files = new Map<string, string | Blob>()
+  files.set('runtime.example', runtimeExample(snapshots, options))
   for (const [key, body] of Object.entries(template)) {
     if (key.startsWith('../../../docs/ia/')) {
       const name = key.endsWith('/runtime.md')
@@ -47,7 +53,9 @@ export async function pack(source: Project, assets: Record<string, string>, sign
     const path = key.slice('../../delivery/'.length)
     files.set(path === 'ignore.txt' ? '.gitignore' : path === 'main.ts' ? 'src/main.ts' : path, body)
   }
-  for (const [key, body] of Object.entries(runtime)) files.set('src/' + key.slice(3), body)
+  for (const [key, body] of Object.entries(runtime)) files.set(
+    key.startsWith('./') ? 'src/delivery/' + key.slice(2) : 'src/' + key.slice(3), body,
+  )
   for (const key of [
     'src/main.ts',
     'package-lock.json',
@@ -62,6 +70,8 @@ export async function pack(source: Project, assets: Record<string, string>, sign
     'ops/github.mjs',
     'README.md',
     'server/main.go',
+    'server/snapshots.go',
+    'src/delivery/publicSnapshots.ts',
     'src/designer/CanvasSurface.vue',
   ]) {
     if (!files.has(key)) throw new Error('交付模板不完整')

@@ -13,7 +13,7 @@ export type NodeKind =
   | 'instance'
 // 按钮点击、表单验证成功后，按序读取该页即时状态。仅允许声明式动作。
 export interface FlowStep {
-  action: 'show' | 'hide' | 'toggle' | 'scroll' | 'navigate' | 'notice'
+  action: 'show' | 'hide' | 'toggle' | 'scroll' | 'navigate' | 'notice' | 'refresh'
   target: string
   condition?: { sectionId: string; state: 'visible' | 'hidden' }
 }
@@ -22,7 +22,7 @@ export interface WidgetConfig {
   kind: WidgetKind
   items: { label: string; value: string; asset?: string }[]
   // 只持久化展示列和投影结果，不保存原始数据文件及未选择的字段。
-  dataset?: { label: string; value: string; pageSize: number; searchable: boolean; sortable: boolean }
+  dataset?: { label: string; value: string; pageSize: number; searchable: boolean; sortable: boolean; feed?: string }
 }
 export interface MediaItem {
   id: string
@@ -98,6 +98,15 @@ export interface GradientStop {
 }
 
 export interface AdvancedAppearance {
+  // 独立于基础渐变的顶层填充；空颜色显式关闭继承的叠加。
+  overlayColor?: string
+  overlayEnd?: string
+  overlayEndOpacity?: number
+  overlayX?: number
+  overlayY?: number
+  overlayOpacity?: number
+  overlayAngle?: number
+  overlayType?: 'linear' | 'radial' | 'solid'
   borderTopWidth?: number
   borderRightWidth?: number
   borderBottomWidth?: number
@@ -290,6 +299,7 @@ export interface Breakpoints {
   stackAt?: number
 }
 export interface DesignDoc {
+  presentation?: import('./presentation').Presentation
   schemaVersion: 1 | 2
   breakpoints?: Breakpoints
   pages: DesignPage[]
@@ -345,6 +355,7 @@ export type Command =
   | { type: 'renamePage'; id: string; name: string }
   | { type: 'removePage'; id: string }
   | { type: 'movePage'; id: string; index: number }
+  | { type: 'transferRoot'; id: string; destination: string; edge: 'start' | 'end' }
   | { type: 'duplicatePage'; id: string; name: string }
   | { type: 'patch'; id: string; patch: NodePatch }
   | { type: 'insert'; node: DesignNode; to: Destination }

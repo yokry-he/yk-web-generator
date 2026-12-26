@@ -2,8 +2,10 @@
 import { ref, shallowRef, watch } from 'vue'
 import { NButton } from 'naive-ui'
 import { IconClose, IconInfoCircle } from '@arco-design/web-vue/es/icon'
+import { useSiteLocale } from './presentation'
 
 const props = defineProps<{ pageId: string }>()
+const { t } = useSiteLocale()
 const emit = defineEmits<{ restore: [] }>()
 const messages = shallowRef<string[]>([])
 const revision = ref(0)
@@ -71,7 +73,8 @@ defineExpose({ show, hasFocus })
       >
         <div v-if="messages.length" :key="revision" class="yk-flow-copy">{{ messages.join('\n') }}</div>
       </div>
-      <NButton v-if="messages.length" class="yk-flow-close" quaternary circle aria-label="关闭提示" @click="close">
+      <NButton v-if="messages.length" class="yk-flow-close" quaternary circle
+        :aria-label="t('关闭提示', '關閉提示', 'Dismiss notification')" @click="close">
         <template #icon><IconClose aria-hidden="true" /></template>
       </NButton>
     </div>

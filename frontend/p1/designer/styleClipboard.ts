@@ -1,6 +1,6 @@
 import {
   activeAppearance, appearanceChoices, appearanceNumbers, corners, filterFields, gradientFields, maskFields,
-  sameShadows, typography,
+  sameShadows, typography, overlayFields,
 } from './appearance'
 import { deviceStyle } from './canvasStyle'
 import { sameGradientStops } from './gradientLayers'
@@ -13,6 +13,7 @@ const shared = [
   ...borderFields,
   ...corners,
   ...gradientFields,
+  ...overlayFields,
   ...filterFields,
   ...maskFields,
   'shadows',
@@ -101,7 +102,7 @@ function comparable(value: Appearance[keyof Appearance]) {
 
 // 旧快照不含高级字段。仅当目标已有不同的有效值时才补默认值，不把它们写进每份文档。
 function fallback(field: keyof Appearance, target: NodeStyle) {
-  if (field === 'gradientMiddle' || field === 'gradientStart') return ''
+  if (field === 'gradientMiddle' || field === 'gradientStart' || field === 'overlayColor' || field === 'overlayEnd') return ''
   if (field === 'gradientOpacity' && target.backgroundImage) return 60
   if (Object.hasOwn(appearanceNumbers, field)) return appearanceNumbers[field as keyof typeof appearanceNumbers].initial
   if (Object.hasOwn(appearanceChoices, field)) return appearanceChoices[field as keyof typeof appearanceChoices].initial

@@ -22,6 +22,30 @@ const sample = fixture((x, y) => {
 })
 
 describe('参考图本机采样与提案', () => {
+  it('通栏拼色即使有文字也能分栏，保留无缝网格且不把渐变切成卡片', () => {
+    const layout = fixture((x, y) => {
+      if (y < 30) return 0x222222
+      if (y > 45 && y < 51 && x > 10 && x < 60) return 0xffffff
+      return x < 35 ? 0x113355 : 0xf6ce66
+    })
+    expect(layout.bands).toHaveLength(2)
+    expect(layout.bands[1]).toMatchObject({ padding: 0, gap: 0, columns: [
+      { width: 35, background: '#113355' }, { width: 65, background: '#f6ce66' },
+    ] })
+    const page = blankPage('首页')
+    const doc: DesignDoc = { schemaVersion: 2, pages: [page] }
+    const regions = layout.bands.map((band) => ({ ...band, texts: band.columns.map(() => '标题') }))
+    const { pages } = buildReference(localReferenceBlocks(regions), regions, 1, doc, page, [], regions)
+    const row = pages[0].nodes[1]
+    expect(row.style.padding).toBe(0)
+    const grid = row.children[0]
+    expect(grid.style).toMatchObject({ gap: 0, columns: 2, track1: 35, track2: 65 })
+    expect(grid.mobile).toMatchObject({ gap: 0, columns: 1 })
+    expect(grid.children.map((card) => [card.style.radius, card.children[0].style.color]))
+      .toEqual([[0, '#ffffff'], [0, '#000000']])
+    expect(fixture((x) => x * 0x020202).bands[0].columns).toHaveLength(1)
+  })
+
   it('横幅和非等宽卡片保留主色、列宽与边距', () => {
     expect(sample.palette[0]).toBe('#142653')
     expect(sample.bands).toHaveLength(2)

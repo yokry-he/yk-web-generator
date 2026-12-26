@@ -1,0 +1,10 @@
+// 仅导出不依赖工作区、路由和业务文案的组件与交互。旧的 Tool 引用继续有效。
+export { default as IconButton } from '../Tool.vue'
+export { default as PromptComposer } from './PromptComposer.vue'
+export { default as ChoiceCards } from './ChoiceCards.vue'
+export { default as SegmentedControl } from './SegmentedControl.vue'
+export { vSliderLabel } from './sliderLabel'
+export { commandShortcut, nextCommand } from './commands'
+export { default as SettingsGroup } from './SettingsGroup.vue'
+export { default as RailHint } from './RailHint.vue'
+export { default as LoopCarousel } from './LoopCarousel.vue'

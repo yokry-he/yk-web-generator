@@ -3,6 +3,7 @@ import { createHistory, makeNode, validateDesign } from './engine'
 import { makeInstance } from './instances'
 import type { DesignDoc, DesignNode } from './model'
 import { timeline, type NodeMotion } from './motion'
+import { adjustTiming, composeMotion, motionPresets } from './motionComposer'
 
 const clip = { effect: 'rise', duration: 400, delay: 50, easing: 'ease-out' } as const
 const transition = { effect: 'lift', duration: 180, easing: 'linear' } as const
@@ -14,8 +15,38 @@ const design = (...nodes: DesignNode[]): DesignDoc => ({
 })
 
 describe('动效契约', () => {
+  it('预设追加和替换生成独立的合法片段，不修改原触发、过渡和模板', () => {
+    for (const preset of motionPresets) {
+      const full = { ...motion, clips: Array(8 - preset.clips.length).fill(clip) }
+      const result = composeMotion(full, preset, true)!
+      validateDesign(design({ ...node, motion: result }))
+      expect(result.clips).toHaveLength(8)
+      expect(result.clips[0]).not.toBe(clip)
+      expect(result.trigger).toBe('scroll')
+      expect(result.transition).toEqual(transition)
+      expect(result.transition).not.toBe(transition)
+      expect(composeMotion(result, preset, true)).toBeUndefined()
+      const replaced = composeMotion(result, preset, false)!
+      expect(replaced).toEqual({ ...motion, clips: preset.clips })
+      expect(replaced.clips[0]).not.toBe(preset.clips[0])
+      expect(timeline(replaced.clips).total).toBe(preset.total)
+    }
+  })
+
+  it('伸缩保持毫秒整数，任一片段越界时整组拒绝；清除延迟可判定空操作', () => {
+    const sequence = { ...motion, clips: [clip, { ...clip, duration: 81, delay: 2000 }] }
+    expect(adjustTiming(sequence, 'shorten')).toBeUndefined()
+    expect(adjustTiming(sequence, 'lengthen')).toBeUndefined()
+    expect(adjustTiming({ ...motion, clips: [{ ...clip, duration: 2401 }] }, 'lengthen')).toBeUndefined()
+    expect(adjustTiming(motion, 'lengthen')?.clips).toEqual([{ ...clip, duration: 500, delay: 63 }])
+    const closed = adjustTiming(sequence, 'closeGaps')!
+    expect(closed.clips.map(item => item.delay)).toEqual([0, 0])
+    expect(adjustTiming(closed, 'closeGaps')).toBeUndefined()
+    expect(sequence.clips[1].delay).toBe(2000)
+  })
+
   it('兼容两版文档，允许独立的状态过渡，时间轴按片段累计等待与时长', () => {
-    for (const trigger of ['enter', 'scroll', 'reenter', 'hover', 'click'] as const) {
+    for (const trigger of ['enter', 'scroll', 'reenter', 'scroll-pair', 'hover', 'click'] as const) {
       validateDesign({ ...design({ ...node, motion: { ...motion, trigger } }), schemaVersion: 1 })
     }
     validateDesign(design(node, { ...makeNode('heading'), motion: { trigger: 'enter', clips: [], transition } }))

@@ -7,11 +7,12 @@ import type { DesignNode, Device, NodeStyle } from '../designer/model'
 import { componentTitle } from '../designer/reusableCatalog'
 import { resolveText } from '../designer/variables'
 import type { planDelivery } from './manifest'
+import { copyEntries, languageNames } from '../designer/presentation'
 
 export type DeliveryPlan = ReturnType<typeof planDelivery>
 export interface Finding {
   level: '修复' | '核对'
-  category: '页面' | '交互' | '断点' | '无障碍' | '资源'
+  category: '页面' | '交互' | '断点' | '无障碍' | '资源' | '运行环境'
   location: string
   title: string
   advice: string
@@ -155,7 +156,20 @@ export function preflight(plan: DeliveryPlan) {
 
   // 链接清单包含实例和流程。按端排除禁用按钮、被切换动作遮蔽的旧链接和确定不执行的步骤；
   // 条件跳转仍算作可能入口，不能把静态检查当成真实访客路径。
+  const display = design.presentation
+  if (display && (display.languageSwitch || display.locale !== 'zh-CN')) {
+    for (const language of ['en', 'zh-TW'] as const) {
+      if (!display.languageSwitch && display.locale !== language) continue
+      const done = new Set(display.translations?.filter((r) => r.locale === language).map((r) => r.id))
+      const count = design.pages.flatMap(copyEntries).filter((row) => !done.has(row.id)).length
+      if (count) findings.push({
+        category: '页面', level: '核对', location: languageNames[language],
+        title: count + ' 条文案未设置最新译文', advice: '在项目主题的语言面板补充翻译；缺译时使用内置文案或原文。',
+      })
+    }
+  }
   const reachable = devices.map(device => {
+    if (design.presentation && design.presentation.layout !== 'original') return new Set(routes.keys())
     const reached = new Set([design.pages[0].id])
     for (const id of reached) {
       for (const link of routes.get(id) ?? []) if (link.devices.includes(device)) reached.add(link.target)
@@ -175,6 +189,16 @@ export function preflight(plan: DeliveryPlan) {
       category: '页面', level: '核对', location,
       title: unlinked ? '从首页未找到站内链接' : absent.map(d => deviceNames[d]).join('、') + '未找到可用入口',
       advice: unlinked ? '补充导航或准备直达链接。' : '核对容器显隐、按钮禁用状态和流程顺序。',
+    })
+  }
+  for (const { feed, page, uses, rows, reason } of plan.snapshots) {
+    findings.push({
+      category: '运行环境', level: '核对',
+      location: shortLabel(page) + (uses > 1 ? ' 等 ' + uses + ' 处' : '') + ' · /api/public/datasets/' + feed,
+      title: reason ?? '核对公开快照 · ' + rows.length + ' 行',
+      advice: reason
+        ? '无法使用本地接口。请调整绑定或为该路径配置同源只读反代。'
+        : '所有行随网页公开。请核对两列数据，选择本地快照或配置同源只读反代。',
     })
   }
   return { findings, widths }

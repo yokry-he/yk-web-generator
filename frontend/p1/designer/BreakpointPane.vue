@@ -4,28 +4,45 @@ import type { Device } from './model'
 import { useElementSize } from '@vueuse/core'
 import { NAlert, NButton, NDropdown, NEmpty } from 'naive-ui'
 import { IconDown } from '@arco-design/web-vue/es/icon'
-import CanvasSurface from './CanvasSurface.vue'
+import PresentedPage from './PresentedPage.vue'
 import { previewPresets, previewPercent, type PreviewInput, type PreviewZoom } from './breakpointPreview'
 import { flowHostKey } from './interaction'
 import { liveSite } from './visitor'
 
 const props = defineProps<PreviewInput & {
   zoom: PreviewZoom
+  width: number
+  currentPage: string
+  canReturn: boolean
   frameOffset: number
   highlights: ReadonlyMap<string, ReadonlySet<Device>>
 }>()
-const emit = defineEmits<{ menu: [key: string, open: boolean]; away: [different: boolean] }>()
-// 父级按设备设 key，栏内的试填、交互、宽度和页码均随该栏销毁。
+const emit = defineEmits<{
+  menu: [key: string, open: boolean]
+  navigate: [id: string]
+  width: [width: number]
+  custom: []
+  canvas: []
+  scrolling: []
+  ready: [follow: (ratio: number) => void]
+}>()
 const preset = previewPresets(props.doc.breakpoints)[props.device]
-const width = ref(preset.width)
-const sizes = preset.sizes.map((size) => ({ key: size, label: size + ' px' }))
-const pageId = ref(props.pageId)
-const page = computed(() => props.doc.pages.find((item) => item.id === pageId.value))
+const sizes = computed(() => [
+  { key: 'custom', label: '自定义宽度组合' },
+  ...(props.canReturn ? [{ key: 'canvas', label: '以此宽度回到画布', disabled: props.currentPage !== props.pageId }] : []),
+  ...preset.sizes.map((size) => ({ key: size, label: size + ' px' })),
+])
+function selectSize(value: string | number) {
+  if (typeof value === 'number') emit('width', value)
+  else if (value === 'custom') emit('custom')
+  else if (value === 'canvas') emit('canvas')
+}
+const page = computed(() => props.doc.pages.find((item) => item.id === props.currentPage))
 const pages = computed(() => props.doc.pages.map(({ id, name }) => ({ key: id, label: name })))
 const viewport = ref<HTMLElement>()
 const paper = ref<HTMLElement>()
 const { width: available } = useElementSize(viewport)
-const percent = computed(() => previewPercent(props.zoom, available.value, width.value))
+const percent = computed(() => previewPercent(props.zoom, available.value, props.width))
 const notice = ref('')
 let destination: string | undefined
 
@@ -47,8 +64,47 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   if (frame !== undefined) cancelAnimationFrame(frame)
-  if (pageId.value !== props.pageId) emit('away', false)
 })
+
+// 程序定位、缩放和跟随产生的 scroll 不再广播；以浏览器实际钳制后的坐标为准。
+let lastTop = 0
+function move(x: number, y: number) {
+  const box = viewport.value
+  if (!box) return
+  box.scrollTo(x, y)
+  lastTop = box.scrollTop
+}
+function scrolling() {
+  const box = viewport.value
+  if (!box || box.scrollTop === lastTop) return
+  lastTop = box.scrollTop
+  emit('scrolling')
+}
+function progress() {
+  const box = viewport.value
+  if (!box) return 0
+  return Math.max(0, Math.min(1, box.scrollTop / Math.max(1, box.scrollHeight - box.clientHeight)))
+}
+function follow(ratio: number) {
+  const box = viewport.value
+  if (box) move(box.scrollLeft, ratio * (box.scrollHeight - box.clientHeight))
+}
+watch(paper, (sheet) => {
+  if (sheet) emit('ready', follow)
+}, { flush: 'post' })
+function locate(id?: string) {
+  const box = viewport.value
+  if (!box || !paper.value) return false
+  const layers = paper.value.querySelectorAll<HTMLElement>('[data-link-highlight]')
+  const target = Array.from(layers).find((layer) => (!id || layer.dataset.nodeId === id) && layer.getClientRects().length)
+  if (!target) return false
+  const rect = target.getBoundingClientRect()
+  const view = box.getBoundingClientRect()
+  move(box.scrollLeft + rect.left - view.left - Math.max(0, (view.width - rect.width) / 2),
+    box.scrollTop + rect.top - view.top - Math.max(0, (view.height - rect.height) / 2))
+  return true
+}
+defineExpose({ device: props.device, progress, follow, locate })
 
 // 预览画布保留访客交互，不注入编辑选区。实例内的源节点可能重用同一个 ID。
 watch([paper, page, () => props.highlights], ([sheet, current, marks], _, cleanup) => {
@@ -77,16 +133,16 @@ provide(flowHostKey, { active: () => !!page.value, focus, announce })
 
 function navigate(id: string) {
   if (!props.doc.pages.some((item) => item.id === id)) return announce(['目标页面不存在'])
+  emit('navigate', id)
+  if (id === props.currentPage) move(0, 0)
+}
+watch(() => props.currentPage, (id) => {
   if (destination !== id) notice.value = ''
   destination = undefined
   const inside = viewport.value?.contains(document.activeElement)
-  pageId.value = id
-  emit('away', id !== props.pageId)
-  nextTick(() => {
-    viewport.value?.scrollTo(0, 0)
-    if (inside) focus()
-  })
-}
+  move(0, 0)
+  if (inside) nextTick(focus)
+})
 function preventLink(event: MouseEvent) {
   if (!(event.target instanceof Element) || !event.target.closest('a[href]')) return
   event.preventDefault()
@@ -100,7 +156,7 @@ watch(percent, (next, previous) => {
   const x = box.scrollLeft * next / previous
   const y = box.scrollTop * next / previous
   nextTick(() => {
-    if (box === viewport.value) box.scrollTo(x, y)
+    if (box === viewport.value) move(x, y)
   })
 })
 </script>
@@ -109,8 +165,8 @@ watch(percent, (next, previous) => {
   <section class="compare-pane" :class="'pane-' + device" :aria-label="preset.label + '对照预览'">
     <header class="pane-bar">
       <NDropdown
-        trigger="click" :options="sizes" :value="width"
-        @update:show="emit('menu', device + ':size', $event)" @select="width = $event"
+        trigger="click" :options="sizes" :value="width" scrollable
+        @update:show="emit('menu', device + ':size', $event)" @select="selectSize"
       >
         <NButton
           quaternary size="small" class="pane-size"
@@ -120,7 +176,7 @@ watch(percent, (next, previous) => {
         </NButton>
       </NDropdown>
       <NDropdown
-        trigger="click" :options="pages" :value="pageId" scrollable
+        trigger="click" :options="pages" :value="currentPage" scrollable
         @update:show="emit('menu', device + ':page', $event)" @select="navigate"
       >
         <NButton
@@ -142,6 +198,7 @@ watch(percent, (next, previous) => {
       tabindex="0"
       :aria-busy="!ready"
       :aria-label="preset.label + '预览内容'"
+      @scroll.passive="scrolling"
       @click.capture="preventLink"
       @auxclick.capture="preventLink"
       @contextmenu.capture="preventLink"
@@ -150,15 +207,12 @@ watch(percent, (next, previous) => {
         v-if="ready && available && page?.nodes.length" ref="paper" class="pane-paper"
         :style="{ width: width + 'px', zoom: percent / 100 }"
       >
-        <CanvasSurface
+        <PresentedPage
+          :doc="doc"
           :page="page"
           :device="device"
-          :stack-at="doc.breakpoints?.stackAt"
           :assets="assets"
           :sources="sources"
-          :variables="doc.variables"
-          :selected-id="null"
-          :preview="true"
           @navigate="navigate"
         />
       </div>

@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'vue'
-import { applyAppearance, gradientImage } from './appearanceStyle'
+import { applyAppearance, gradientImage, overlayImage } from './appearanceStyle'
 import { DesignSources, projectStyles } from './designSystem'
 import { validUpload } from './media'
 import { shapeClip } from './shape'
@@ -277,5 +277,7 @@ export function nodeStyle(
       css.backgroundImage = `${tint}, url("${safeUrl}")`
     }
   }
+  const top = overlayImage(style)
+  if (top) css.backgroundImage = css.backgroundImage ? top + ', ' + css.backgroundImage : top
   return css
 }

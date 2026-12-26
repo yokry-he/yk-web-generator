@@ -40,7 +40,7 @@ function overrides(node: DesignNode, field: TokenField) {
     set(key) || node.tokenRefs?.some((r) => r.field === key))
   if (field === 'padding') return set('paddingTop') || set('paddingRight') || set('paddingBottom') || set('paddingLeft')
   if (field === 'gap') return set('rowGap') || set('columnGap')
-  if (field === 'background') return set('backgroundImage') || set('gradientEnd')
+  if (field === 'background') return set('backgroundImage') || set('gradientEnd') || set('overlayColor')
   return false
 }
 

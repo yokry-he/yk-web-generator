@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, defineAsyncComponent, ref, shallowRef, watch, nextTick } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useMediaQuery } from '@vueuse/core'
 import { NButton, NInput, NRadioGroup, NRadioButton, NSelect, useDialog, useMessage } from 'naive-ui'
-import { IconArrowLeft, IconCheck, IconArrowRight } from '@arco-design/web-vue/es/icon'
+import { IconArrowLeft, IconCheck, IconArrowRight, IconPalette } from '@arco-design/web-vue/es/icon'
 import {
   draft,
+  canEdit,
+  localConflict,
   kinds,
   makeProject,
   snapshot,
@@ -19,6 +21,7 @@ import {
   templates,
   type Draft,
 } from './studio'
+import { newDraft, goalLimit } from './creation/draft'
 import Cover from './Cover.vue'
 import PlanFields from './PlanFields.vue'
 import BlueprintActions from './BlueprintActions.vue'
@@ -34,21 +37,13 @@ const dialog = useDialog()
 const message = useMessage()
 const methods = ['describe', 'useTemplate', 'custom', 'blank'] as const
 const narrow = useMediaQuery('(max-width: 385px)')
-const methodOptions = methods.map((value) => ({ label: t(value), value }))
+const methodOptions = computed(() => methods.map((value) => ({ label: t(value), value })))
 const types = kinds.map((label, value) => ({ label, value }))
 const heading = ref<HTMLElement>()
 const error = ref('')
 const template = computed(() => templates[draft.value?.template ?? 0])
 function start(index = -1) {
-  session.value.drafts[session.value.space] = {
-    title: index < 0 ? '' : templates[index].name,
-    goal: '',
-    method: index < 0 ? 'describe' : 'useTemplate',
-    template: Math.max(0, index),
-    kind: 0,
-    plan: null,
-    step: 1,
-  }
+  session.value.drafts[session.value.space] = index < 0 ? newDraft() : newDraft('useTemplate', templates[index].name, '', index)
 }
 watch(
   () => route.query.template,
@@ -149,17 +144,39 @@ function signature(d: Draft) {
     d.method === 'describe' ? d.goal : d.method === 'useTemplate' ? d.template : d.kind,
   ])
 }
+const ThemeWorkbench = defineAsyncComponent(() => import('./designer/ThemeWorkbench.vue'))
+const themeDraft = shallowRef<DesignDoc>()
+const preparing = ref(false)
+// 异步加载或试色期间蓝图发生改变时，不能提交旧页面结构。
+const blueprint = computed(() => (preparing.value || themeDraft.value) ? JSON.stringify(draft.value?.plan) : '')
+watch(blueprint, () => { themeDraft.value = undefined }, { flush: 'sync' })
+async function chooseTheme() {
+  const plan = draft.value?.plan
+  if (!plan?.pages.length || preparing.value || saving.value || !canEdit.value || localConflict.value) return
+  preparing.value = true
+  const version = blueprint.value
+  try {
+    const { startDesign } = await import('./designer/presets')
+    if (version !== blueprint.value || draft.value?.step !== 2) return
+    themeDraft.value = startDesign(snapshot(plan))
+  } catch {
+    message.error('无法加载主题预览，请稍后重试')
+  } finally {
+    preparing.value = false
+  }
+}
 async function finish(design?: DesignDoc) {
   const original = draft.value?.plan
-  if (saving.value || !original?.pages.length) return
+  if (saving.value || !original?.pages.length || !canEdit.value || localConflict.value) return false
   // 生成结果不进入自动保存的新建草稿；取消或保存失败后仍可按原蓝图创建。
   const plan = snapshot(original)
   if (design) plan.design = design
   plan.lastOpen = plan.updated = Date.now()
-  if (!(await persist(plan))) return
+  if (!(await persist(plan))) return false
   delete session.value.drafts[session.value.space]
   router.replace(projectLink(plan.id))
   message.success(t('created'))
+  return true
 }
 </script>
 
@@ -221,7 +238,7 @@ async function finish(design?: DesignDoc) {
           :placeholder="$t('exampleGoal')"
           type="textarea"
           :autosize="{ minRows: 5, maxRows: 9 }"
-          maxlength="600"
+          :maxlength="goalLimit"
           show-count
           :input-props="{ 'aria-label': $t('goal') }"
           @input="error = ''"
@@ -255,6 +272,13 @@ async function finish(design?: DesignDoc) {
     <div v-else-if="draft.plan" class="form-stack blueprint-form">
       <div class="blueprint-actions">
         <BlueprintActions :plan="draft.plan" creating @adopt="Object.assign(draft.plan, $event)" @create="finish" />
+        <NButton v-if="draft.method !== 'blank' && (draft.plan.cover !== 'custom' || draft.plan.goal)"
+          aria-haspopup="dialog" :aria-expanded="!!themeDraft" :loading="preparing"
+          :disabled="!draft.plan.pages.length || !canEdit || localConflict || saving" @click="chooseTheme">
+          <template #icon><IconPalette /></template>选择项目主题
+        </NButton>
+        <ThemeWorkbench v-if="themeDraft" creating :doc="themeDraft" :page-id="themeDraft.pages[0].id"
+          :submit="({ draft: themed }) => finish(themed)" @close="themeDraft = undefined" />
       </div>
       <div class="field">
         {{ $t('kind') }}

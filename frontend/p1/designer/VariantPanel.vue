@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, h, inject, ref, useId, watch, type ObjectDirective } from 'vue'
+import { computed, defineAsyncComponent, h, inject, nextTick, ref, useId, watch, type ObjectDirective } from 'vue'
 import { NButton, NInput, NInputNumber, NModal, NRadio, NRadioGroup, NSelect, NText, type SelectInst, type SelectProps } from 'naive-ui'
-import { IconCopy, IconDelete, IconEdit, IconLayers, IconPalette, IconPlus, IconUndo } from '@arco-design/web-vue/es/icon'
+import { IconArrowDown, IconArrowUp, IconCopy, IconDelete, IconEdit, IconLayers, IconPalette, IconPlus, IconUndo } from '@arco-design/web-vue/es/icon'
 import Tool from '../Tool.vue'
 import InspectorColor from './InspectorColor.vue'
 import { nodeStyle } from './canvasStyle'
@@ -26,6 +26,8 @@ import {
 } from './variant'
 
 const InstanceStateEditor = defineAsyncComponent(() => import('./InstanceStateEditor.vue'))
+const VariantSwitch = defineAsyncComponent(() => import('./VariantSwitch.vue'))
+const VariantMatrix = defineAsyncComponent(() => import('./VariantMatrix.vue'))
 const editor = inject(systemEditorKey, null)
 const props = defineProps<{ node: DesignNode; doc: DesignDoc; locked: boolean }>()
 const emit = defineEmits<{ patch: [patch: NodePatch] }>()
@@ -40,11 +42,17 @@ const source = computed(() => {
 })
 const readOnly = computed(() => props.locked || !!props.node.locked || !source.value || !!editor?.locked.value)
 const stateOpen = ref(false)
+const switchOpen = ref(false)
+const matrixOpen = ref(false)
 const items = computed(() => source.value?.variants ?? [])
 const canCompose = computed(() => instance.value && editor && source.value && (
   items.value.length || source.value.componentProps?.length || source.value.kind === 'button'
 ))
-watch([() => props.doc, () => props.node, readOnly], () => (stateOpen.value = false))
+watch([() => props.doc, () => props.node, readOnly], () => {
+  stateOpen.value = false
+  switchOpen.value = false
+  matrixOpen.value = false
+})
 const full = computed(() => items.value.length >= variantLimit)
 const options = computed(() => {
   const follow = '跟随源组件'
@@ -63,6 +71,29 @@ const selected = computed(() => {
   return items.value.find((item) => item.id === key) ?? (instance.value ? undefined : items.value[0])
 })
 const missing = computed(() => instance.value && !!props.node.variantId && !selected.value)
+const position = computed(() => items.value.findIndex(item => item.id === selected.value?.id))
+async function move(delta: -1 | 1) {
+  const index = position.value
+  const dest = index + delta
+  if (readOnly.value || instance.value || open.value || index < 0 || !items.value[dest]) return
+  const variants = items.value.slice()
+  selectedId.value = variants[index].id
+  variants.splice(dest, 0, ...variants.splice(index, 1))
+  emit('patch', { variants })
+  await nextTick()
+  if (!items.value[dest + delta]) picker.value?.focus()
+}
+function applySwitch(patch: NodePatch) {
+  if (!switchOpen.value || readOnly.value || !instance.value) return
+  emit('patch', patch)
+}
+function addCombinations(additions: NonNullable<DesignNode['variants']>) {
+  if (!matrixOpen.value || readOnly.value || instance.value || !additions.length ||
+      items.value.length + additions.length > variantLimit) return
+  matrixOpen.value = false
+  selectedId.value = additions[0].id
+  emit('patch', { variants: [...items.value, ...additions] })
+}
 const choice = computed(() => (missing.value ? null : (selected.value?.id ?? '')))
 const pickerLabel = computed(() => (instance.value ? '选择实例变体' : '选择源组件变体'))
 const pickerOpen = ref(false)
@@ -93,7 +124,7 @@ const references = computed(() => {
 const blocked = computed(() => (references.value ? '已被 ' + references.value + ' 个实例引用，不能删除。' : ''))
 const masked = computed(() => instance.value && selected.value ? variantMasks(props.node, selected.value.style) : [])
 function choose(value: string) {
-  if (open.value || stateOpen.value || !options.value.some((item) => item.value === value)) return
+  if (open.value || stateOpen.value || switchOpen.value || !options.value.some((item) => item.value === value)) return
   if (!instance.value) selectedId.value = value
   else if (!readOnly.value && value !== (props.node.variantId ?? '')) emit('patch', { variantId: value })
 }
@@ -293,6 +324,8 @@ function restoreFocus() {
         @update:show="pickerOpen = $event"
         @update:value="choose"
       />
+      <NButton v-if="instance && items.length" size="small" secondary :disabled="readOnly"
+        aria-haspopup="dialog" @click="switchOpen = true">预览切换</NButton>
       <div v-if="!instance" class="variant-tools">
         <Tool v-if="items.length > 1" label="组合变体" aria-haspopup="dialog"
           :disabled="readOnly || full" @click="begin('combine')"><IconLayers aria-hidden="true" /></Tool>
@@ -313,6 +346,13 @@ function restoreFocus() {
         </Tool>
       </div>
     </div>
+    <div v-if="!instance && items.length > 1" class="variant-heading">
+      <span class="variant-count" role="status">顺序 {{ position + 1 }} / {{ items.length }} · {{ references }} 个直接引用</span>
+      <NButton size="small" secondary type="primary" aria-haspopup="dialog" :disabled="readOnly || full"
+        @click="matrixOpen = true">变体矩阵</NButton>
+      <Tool label="上移变体" :disabled="readOnly || position <= 0" @click="move(-1)"><IconArrowUp /></Tool>
+      <Tool label="下移变体" :disabled="readOnly || position >= items.length - 1" @click="move(1)"><IconArrowDown /></Tool>
+    </div>
     <span v-if="blocked" :id="id + '-blocked'" class="variant-note" role="status">{{ blocked }}</span>
     <span v-else-if="missing && source" class="variant-note" role="status">原变体已失效，请重新选择。</span>
     <span v-else-if="instance && source && !items.length" class="variant-note">源组件暂无变体</span>
@@ -320,6 +360,16 @@ function restoreFocus() {
       实例优先于变体：{{ masked.join('、') }}
     </span>
 
+    <VariantMatrix v-if="matrixOpen && !instance" :items="items" :locked="readOnly"
+      @apply="addCombinations" @close="matrixOpen = false">
+      <template #default="{ style: combined }">
+        <div class="variant-chip" aria-hidden="true">
+          <span class="variant-sample" :style="sample(combined, true)">A</span>
+        </div>
+      </template>
+    </VariantMatrix>
+    <VariantSwitch v-if="switchOpen && instance && source" :node="node" :source="source" :doc="doc"
+      :locked="readOnly" @apply="applySwitch" @close="switchOpen = false" />
     <InstanceStateEditor
       v-if="stateOpen && source && canCompose"
       :node="node" :source="source" :doc="doc" :locked="readOnly"

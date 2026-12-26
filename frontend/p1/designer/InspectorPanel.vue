@@ -20,6 +20,7 @@ import {
   IconPalette,
   IconPen,
   IconRight,
+  IconStar,
   IconThunderbolt,
   IconUndo,
 } from '@arco-design/web-vue/es/icon'
@@ -97,7 +98,14 @@ const target = computed(() => (props.device === 'desktop' ? 'style' : props.devi
 const responsive = computed(() => target.value !== 'style')
 const deviceLabel = computed(() => ({ desktop: '桌面端', tablet: '平板端', mobile: '移动端' })[props.device])
 const instance = computed(() => props.node.kind === 'instance')
-const local = computed(() => props.node[target.value])
+function sameStyle(previous: NodeStyle | undefined, next: NodeStyle) {
+  return previous && Object.keys(previous).length === Object.keys(next).length &&
+    (Object.keys(next) as (keyof NodeStyle)[]).every((key) => next[key] === previous[key])
+}
+const local = computed<NodeStyle | undefined>((previous) => {
+  const next = props.node[target.value]
+  return next && sameStyle(previous, next) ? previous : next
+})
 const overrides = computed(() => Object.keys(local.value ?? {}).length)
 const deviceStatus = computed(() => {
   if (overrides.value) return deviceLabel.value + '覆盖 ' + overrides.value + ' 项'
@@ -138,10 +146,7 @@ const defaults: NodeStyle = {
 }
 const style = computed<NodeStyle>((previous) => {
   const next = { ...defaults, ...deviceStyle(root.value, props.device) }
-  if (previous && Object.keys(previous).length === Object.keys(next).length &&
-    (Object.keys(next) as (keyof NodeStyle)[]).every((key) => next[key] === previous[key]))
-    return previous
-  return next
+  return sameStyle(previous, next) ? previous! : next
 })
 const contentLabels: Partial<Record<DesignNode['kind'], string>> = {
   heading: '标题',
@@ -210,7 +215,7 @@ interface FieldGroup {
   shared?: 'content' | 'interaction'
   buttonStates?: boolean
 }
-const groups = computed(() => {
+const sections = computed(() => {
   const { kind } = props.node
   const result: FieldGroup[] = []
   if (contentLabel.value) {
@@ -265,7 +270,7 @@ const groups = computed(() => {
       title: '外观',
       icon: IconPalette,
       fields: [...appearance, 'borderWidth', 'borderColor'],
-      panels: style.value.gradientEnd ? ['borders', 'corners', 'gradient'] : ['borders', 'corners'],
+      panels: style.value.gradientEnd ? ['borders', 'corners', 'gradient', 'overlay'] : ['borders', 'corners', 'overlay'],
     },
     {
       title: '效果', icon: IconThunderbolt, fields: ['opacity', 'blur', 'shadow', 'hover'],
@@ -274,14 +279,52 @@ const groups = computed(() => {
   )
   return result
 })
+const quickTitle = '快捷编辑'
+// 纯样式分组只依赖样式值。内容、布局、令牌和打开的样式库必须跟随真实节点。
+// 用户操作过控件后换层时，由 controlsRevision 使旧草稿和弹层失效。
+function styleGroupKey(group: FieldGroup) {
+  if (props.node.kind !== 'text' && props.node.kind !== 'heading') return {}
+  if (props.node.tokenRefs?.length || typeShelfOpen.value || group.shared || group.placement) return {}
+  return props.node.kind
+}
+// 提前展示原有控件，不复制第二份输入草稿、断点重置按钮或滑块标签。
+const groups = computed<FieldGroup[]>(() => {
+  const kind = root.value.kind
+  let preferred: Field[]
+  if (kind === 'section') {
+    preferred = style.value.freeLayout ? ['background', 'radius'] : ['columns', 'background']
+  } else if (kind === 'button') preferred = ['background', 'color', 'radius', 'fontSize']
+  else if (kind === 'image') preferred = ['width', 'radius', 'opacity']
+  else if (kind === 'heading' || kind === 'text') preferred = ['fontSize', 'weight', 'color', 'textAlign']
+  else if (kind === 'form' || kind === 'widget') preferred = ['fontSize', 'color', 'background']
+  else preferred = ['background', 'opacity']
+  const fields = preferred.filter((key) => sections.value.some((section) => section.fields.includes(key)))
+  const result = sections.value.map((section) => ({
+    ...section,
+    fields: section.fields.filter((field) => !fields.includes(field)),
+    spacing: section.placement === 'container' ? section.spacing?.filter((key) => key !== 'padding') : section.spacing,
+  }))
+  // 短文案优先，保留按钮文字和变量插入的输入顺序；复杂配置放在快捷样式之后。
+  const contentFirst = !instance.value && ['button', 'heading', 'text', 'image'].includes(kind)
+  result.splice(contentFirst ? 1 : 0, 0, {
+    title: quickTitle, icon: IconStar, fields, spacing: kind === 'section' ? ['padding'] : [],
+  })
+  return result
+})
 // 按需从实际分组生成索引，正常切换画布选区时不遍历属性和父链。
 function searchItems() {
   const items: InspectorItem[] = []
   const values = style.value
   if (props.node.kind === 'section') items.push({ key: 'hidden', label: '初始隐藏', group: '可见性' })
+  if (!instance.value) items.push({ key: 'motion', label: '动效与时间轴', group: '动效' })
   for (const group of groups.value) {
-    const add = (key: string, label: string, control?: string) =>
-      items.push({ key, label, group: group.title, control })
+    const add = (key: string, label: string, control?: string) => {
+      const category = group.title === quickTitle
+        ? sections.value.find((section) => section.fields.some((field) => field === key)
+          || section.spacing?.some((field) => field === key))?.title
+        : undefined
+      items.push({ key, label, group: group.title, category, control })
+    }
     if (group.shared === 'content' && contentLabel.value) {
       add('text', contentLabel.value)
       if (props.node.kind === 'image') add('asset', '图片', (props.node.asset ? '替换' : '选择') + '图片')
@@ -295,7 +338,12 @@ function searchItems() {
       const control = field === 'backgroundImage' ? (values.backgroundImage ? '替换' : '选择') + '背景图' : labels[field]
       add(field, fieldTitle(field), control)
     }
-    if (group.placement === 'container') add('freeLayout', '自由布局')
+    if (group.placement === 'container') {
+      add('freeLayout', '自由布局')
+      if (!values.freeLayout && (values.columns ?? 0) >= 2) {
+        gridTrackKeys.slice(0, values.columns).forEach((key, i) => add(key, '第' + (i + 1) + '列比例'))
+      }
+    }
     if (group.placement === 'item') {
       for (const axis of sizeAxes) {
         if (values[axis.mode] === 'fixed') add(axis.pixels, '固定' + axis.label)
@@ -308,6 +356,7 @@ function searchItems() {
       if (!values.heightMode || values.heightMode === 'auto') add('aspectRatio', '宽高比')
       const parent = locate(props.page.nodes, props.node.id)?.parent?.node
       const layout = parent && deviceStyle(parent, props.device)
+      if (layout?.freeLayout || values.position === 'absolute') add('resizeAnchor', '缩放锚点')
       if (layout?.freeLayout) {
         add('freeX', '自由位置 X')
         add('freeY', '自由位置 Y')
@@ -324,14 +373,23 @@ function searchItems() {
       if (root.value.kind === 'image') {
         add('imageFit', '图片适配')
         add('imageZoom', '图片缩放')
+        add('imageFocusX', '图片焦点 X')
+        add('imageFocusY', '图片焦点 Y')
       }
       add('shapeMask', '形状蒙版')
+      if (values.shapeMask === 'rounded') add('shapeRadius', '蒙版圆角')
+      if (values.shapeMask === 'polygon') add('shapePoints', '选中顶点')
     }
     for (const field of group.spacing ?? []) {
       if (field === 'padding') add(field, '内边距')
       else if (!values.freeLayout) add(field, '间距')
     }
     for (const panel of group.panels ?? []) items.push(...detailItems(group.title, panel, values))
+  }
+  for (const item of items) {
+    const bound = root.value.tokenRefs?.some((ref) => ref.field === item.key)
+    const custom = inherited.value && Object.hasOwn(local.value ?? {}, item.key)
+    item.state = [bound ? '令牌绑定' : '', custom ? '本端覆盖' : ''].filter(Boolean).join(' ')
   }
   return items
 }
@@ -439,6 +497,7 @@ function resetInstance() {
     ref="panelRoot"
     class="inspector-panel"
     @focusin.capture="rememberInteraction"
+    @input.capture="rememberInteraction"
     @pointerdown.capture="rememberInteraction"
     @keydown.delete.stop
   >
@@ -489,7 +548,9 @@ function resetInstance() {
       :device="device"
       @patch="(change, key) => emit('patch', change, key)"
     />
-    <section v-for="(group, index) in groups" :key="group.title" class="inspector-group">
+    <section v-for="(group, index) in groups" :key="group.title" class="inspector-group"
+      v-memo="[styleGroupKey(group), style, local, inherited, device, controlsRevision, collapsed.has(group.title), index]"
+      :class="{ 'inspector-quick': group.title === quickTitle }">
       <h3 class="inspector-heading">
         <NButton
           text
@@ -502,6 +563,7 @@ function resetInstance() {
         >
           <component :is="group.icon" class="inspector-icon" aria-hidden="true" />
           {{ group.title }}
+          <span v-if="group.title === quickTitle" class="inspector-note">{{ deviceLabel }}</span>
           <span v-if="group.shared" class="inspector-note">多端共享</span>
           <component
             :is="collapsed.has(group.title) ? IconRight : IconDown"
@@ -678,7 +740,7 @@ function resetInstance() {
           />
           <div v-else-if="field === 'gradientEnd'" class="inspector-gradient">
             <InspectorColor
-              :context="node.id + ':' + device"
+              :context="controlsRevision + ':' + device"
               :label="labels.gradientEnd"
               :value="style.gradientEnd"
               placeholder="无渐变"
@@ -701,7 +763,7 @@ function resetInstance() {
           </div>
           <InspectorColor
             v-else-if="field === 'color' || field === 'background' || field === 'borderColor'"
-            :context="node.id + ':' + device"
+            :context="controlsRevision + ':' + device"
             :label="labels[field]"
             :value="style[field]"
             :placeholder="field === 'background' ? '透明' : '默认'"
@@ -746,7 +808,7 @@ function resetInstance() {
           v-for="panel in group.panels"
           :key="panel"
           :panel="panel"
-          :context="node.id + ':' + device"
+          :context="controlsRevision + ':' + device"
           :values="style"
           :local="local"
           :inherited="inherited"
@@ -772,6 +834,10 @@ function resetInstance() {
 }
 .inspector-group {
   padding: 5px 14px;
+}
+.inspector-quick {
+  background: var(--wash);
+  border-top: 1px solid var(--line);
 }
 .inspector-fields {
   display: grid;

@@ -1,12 +1,52 @@
+<script lang="ts">
+// 同一 invalid_field 可能对应多条提示。只翻译已知文案，保留服务端的其他消息和原始校验状态。
+const errorTranslations = new Map<string, [string, string]>([
+  ['此项为必填项', ['此項為必填項', 'This field is required.']],
+  ['请输入有效的邮箱地址', ['請輸入有效的電子郵件地址', 'Enter a valid email address.']],
+  ['此项为必填项。', ['此項為必填項。', 'This field is required.']],
+  ['请输入有效的邮箱地址。', ['請輸入有效的電子郵件地址。', 'Enter a valid email address.']],
+  ['请输入不超过 500 字的单行文本。', ['請輸入不超過 500 字的單行文字。', 'Enter a single line of up to 500 characters.']],
+  ['请输入不超过 2000 字的文本。', ['請輸入不超過 2000 字的文字。', 'Enter up to 2,000 characters.']],
+  ['缺少表单字段，请刷新页面。', ['缺少表單欄位，請重新整理頁面。', 'A form field is missing. Refresh the page.']],
+  ['表单不存在，请刷新页面。', ['表單不存在，請重新整理頁面。', 'Form not found. Refresh the page.']],
+  ['表单包含多余字段，请刷新页面。', ['表單包含多餘欄位，請重新整理頁面。', 'The form has extra fields. Refresh the page.']],
+  ['请启用 Cookie 后重新提交。', ['請啟用 Cookie 後重新送出。', 'Enable cookies and submit again.']],
+  ['提交内容过大。', ['提交內容過大。', 'The submission is too large.']],
+  ['请求来源不允许。', ['不允許此請求來源。', 'This request origin is not allowed.']],
+  ['请求方法不允许。', ['不允許此請求方法。', 'This request method is not allowed.']],
+  ['请使用 JSON 提交。', ['請使用 JSON 提交。', 'Submit the form as JSON.']],
+  ['请求格式错误，请检查提交内容。', ['請求格式錯誤，請檢查提交內容。', 'Invalid request format. Check your submission.']],
+  ['请求标识缺失或无效，请重新提交。', ['請求識別碼缺失或無效，請重新送出。', 'Missing or invalid request ID. Submit again.']],
+  [
+    '本次请求标识已用于其他内容，请重新提交。',
+    ['此請求識別碼已用於其他內容，請重新送出。', 'This request ID was used for other content. Submit again.'],
+  ],
+  [
+    '表单已更新，请先保留填写内容，刷新后核对再提交。',
+    [
+      '表單已更新，請先保留填寫內容，重新整理後核對再送出。',
+      'The form has changed. Save your entries, refresh, then review and submit again.',
+    ],
+  ],
+  [
+    '暂未收到提交结果，请保持内容不变并重试。',
+    ['暫未收到提交結果，請保持內容不變並重試。', 'No response yet. Try again without changing your entries.'],
+  ],
+])
+</script>
+
 <script setup lang="ts">
-import { inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { NButton, NConfigProvider, NInput, type GlobalThemeOverrides } from 'naive-ui'
 import { IconCheckCircle, IconInfoCircle } from '@arco-design/web-vue/es/icon'
 import type { FormConfig } from './model'
+import { projectControls, projectSurfaceKey } from './designSystem'
+import { useSiteLocale } from './presentation'
 import { liveSite, prepareFormSession, request, retryKey, VisitorError } from './visitor'
 import FormRecords from './FormRecords.vue'
 
 const props = defineProps<{ config: FormConfig; preview: boolean; formId?: string }>()
+const { locale, t } = useSiteLocale()
 const live = inject(liveSite, null)
 const pending = ref(false)
 const failure = ref('')
@@ -35,6 +75,37 @@ const theme: GlobalThemeOverrides = {
     heightLarge: '44px',
   },
   Button: { fontWeight: 600 },
+}
+
+// 仅给当前表单的控件传值，保留记录面板独立的样式和状态色。
+const surface = inject(projectSurfaceKey, null)
+const controlTheme = computed(() => {
+  const overrides = projectControls(surface?.value)
+  if (!overrides) return theme
+  return { common: { ...theme.common, ...overrides.common }, Button: { ...theme.Button, ...overrides.Button } }
+})
+const inputTheme = computed<GlobalThemeOverrides['Input']>(() => {
+  const vars = surface?.value
+  if (!vars) return
+  const focus = '1px solid ' + vars['--yk-theme-primary']
+  return {
+    color: vars['--yk-theme-bg'],
+    colorFocus: vars['--yk-theme-bg'],
+    colorFocusError: vars['--yk-theme-bg'],
+    textColor: vars['--yk-theme-text'],
+    placeholderColor: vars['--yk-theme-muted'],
+    caretColor: vars['--yk-theme-text'],
+    borderRadius: vars['--yk-theme-radius'],
+    border: '1px solid ' + vars['--yk-theme-line'],
+    borderHover: focus,
+    borderFocus: focus,
+    boxShadowFocus: '0 0 0 2px color-mix(in srgb, var(--yk-theme-primary) 30%, transparent)',
+  }
+})
+
+function errorText(message: string) {
+  const translations = errorTranslations.get(message)
+  return translations ? t(message, ...translations) : message
 }
 
 function reset() {
@@ -121,12 +192,18 @@ async function restart() {
 <template>
   <!-- 作品与工作台的主题及覆盖项隔离，切换工作台外观不影响预览。 -->
   <NConfigProvider abstract :theme="null" :theme-overrides="null">
-    <NConfigProvider abstract :theme-overrides="theme">
-      <div class="form-block">
+    <NConfigProvider abstract :theme-overrides="controlTheme">
+      <div class="form-block" :lang="locale" :data-scheme="surface?.['--yk-theme-scheme']">
         <div class="form-block-content">
           <p v-if="!live" :id="id + '-sample'" class="form-block-sample">
             <IconInfoCircle class="form-block-icon" aria-hidden="true" />
-            样例模式：内容仅保存在内存中，不会发送。退出预览后清空。
+            {{
+              t(
+                '样例模式：内容仅保存在内存中，不会发送。退出预览后清空。',
+                '範例模式：內容僅保存在記憶體中，不會傳送。離開預覽後清空。',
+                'Sample mode: Entries stay in memory and are never sent. They are cleared when you exit the preview.',
+              )
+            }}
           </p>
           <div v-if="submitted" class="form-block-result">
             <div
@@ -139,7 +216,13 @@ async function restart() {
               <IconCheckCircle class="form-block-icon" aria-hidden="true" />
               <span class="form-block-message">{{ config.success }}</span>
             </div>
-            <NButton class="form-block-retry" type="primary" secondary @click="restart">再次填写</NButton>
+            <NButton
+              class="form-block-retry"
+              type="primary"
+              :color="surface?.['--yk-theme-primary']"
+              secondary
+              @click="restart"
+            >{{ t('再次填写', '再次填寫', 'Fill out again') }}</NButton>
           </div>
 
           <!-- 输入不进入设计文档；仅打开本人记录的预览在组件内暂存样例。 -->
@@ -149,7 +232,7 @@ async function restart() {
             ref="form"
             class="form-block-fields"
             autocomplete="off"
-            :aria-label="live ? '访客表单' : '样例表单'"
+            :aria-label="live ? t('访客表单', '訪客表單', 'Visitor form') : t('样例表单', '範例表單', 'Sample form')"
             :aria-describedby="live ? undefined : id + '-sample'"
             :aria-busy="pending"
             novalidate
@@ -166,6 +249,7 @@ async function restart() {
                 }}<span v-if="field.required" aria-hidden="true" class="form-block-required"> *</span>
               </label>
               <NInput
+                :theme-overrides="inputTheme"
                 :readonly="pending"
                 :maxlength="
                   !live ? undefined : field.kind === 'textarea' ? 2000 : field.kind === 'email' ? 254 : 500
@@ -173,7 +257,7 @@ async function restart() {
                 size="large"
                 :type="field.kind === 'textarea' ? 'textarea' : 'text'"
                 :rows="4"
-                :placeholder="field.kind === 'email' ? 'name@example.com' : '请输入'"
+                :placeholder="field.kind === 'email' ? 'name@example.com' : t('请输入', '請輸入', 'Enter text')"
                 :status="errors[index] ? 'error' : undefined"
                 :input-props="{
                   id: id + '-' + index,
@@ -186,12 +270,21 @@ async function restart() {
                 @update:value="errors.length && validate()"
               />
               <span v-if="errors[index]" :id="id + '-error-' + index" class="form-block-error" role="alert">{{
-                errors[index]
+                errorText(errors[index])
               }}</span>
             </div>
             <div class="form-block-actions">
-              <p v-if="failure" role="alert" class="form-block-error">{{ failure }}</p>
-              <NButton :loading="pending" class="form-block-submit" size="large" type="primary" attr-type="submit">
+              <p v-if="failure" role="alert" class="form-block-error">{{ errorText(failure) }}</p>
+              <NButton
+                :loading="pending"
+                class="form-block-submit"
+                size="large"
+                type="primary"
+                attr-type="submit"
+                :color="surface?.['--yk-theme-primary']"
+                :text-color="surface?.['--yk-theme-on']"
+                :bordered="!surface"
+              >
                 <span class="form-block-message">{{ config.submit }}</span>
               </NButton>
             </div>
@@ -200,6 +293,7 @@ async function restart() {
             v-if="config.records?.access === 'owner'"
             :key="JSON.stringify([formId, preview])"
             ref="history"
+            class="form-block-records"
             :form-id="formId"
             :config="config"
             :preview="preview"
@@ -215,9 +309,9 @@ async function restart() {
   all: initial;
   display: block;
   container: sample-form / inline-size;
-  color-scheme: light;
-  background: #fff;
-  color: #171e2d;
+  color-scheme: var(--yk-theme-scheme, light);
+  background: var(--yk-theme-surface, #fff);
+  color: var(--yk-theme-text, #171e2d);
   font:
     400 14px/1.55 Inter,
     -apple-system,
@@ -246,7 +340,7 @@ async function restart() {
   align-items: flex-start;
   gap: 8px;
   margin: 0;
-  color: #536177;
+  color: var(--yk-theme-muted, #536177);
   font-size: 13px;
 }
 
@@ -280,7 +374,20 @@ async function restart() {
 
 .form-block-required,
 .form-block-error {
-  color: #b12b34;
+  color: var(--form-error, #b12b34);
+}
+
+.form-block[data-scheme='dark'] {
+  --form-error: #ff9ca4;
+  --form-success-bg: #13392d;
+  --form-success: #9ce7c4;
+}
+
+/* 记录面板使用固定的浅色状态色，保持原有前景和底色配对。 */
+.form-block[data-scheme] .form-block-records {
+  color-scheme: light;
+  color: #171e2d;
+  background: #fff;
 }
 
 .form-block-error {
@@ -290,6 +397,11 @@ async function restart() {
 .form-block-actions {
   width: 100%;
   min-width: 0;
+}
+
+.form-block[data-scheme] .form-block-submit,
+.form-block[data-scheme] .form-block-retry {
+  border-radius: var(--yk-theme-radius);
 }
 
 .form-block-submit {
@@ -310,16 +422,16 @@ async function restart() {
   width: 100%;
   box-sizing: border-box;
   padding: 12px;
-  border-radius: 6px;
-  background: #edf8f3;
-  color: #176346;
+  border-radius: var(--yk-theme-radius, 6px);
+  background: var(--form-success-bg, #edf8f3);
+  color: var(--form-success, #176346);
   font-size: 14px;
 }
 
 .form-block-notice:focus-visible,
 .form-block-submit:focus-visible,
 .form-block-retry:focus-visible {
-  outline: 2px solid #254bd1;
+  outline: 2px solid var(--yk-theme-primary, #254bd1);
   outline-offset: 2px;
 }
 

@@ -9,6 +9,25 @@ export const flowHostKey: InjectionKey<{
   announce(messages: string[], destination?: string): void
 }> = Symbol('flowHost')
 
+// 每个画布持有自己的注册表，避免同一组件的不同实例误刷新。嵌套组件也能响应外层容器的刷新。
+export type FeedScope = Map<string, Set<() => void>>
+export const feedScopeKey: InjectionKey<FeedScope> = Symbol('feedScope')
+export const feedParentsKey: InjectionKey<{ id: string; scope: FeedScope }[]> = Symbol('feedParents')
+export function subscribeFeeds(parents: { id: string; scope: FeedScope }[], refresh: () => void) {
+  for (const { scope, id } of parents) {
+    const callbacks = scope.get(id) ?? new Set()
+    callbacks.add(refresh)
+    scope.set(id, callbacks)
+  }
+  return () => {
+    for (const { scope, id } of parents) {
+      const callbacks = scope.get(id)
+      callbacks?.delete(refresh)
+      if (!callbacks?.size) scope.delete(id)
+    }
+  }
+}
+
 // 从现有文档派生白名单动作；设计态不执行，预览也不运行任意脚本。
 export type Interaction =
   | { trigger: 'click' | 'success'; action: 'flow'; steps: FlowStep[] }

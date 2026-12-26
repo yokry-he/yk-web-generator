@@ -7,7 +7,6 @@ import {
   IconSettings,
   IconHistory,
   IconLayers,
-  IconRobot,
 } from '@arco-design/web-vue/es/icon'
 import type { Cover } from './studio'
 import Mark from './Mark.vue'
@@ -101,13 +100,7 @@ const tasks = [
         </div>
       </div>
     </div>
-    <div v-else-if="cover === 'docs'" class="assistant">
-      <div class="docs-nav">知语　 /　知识库助手</div>
-      <IconRobot class="bot" />
-      <b>有什么想了解的？</b>
-      <div class="ask-bar">搜索团队的知识库… <IconArrowRight class="send" /></div>
-      <div class="docs-files">产品手册　　　　团队规范　　　　项目文档</div>
-    </div>
+    <img v-else-if="cover === 'docs'" class="knowledge-preview" src="./assets/knowledge.webp" alt="" />
     <div v-else class="mini-label">
       <Mark :cover="cover" /><span class="truncate">{{ name }}</span>
     </div>
@@ -331,8 +324,7 @@ const tasks = [
   font-size: 2cqw;
 }
 .board-head,
-.task-info,
-.ask-bar {
+.task-info {
   display: flex;
   align-items: center;
 }
@@ -342,9 +334,7 @@ const tasks = [
   font-size: 2.5cqw;
   font-weight: 600;
 }
-.board-logo,
-.bot,
-.send {
+.board-logo {
   background: #4069e6;
   color: white;
   width: 4cqw;
@@ -395,49 +385,11 @@ const tasks = [
   border-radius: 0.8cqw;
   background: var(--chip);
 }
-.cover-docs {
-  background: #fcf4fa;
-}
-.assistant {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  color: #433046;
-  font-size: 4cqw;
-}
-.docs-nav {
-  padding: 3cqw 4cqw;
-  font-weight: bold;
-  font-size: 2.2cqw;
-  align-self: flex-start;
-}
-.bot {
-  margin: 1cqw 0 2cqw;
-  color: #a03b73;
-  background: #f8d8ec;
-  padding: 1.1cqw;
-  width: 7cqw;
-  height: 7cqw;
-  border-radius: 2cqw;
-}
-.ask-bar {
-  margin: 3cqw 0;
-  width: 67%;
-  padding: 1.75cqw 2cqw;
-  background: white;
-  justify-content: space-between;
-  box-shadow: 0 0.5cqw 3cqw #954a8017;
-  border-radius: 2cqw;
-  font-size: 2cqw;
-  color: #78647a;
-}
-.send {
-  background: #af407a;
-  margin: 0;
-}
-.docs-files {
-  font-size: 2cqw;
-  color: #935075;
+.knowledge-preview {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 .cover-notes {
   background: color-mix(in srgb, #ffd88e 23%, var(--surface));

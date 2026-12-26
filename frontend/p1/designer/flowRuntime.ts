@@ -5,6 +5,7 @@ interface FlowRuntime {
   section(id: string): { expanded: boolean; visible: boolean } | undefined
   setExpanded(id: string, expanded: boolean): void
   scroll(id: string): void
+  refresh?(id: string): void
   navigate(pageId: string): void
   notice(text: string): void
 }
@@ -31,6 +32,9 @@ export function runFlow(steps: readonly FlowStep[], runtime: FlowRuntime) {
     const section = runtime.section(target)
     if (!section) continue
     switch (action) {
+      case 'refresh':
+        runtime.refresh?.(target)
+        break
       case 'scroll':
         if (section.visible) runtime.scroll(target)
         break

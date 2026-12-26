@@ -7,11 +7,14 @@ import {
   NSpin,
   NDialogProvider,
   zhCN,
+  enUS,
+  jaJP,
   darkTheme,
   type GlobalThemeOverrides,
 } from 'naive-ui'
-import { usePreferredReducedMotion } from '@vueuse/core'
-import { look, palettes, ready, bootError, recoverProject, downloadProject } from './studio'
+import { usePreferredDark, usePreferredReducedMotion } from '@vueuse/core'
+import { applyLook } from './appearance/preferences'
+import { look, ready, bootError, recoverProject, downloadProject } from './studio'
 import { signIn } from './repository'
 import Workspace from './Workspace.vue'
 function retry() {
@@ -19,23 +22,22 @@ function retry() {
 }
 
 const reduced = usePreferredReducedMotion()
+const systemDark = usePreferredDark()
+const locale = computed(() => ({ 'zh-CN': zhCN, en: enUS, ja: jaJP })[look.value.lang])
+const dark = computed(() => (look.value.mode === 'system' ? systemDark.value : look.value.mode === 'dark'))
+// 先更新根节点，再读取原生控件和浮层共享的颜色。
 watchEffect(
   () => {
-    const root = document.documentElement
-    root.dataset.theme = look.value.style
-    root.dataset.density = look.value.density
-    root.dataset.motion = reduced.value === 'reduce' ? 'reduce' : look.value.motion
-    root.style.setProperty('--accent', palettes[look.value.style])
+    applyLook(look.value, reduced.value === 'reduce', dark.value)
   },
   { flush: 'sync' },
 )
-const dark = computed(() => look.value.style === 'ink')
 const overrides = computed<GlobalThemeOverrides>(() => {
-  const primary = palettes[look.value.style]
   // Naive UI 会在 JS 中混色，组件主题必须传入实际色值。
   const tokens = getComputedStyle(document.documentElement)
   const color = (key: string) => tokens.getPropertyValue('--' + key).trim()
-  const hover = { paper: '#254bd1', mint: '#005d4e', coral: '#9e352b', ink: '#aec8ff' }[look.value.style]
+  const primary = color('accent')
+  const hover = color('accent-hover') || primary
   return {
     common: {
       primaryColor: primary,
@@ -43,7 +45,7 @@ const overrides = computed<GlobalThemeOverrides>(() => {
       primaryColorPressed: hover,
       primaryColorSuppl: primary,
       fontFamily: 'var(--font)',
-      borderRadius: '8px',
+      borderRadius: color('radius'),
       textColorBase: color('ink'),
       textColor1: color('ink'),
       textColor2: color('body'),
@@ -53,6 +55,18 @@ const overrides = computed<GlobalThemeOverrides>(() => {
       cardColor: color('surface'),
       popoverColor: color('surface'),
       bodyColor: color('surface'),
+    },
+    Tooltip: {
+      color: color('tooltip-surface'),
+      textColor: color('tooltip-text'),
+      boxShadow: dark.value
+        ? '0 4px 14px #0004'
+        : '0 3px 12px ' + primary + '20, 0 1px 3px ' + primary + '14',
+    },
+    Dropdown: {
+      color: color('menu-surface'),
+      optionColorHover: color('tooltip-surface'),
+      optionTextColorHover: color('tooltip-text'),
     },
     Button: {
       fontWeight: 500,
@@ -76,18 +90,26 @@ const overrides = computed<GlobalThemeOverrides>(() => {
 })
 </script>
 <template>
-  <NConfigProvider :locale="zhCN" :theme="dark ? darkTheme : null" :theme-overrides="overrides">
+  <NConfigProvider :locale="locale" :theme="dark ? darkTheme : null" :theme-overrides="overrides">
     <main v-if="!ready" class="welcome">
       <template v-if="bootError">
         <h2 role="alert">{{ $t(bootError) }}</h2>
-        <NButton v-if="recoverProject" @click="downloadProject(recoverProject)">下载未保存的副本</NButton>
+        <NButton v-if="recoverProject" @click="downloadProject(recoverProject)">{{
+          $t('downloadUnsaved')
+        }}</NButton>
         <NButton type="primary" @click="retry">{{ $t('retry') }}</NButton>
         <NButton v-if="bootError === 'expired'" @click="signIn">{{ $t('login') }}</NButton>
         <a href="/projects">{{ $t('legacy') }}</a>
       </template>
       <NSpin v-else :description="$t('loading')" />
     </main>
-    <NMessageProvider v-else :max="1" placement="bottom" container-class="studio-messages"
+    <NMessageProvider
+      v-else
+      :max="1"
+      closable
+      keep-alive-on-hover
+      placement="bottom"
+      container-class="studio-messages"
       ><NDialogProvider><Workspace /></NDialogProvider
     ></NMessageProvider>
   </NConfigProvider>

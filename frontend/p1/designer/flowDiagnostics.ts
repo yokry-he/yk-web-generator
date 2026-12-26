@@ -4,6 +4,7 @@ interface Section {
   id: string
   label: string
   hidden: boolean
+  hasFeed?: boolean
   parent?: Section
 }
 
@@ -17,6 +18,9 @@ export function flowSections(nodes: readonly DesignNode[]) {
   const sections = new Map<string, Section>()
   function visit(items: readonly DesignNode[], parent?: Section) {
     for (const node of items) {
+      if (node.widget?.dataset?.feed || node.kind === 'instance') {
+        for (let current = parent; current; current = current.parent) current.hasFeed = true
+      }
       if (node.kind !== 'section') continue
       const label = node.name?.trim() || node.text.trim() || '容器'
       const section = { id: node.id, label, hidden: !!node.hidden, parent }
@@ -83,6 +87,11 @@ export function diagnoseFlow(
       continue
     }
     const target = sections.get(row.target)
+    if (action === 'refresh') {
+      if (target && !target.hasFeed)
+        issues[i] = { title: '没有可刷新的数据', reason: '请在目标容器中为图表或表格绑定公开数据源。' }
+      continue
+    }
     if (!target) continue
     const chain = path(target)
     if (action === 'scroll') {

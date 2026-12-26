@@ -22,6 +22,50 @@ function sample(patch: Partial<DesignNode> = {}, parent: Partial<DesignNode> = {
 }
 
 describe('断点修复规则', () => {
+  it('跨端链接与当前断点样式在同层合并，预览不写入且整批一次撤销', () => {
+    const { doc, page, target } = sample({ kind: 'button', href: '#missing',
+      style: { widthMode: 'fixed', widthPx: 16, color: '#222222' } })
+    doc.pages.push({ id: 'next', name: '预约', nodes: [] })
+    const link: LayoutIssue = { ...issue, kind: 'broken-link' }
+    const size: LayoutIssue = { ...issue, kind: 'small-target', size: { width: 16, height: 50 } }
+    const history = createHistory(doc)
+    const { rows, command, draft } = previewRepairs(doc, page, [size, link], new Map([[target.id, 'next']]))!
+    expect(rows[1].summary).toContain('全端链接：失效页面 → 2 · 预约')
+    expect(command).toEqual({ type: 'batch', commands: [
+      { type: 'patch', id: 'target', patch: { href: '#next', mobile: { radius: 8, widthPx: 24 } } },
+    ] })
+    expect(target.href).toBe('#missing')
+    expect(history.canUndo).toBe(false)
+    history.dispatch(page.id, command)
+    expect(history.doc).toEqual(draft)
+    history.undo()
+    expect(history.doc).toBe(doc)
+    expect(history.canUndo).toBe(false)
+    history.redo()
+    expect(history.doc).toEqual(draft)
+  })
+
+  it('不猜测链接目标，不覆盖已有动作、其他端切换状态或锁定子树，拒绝无效整批', () => {
+    const { doc, page, target } = sample({ kind: 'button', href: '#' }, { style: { gap: 80 } })
+    doc.pages.push({ id: 'next', name: '预约', nodes: [] })
+    const link: LayoutIssue = { ...issue, kind: 'empty-link' }
+    const run = (id?: string) => previewRepairs(doc, page, [{ ...issue, id: 'root' }, link],
+      id ? new Map([[target.id, id]]) : undefined)
+    for (const id of [undefined, 'home', 'gone', 'https://example.org']) expect(run(id)).toBeUndefined()
+    expect(run('next')).toBeDefined()
+    target.href = '#next'
+    expect(run('next')).toBeUndefined()
+    target.href = '#'
+    target.tablet = { buttonMode: 'toggle' }
+    expect(run('next')).toBeUndefined()
+    delete target.tablet
+    target.toggleTarget = 'root'
+    expect(run('next')).toBeUndefined()
+    delete target.toggleTarget
+    page.nodes[0].locked = true
+    expect(previewRepair(doc, page, link, 'next')).toBeUndefined()
+  })
+
   it('同层修复合并单个断点补丁，父子层共同预演、一次撤销并可重做', () => {
     const { doc, page, target } = sample({ kind: 'text', style: { fontSize: 11, color: '#aaaaaa' } },
       { style: { gap: 88, padding: 64 }, mobile: { radius: 12 } })

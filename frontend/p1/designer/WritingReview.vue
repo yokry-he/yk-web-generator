@@ -13,14 +13,16 @@ import {
 import type { Project } from '../studio'
 import type { Command, DesignPage, DesignDoc, Device } from './model'
 import { labels } from './canvasStyle'
+import { findNode } from './engine'
 import { copyTargets, writingRequest, readSuggestions, reviewCommand, type Suggestion } from './writingReview'
 import CreationShell from './CreationShell.vue'
 import CreationReview from './CreationReview.vue'
 import type { CreationTask, Reference } from './creationPlan'
 import ProposalThread from './ProposalThread.vue'
-import { createJournal, journalKey, journalScopeKey } from './proposalJournal'
+import { createJournal, journalKey, journalScopeKey, resumeKey, threadScope, type ProposalVersion } from './proposalJournal'
+import { IconHistory } from '@arco-design/web-vue/es/icon'
 import type { LayoutIssue } from './layoutAudit'
-import { sameSelection, type QuickSelection } from './selectionQuickAi'
+import { sameSelection, selectionLabel, type QuickSelection } from './selectionQuickAi'
 
 const SelectionReview = defineAsyncComponent(() => import('./SelectionReview.vue'))
 const ReferenceDesign = defineAsyncComponent(() => import('./ReferenceDesign.vue'))
@@ -66,7 +68,54 @@ const initialPage = props.page
 const initialSelection = props.quick?.selection ?? [...props.selection]
 const journal = inject(journalKey, createJournal, true)
 provide(journalKey, journal)
-provide(journalScopeKey, journal.scope(initialDoc, [props.project.id, pageId, props.device, initialSelection]))
+const snapshot = journal.scope(initialDoc, [props.project.id, pageId, props.device, initialSelection])
+provide(journalScopeKey, snapshot)
+const resume = shallowRef<ProposalVersion>()
+provide(resumeKey, resume)
+const session = ref(0)
+const historyOpen = ref(false)
+const deviceName = { desktop: '桌面', tablet: '平板', mobile: '手机' }[initialDevice]
+// 仅用于抽屉本地显示，不拼入任何来源的请求；固定栏由设计器提供同一现场。
+const scene = computed(() => {
+  const parts = [props.project.name, initialPage.name, deviceName]
+  if (!initialSelection.length) parts.push(initialDoc.pages.length + ' 页')
+  else if (!props.quick) {
+    const first = findNode(initialPage.nodes, initialSelection[0])
+    if (first) parts.push(selectionLabel([first]))
+    if (initialSelection.length > 1) parts.push('共 ' + initialSelection.length + ' 层')
+  }
+  return parts.join(' · ')
+})
+const ranges = { selection: '选区', page: '页面', project: '项目' }
+// 只枚举当前画布可直接恢复的范围。面板内另选的图层和断点仍在各自的方案记录中。
+const recent = computed(() => {
+  const rows: { task: typeof props.initial; range?: Reference; label: string; version: ProposalVersion }[] = []
+  for (const [task, label] of tasks) {
+    if (task === 'reference' || (props.quick && task !== props.initial)) continue
+    if (task === 'redesign' || task === 'flow' || task === 'theme') {
+      const key = task === 'theme' ? task : JSON.stringify([initialDevice, initialSelection])
+      for (const version of journal.list(threadScope(snapshot, task, key))) rows.push({ task, label, version })
+    } else {
+      for (const range of Object.keys(ranges) as Reference[]) {
+        if (range === 'selection' ? !initialSelection.length : props.quick) continue
+        for (const version of journal.list(threadScope(snapshot, task, range)))
+          rows.push({ task, range, label: label + ' · ' + ranges[range], version })
+      }
+    }
+  }
+  return rows.sort((a, b) => b.version.id - a.version.id)
+})
+function continueSession(row: typeof recent.value[number]) {
+  if (pending.value || unavailable.value || !recent.value.includes(row)) return
+  historyOpen.value = false
+  reset()
+  instruction.value = ''
+  if (row.range) scope.value = row.range
+  mode.value = row.task
+  emit('mode', row.task)
+  resume.value = row.version
+  session.value++
+}
 const targets = computed(() => {
   // copyTargets 的空数组表示整页，快捷改写即使丢失选区也不得降级为整页。
   if (scope.value === 'selection' && !initialSelection.length) return []
@@ -178,7 +227,21 @@ function apply() {
   <CreationShell :opened="opened" :title="title" :dock="dock" :can-pin="canPin && !quick"
     :context="context" @pin="emit('pin')" @close="close" @leave="emit('close')">
       <NAlert v-if="unavailable" role="alert" type="warning" :show-icon="false">{{ unavailable }}</NAlert>
-      <div v-else class="writing-body">
+      <div v-else :key="session" class="writing-body">
+        <div v-if="!dock || recent.length" class="writing-range writing-scene">
+          <span v-if="!dock" class="writing-scene-label" :title="scene">{{ scene }}</span>
+          <NButton v-if="recent.length" text type="primary" size="small" :aria-expanded="historyOpen"
+            :disabled="pending" @click="historyOpen = !historyOpen">
+            <template #icon><IconHistory /></template>会话历史 · {{ recent.length }}
+          </NButton>
+        </div>
+        <section v-if="historyOpen && recent.length" class="writing-history" aria-label="当前现场的会话历史">
+          <div v-for="row in recent" :key="row.version.id" class="writing-session">
+            <span><strong>{{ row.label }} · 方案 {{ row.version.id }}</strong><br>{{ row.version.title }}</span>
+            <NButton size="small" secondary type="primary" :disabled="pending"
+              :aria-label="'继续会话 ' + row.version.id" @click="continueSession(row)">继续</NButton>
+          </div>
+        </section>
         <div v-if="quick" class="writing-selection">
           <strong>仅当前选区</strong>
           <span>{{ quick.label }}</span>
@@ -333,6 +396,22 @@ function apply() {
 </template>
 <style scoped>
 .writing-body { container-type: inline-size; }
+.writing-scene, .writing-history { overflow-wrap: anywhere; }
+.writing-scene-label { flex: 1 1 160px; min-width: 0; line-height: 1.5; }
+.writing-history {
+  display: grid;
+  gap: 10px;
+  max-height: min(34dvh, 300px);
+  overflow: auto;
+  font-size: 13px;
+  padding: 4px;
+}
+.writing-session {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
 .writing-body .writing-tasks {
   display: flex;
 }

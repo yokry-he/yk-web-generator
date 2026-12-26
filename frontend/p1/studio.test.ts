@@ -199,3 +199,32 @@ it('账号模式以服务器返回的修订为准，本机偏好写满不阻断�
   expect(saveError.value).toBe('')
   expect(data.has(key)).toBe(false)
 })
+
+it('账号壁纸写满时保留上次设置，清除图片后可继续保存', async () => {
+  const { bootstrap, session, storageError } = await openStudio(true)
+  const settings = 'yk-studio-settings-v1:owner'
+  await bootstrap()
+  await nextTick()
+  const previous = data.get(settings)
+  setItem.mockImplementationOnce(full)
+  session.value.look.wallpaperCustom = 'data:image/jpeg;base64,YWJj'
+  await nextTick()
+  expect(storageError.value).toBe(true)
+  expect(data.get(settings)).toBe(previous)
+  session.value.look.wallpaperCustom = ''
+  session.value.look = { ...session.value.look, layout: 'rail' }
+  await nextTick()
+  expect(storageError.value).toBe(false)
+  expect(JSON.parse(data.get(settings)!).look.layout).toBe('rail')
+})
+
+it.each(['{', '', 'null', '[]'])('账号偏好解析失败时保留原始数据 %j', async (raw) => {
+  const settings = 'yk-studio-settings-v1:owner'
+  data.set(settings, raw)
+  const { bootstrap, session, storageError } = await openStudio(true)
+  await bootstrap()
+  session.value.look = { ...session.value.look, layout: 'sidebar' }
+  await nextTick()
+  expect(storageError.value).toBe(true)
+  expect(data.get(settings)).toBe(raw)
+})
